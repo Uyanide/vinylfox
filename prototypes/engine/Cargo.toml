@@ -16,12 +16,9 @@ futures-util = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["stream", "rustls"] }
 rtrb = "0.4"
 rubato = "5.1"
-stream-download = { version = "0.25.1", default-features = false, features = ["reqwest-rustls"] }
 symphonia = { version = "0.6.1", features = ["all"] }
 symphonia-adapter-libopus = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros"] }
-tokio-util = "0.7"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [profile.dev]
 opt-level = 1
@@ -29,6 +26,3 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 
-# Local fix: seeks completed during the prefetch phase never woke the reader.
-[patch.crates-io]
-stream-download = { path = "vendor/stream-download" }

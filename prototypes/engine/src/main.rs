@@ -2,6 +2,7 @@
 
 mod consts;
 mod decode;
+mod download;
 mod output;
 mod resample;
 mod server;
@@ -103,10 +104,6 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args> {
 }
 
 fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_writer(std::io::stderr)
-        .init();
     let mut argv = std::env::args().skip(1);
     match argv.next().as_deref() {
         Some("play") => play(parse_args(argv)?),
@@ -194,7 +191,12 @@ fn play(args: Args) -> Result<()> {
     let (dec_tx, dec_rx) = crossbeam_channel::unbounded();
     let gain = 10f32.powf(args.gain_db / 20.0);
     let engine = Engine::new(shared.clone(), producer, dec_rx, queue, tap, gain, rt.handle().clone(), client);
-    let cancel = engine.current_cancel.clone();
+    let interrupter = engine.current_interrupter.clone();
+    let interrupt = move || {
+        if let Some(i) = interrupter.lock().unwrap().as_ref() {
+            i.interrupt();
+        }
+    };
     let exit_at_end = args.exit_at_end;
     let dec_handle = std::thread::Builder::new().name("decode".into()).spawn(move || engine.run(exit_at_end))?;
 
@@ -233,15 +235,14 @@ fn play(args: Args) -> Result<()> {
         match (words.next(), words.next()) {
             (Some("s"), Some(t)) => {
                 if let Ok(t) = t.parse() {
+                    // Send first: the interrupted read checks for this command.
                     let _ = dec_tx.send(DecodeCmd::Seek(t, now));
+                    interrupt();
                 }
             }
             (Some("n"), _) => {
-                // Send first: the cancelled read checks for this command.
                 let _ = dec_tx.send(DecodeCmd::Next(now));
-                if let Some(c) = cancel.lock().unwrap().as_ref() {
-                    c.cancel();
-                }
+                interrupt();
             }
             (Some("p"), _) => {
                 let p = !shared.paused.fetch_xor(true, Ordering::Relaxed);
@@ -267,9 +268,7 @@ fn play(args: Args) -> Result<()> {
         }
     }
     let _ = dec_tx.send(DecodeCmd::Quit);
-    if let Some(c) = cancel.lock().unwrap().as_ref() {
-        c.cancel();
-    }
+    interrupt();
     let _ = dec_handle.join();
     shared.report_markers();
     print_stats(&shared);

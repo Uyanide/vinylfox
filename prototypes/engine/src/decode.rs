@@ -17,13 +17,13 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{Time, TimeBase, Timestamp};
 use symphonia_adapter_libopus::OpusDecoder;
 use tokio::runtime::Handle;
-use tokio_util::sync::CancellationToken;
 
 use crate::consts::ring;
 use crate::log;
 use crate::resample::Resampler;
 use crate::shared::Shared;
-use crate::stream::{self, Online, Resolver};
+use crate::download::{self, Download, Interrupter};
+use crate::stream::Resolver;
 use crate::tap::WavTap;
 
 pub enum SourceSpec {
@@ -53,7 +53,7 @@ struct Opened {
     track_id: u32,
     rate: u32,
     time_base: Option<TimeBase>,
-    cancel: Option<CancellationToken>,
+    interrupter: Option<Interrupter>,
 }
 
 fn codecs() -> &'static CodecRegistry {
@@ -69,7 +69,7 @@ fn codecs() -> &'static CodecRegistry {
 fn open(spec: &SourceSpec, rt: &Handle, client: &reqwest::Client) -> Result<Opened> {
     let started = Instant::now();
     let mut hint = Hint::new();
-    let mut cancel = None;
+    let mut interrupter = None;
     let source: Box<dyn MediaSource> = match spec {
         SourceSpec::File(p) => {
             if let Some(ext) = p.extension() {
@@ -82,10 +82,11 @@ fn open(spec: &SourceSpec, rt: &Handle, client: &reqwest::Client) -> Result<Open
             Box::new(std::fs::File::open(cache)?)
         }
         SourceSpec::Online { resolver, cache, .. } => {
-            let params = stream::Params { client: client.clone(), resolver: resolver.clone(), cache: cache.clone() };
-            let (online, token) = rt.block_on(Online::open(params))?;
-            cancel = Some(token);
-            Box::new(online)
+            let params = download::Params { client: client.clone(), resolver: resolver.clone(), cache: cache.clone() };
+            // Download::open spawns its task, so it must run inside the runtime.
+            let (dl, int) = rt.block_on(Download::open(params))?;
+            interrupter = Some(int);
+            Box::new(dl)
         }
     };
     let mss = MediaSourceStream::new(source, Default::default());
@@ -106,7 +107,7 @@ fn open(spec: &SourceSpec, rt: &Handle, client: &reqwest::Client) -> Result<Open
         rate,
         format,
         decoder,
-        cancel,
+        interrupter,
     };
     log!("opened {} ({rate} Hz) in {:.1} ms", opened.label, started.elapsed().as_secs_f64() * 1e3);
     Ok(opened)
@@ -121,8 +122,8 @@ pub struct Engine {
     pub gain: f32,
     pub rt: Handle,
     pub client: reqwest::Client,
-    /// Cancelled by the main thread to unblock a stalled online read.
-    pub current_cancel: Arc<Mutex<Option<CancellationToken>>>,
+    /// Used by the main thread to unblock a waiting online read.
+    pub current_interrupter: Arc<Mutex<Option<Interrupter>>>,
     pushed: u64,
     resampler: Option<Resampler>,
     skip_frames: usize,
@@ -157,7 +158,7 @@ impl Engine {
             gain,
             rt,
             client,
-            current_cancel: Arc::new(Mutex::new(None)),
+            current_interrupter: Arc::new(Mutex::new(None)),
             pushed: 0,
             resampler: None,
             skip_frames: 0,
@@ -190,7 +191,7 @@ impl Engine {
                     continue;
                 }
             };
-            *self.current_cancel.lock().unwrap() = cur.cancel.clone();
+            *self.current_interrupter.lock().unwrap() = cur.interrupter.clone();
             self.prepare_resampler(cur.rate, &mut out);
             let label = format!("track {idx}: {} ({} Hz)", cur.label, cur.rate);
             self.shared.push_marker(self.pushed, label, None);
@@ -262,7 +263,7 @@ impl Engine {
                 Ok(Some(p)) => p,
                 Ok(None) => return TrackEnd::Eof,
                 Err(e) => {
-                    // A cancelled download fails the read; its command comes first.
+                    // An interrupted read fails; the command behind it comes first.
                     if let Ok(cmd) = self.rx.try_recv() {
                         self.pending = Some(cmd);
                         continue;

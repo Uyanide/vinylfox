@@ -40,17 +40,22 @@ pub mod output {
     pub const REBUILD_DELAY: Duration = Duration::from_millis(300);
 }
 
-pub mod stream {
+pub mod download {
     use super::Duration;
 
-    /// Bytes downloaded before the reader is released after open or seek.
-    ///
-    /// 0: the PCM ring is the cushion; a prefetch only delays a seek.
-    pub const PREFETCH_BYTES: u64 = 0;
-    /// No-data period after which stream-download reconnects.
-    pub const RETRY_TIMEOUT: Duration = Duration::from_secs(5);
     /// Re-resolve attempts per request when the URL was rejected.
     pub const RESOLVE_ATTEMPTS: u32 = 3;
+    /// A demanded position this close ahead of the writer waits for the
+    /// in-flight request instead of opening a new one.
+    pub const AHEAD_TOLERANCE: u64 = 256 * 1024;
+    /// Already-downloaded data ahead of the writer that is jumped over rather
+    /// than downloaded again (a jump costs one round trip).
+    pub const SKIP_THRESHOLD: u64 = 512 * 1024;
+    /// No data for this long means the connection is dead.
+    pub const STALL_TIMEOUT: Duration = Duration::from_secs(5);
+    /// Consecutive failed requests before the download gives up.
+    pub const MAX_FAILURES: u32 = 5;
+    pub const RETRY_BACKOFF: Duration = Duration::from_millis(500);
 }
 
 pub mod server {
