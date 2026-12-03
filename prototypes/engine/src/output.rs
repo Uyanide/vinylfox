@@ -1,5 +1,6 @@
 //! cpal output: callback, loss detection (error callback + watchdog) and rebuild.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -146,15 +147,17 @@ pub fn run(
     let mut stream = None;
     let mut lost_at: Option<Instant> = None;
     let mut built_at = 0;
+    let mut known = HashSet::new();
     loop {
         if stream.is_none() {
-            match build(&host, &device, period, &shared, &tx) {
+            match build(&fresh(&host), &device, period, &shared, &tx) {
                 Ok(s) => {
                     if let Some(t) = lost_at.take() {
                         log!("output recovered after {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
                     }
                     shared.last_callback_ns.store(0, Ordering::Relaxed);
                     built_at = now_ns();
+                    known = device_ids(&host);
                     stream = Some(s);
                 }
                 Err(e) => log!("output build failed: {e:#}"),
@@ -163,17 +166,41 @@ pub fn run(
         match rx.recv_timeout(k::WATCHDOG_POLL) {
             Ok(OutputCmd::StreamError(kind, msg)) => {
                 log!("stream error {kind:?}: {msg}");
-                if matches!(
+                if kind == ErrorKind::DeviceChanged {
+                    // cpal does not say why the default changed; a vanished device means a loss.
+                    // The device list lags the default switch, so poll it for a while.
+                    let consumed = shared.consumed.load(Ordering::Relaxed);
+                    let event = Instant::now();
+                    let mut polls = 0;
+                    let vanished = loop {
+                        polls += 1;
+                        let now = device_ids(&host);
+                        let vanished: Vec<_> = known.difference(&now).cloned().collect();
+                        if !vanished.is_empty() || event.elapsed() >= k::DEVICE_SETTLE {
+                            known = now;
+                            break vanished;
+                        }
+                        std::thread::sleep(k::DEVICE_SETTLE_POLL);
+                    };
+                    let waited = event.elapsed().as_secs_f64() * 1e3;
+                    if vanished.is_empty() {
+                        log!("default device switched, following ({polls} lists in {waited:.0} ms, none vanished)");
+                    } else {
+                        let why = format!("{vanished:?} vanished, seen after {waited:.0} ms");
+                        pause_for_loss(&shared, &why, consumed);
+                    }
+                } else if matches!(
                     kind,
                     ErrorKind::DeviceNotAvailable
                         | ErrorKind::StreamInvalidated
                         | ErrorKind::HostUnavailable
                 ) {
+                    pause_for_loss(&shared, &msg, shared.consumed.load(Ordering::Relaxed));
                     lost(&mut stream, &mut lost_at, &mut device);
                 }
             }
             Ok(OutputCmd::ListDevices) => {
-                for d in host.output_devices().into_iter().flatten() {
+                for d in fresh(&host).output_devices().into_iter().flatten() {
                     log!("device: {}", device_label(&d));
                 }
             }
@@ -188,6 +215,7 @@ pub fn run(
                 let stall = now_ns().saturating_sub(since);
                 if stream.is_some() && stall > k::WATCHDOG_STALL.as_nanos() as u64 {
                     log!("watchdog: no callback for {} ms", stall / 1_000_000);
+                    pause_for_loss(&shared, "callbacks stopped", shared.consumed.load(Ordering::Relaxed));
                     lost(&mut stream, &mut lost_at, &mut device);
                 }
             }
@@ -195,8 +223,29 @@ pub fn run(
     }
 }
 
+/// A fresh host: cpal's PipeWire host lists devices as of its creation only.
+fn fresh(host: &cpal::Host) -> cpal::Host {
+    cpal::host_from_id(host.id()).unwrap_or_else(|_| cpal::default_host())
+}
+
+fn device_ids(host: &cpal::Host) -> HashSet<String> {
+    let host = fresh(host);
+    let devices = host.output_devices().into_iter().flatten();
+    devices.filter_map(|d| d.id().ok()).map(|id| id.to_string()).collect()
+}
+
+/// Policy: a vanished output pauses playback; the user resumes explicitly.
+fn pause_for_loss(shared: &Shared, why: &str, consumed_at_event: u64) {
+    shared.paused.store(true, Ordering::Relaxed);
+    let leaked = shared.consumed.load(Ordering::Relaxed) - consumed_at_event;
+    log!(
+        "paused: output device lost ({why}); {:.1} ms handed out after the event",
+        leaked as f64 / shared.sample_rate as f64 * 1e3
+    );
+}
+
 fn lost(stream: &mut Option<cpal::Stream>, lost_at: &mut Option<Instant>, device: &mut Option<String>) {
-    log!("output lost, switching to default device");
+    log!("rebuilding output on the default device");
     *stream = None;
     lost_at.get_or_insert_with(Instant::now);
     *device = None;

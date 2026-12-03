@@ -36,8 +36,11 @@ pub mod output {
     pub const WATCHDOG_STALL: Duration = Duration::from_millis(500);
     /// How often the output thread checks the watchdog.
     pub const WATCHDOG_POLL: Duration = Duration::from_millis(100);
+    /// How long a default-device change is checked for a vanished device.
+    pub const DEVICE_SETTLE: Duration = Duration::from_millis(500);
+    pub const DEVICE_SETTLE_POLL: Duration = Duration::from_millis(10);
     /// Wait before rebuilding a lost stream.
-    pub const REBUILD_DELAY: Duration = Duration::from_millis(300);
+    pub const REBUILD_DELAY: Duration = Duration::from_millis(100);
 }
 
 pub mod download {
