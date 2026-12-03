@@ -1,4 +1,4 @@
-//! Decode thread: source -> symphonia -> channel map -> rubato -> DSP -> ring.
+//! Decode thread: source -> symphonia -> channel map -> rubato -> gain -> tap -> ring.
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -19,7 +19,7 @@ use symphonia_adapter_libopus::OpusDecoder;
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 
-use crate::consts::{dsp, ring};
+use crate::consts::ring;
 use crate::log;
 use crate::resample::Resampler;
 use crate::shared::Shared;
@@ -124,7 +124,6 @@ pub struct Engine {
     /// Cancelled by the main thread to unblock a stalled online read.
     pub current_cancel: Arc<Mutex<Option<CancellationToken>>>,
     pushed: u64,
-    volume: f32,
     resampler: Option<Resampler>,
     skip_frames: usize,
     /// A command that arrived while `emit` waited on a full ring.
@@ -149,7 +148,6 @@ impl Engine {
         rt: Handle,
         client: reqwest::Client,
     ) -> Self {
-        let volume = shared.volume();
         Self {
             shared,
             producer,
@@ -161,7 +159,6 @@ impl Engine {
             client,
             current_cancel: Arc::new(Mutex::new(None)),
             pushed: 0,
-            volume,
             resampler: None,
             skip_frames: 0,
             pending: None,
@@ -341,7 +338,7 @@ impl Engine {
         self.shared.consumed.fetch_add((n / self.shared.channels) as u64, Ordering::Release);
     }
 
-    /// Applies DSP, taps, and pushes `out` into the ring; drains `out`.
+    /// Applies gain, taps, and pushes `out` into the ring; drains `out`.
     ///
     /// Returns early with a command that arrived while the ring was full; the
     /// rest of `out` is dropped since every such command flushes anyway.
@@ -352,14 +349,6 @@ impl Engine {
         }
         if let Some(tap) = &mut self.tap {
             tap.write(out);
-        }
-        let target = self.shared.volume();
-        let step = 1.0 / dsp::VOLUME_RAMP_FRAMES as f32;
-        for frame in out.chunks_exact_mut(ch) {
-            self.volume += (target - self.volume).clamp(-step, step);
-            for s in frame {
-                *s *= self.volume;
-            }
         }
         let mut written = 0;
         while written < out.len() {

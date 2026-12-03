@@ -34,7 +34,8 @@ options:
   --device <substring>                 output device id/description filter
   --volume <0..1>                      initial volume (default 1)
   --gain-db <dB>                       fixed pre-volume gain
-  --tap <file.wav>                     write post-gain, pre-volume PCM
+  --tap <file.wav>                     write post-gain PCM (volume is applied later)
+  --period <frames|default>            callback period (default 1024; `default` = host's)
   --exit-at-end                        quit when the queue is done
   --cache-dir <dir>                    online cache (default ./cache)
   --rate <bytes/s>                     test server throttle
@@ -56,6 +57,7 @@ struct Args {
     ttl: Option<u64>,
     drop_after: Option<u64>,
     latency_ms: u64,
+    period: Option<u32>,
     sources: Vec<String>,
 }
 
@@ -72,6 +74,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args> {
         ttl: None,
         drop_after: None,
         latency_ms: 0,
+        period: Some(consts::output::PERIOD_FRAMES),
         sources: Vec::new(),
     };
     while let Some(arg) = it.next() {
@@ -88,6 +91,10 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Result<Args> {
             "--ttl" => a.ttl = Some(val()?.parse()?),
             "--drop-after" => a.drop_after = Some(val()?.parse()?),
             "--latency" => a.latency_ms = val()?.parse()?,
+            "--period" => {
+                let v = val()?;
+                a.period = if v == "default" { None } else { Some(v.parse()?) };
+            }
             s if s.starts_with("--") => bail!("unknown option {s}"),
             _ => a.sources.push(arg),
         }
@@ -178,10 +185,10 @@ fn play(args: Args) -> Result<()> {
 
     let (out_tx, out_rx) = crossbeam_channel::bounded(16);
     let out_handle = {
-        let (shared, tx, device) = (shared.clone(), out_tx.clone(), args.device.clone());
+        let (shared, tx, device, period) = (shared.clone(), out_tx.clone(), args.device.clone(), args.period);
         std::thread::Builder::new()
             .name("output".into())
-            .spawn(move || output::run(host, device, shared, tx, out_rx))?
+            .spawn(move || output::run(host, device, period, shared, tx, out_rx))?
     };
 
     let (dec_tx, dec_rx) = crossbeam_channel::unbounded();
@@ -243,6 +250,8 @@ fn play(args: Args) -> Result<()> {
             (Some("v"), Some(v)) => {
                 if let Ok(v) = v.parse::<f32>() {
                     shared.volume.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+                    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+                    log!("volume {v} set at unix {:.3}", wall.as_secs_f64());
                 }
             }
             (Some("d"), _) => {

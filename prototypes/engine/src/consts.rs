@@ -6,7 +6,7 @@ use std::time::Duration;
 pub mod ring {
     use super::Duration;
 
-    /// Audio held between DSP and the callback; also the volume-change latency.
+    /// Audio held between the decode thread and the callback.
     pub const CAPACITY: Duration = Duration::from_millis(500);
     /// Producer sleep while the ring is full.
     pub const FULL_BACKOFF: Duration = Duration::from_millis(5);
@@ -25,6 +25,11 @@ pub mod dsp {
 pub mod output {
     use super::Duration;
 
+    /// Callback period requested from every host (~21 ms at 48 kHz).
+    ///
+    /// The host default is unsafe: PulseAudio then asks for ~2 s at once,
+    /// more than the ring holds, and plays a gap at stream start.
+    pub const PERIOD_FRAMES: u32 = 1024;
     /// Channels the engine renders; sources are mapped to this count.
     pub const CHANNELS: u16 = 2;
     /// Callback silence that counts as a dead device.

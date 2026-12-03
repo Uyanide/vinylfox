@@ -9,7 +9,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, HostId, OutputCallbackInfo, StreamConfig};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
-use crate::consts::output as k;
+use crate::consts::{dsp, output as k};
 use crate::log;
 use crate::shared::{Shared, now_ns};
 
@@ -60,6 +60,7 @@ pub fn probe_rate(host: &cpal::Host, device: &Option<String>) -> Result<u32> {
 fn build(
     host: &cpal::Host,
     device: &Option<String>,
+    period: Option<u32>,
     shared: &Arc<Shared>,
     tx: &Sender<OutputCmd>,
 ) -> Result<cpal::Stream> {
@@ -67,13 +68,14 @@ fn build(
     let config = StreamConfig {
         channels: shared.channels as u16,
         sample_rate: shared.sample_rate,
-        buffer_size: BufferSize::Default,
+        buffer_size: period.map_or(BufferSize::Default, BufferSize::Fixed),
     };
     let cb_shared = shared.clone();
     let err_tx = tx.clone();
+    let mut volume = shared.volume();
     let stream = dev.build_output_stream(
         config,
-        move |data: &mut [f32], _: &OutputCallbackInfo| callback(&cb_shared, data),
+        move |data: &mut [f32], _: &OutputCallbackInfo| callback(&cb_shared, &mut volume, data),
         move |err: cpal::Error| {
             let _ = err_tx.try_send(OutputCmd::StreamError(err.kind(), err.to_string()));
         },
@@ -85,7 +87,7 @@ fn build(
     Ok(stream)
 }
 
-fn callback(shared: &Shared, data: &mut [f32]) {
+fn callback(shared: &Shared, volume: &mut f32, data: &mut [f32]) {
     let now = now_ns();
     let last = shared.last_callback_ns.swap(now, Ordering::Relaxed);
     if last != 0 {
@@ -111,6 +113,7 @@ fn callback(shared: &Shared, data: &mut [f32]) {
         chunk.commit_all();
     }
     shared.consumed.fetch_add((n / shared.channels) as u64, Ordering::Release);
+    apply_volume(&mut data[..n], shared.channels, volume, shared.volume());
     if n < data.len() {
         data[n..].fill(0.0);
         if shared.active.load(Ordering::Relaxed) {
@@ -120,10 +123,22 @@ fn callback(shared: &Shared, data: &mut [f32]) {
     }
 }
 
+/// Linear ramp towards `target`, so volume changes do not click.
+fn apply_volume(data: &mut [f32], channels: usize, current: &mut f32, target: f32) {
+    let step = 1.0 / dsp::VOLUME_RAMP_FRAMES as f32;
+    for frame in data.chunks_exact_mut(channels) {
+        *current += (target - *current).clamp(-step, step);
+        for s in frame {
+            *s *= *current;
+        }
+    }
+}
+
 /// Owns the stream for its whole life (cpal streams are not `Send` everywhere).
 pub fn run(
     host: cpal::Host,
     mut device: Option<String>,
+    period: Option<u32>,
     shared: Arc<Shared>,
     tx: Sender<OutputCmd>,
     rx: Receiver<OutputCmd>,
@@ -133,7 +148,7 @@ pub fn run(
     let mut built_at = 0;
     loop {
         if stream.is_none() {
-            match build(&host, &device, &shared, &tx) {
+            match build(&host, &device, period, &shared, &tx) {
                 Ok(s) => {
                     if let Some(t) = lost_at.take() {
                         log!("output recovered after {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
