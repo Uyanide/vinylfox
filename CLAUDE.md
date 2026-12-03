@@ -1,0 +1,14 @@
+## Working style
+
+- Evidence before conclusions: read the relevant source code (dependencies, reference projects) and write small probes to measure when needed. Back every conclusion with its source (file:line, issue, measurement) and say whether it comes from reading code or from running it. Answer what the material can answer yourself; bring the user only decisions that are genuinely theirs.
+- Keep abstraction levels apart: NetEase is one provider among others. Describe general mechanisms (queue, cache, ReplayGain, playlist sync, ...) in provider-neutral terms; NetEase-specific details belong to the NetEase provider only. Judge an abstract interface by whether the abstraction is sound, independent of whether any provider uses it today.
+- The license (currently undetermined) can change at any time: compare dependencies and reference code on technical merit alone.
+
+## Rules
+
+- Half-width punctuation in every file, everywhere. Characters that are data themselves (e.g. separator literals) stay as they are.
+- Code comments and doc comments are written in English.
+- Comments stay short: one comment paragraph (doc comments included) is at most 2 lines; when there is more to say, split into paragraphs or a list.
+- Tests stay lean: test only behavior that can realistically break.
+- Constants with real decision value (UI layout constants included) live in a central place organized by purpose, easy to find and tune, never inlined. Mechanically moving them to the top of each file does not count.
+- VCS is read-only for agents in this repo: run only read-only commands (status, diff, log, ...). Leave add, commit, push, checkout, rebase and every other write operation to the user; jujutsu's automatic snapshots are exempt.
