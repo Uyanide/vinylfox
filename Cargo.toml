@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.91"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+vinylfox-engine = { path = "crates/engine" }
+vinylfox-provider = { path = "crates/provider" }
+
+# Unoptimized decoding and resampling are too slow to play in real time.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

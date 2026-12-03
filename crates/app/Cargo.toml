@@ -1,0 +1,11 @@
+[package]
+name = "vinylfox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vinylfox-engine.workspace = true
+vinylfox-provider.workspace = true
