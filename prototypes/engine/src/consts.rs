@@ -1,0 +1,74 @@
+//! Every tunable of the prototype, grouped by purpose.
+
+use std::time::Duration;
+
+/// Ring buffer between the decode thread and the audio callback.
+pub mod ring {
+    use super::Duration;
+
+    /// Audio held between DSP and the callback; also the volume-change latency.
+    pub const CAPACITY: Duration = Duration::from_millis(500);
+    /// Producer sleep while the ring is full.
+    pub const FULL_BACKOFF: Duration = Duration::from_millis(5);
+}
+
+pub mod resample {
+    /// Fixed input chunk of the synchronous FFT resampler, in frames.
+    pub const CHUNK_FRAMES: usize = 1024;
+}
+
+pub mod dsp {
+    /// Length of the linear volume ramp, in output frames.
+    pub const VOLUME_RAMP_FRAMES: usize = 480;
+}
+
+pub mod output {
+    use super::Duration;
+
+    /// Channels the engine renders; sources are mapped to this count.
+    pub const CHANNELS: u16 = 2;
+    /// Callback silence that counts as a dead device.
+    pub const WATCHDOG_STALL: Duration = Duration::from_millis(500);
+    /// How often the output thread checks the watchdog.
+    pub const WATCHDOG_POLL: Duration = Duration::from_millis(100);
+    /// Wait before rebuilding a lost stream.
+    pub const REBUILD_DELAY: Duration = Duration::from_millis(300);
+}
+
+pub mod stream {
+    use super::Duration;
+
+    /// Bytes downloaded before the reader is released after open or seek.
+    ///
+    /// 0: the PCM ring is the cushion; a prefetch only delays a seek.
+    pub const PREFETCH_BYTES: u64 = 0;
+    /// No-data period after which stream-download reconnects.
+    pub const RETRY_TIMEOUT: Duration = Duration::from_secs(5);
+    /// Re-resolve attempts per request when the URL was rejected.
+    pub const RESOLVE_ATTEMPTS: u32 = 3;
+}
+
+pub mod server {
+    use super::Duration;
+
+    /// Write granularity of the throttled test server.
+    pub const CHUNK_BYTES: usize = 8 * 1024;
+    /// Default lifetime of a signed URL.
+    pub const URL_TTL: Duration = Duration::from_secs(3600);
+}
+
+pub mod analyze {
+    /// Amplitude below which a sample counts as silence.
+    pub const SILENCE_LEVEL: f32 = 1e-4;
+    /// Shortest silent run reported as a gap.
+    pub const MIN_GAP_MS: f64 = 1.0;
+    /// Number of worst discontinuities listed.
+    pub const TOP_SPIKES: usize = 5;
+}
+
+pub mod status {
+    use super::Duration;
+
+    /// Underruns are summed and logged at most this often.
+    pub const UNDERRUN_LOG_INTERVAL: Duration = Duration::from_millis(500);
+}

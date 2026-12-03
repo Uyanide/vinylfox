@@ -1,0 +1,34 @@
+[package]
+name = "engine-proto"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone: never part of a parent workspace.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+bytes = "1"
+cpal = { version = "0.18.2", features = ["pipewire", "pulseaudio"] }
+crossbeam-channel = "0.5"
+futures-util = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["stream", "rustls"] }
+rtrb = "0.4"
+rubato = "5.1"
+stream-download = { version = "0.25.1", default-features = false, features = ["reqwest-rustls"] }
+symphonia = { version = "0.6.1", features = ["all"] }
+symphonia-adapter-libopus = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros"] }
+tokio-util = "0.7"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# Local fix: seeks completed during the prefetch phase never woke the reader.
+[patch.crates-io]
+stream-download = { path = "vendor/stream-download" }
