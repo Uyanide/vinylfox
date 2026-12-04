@@ -8,8 +8,10 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::Instant;
 
 use anyhow::Result;
-use notify::{EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::event::ModifyKind;
+use notify::{EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 
+use super::scan;
 use crate::config::LibraryConfig;
 use crate::consts::{THREAD_JOIN_TIMEOUT, WATCH_DEBOUNCE};
 use crate::store::StoreHandle;
@@ -102,15 +104,34 @@ impl LibraryThread {
 
 fn new_watcher(tx: Sender<Request>) -> notify::Result<RecommendedWatcher> {
     let handler = move |event: notify::Result<notify::Event>| {
-        // Errors such as a queue overflow may hide changes; a sync catches up.
-        if let Err(err) = event {
-            tracing::warn!("file watcher: {err}");
+        let relevant = match &event {
+            Ok(event) => relevant(event),
+            // Errors such as a queue overflow may hide changes; a sync catches up.
+            Err(err) => {
+                tracing::warn!("file watcher: {err}");
+                true
+            }
+        };
+        if relevant {
+            let _ = tx.send(Request::Changed);
         }
-        let _ = tx.send(Request::Changed);
     };
-    // Access events are left out: the tag reads of a sync would trigger the next one.
-    let config = notify::Config::default().with_event_kinds(EventKindMask::CORE);
-    RecommendedWatcher::new(handler, config)
+    // Read access is left out: the tag reads of a sync would trigger the next one.
+    // Close-after-write stays, as mmap writes report nothing else.
+    let kinds = EventKindMask::CORE | EventKindMask::ACCESS_CLOSE;
+    RecommendedWatcher::new(handler, notify::Config::default().with_event_kinds(kinds))
+}
+
+/// Content changes count only for audio files and directories, so a file written for long
+/// next to the music (a download, a cover) cannot hold off the sync; the rest always counts.
+fn relevant(event: &notify::Event) -> bool {
+    match event.kind {
+        EventKind::Access(_)
+        | EventKind::Modify(ModifyKind::Any | ModifyKind::Data(_) | ModifyKind::Metadata(_)) => {
+            event.paths.iter().any(|path| path.is_dir() || scan::classify(path).is_some())
+        }
+        _ => true,
+    }
 }
 
 /// Registers every online root again: a root replaced, moved back or remounted since the
@@ -174,6 +195,22 @@ mod tests {
     }
 
     const STARTUP: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn content_changes_count_only_for_audio_and_directories() {
+        use notify::event::{AccessKind, AccessMode, CreateKind, DataChange};
+
+        let dir = tempfile::tempdir().unwrap();
+        let event = |kind, name: &str| notify::Event::new(kind).add_path(dir.path().join(name));
+        let write = EventKind::Modify(ModifyKind::Data(DataChange::Any));
+        let close = EventKind::Access(AccessKind::Close(AccessMode::Write));
+        assert!(relevant(&event(write, "a.FLAC")));
+        assert!(relevant(&event(close, "a.mp3")));
+        assert!(!relevant(&event(write, "cover.jpg")));
+        assert!(!relevant(&event(close, "download.part")));
+        assert!(relevant(&event(write, "")), "a directory");
+        assert!(relevant(&event(EventKind::Create(CreateKind::Any), "cover.jpg")));
+    }
 
     #[test]
     fn queued_requests_coalesce_but_stop_wins() {

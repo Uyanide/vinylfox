@@ -81,7 +81,7 @@ pub fn walk(roots: &[PathBuf], stop: &AtomicBool) -> Result<Walk, Stopped> {
     Ok(walk)
 }
 
-fn classify(path: &Path) -> Option<FileClass> {
+pub(super) fn classify(path: &Path) -> Option<FileClass> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if DECODABLE_EXTENSIONS.contains(&ext.as_str()) {
         Some(FileClass::Decodable)
