@@ -190,7 +190,7 @@ mod tests {
         let started = Instant::now();
         while !done() {
             assert!(started.elapsed() < timeout, "{what}: not within {timeout:?}");
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn quitting_mid_scan_joins_in_time() {
-        const FILES: usize = 2000;
+        const FILES: usize = 5000;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
         fs::create_dir(&root).unwrap();
@@ -294,11 +294,13 @@ mod tests {
         let handle = store.handle();
         let library = Library::spawn(store.handle(), &config(&root)).unwrap();
         wait_until("first batch", STARTUP, || !track_ids(&handle, &root).is_empty());
-        let (started, indexed) = (Instant::now(), track_ids(&handle, &root).len());
+        let started = Instant::now();
+        library.stop();
+        // Counted after the stop request, so only a batch already sent may still land.
+        let indexed = track_ids(&handle, &root).len();
         library.finish();
         let elapsed = started.elapsed();
         assert!(elapsed < THREAD_JOIN_TIMEOUT, "{elapsed:?}");
-        // At most the batch in flight lands after the stop request.
         let after = track_ids(&handle, &root).len();
         assert!(after <= indexed + SYNC_BATCH && after < FILES, "{indexed} -> {after}");
         store.close();
