@@ -43,6 +43,9 @@ pub fn walk(roots: &[PathBuf], stop: &AtomicBool) -> Result<Walk, Stopped> {
     let mut walk = Walk::default();
     let mut seen = HashSet::new();
     for (root_index, root) in roots.iter().enumerate() {
+        if stop.load(Ordering::Relaxed) {
+            return Err(Stopped);
+        }
         if !root.is_dir() {
             tracing::warn!("library root offline: {}", root.display());
             walk.unreachable.push(root.clone());

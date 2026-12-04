@@ -104,12 +104,11 @@ pub fn sync(
         let rest = batch.split_off(batch.len().min(SYNC_BATCH));
         flush(std::mem::replace(&mut batch, rest))?;
     }
-    if stats.read > 0 || !removed.is_empty() {
-        store.call(move |conn| {
-            index::remove(conn, &removed)?;
-            index::prune_orphans(conn)
-        })??;
+    if stop.load(Ordering::Relaxed) {
+        return Ok(None);
     }
+    // Pruning even when nothing changed cleans up after a sync stopped between batches.
+    store.call(move |conn| index::remove_and_prune(conn, &removed))??;
     Ok(Some(stats))
 }
 

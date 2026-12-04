@@ -79,16 +79,6 @@ pub fn upsert(conn: &mut Connection, batch: &[Scanned], separators: &[String]) -
     Ok(())
 }
 
-/// Deletes tracks by id in a single transaction.
-pub fn remove(conn: &mut Connection, ids: &[i64]) -> Result<()> {
-    let tx = conn.transaction()?;
-    for id in ids {
-        tx.prepare_cached("DELETE FROM tracks WHERE id = ?1")?.execute([id])?;
-    }
-    tx.commit()?;
-    Ok(())
-}
-
 /// Duration and raw tags: what a moved file keeps while its path and mtime change.
 ///
 /// Raw values keep the key independent of the configured artist separators.
@@ -114,14 +104,19 @@ pub fn match_key(meta: &TrackMeta) -> Vec<u8> {
     key
 }
 
-/// Drops roots, albums and artists no track refers to any more.
-pub fn prune_orphans(conn: &Connection) -> Result<()> {
-    conn.execute_batch(
+/// Deletes `removed` tracks, then the roots, albums and artists nothing refers to any more.
+pub fn remove_and_prune(conn: &mut Connection, removed: &[i64]) -> Result<()> {
+    let tx = conn.transaction()?;
+    for id in removed {
+        tx.prepare_cached("DELETE FROM tracks WHERE id = ?1")?.execute([id])?;
+    }
+    tx.execute_batch(
         "DELETE FROM roots WHERE id NOT IN (SELECT root_id FROM tracks);
          DELETE FROM albums WHERE id NOT IN (SELECT album_id FROM tracks WHERE album_id IS NOT NULL);
          DELETE FROM artists WHERE id NOT IN (SELECT artist_id FROM track_artists)
              AND id NOT IN (SELECT artist_id FROM album_artists);",
     )?;
+    tx.commit()?;
     Ok(())
 }
 
