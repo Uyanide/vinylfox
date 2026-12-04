@@ -135,7 +135,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::library::{fixture, meta};
+    use crate::library::fixture;
 
     fn relative(walk: &Walk, base: &Path) -> Vec<(String, usize, FileClass)> {
         let mut files: Vec<_> = walk
@@ -148,6 +148,7 @@ mod tests {
     }
 
     /// Every entry under `dir` without following links: (path, size, mtime).
+    #[cfg(unix)]
     fn snapshot(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
         WalkDir::new(dir)
             .sort_by_file_name()
@@ -190,6 +191,8 @@ mod tests {
     #[test]
     fn follows_symlinks_once_and_writes_nothing() {
         use std::os::unix::fs::symlink;
+
+        use crate::library::meta;
 
         let dir = tempfile::tempdir().unwrap();
         let (root, outside) = (dir.path().join("root"), dir.path().join("outside"));
