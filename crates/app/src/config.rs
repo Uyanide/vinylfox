@@ -191,8 +191,10 @@ mod tests {
     fn library_roots_expand_home_and_must_be_absolute() {
         let loaded = parse("[library]\nroots = [\"~/music\"]\n", &file()).unwrap();
         assert_eq!(loaded.config.library.roots, [dirs::home_dir().unwrap().join("music")]);
-        let loaded = parse("[library]\nroots = [\"/m/\", \"/m/./\"]\n", &file()).unwrap();
-        assert_eq!(loaded.config.library.roots, [PathBuf::from("/m"), PathBuf::from("/m")]);
+        let abs = if cfg!(windows) { "C:/m" } else { "/m" };
+        let src = format!("[library]\nroots = [\"{abs}/\", \"{abs}/./\"]\n");
+        let loaded = parse(&src, &file()).unwrap();
+        assert_eq!(loaded.config.library.roots, [PathBuf::from(abs), PathBuf::from(abs)]);
         let err = parse("[library]\nroots = [\"music\"]\n", &file()).unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.starts_with("/cfg/config.toml:2:"), "{msg}");

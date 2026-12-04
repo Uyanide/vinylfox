@@ -141,7 +141,10 @@ mod tests {
         let mut files: Vec<_> = walk
             .files
             .iter()
-            .map(|f| (f.path.strip_prefix(base).unwrap().display().to_string(), f.root, f.class))
+            .map(|f| {
+                let parts: Vec<_> = f.path.strip_prefix(base).unwrap().iter().collect();
+                (parts.join("/".as_ref()).to_string_lossy().into_owned(), f.root, f.class)
+            })
             .collect();
         files.sort();
         files
