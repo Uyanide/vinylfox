@@ -1,16 +1,15 @@
+use std::env::VarError;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-
-use std::env::VarError;
 
 use anyhow::{Context, Result};
 use tracing_subscriber::EnvFilter;
 
 use crate::consts::{DEFAULT_LOG_LEVEL, LOG_ENV_VAR, LOG_FILE_NAME, LOG_PREVIOUS_FILE_NAME};
 
-/// Keeps the previous run's log as `.1` and returns the path for this run.
+/// Keeps the previous run's log as `previous.log` and returns the path for this run.
 pub fn rotate(log_dir: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(log_dir)?;
     let current = log_dir.join(LOG_FILE_NAME);
@@ -68,7 +67,7 @@ mod tests {
     #[test]
     fn non_unicode_env_is_error() {
         let err = filter_spec(Err(VarError::NotUnicode("\u{fffd}".into())), None).unwrap_err();
-        assert!(format!("{err:#}").contains("VINYLFOX_LOG"));
+        assert!(format!("{err:#}").contains(LOG_ENV_VAR));
     }
 
     #[test]

@@ -29,10 +29,7 @@ pub fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<()> {
     let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let current = usize::try_from(current).context("negative database version")?;
     if current > migrations.len() {
-        bail!(
-            "database version {current} is newer than this vinylfox supports ({})",
-            migrations.len()
-        );
+        bail!("database version {current} is newer than supported ({})", migrations.len());
     }
     for (index, sql) in migrations.iter().enumerate().skip(current) {
         let tx = conn.transaction()?;
@@ -64,7 +61,7 @@ mod tests {
     #[test]
     fn open_non_sqlite_file_names_path() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("vinylfox.db");
+        let path = dir.path().join(crate::consts::DB_FILE_NAME);
         std::fs::write(&path, vec![b'x'; 4096]).unwrap();
         let err = open(&path).unwrap_err();
         assert!(format!("{err:#}").contains(&path.display().to_string()), "{err:#}");

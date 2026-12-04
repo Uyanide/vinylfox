@@ -11,7 +11,7 @@ use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use rusqlite::Connection;
 
-use crate::consts::{LOOP_TICK, QUIT_KEY, RUNTIME_SHUTDOWN, RUNTIME_WORKERS};
+use crate::consts::{APP_NAME, LOOP_TICK, QUIT_KEY, RUNTIME_SHUTDOWN, RUNTIME_WORKERS};
 use crate::event::{self, AppEvent, QuitReason};
 use crate::terminal::{self, Tui};
 
@@ -72,7 +72,7 @@ fn draw(tui: &mut Tui) -> Result<()> {
         let area = frame.area();
         let size = format!("{}x{}", area.width, area.height);
         let [middle] = Layout::vertical([Constraint::Length(2)]).flex(Flex::Center).areas(area);
-        let text = Paragraph::new(vec![Line::from("vinylfox"), Line::from(size)]);
+        let text = Paragraph::new(vec![Line::from(APP_NAME), Line::from(size)]);
         frame.render_widget(text.centered(), middle);
     })?;
     Ok(())

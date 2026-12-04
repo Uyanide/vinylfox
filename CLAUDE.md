@@ -8,6 +8,7 @@
 
 - Half-width punctuation in every file, everywhere. Characters that are data themselves (e.g. separator literals) stay as they are.
 - Code comments and doc comments are written in English.
+- In code files (source, comments, string literals, manifests), the project name appears only in Cargo package names and the identity section of `crates/app/src/consts.rs`; everything else refers to it through those constants or the crate aliases `engine` / `provider`. Docs and log output may mention it freely.
 - Comments stay short: one comment paragraph (doc comments included) is at most 2 lines; when there is more to say, split into paragraphs or a list.
 - Tests stay lean: test only behavior that can realistically break.
 - Constants with real decision value (UI layout constants included) live in a central place organized by purpose, easy to find and tune, never inlined. Mechanically moving them to the top of each file does not count.

@@ -10,6 +10,8 @@ use crossterm::terminal::{
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 
+use crate::consts::APP_NAME;
+
 pub type Tui = Terminal<CrosstermBackend<io::Stdout>>;
 
 /// Set while the TUI owns the terminal (raw mode + alternate screen).
@@ -46,5 +48,5 @@ pub fn release(mut tui: Tui) {
 
 /// Writes a line to stderr; never panics when the terminal is gone.
 pub fn report(message: &str) {
-    let _ = writeln!(io::stderr(), "vinylfox: {message}");
+    let _ = writeln!(io::stderr(), "{APP_NAME}: {message}");
 }

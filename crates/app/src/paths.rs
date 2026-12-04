@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 
 use crate::cli::Cli;
-use crate::consts::{APP_DIR_NAME, CONFIG_FILE_NAME, LOCK_FILE_NAME};
+use crate::consts::{APP_NAME, CONFIG_FILE_NAME, LOCK_FILE_NAME};
 
 #[derive(Debug)]
 pub struct Paths {
@@ -29,7 +29,7 @@ impl Paths {
 }
 
 fn platform_dir(base: Option<PathBuf>, kind: &str) -> Result<PathBuf> {
-    base.map(|dir| dir.join(APP_DIR_NAME))
+    base.map(|dir| dir.join(APP_NAME))
         .ok_or_else(|| anyhow!("cannot determine the platform {kind} directory"))
 }
 
@@ -53,7 +53,7 @@ pub fn lock_data_dir(data_dir: &Path) -> Result<DataLock> {
     match file.try_lock() {
         Ok(()) => Ok(DataLock { _file: file }),
         Err(TryLockError::WouldBlock) => {
-            bail!("another vinylfox instance is using data dir {shown}")
+            bail!("another instance is using data dir {shown}")
         }
         Err(TryLockError::Error(err)) => {
             Err(err).with_context(|| format!("cannot lock data dir {shown}"))
