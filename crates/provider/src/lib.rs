@@ -88,6 +88,8 @@ pub enum AudioQuality {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Codec {
+    Mp1,
+    Mp2,
     Mp3,
     Aac,
     Vorbis,
@@ -100,6 +102,7 @@ pub enum Codec {
     Tta,
     Dsd,
     Wma,
+    Musepack,
 }
 
 #[derive(Debug)]

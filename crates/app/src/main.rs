@@ -5,6 +5,9 @@ mod cli;
 mod config;
 mod consts;
 mod event;
+// Not wired into the app until the startup sync lands (M1.4).
+#[allow(dead_code)]
+mod library;
 mod logging;
 mod panic;
 mod paths;
@@ -44,13 +47,13 @@ fn run(cli: Cli) -> Result<()> {
     }
     panic::install();
     tracing::info!(data_dir = %paths.data_dir.display(), "started");
-    let db = store::open(&paths.data_dir.join(DB_FILE_NAME))?;
+    let store = store::Store::spawn(store::open(&paths.data_dir.join(DB_FILE_NAME))?)?;
 
     #[cfg(debug_assertions)]
     if cli.debug_panic {
         spawn_debug_panic();
     }
-    app::run(db)
+    app::run(store)
 }
 
 #[cfg(debug_assertions)]

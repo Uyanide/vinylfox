@@ -15,6 +15,23 @@ pub const DB_FILE_NAME: &str = "store.db";
 /// Only this process writes, so waiting on a lock means a stuck statement.
 pub const DB_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+// Library
+/// Extensions the decoder stack plays and `lofty` can read; lowercase.
+/// CAF and Matroska/WebM wait for engine probing (M2.1).
+pub const DECODABLE_EXTENSIONS: &[&str] = &[
+    "flac", "mp3", "mp2", "mp1", "m4a", "m4b", "mp4", "aac", "ogg", "oga", "opus", "wav", "wave",
+    "aif", "aiff", "aifc",
+];
+/// Known audio formats the decoder stack cannot play; indexed and marked unsupported.
+pub const UNSUPPORTED_EXTENSIONS: &[&str] =
+    &["ape", "wv", "tta", "dsf", "dff", "wma", "mpc", "mp+", "mpp"];
+
+/// Rows per write transaction while syncing; bounds how long other store jobs wait.
+pub const SYNC_BATCH: usize = 256;
+/// Split points inside artist tags; never a comma ("Earth, Wind & Fire").
+/// Reference: mygo-music `internal/local/catalog.go:98-100`.
+pub const DEFAULT_ARTIST_SEPARATORS: &[&str] = &[" / ", ";", "、", " feat. ", " ft. "];
+
 // Logging
 pub const LOG_DIR_NAME: &str = "log";
 pub const LOG_FILE_NAME: &str = "latest.log";

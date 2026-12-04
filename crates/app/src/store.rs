@@ -1,14 +1,16 @@
 //! SQLite store: one write connection, schema migrations keyed by `user_version`.
 
 use std::path::Path;
+use std::sync::mpsc::{self, Sender};
+use std::thread::{self, JoinHandle};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::Connection;
 
 use crate::consts::DB_BUSY_TIMEOUT;
 
 /// Index `i` migrates `user_version` `i` to `i + 1`; append only, never edit.
-pub const MIGRATIONS: &[&str] = &[];
+pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/001_library.sql")];
 
 /// Opens the single write connection and brings the schema up to date.
 pub fn open(path: &Path) -> Result<Connection> {
@@ -40,6 +42,74 @@ pub fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<()> {
     Ok(())
 }
 
+type Job = Box<dyn FnOnce(&mut Connection) + Send>;
+
+enum Message {
+    Run(Job),
+    /// Ends the thread even while other handles are alive; their later calls fail.
+    Stop,
+}
+
+/// Owns the write connection on a dedicated thread; jobs run one at a time in submission order.
+pub struct Store {
+    handle: StoreHandle,
+    thread: JoinHandle<()>,
+}
+
+/// Cheap to clone; every handle must be dropped before `Store::close` can return.
+#[derive(Clone)]
+pub struct StoreHandle {
+    tx: Sender<Message>,
+}
+
+impl Store {
+    pub fn spawn(mut conn: Connection) -> Result<Self> {
+        let (tx, rx) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("store".into())
+            .spawn(move || {
+                for message in rx {
+                    match message {
+                        Message::Run(job) => job(&mut conn),
+                        Message::Stop => break,
+                    }
+                }
+            })
+            .context("cannot start the store thread")?;
+        Ok(Self { handle: StoreHandle { tx }, thread })
+    }
+
+    // First caller outside tests is the startup sync (M1.4).
+    #[allow(dead_code)]
+    pub fn handle(&self) -> StoreHandle {
+        self.handle.clone()
+    }
+
+    /// Finishes jobs queued so far and closes the connection.
+    ///
+    /// Waits at most for those jobs, so handles leaked by timed-out tasks cannot block it.
+    pub fn close(self) {
+        let _ = self.handle.tx.send(Message::Stop);
+        // A panicking job already ended the process through the panic hook.
+        let _ = self.thread.join();
+    }
+}
+
+impl StoreHandle {
+    /// Runs `job` on the store thread and waits for its result.
+    pub fn call<R: Send + 'static>(
+        &self,
+        job: impl FnOnce(&mut Connection) -> R + Send + 'static,
+    ) -> Result<R> {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        let job: Job = Box::new(move |conn| {
+            let _ = reply_tx.send(job(conn));
+        });
+        self.tx.send(Message::Run(job)).map_err(|_| anyhow!("store thread stopped"))?;
+        reply_rx.recv().map_err(|_| anyhow!("store thread stopped"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,6 +126,14 @@ mod tests {
         })
         .unwrap()
             == 1
+    }
+
+    #[test]
+    fn close_does_not_wait_for_other_handles() {
+        let store = Store::spawn(Connection::open_in_memory().unwrap()).unwrap();
+        let leaked = store.handle();
+        store.close();
+        assert!(leaked.call(|_| ()).is_err());
     }
 
     #[test]

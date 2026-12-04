@@ -2,15 +2,69 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de};
+
+use crate::consts::DEFAULT_ARTIST_SEPARATORS;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub log: LogConfig,
+    pub library: LibraryConfig,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct LibraryConfig {
+    /// No implicit default: an unconfigured library stays empty.
+    #[serde(deserialize_with = "root_paths")]
+    pub roots: Vec<PathBuf>,
+    /// Replaces the defaults; matched case-insensitively.
+    #[serde(deserialize_with = "separators")]
+    pub artist_separators: Vec<String>,
+}
+
+impl Default for LibraryConfig {
+    fn default() -> Self {
+        Self {
+            roots: Vec::new(),
+            artist_separators: DEFAULT_ARTIST_SEPARATORS.iter().map(|s| (*s).to_owned()).collect(),
+        }
+    }
+}
+
+/// Expands a leading `~` and requires the result to be absolute.
+fn root_paths<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PathBuf>, D::Error> {
+    let raw = Vec::<String>::deserialize(deserializer)?;
+    raw.into_iter()
+        .map(|path| {
+            let expanded = match path.strip_prefix('~') {
+                Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+                    let home = dirs::home_dir()
+                        .ok_or_else(|| de::Error::custom("cannot determine the home directory"))?;
+                    home.join(rest.trim_start_matches(['/', '\\']))
+                }
+                _ => PathBuf::from(&path),
+            };
+            if expanded.is_absolute() {
+                // Same root spelled `/music/` or `/music/.` must yield the same stored path.
+                Ok(expanded.components().collect())
+            } else {
+                Err(de::Error::custom(format!("`{path}` is not an absolute path")))
+            }
+        })
+        .collect()
+}
+
+fn separators<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let raw = Vec::<String>::deserialize(deserializer)?;
+    if raw.iter().any(String::is_empty) {
+        return Err(de::Error::custom("an empty separator would split every name"));
+    }
+    Ok(raw)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -131,6 +185,18 @@ mod tests {
         let msg = format!("{err:#}");
         assert!(msg.starts_with("/cfg/config.toml:3:"), "{msg}");
         assert!(msg.contains("key `log.level`"), "{msg}");
+    }
+
+    #[test]
+    fn library_roots_expand_home_and_must_be_absolute() {
+        let loaded = parse("[library]\nroots = [\"~/music\"]\n", &file()).unwrap();
+        assert_eq!(loaded.config.library.roots, [dirs::home_dir().unwrap().join("music")]);
+        let loaded = parse("[library]\nroots = [\"/m/\", \"/m/./\"]\n", &file()).unwrap();
+        assert_eq!(loaded.config.library.roots, [PathBuf::from("/m"), PathBuf::from("/m")]);
+        let err = parse("[library]\nroots = [\"music\"]\n", &file()).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.starts_with("/cfg/config.toml:2:"), "{msg}");
+        assert!(msg.contains("library.roots"), "{msg}");
     }
 
     #[test]

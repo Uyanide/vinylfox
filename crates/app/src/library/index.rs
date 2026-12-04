@@ -1,0 +1,309 @@
+//! Writes scan results into the library tables; runs on the store thread.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::Result;
+use provider::{AudioQuality, Codec};
+use rusqlite::types::ToSql;
+use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
+
+use super::meta::TrackMeta;
+use super::names::{fold, split_artists};
+use super::scan::{FileClass, FoundFile};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Ok = 0,
+    Unsupported = 1,
+    /// Decodable by extension, but tags and properties could not be read.
+    Unreadable = 2,
+}
+
+/// What the index holds for a whole-file track, enough to skip unchanged files.
+#[derive(Debug, Clone)]
+pub struct Known {
+    pub id: i64,
+    /// Path blob of the owning root; differs from the walked one after a roots change.
+    pub root: Vec<u8>,
+    pub size: u64,
+    pub mtime_ns: i64,
+}
+
+impl Known {
+    pub fn matches(&self, file: &FoundFile, root: &[u8]) -> bool {
+        self.root == root && self.size == file.size && self.mtime_ns == mtime_ns(file.mtime)
+    }
+}
+
+/// A file whose tags were (re)read, ready to be written.
+#[derive(Debug)]
+pub struct Scanned {
+    pub root: std::path::PathBuf,
+    pub file: FoundFile,
+    pub meta: Result<TrackMeta, String>,
+    /// Row to update in place; `None` inserts.
+    pub existing: Option<i64>,
+}
+
+/// Whole-file tracks keyed by path blob.
+pub fn known_files(conn: &Connection) -> Result<HashMap<Vec<u8>, Known>> {
+    let mut stmt = conn.prepare(
+        "SELECT t.path, t.id, r.path, t.size, t.mtime_ns FROM tracks t \
+         JOIN roots r ON r.id = t.root_id WHERE t.cue_track = 0",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let size: i64 = row.get(3)?;
+        let known = Known {
+            id: row.get(1)?,
+            root: row.get(2)?,
+            size: size.try_into().unwrap_or(0),
+            mtime_ns: row.get(4)?,
+        };
+        Ok((row.get::<_, Vec<u8>>(0)?, known))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Writes one batch in a single transaction.
+pub fn upsert(conn: &mut Connection, batch: &[Scanned], separators: &[String]) -> Result<()> {
+    let tx = conn.transaction()?;
+    for scanned in batch {
+        upsert_one(&tx, scanned, separators)?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Drops roots, albums and artists no track refers to any more.
+pub fn prune_orphans(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "DELETE FROM roots WHERE id NOT IN (SELECT root_id FROM tracks);
+         DELETE FROM albums WHERE id NOT IN (SELECT album_id FROM tracks WHERE album_id IS NOT NULL);
+         DELETE FROM artists WHERE id NOT IN (SELECT artist_id FROM track_artists)
+             AND id NOT IN (SELECT artist_id FROM album_artists);",
+    )?;
+    Ok(())
+}
+
+fn upsert_one(tx: &Transaction<'_>, scanned: &Scanned, separators: &[String]) -> Result<()> {
+    let path = path_blob(&scanned.file.path)?;
+    let root_id = root_id(tx, &path_blob(&scanned.root)?)?;
+    let status = match (scanned.file.class, &scanned.meta) {
+        (FileClass::Unsupported, _) => Status::Unsupported,
+        (FileClass::Decodable, Ok(_)) => Status::Ok,
+        (FileClass::Decodable, Err(_)) => Status::Unreadable,
+    };
+    let empty = TrackMeta::default();
+    let meta = scanned.meta.as_ref().unwrap_or(&empty);
+    let dir = scanned.file.path.parent().unwrap_or(Path::new(""));
+    let album_id = match meta.album.as_deref() {
+        Some(title) => {
+            let artists = split_artists(meta.album_artists.iter().map(String::as_str), separators);
+            Some(album_id(tx, title, &artists, dir)?)
+        }
+        None => None,
+    };
+    let (codec, lossless, bitrate, bits, sample_rate) = match meta.quality {
+        Some(AudioQuality::Lossy { codec, bitrate_kbps }) => {
+            (Some(codec_name(codec)), Some(false), bitrate_kbps, None, None)
+        }
+        Some(AudioQuality::Lossless { codec, bits, sample_rate }) => {
+            (Some(codec_name(codec)), Some(true), None, bits, Some(sample_rate))
+        }
+        None => (None, None, None, None, None),
+    };
+    let duration_ms = i64::try_from(meta.duration.as_millis()).unwrap_or(i64::MAX);
+    let (track_gain, album_gain) = (meta.gain.track, meta.gain.album);
+    let values: &[&dyn ToSql] = params![
+        root_id,
+        path,
+        i64::try_from(scanned.file.size).unwrap_or(i64::MAX),
+        mtime_ns(scanned.file.mtime),
+        status as i64,
+        meta.title,
+        album_id,
+        meta.disc,
+        meta.track,
+        scanned.meta.is_ok().then_some(duration_ms),
+        codec,
+        lossless,
+        bitrate,
+        bits,
+        sample_rate,
+        track_gain.map(|g| g.db),
+        track_gain.and_then(|g| g.peak),
+        album_gain.map(|g| g.db),
+        album_gain.and_then(|g| g.peak),
+    ];
+    let track_id = match scanned.existing {
+        Some(id) => {
+            let id_param: &dyn ToSql = &id;
+            let all = values.iter().chain(std::iter::once(&id_param));
+            tx.prepare_cached(UPDATE_TRACK)?.execute(params_from_iter(all))?;
+            tx.execute("DELETE FROM track_artists WHERE track_id = ?1", [id])?;
+            id
+        }
+        None => {
+            tx.prepare_cached(INSERT_TRACK)?.execute(values)?;
+            tx.last_insert_rowid()
+        }
+    };
+    let artists = split_artists(meta.artists.iter().map(String::as_str), separators);
+    for (position, name) in artists.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO track_artists (track_id, position, artist_id) VALUES (?1, ?2, ?3)",
+            params![track_id, i64::try_from(position)?, artist_id(tx, name)?],
+        )?;
+    }
+    Ok(())
+}
+
+const INSERT_TRACK: &str = "INSERT INTO tracks (root_id, path, size, mtime_ns, status, title, \
+    album_id, disc, track_no, duration_ms, codec, lossless, bitrate_kbps, bits, sample_rate, \
+    rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak) \
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)";
+
+const UPDATE_TRACK: &str = "UPDATE tracks SET root_id = ?1, path = ?2, size = ?3, mtime_ns = ?4, \
+    status = ?5, title = ?6, album_id = ?7, disc = ?8, track_no = ?9, duration_ms = ?10, \
+    codec = ?11, lossless = ?12, bitrate_kbps = ?13, bits = ?14, sample_rate = ?15, \
+    rg_track_gain = ?16, rg_track_peak = ?17, rg_album_gain = ?18, rg_album_peak = ?19 \
+    WHERE id = ?20";
+
+fn root_id(tx: &Transaction<'_>, path: &[u8]) -> Result<i64> {
+    tx.execute("INSERT INTO roots (path) VALUES (?1) ON CONFLICT (path) DO NOTHING", [path])?;
+    Ok(tx.query_row("SELECT id FROM roots WHERE path = ?1", [path], |row| row.get(0))?)
+}
+
+fn artist_id(tx: &Transaction<'_>, name: &str) -> Result<i64> {
+    let key = fold(name);
+    tx.execute(
+        "INSERT INTO artists (name, key) VALUES (?1, ?2) ON CONFLICT (key) DO NOTHING",
+        [name, &key],
+    )?;
+    Ok(tx.query_row("SELECT id FROM artists WHERE key = ?1", [&key], |row| row.get(0))?)
+}
+
+/// Groups by album artists when present, else by directory, so that unrelated
+/// "Greatest Hits" never merge (reference: mygo-music `internal/local/catalog.go:87-95`).
+fn album_id(tx: &Transaction<'_>, title: &str, artists: &[String], dir: &Path) -> Result<i64> {
+    let mut key = fold(title).into_bytes();
+    if artists.is_empty() {
+        key.extend_from_slice(b"\0dir\0");
+        key.extend_from_slice(&path_blob(dir)?);
+    } else {
+        key.extend_from_slice(b"\0artists\0");
+        let folded: Vec<String> = artists.iter().map(|name| fold(name)).collect();
+        key.extend_from_slice(folded.join("\0").as_bytes());
+    }
+    let found = tx
+        .query_row("SELECT id FROM albums WHERE group_key = ?1", [&key], |row| row.get(0))
+        .optional()?;
+    if let Some(id) = found {
+        return Ok(id);
+    }
+    tx.execute("INSERT INTO albums (title, group_key) VALUES (?1, ?2)", params![title, key])?;
+    let id = tx.last_insert_rowid();
+    for (position, name) in artists.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO album_artists (album_id, position, artist_id) VALUES (?1, ?2, ?3)",
+            params![id, i64::try_from(position)?, artist_id(tx, name)?],
+        )?;
+    }
+    Ok(id)
+}
+
+pub fn mtime_ns(mtime: SystemTime) -> i64 {
+    mtime
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_nanos()).unwrap_or(i64::MAX))
+}
+
+#[cfg(unix)]
+pub fn path_blob(path: &Path) -> Result<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    Ok(path.as_os_str().as_bytes().to_vec())
+}
+
+/// Encoded OS bytes are not stable across Rust versions off unix, so require UTF-8.
+#[cfg(not(unix))]
+pub fn path_blob(path: &Path) -> Result<Vec<u8>> {
+    let text =
+        path.to_str().ok_or_else(|| anyhow::anyhow!("non-Unicode path {}", path.display()))?;
+    Ok(text.as_bytes().to_vec())
+}
+
+fn codec_name(codec: Codec) -> &'static str {
+    match codec {
+        Codec::Mp1 => "mp1",
+        Codec::Mp2 => "mp2",
+        Codec::Mp3 => "mp3",
+        Codec::Aac => "aac",
+        Codec::Vorbis => "vorbis",
+        Codec::Opus => "opus",
+        Codec::Flac => "flac",
+        Codec::Alac => "alac",
+        Codec::Pcm => "pcm",
+        Codec::Ape => "ape",
+        Codec::WavPack => "wavpack",
+        Codec::Tta => "tta",
+        Codec::Dsd => "dsd",
+        Codec::Wma => "wma",
+        Codec::Musepack => "musepack",
+        _ => "other",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::consts::DEFAULT_ARTIST_SEPARATORS;
+    use crate::store::{MIGRATIONS, migrate};
+
+    fn scanned(path: &str, album: &str, album_artist: Option<&str>) -> Scanned {
+        let meta = TrackMeta {
+            album: Some(album.into()),
+            album_artists: album_artist.into_iter().map(str::to_owned).collect(),
+            ..TrackMeta::default()
+        };
+        let file = FoundFile {
+            root: 0,
+            path: PathBuf::from(path),
+            size: 1,
+            mtime: UNIX_EPOCH,
+            class: FileClass::Decodable,
+        };
+        Scanned { root: PathBuf::from("/r"), file, meta: Ok(meta), existing: None }
+    }
+
+    /// Album ids in input order.
+    fn albums(batch: &[Scanned]) -> Vec<i64> {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn, MIGRATIONS).unwrap();
+        let separators: Vec<String> =
+            DEFAULT_ARTIST_SEPARATORS.iter().map(|s| (*s).to_owned()).collect();
+        upsert(&mut conn, batch, &separators).unwrap();
+        let mut stmt = conn.prepare("SELECT album_id FROM tracks ORDER BY id").unwrap();
+        stmt.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    #[test]
+    fn album_grouping() {
+        // Same title, different album artists: two albums even in one folder.
+        let ids =
+            albums(&[scanned("/r/d/1", "Hits", Some("X")), scanned("/r/d/2", "Hits", Some("Y"))]);
+        assert_ne!(ids[0], ids[1]);
+        // No album artist: folders keep albums apart.
+        let ids = albums(&[scanned("/r/a/1", "Hits", None), scanned("/r/b/1", "Hits", None)]);
+        assert_ne!(ids[0], ids[1]);
+        // One album artist across folders, title and artist differing only in case: one album.
+        let ids = albums(&[
+            scanned("/r/cd1/1", "Album", Some("Z / W")),
+            scanned("/r/cd2/1", "album", Some("z / w")),
+        ]);
+        assert_eq!(ids[0], ids[1]);
+    }
+}

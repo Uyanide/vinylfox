@@ -9,14 +9,14 @@ use crossterm::event::{KeyCode, KeyEventKind};
 use ratatui::layout::{Constraint, Flex, Layout};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
-use rusqlite::Connection;
 
 use crate::consts::{APP_NAME, LOOP_TICK, QUIT_KEY, RUNTIME_SHUTDOWN, RUNTIME_WORKERS};
 use crate::event::{self, AppEvent, QuitReason};
+use crate::store::Store;
 use crate::terminal::{self, Tui};
 
 /// Runs until quit, then shuts down: input thread, tokio runtime, terminal, database.
-pub fn run(db: Connection) -> Result<()> {
+pub fn run(store: Store) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(RUNTIME_WORKERS)
@@ -39,7 +39,7 @@ pub fn run(db: Connection) -> Result<()> {
         });
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
     terminal::restore();
-    drop(db);
+    store.close();
     match &result {
         Ok(reason) => tracing::info!("quit: {reason}"),
         Err(err) => tracing::error!("{err:#}"),
