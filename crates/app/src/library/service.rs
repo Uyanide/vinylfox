@@ -1,7 +1,6 @@
 //! Library thread: startup sync, manual rescans and debounced file watching.
 
 use std::cell::Cell;
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -82,10 +81,9 @@ impl LibraryThread {
         let mut watcher = new_watcher(watcher_tx)
             .inspect_err(|err| tracing::warn!("library changes are not watched: {err}"))
             .ok();
-        let mut watched = HashSet::new();
         loop {
             if let Some(watcher) = &mut watcher {
-                watch_roots(watcher, &self.roots, &mut watched);
+                watch_roots(watcher, &self.roots);
             }
             let started = Instant::now();
             match super::sync(&self.store, &self.roots, &self.separators, &self.stop) {
@@ -115,22 +113,12 @@ fn new_watcher(tx: Sender<Request>) -> notify::Result<RecommendedWatcher> {
     RecommendedWatcher::new(handler, config)
 }
 
-/// Watches online roots not watched yet; an offline root is retried before the next sync.
-fn watch_roots(
-    watcher: &mut RecommendedWatcher,
-    roots: &[PathBuf],
-    watched: &mut HashSet<PathBuf>,
-) {
-    for root in roots {
-        if !root.is_dir() {
-            watched.remove(root);
-        } else if !watched.contains(root) {
-            match watcher.watch(root, RecursiveMode::Recursive) {
-                Ok(()) => {
-                    watched.insert(root.clone());
-                }
-                Err(err) => tracing::warn!("not watching {}: {err}", root.display()),
-            }
+/// Registers every online root again: a root replaced, moved back or remounted since the
+/// last sync has lost its watch, and the walk that follows covers any gap.
+fn watch_roots(watcher: &mut RecommendedWatcher, roots: &[PathBuf]) {
+    for root in roots.iter().filter(|root| root.is_dir()) {
+        if let Err(err) = watcher.watch(root, RecursiveMode::Recursive) {
+            tracing::warn!("not watching {}: {err}", root.display());
         }
     }
 }
@@ -212,6 +200,24 @@ mod tests {
         wait_until("watched change", WATCH_DEBOUNCE + Duration::from_secs(1), || {
             track_ids(&handle, &root).len() == 2
         });
+        library.finish();
+        store.close();
+    }
+
+    #[test]
+    fn replaced_root_is_watched_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = scenario_root(dir.path());
+        let store = open_store(dir.path());
+        let handle = store.handle();
+        let library = Library::spawn(store.handle(), &config(&root)).unwrap();
+        wait_until("startup sync", STARTUP, || track_ids(&handle, &root).len() == 2);
+        fs::rename(&root, dir.path().join("old")).unwrap();
+        fs::create_dir(&root).unwrap();
+        let settle = WATCH_DEBOUNCE + Duration::from_secs(1);
+        wait_until("replacement", settle, || track_ids(&handle, &root).is_empty());
+        fs::copy(fixture("flac16.flac"), root.join("new.flac")).unwrap();
+        wait_until("change in the new root", settle, || track_ids(&handle, &root).len() == 1);
         library.finish();
         store.close();
     }
