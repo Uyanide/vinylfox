@@ -6,11 +6,13 @@
 
 ## Rules
 
+- VCS is jj (colocated with git); git commands are fine. A detached HEAD in git is the normal state under jj: expected, not something to report or fix. Never move `master` (or any bookmark) on the side.
+- Committed files never reference milestones (e.g. `M1.4`) or anything that exists only in `docs/` (file names, section names, terms defined there).
+- Never push anything (no `jj git push`, no `git push`); pushing is left to the user.
 - Half-width punctuation in every file, everywhere. Characters that are data themselves (e.g. separator literals) stay as they are.
 - Code comments and doc comments are written in English.
 - In code files (source, comments, string literals, manifests), the project name appears only in Cargo package names and the identity section of `crates/app/src/consts.rs`; everything else refers to it through those constants or the crate aliases `engine` / `provider`. Docs and log output may mention it freely.
 - Comments stay short: one comment paragraph (doc comments included) is at most 2 lines; when there is more to say, split into paragraphs or a list.
 - Tests stay lean: test only behavior that can realistically break.
 - Constants with real decision value (UI layout constants included) live in a central place organized by purpose, easy to find and tune, never inlined. Mechanically moving them to the top of each file does not count.
-- VCS is read-only for agents in this repo: run only read-only commands (status, diff, log, ...). Leave add, commit, push, checkout, rebase and every other write operation to the user; jujutsu's automatic snapshots are exempt.
 - `docs/` is intentionally in `.gitignore` (local cross-session working memory, not version-controlled). Keep it flat with one file per system domain plus `open.md` for unresolved items; never add subdirectories, dated files, or per-task specs/plans. Update in place (never layer/append overrides), prune details once expressed in code, and record only what code cannot show (rationale, rejected alternatives, non-obvious invariants, measured external traps); exclude execution logs, checklists, and redundant context.

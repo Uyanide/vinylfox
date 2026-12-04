@@ -56,7 +56,7 @@ pub struct Store {
     thread: JoinHandle<()>,
 }
 
-/// Cheap to clone; every handle must be dropped before `Store::close` can return.
+/// Cheap to clone; calls fail once the store is closed.
 #[derive(Clone)]
 pub struct StoreHandle {
     tx: Sender<Message>,
@@ -79,8 +79,7 @@ impl Store {
         Ok(Self { handle: StoreHandle { tx }, thread })
     }
 
-    // First caller outside tests is the startup sync (M1.4).
-    #[allow(dead_code)]
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller is the startup sync"))]
     pub fn handle(&self) -> StoreHandle {
         self.handle.clone()
     }

@@ -1,4 +1,4 @@
-//! Local library: scanning, indexing and queries over the configured roots.
+//! Local library: scanning and indexing of the configured roots.
 
 pub mod index;
 pub mod meta;
@@ -69,7 +69,7 @@ pub fn sync(
     if !batch.is_empty() {
         flush(&mut batch)?;
     }
-    // Rows only change through re-read files until removals arrive (M1.4).
+    // Rows only change through re-read files until removals are implemented.
     if stats.read > 0 {
         store.call(|conn| index::prune_orphans(conn))??;
     }

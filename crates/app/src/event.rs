@@ -89,7 +89,7 @@ pub fn spawn_input(tx: Sender<AppEvent>, stop: Arc<AtomicBool>) -> Result<InputT
     Ok(InputThread { handle, done })
 }
 
-/// Turns termination signals into `Quit`; Windows equivalents arrive in M6.4.
+/// Turns termination signals into `Quit`; Windows equivalents are not handled yet.
 #[cfg(unix)]
 pub fn spawn_signals(runtime: &Runtime, tx: Sender<AppEvent>) -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};

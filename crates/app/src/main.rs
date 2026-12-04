@@ -5,8 +5,7 @@ mod cli;
 mod config;
 mod consts;
 mod event;
-// Not wired into the app until the startup sync lands (M1.4).
-#[allow(dead_code)]
+#[cfg_attr(not(test), expect(dead_code, reason = "wired in by the startup sync"))]
 mod library;
 mod logging;
 mod panic;

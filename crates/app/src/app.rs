@@ -66,7 +66,7 @@ fn event_loop(tui: &mut Tui, rx: &Receiver<AppEvent>) -> Result<QuitReason> {
     }
 }
 
-/// Placeholder frame until the views exist (M3).
+/// Placeholder frame until the views exist.
 fn draw(tui: &mut Tui) -> Result<()> {
     tui.draw(|frame| {
         let area = frame.area();

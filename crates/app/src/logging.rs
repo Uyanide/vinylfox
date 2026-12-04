@@ -19,10 +19,6 @@ pub fn rotate(log_dir: &Path) -> io::Result<PathBuf> {
     }
 }
 
-/// Logs to `log_file` only; the env var overrides the config level.
-///
-/// The writer is synchronous so nothing buffered is lost when a panic exits the process.
-/// Failed writes are dropped silently.
 /// Picks the filter spec: a non-empty env var wins, an empty or unset one falls back.
 fn filter_spec(env: Result<String, VarError>, config_level: Option<&str>) -> Result<String> {
     match env {
@@ -34,6 +30,10 @@ fn filter_spec(env: Result<String, VarError>, config_level: Option<&str>) -> Res
     }
 }
 
+/// Logs to `log_file` only; the env var overrides the config level.
+///
+/// The writer is synchronous so nothing buffered is lost when a panic exits the process.
+/// Failed writes are dropped silently.
 pub fn init(log_file: &Path, config_level: Option<&str>) -> Result<()> {
     let spec = filter_spec(std::env::var(LOG_ENV_VAR), config_level)?;
     let filter = EnvFilter::try_new(&spec).with_context(|| format!("invalid {LOG_ENV_VAR}"))?;
@@ -55,7 +55,6 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::consts::{LOG_FILE_NAME, LOG_PREVIOUS_FILE_NAME};
 
     #[test]
     fn empty_env_falls_back_to_config() {

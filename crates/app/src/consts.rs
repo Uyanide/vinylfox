@@ -17,7 +17,7 @@ pub const DB_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 // Library
 /// Extensions the decoder stack plays and `lofty` can read; lowercase.
-/// CAF and Matroska/WebM wait for engine probing (M2.1).
+/// CAF and Matroska/WebM wait for engine probing.
 pub const DECODABLE_EXTENSIONS: &[&str] = &[
     "flac", "mp3", "mp2", "mp1", "m4a", "m4b", "mp4", "aac", "ogg", "oga", "opus", "wav", "wave",
     "aif", "aiff", "aifc",

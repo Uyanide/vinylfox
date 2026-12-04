@@ -22,7 +22,7 @@ pub struct LibraryConfig {
     /// No implicit default: an unconfigured library stays empty.
     #[serde(deserialize_with = "root_paths")]
     pub roots: Vec<PathBuf>,
-    /// Replaces the defaults; matched case-insensitively.
+    /// Replaces the defaults; matched ASCII-case-insensitively.
     #[serde(deserialize_with = "separators")]
     pub artist_separators: Vec<String>,
 }
