@@ -1,1 +1,177 @@
 //! Provider interface shared by the app and out-of-tree providers.
+
+use std::error::Error as StdError;
+use std::fmt;
+use std::future::Future;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::time::Duration;
+
+/// Boxed so that `Provider` stays usable as a trait object.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// An audio source provider; optional capabilities are separate traits.
+pub trait Provider: Send + Sync {
+    /// Stable identity, stored in track refs; never shown to users.
+    fn name(&self) -> &'static str;
+
+    /// Resolves a track on demand; results may expire (e.g. signed URLs).
+    fn resolve<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<Playback, Error>>;
+}
+
+/// External reference to a track: `(provider_name, track_id)`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TrackRef {
+    pub provider: String,
+    pub id: String,
+}
+
+/// How a resolved track is played.
+#[derive(Debug, Clone)]
+pub enum Playback {
+    /// Decoded and output by the engine.
+    Engine(Source),
+    /// Played by the platform's own client; only controlled and polled. Not implemented yet.
+    Remote,
+}
+
+/// Transport (`input`) kept apart from properties of the track itself.
+#[derive(Debug, Clone)]
+pub struct Source {
+    pub input: Input,
+    /// Part of the input to play, e.g. a CUE virtual track; `None` plays all of it.
+    pub segment: Option<Range<Duration>>,
+    pub gain: ReplayGain,
+}
+
+#[derive(Debug, Clone)]
+pub enum Input {
+    File(PathBuf),
+    Http(HttpInput),
+}
+
+#[derive(Debug, Clone)]
+pub struct HttpInput {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    /// File extension hint for format probing, e.g. `flac`.
+    pub format: Option<String>,
+    /// Total size in bytes when known ahead.
+    pub size: Option<u64>,
+    /// The provider's opaque quality level; only used to name cache files.
+    pub quality_key: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ReplayGain {
+    pub track: Option<Gain>,
+    pub album: Option<Gain>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gain {
+    pub db: f32,
+    /// Linear sample peak; `None` disables peak limiting for this gain.
+    pub peak: Option<f32>,
+}
+
+/// Measured stream properties, comparable across providers.
+///
+/// A provider may declare one before playback; the value measured on open wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AudioQuality {
+    Lossy { codec: Codec, bitrate_kbps: Option<u32> },
+    Lossless { codec: Codec, bits: Option<u8>, sample_rate: u32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Codec {
+    Mp3,
+    Aac,
+    Vorbis,
+    Opus,
+    Flac,
+    Alac,
+    Pcm,
+    Ape,
+    WavPack,
+    Tta,
+    Dsd,
+    Wma,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    /// The track cannot be played at all (e.g. no rights, file gone); skip it.
+    Unplayable(String),
+    /// Likely to succeed on retry (e.g. network failure, rate limit).
+    Transient(Box<dyn StdError + Send + Sync>),
+    Other(Box<dyn StdError + Send + Sync>),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unplayable(reason) => write!(f, "unplayable: {reason}"),
+            Self::Transient(err) => write!(f, "transient: {err}"),
+            Self::Other(err) => err.fmt(f),
+        }
+    }
+}
+
+impl StdError for Error {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        match self {
+            Self::Unplayable(_) => None,
+            Self::Transient(err) | Self::Other(err) => Some(err.as_ref()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::task::{Context, Poll, Waker};
+
+    use super::*;
+
+    struct Mock;
+
+    impl Provider for Mock {
+        fn name(&self) -> &'static str {
+            "mock"
+        }
+
+        fn resolve<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {
+            Box::pin(async move {
+                match track_id {
+                    "gone" => Err(Error::Unplayable("removed".into())),
+                    _ => Ok(Playback::Engine(Source {
+                        input: Input::File(PathBuf::from(track_id)),
+                        segment: None,
+                        gain: ReplayGain::default(),
+                    })),
+                }
+            })
+        }
+    }
+
+    fn ready<T>(mut future: BoxFuture<'_, T>) -> T {
+        match future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(value) => value,
+            Poll::Pending => panic!("mock future pending"),
+        }
+    }
+
+    #[test]
+    fn resolves_through_trait_object() {
+        let provider: &dyn Provider = &Mock;
+        let Ok(Playback::Engine(source)) = ready(provider.resolve("a.flac")) else {
+            panic!("expected engine playback");
+        };
+        assert!(matches!(source.input, Input::File(path) if path == Path::new("a.flac")));
+        assert!(matches!(ready(provider.resolve("gone")), Err(Error::Unplayable(_))));
+    }
+}
