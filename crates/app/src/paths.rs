@@ -1,0 +1,98 @@
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail};
+
+use crate::cli::Cli;
+use crate::consts::{APP_DIR_NAME, CONFIG_FILE_NAME, LOCK_FILE_NAME};
+
+#[derive(Debug)]
+pub struct Paths {
+    pub config_file: PathBuf,
+    /// Whether the config file was named on the command line.
+    pub config_explicit: bool,
+    pub data_dir: PathBuf,
+}
+
+impl Paths {
+    pub fn resolve(cli: &Cli) -> Result<Self> {
+        let config_file = match &cli.config {
+            Some(path) => path.clone(),
+            None => platform_dir(dirs::config_dir(), "config")?.join(CONFIG_FILE_NAME),
+        };
+        let data_dir = match &cli.data_dir {
+            Some(path) => path.clone(),
+            None => platform_dir(dirs::data_dir(), "data")?,
+        };
+        Ok(Self { config_file, config_explicit: cli.config.is_some(), data_dir })
+    }
+}
+
+fn platform_dir(base: Option<PathBuf>, kind: &str) -> Result<PathBuf> {
+    base.map(|dir| dir.join(APP_DIR_NAME))
+        .ok_or_else(|| anyhow!("cannot determine the platform {kind} directory"))
+}
+
+/// Holds the data dir lock until dropped or the process exits.
+#[derive(Debug)]
+pub struct DataLock {
+    _file: File,
+}
+
+/// Creates the data dir if needed and locks it for this process.
+pub fn lock_data_dir(data_dir: &Path) -> Result<DataLock> {
+    let shown = data_dir.display();
+    fs::create_dir_all(data_dir).with_context(|| format!("cannot create data dir {shown}"))?;
+    let lock_path = data_dir.join(LOCK_FILE_NAME);
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("cannot open lock file {}", lock_path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(DataLock { _file: file }),
+        Err(TryLockError::WouldBlock) => {
+            bail!("another vinylfox instance is using data dir {shown}")
+        }
+        Err(TryLockError::Error(err)) => {
+            Err(err).with_context(|| format!("cannot lock data dir {shown}"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_same_dir_twice_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let _first = lock_data_dir(dir.path()).unwrap();
+        let err = lock_data_dir(dir.path()).unwrap_err();
+        assert!(format!("{err:#}").contains(&dir.path().display().to_string()));
+    }
+
+    #[test]
+    fn lock_released_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(lock_data_dir(dir.path()).unwrap());
+        lock_data_dir(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn lock_different_dirs_coexist() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let _a = lock_data_dir(a.path()).unwrap();
+        let _b = lock_data_dir(b.path()).unwrap();
+    }
+
+    #[test]
+    fn data_dir_is_file_is_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("data");
+        File::create(&file).unwrap();
+        let err = lock_data_dir(&file).unwrap_err();
+        assert!(format!("{err:#}").contains(&file.display().to_string()));
+    }
+}

@@ -1,0 +1,93 @@
+//! Main loop and ordered shutdown.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+
+use anyhow::{Result, bail};
+use crossterm::event::{KeyCode, KeyEventKind};
+use ratatui::layout::{Constraint, Flex, Layout};
+use ratatui::text::Line;
+use ratatui::widgets::Paragraph;
+use rusqlite::Connection;
+
+use crate::consts::{LOOP_TICK, QUIT_KEY, RUNTIME_SHUTDOWN, RUNTIME_WORKERS};
+use crate::event::{self, AppEvent, QuitReason};
+use crate::terminal::{self, Tui};
+
+/// Runs until quit, then shuts down: input thread, tokio runtime, terminal, database.
+pub fn run(db: Connection) -> Result<()> {
+    let (tx, rx) = mpsc::channel();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(RUNTIME_WORKERS)
+        .thread_name("tokio")
+        .enable_all()
+        .build()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let result = event::spawn_signals(&runtime, tx.clone()).and_then(|()| {
+        let input = event::spawn_input(tx, Arc::clone(&stop))?;
+        let result = terminal::enter().and_then(|mut tui| {
+            let result = event_loop(&mut tui, &rx);
+            terminal::release(tui);
+            result
+        });
+        stop.store(true, Ordering::SeqCst);
+        input.finish();
+        result
+    });
+    runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
+    terminal::restore();
+    drop(db);
+    match &result {
+        Ok(reason) => tracing::info!("quit: {reason}"),
+        Err(err) => tracing::error!("event loop failed: {err:#}"),
+    }
+    #[cfg(all(debug_assertions, target_os = "linux"))]
+    log_thread_count();
+    result.map(|_| ())
+}
+
+fn event_loop(tui: &mut Tui, rx: &Receiver<AppEvent>) -> Result<QuitReason> {
+    draw(tui)?;
+    loop {
+        match rx.recv_timeout(LOOP_TICK) {
+            Ok(AppEvent::Resize) => draw(tui)?,
+            Ok(AppEvent::Key(key))
+                if key.kind == KeyEventKind::Press && key.code == KeyCode::Char(QUIT_KEY) =>
+            {
+                return Ok(QuitReason::Key);
+            }
+            Ok(AppEvent::Key(_)) | Err(RecvTimeoutError::Timeout) => {}
+            Ok(AppEvent::Quit(reason)) => return Ok(reason),
+            Err(RecvTimeoutError::Disconnected) => bail!("all event sources stopped"),
+        }
+    }
+}
+
+/// Placeholder frame until the views exist (M3).
+fn draw(tui: &mut Tui) -> Result<()> {
+    tui.draw(|frame| {
+        let area = frame.area();
+        let size = format!("{}x{}", area.width, area.height);
+        let [middle] = Layout::vertical([Constraint::Length(2)]).flex(Flex::Center).areas(area);
+        let text = Paragraph::new(vec![Line::from("vinylfox"), Line::from(size)]);
+        frame.render_widget(text.centered(), middle);
+    })?;
+    Ok(())
+}
+
+/// Debug aid for "no thread outlives shutdown": expect 1 (main).
+#[cfg(all(debug_assertions, target_os = "linux"))]
+fn log_thread_count() {
+    match std::fs::read_dir("/proc/self/task") {
+        Ok(tasks) => {
+            let names: Vec<String> = tasks
+                .flatten()
+                .filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok())
+                .map(|name| name.trim().to_owned())
+                .collect();
+            tracing::debug!(?names, "threads left at shutdown");
+        }
+        Err(err) => tracing::debug!("cannot count threads: {err}"),
+    }
+}
