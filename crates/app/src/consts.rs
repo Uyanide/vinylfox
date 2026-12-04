@@ -31,6 +31,8 @@ pub const SYNC_BATCH: usize = 256;
 /// Split points inside artist tags; never a comma ("Earth, Wind & Fire").
 /// Reference: mygo-music `internal/local/catalog.go:98-100`.
 pub const DEFAULT_ARTIST_SEPARATORS: &[&str] = &[" / ", ";", "、", " feat. ", " ft. "];
+/// Quiet period after the last file change before a rescan; a file still being copied waits.
+pub const WATCH_DEBOUNCE: Duration = Duration::from_millis(500);
 
 // Logging
 pub const LOG_DIR_NAME: &str = "log";
@@ -47,9 +49,9 @@ pub const RUNTIME_WORKERS: usize = 2;
 pub const QUIT_KEY: char = 'q';
 
 // Shutdown
-/// Wait for the input thread; one `INPUT_POLL` plus slack.
-pub const INPUT_JOIN_TIMEOUT: Duration = Duration::from_millis(150);
-/// Grace period for tokio tasks; with `INPUT_JOIN_TIMEOUT` keeps quitting under 300 ms.
+/// Wait for worker threads, counted from the stop request; one `INPUT_POLL` plus slack.
+pub const THREAD_JOIN_TIMEOUT: Duration = Duration::from_millis(150);
+/// Grace period for tokio tasks; with `THREAD_JOIN_TIMEOUT` keeps quitting under 300 ms.
 pub const RUNTIME_SHUTDOWN: Duration = Duration::from_millis(100);
 
 // Process

@@ -3,14 +3,14 @@
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::thread::{self, JoinHandle};
+use std::sync::mpsc::Sender;
 
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyEvent};
 use tokio::runtime::Runtime;
 
-use crate::consts::{INPUT_JOIN_TIMEOUT, INPUT_POLL};
+use crate::consts::INPUT_POLL;
+use crate::worker::Worker;
 
 #[derive(Debug)]
 pub enum AppEvent {
@@ -38,32 +38,12 @@ impl fmt::Display for QuitReason {
     }
 }
 
-pub struct InputThread {
-    handle: JoinHandle<()>,
-    /// Never sent on; disconnects when the thread ends.
-    done: Receiver<()>,
-}
-
-impl InputThread {
-    /// Joins if the thread ends within `INPUT_JOIN_TIMEOUT`, else leaves it to process exit.
-    ///
-    /// After a hangup crossterm can spin inside `poll` forever, ignoring its timeout
-    /// [code: crossterm-0.29.0/src/event/source/unix/mio.rs, `try_read` inner loop].
-    pub fn finish(self) {
-        if let Err(RecvTimeoutError::Timeout) = self.done.recv_timeout(INPUT_JOIN_TIMEOUT) {
-            tracing::warn!("input thread did not stop; leaving it to process exit");
-        } else if self.handle.join().is_err() {
-            tracing::error!("input thread panicked");
-        }
-    }
-}
-
 /// Reads terminal input until `stop` is set; polls so it can be joined.
-pub fn spawn_input(tx: Sender<AppEvent>, stop: Arc<AtomicBool>) -> Result<InputThread> {
-    let (done_tx, done) = mpsc::channel();
+///
+/// A hangup can make crossterm spin inside `poll` forever, past any join deadline
+/// [code: crossterm-0.29.0/src/event/source/unix/mio.rs, `try_read` inner loop].
+pub fn spawn_input(tx: Sender<AppEvent>, stop: Arc<AtomicBool>) -> Result<Worker> {
     let reader = move || {
-        // Dropped on every exit path, telling `finish` the thread is ending.
-        let _done = done_tx;
         while !stop.load(Ordering::SeqCst) {
             let event = match event::poll(INPUT_POLL) {
                 Ok(false) => continue,
@@ -85,8 +65,7 @@ pub fn spawn_input(tx: Sender<AppEvent>, stop: Arc<AtomicBool>) -> Result<InputT
             }
         }
     };
-    let handle = thread::Builder::new().name("input".into()).spawn(reader)?;
-    Ok(InputThread { handle, done })
+    Ok(Worker::spawn("input", reader)?)
 }
 
 /// Turns termination signals into `Quit`; Windows equivalents are not handled yet.

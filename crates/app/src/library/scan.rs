@@ -29,8 +29,8 @@ pub struct FoundFile {
 #[derive(Debug, Default)]
 pub struct Walk {
     pub files: Vec<FoundFile>,
-    /// Roots that are missing or not directories; their indexed rows must stay untouched.
-    pub offline_roots: Vec<usize>,
+    /// Offline roots and entries that failed to read; indexed rows under them stay untouched.
+    pub unreachable: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -45,7 +45,7 @@ pub fn walk(roots: &[PathBuf], stop: &AtomicBool) -> Result<Walk, Stopped> {
     for (root_index, root) in roots.iter().enumerate() {
         if !root.is_dir() {
             tracing::warn!("library root offline: {}", root.display());
-            walk.offline_roots.push(root_index);
+            walk.unreachable.push(root.clone());
             continue;
         }
         // `walkdir` detects symlink loops against the ancestors and reports them as errors.
@@ -57,6 +57,7 @@ pub fn walk(roots: &[PathBuf], stop: &AtomicBool) -> Result<Walk, Stopped> {
                 Ok(entry) => entry,
                 Err(err) => {
                     tracing::warn!("skipped while scanning: {err}");
+                    walk.unreachable.extend(err.path().map(Path::to_owned));
                     continue;
                 }
             };
@@ -67,7 +68,10 @@ pub fn walk(roots: &[PathBuf], stop: &AtomicBool) -> Result<Walk, Stopped> {
             match found(&entry, root_index, class, &mut seen) {
                 Ok(Some(file)) => walk.files.push(file),
                 Ok(None) => {}
-                Err(err) => tracing::warn!("skipped {}: {err}", entry.path().display()),
+                Err(err) => {
+                    tracing::warn!("skipped {}: {err}", entry.path().display());
+                    walk.unreachable.push(entry.path().to_owned());
+                }
             }
         }
     }
@@ -176,7 +180,7 @@ mod tests {
                 (Path::new("outer/x.wv").display().to_string(), 0, FileClass::Unsupported),
             ]
         );
-        assert_eq!(walk.offline_roots, [2]);
+        assert_eq!(walk.unreachable, [dir.path().join("gone")]);
     }
 
     #[cfg(unix)]

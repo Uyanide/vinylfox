@@ -5,13 +5,13 @@ mod cli;
 mod config;
 mod consts;
 mod event;
-#[cfg_attr(not(test), expect(dead_code, reason = "wired in by the startup sync"))]
 mod library;
 mod logging;
 mod panic;
 mod paths;
 mod store;
 mod terminal;
+mod worker;
 
 use std::process::ExitCode;
 
@@ -52,7 +52,7 @@ fn run(cli: Cli) -> Result<()> {
     if cli.debug_panic {
         spawn_debug_panic();
     }
-    app::run(store)
+    app::run(store, &loaded.config.library)
 }
 
 #[cfg(debug_assertions)]

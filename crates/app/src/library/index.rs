@@ -29,6 +29,8 @@ pub struct Known {
     pub root: Vec<u8>,
     pub size: u64,
     pub mtime_ns: i64,
+    /// See [`match_key`]; `None` for an unreadable file.
+    pub match_key: Option<Vec<u8>>,
 }
 
 impl Known {
@@ -50,7 +52,7 @@ pub struct Scanned {
 /// Whole-file tracks keyed by path blob.
 pub fn known_files(conn: &Connection) -> Result<HashMap<Vec<u8>, Known>> {
     let mut stmt = conn.prepare(
-        "SELECT t.path, t.id, r.path, t.size, t.mtime_ns FROM tracks t \
+        "SELECT t.path, t.id, r.path, t.size, t.mtime_ns, t.match_key FROM tracks t \
          JOIN roots r ON r.id = t.root_id WHERE t.cue_track = 0",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -60,6 +62,7 @@ pub fn known_files(conn: &Connection) -> Result<HashMap<Vec<u8>, Known>> {
             root: row.get(2)?,
             size: size.try_into().unwrap_or(0),
             mtime_ns: row.get(4)?,
+            match_key: row.get(5)?,
         };
         Ok((row.get::<_, Vec<u8>>(0)?, known))
     })?;
@@ -74,6 +77,41 @@ pub fn upsert(conn: &mut Connection, batch: &[Scanned], separators: &[String]) -
     }
     tx.commit()?;
     Ok(())
+}
+
+/// Deletes tracks by id in a single transaction.
+pub fn remove(conn: &mut Connection, ids: &[i64]) -> Result<()> {
+    let tx = conn.transaction()?;
+    for id in ids {
+        tx.prepare_cached("DELETE FROM tracks WHERE id = ?1")?.execute([id])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Duration and raw tags: what a moved file keeps while its path and mtime change.
+///
+/// Raw values keep the key independent of the configured artist separators.
+pub fn match_key(meta: &TrackMeta) -> Vec<u8> {
+    let mut key = Vec::new();
+    let mut field = |bytes: &[u8]| {
+        key.extend_from_slice(&u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_le_bytes());
+        key.extend_from_slice(bytes);
+    };
+    field(&u64::try_from(meta.duration.as_millis()).unwrap_or(u64::MAX).to_le_bytes());
+    for number in [meta.disc, meta.track] {
+        field(&number.map_or(Vec::new(), |n| n.to_le_bytes().to_vec()));
+    }
+    for text in [&meta.title, &meta.album] {
+        field(text.as_deref().unwrap_or_default().as_bytes());
+    }
+    for list in [&meta.artists, &meta.album_artists] {
+        field(&u64::try_from(list.len()).unwrap_or(u64::MAX).to_le_bytes());
+        for value in list {
+            field(value.as_bytes());
+        }
+    }
+    key
 }
 
 /// Drops roots, albums and artists no track refers to any more.
@@ -136,6 +174,7 @@ fn upsert_one(tx: &Transaction<'_>, scanned: &Scanned, separators: &[String]) ->
         track_gain.and_then(|g| g.peak),
         album_gain.map(|g| g.db),
         album_gain.and_then(|g| g.peak),
+        scanned.meta.as_ref().ok().map(match_key),
     ];
     let track_id = match scanned.existing {
         Some(id) => {
@@ -162,14 +201,15 @@ fn upsert_one(tx: &Transaction<'_>, scanned: &Scanned, separators: &[String]) ->
 
 const INSERT_TRACK: &str = "INSERT INTO tracks (root_id, path, size, mtime_ns, status, title, \
     album_id, disc, track_no, duration_ms, codec, lossless, bitrate_kbps, bits, sample_rate, \
-    rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak) \
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)";
+    rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, match_key) \
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, \
+    ?20)";
 
 const UPDATE_TRACK: &str = "UPDATE tracks SET root_id = ?1, path = ?2, size = ?3, mtime_ns = ?4, \
     status = ?5, title = ?6, album_id = ?7, disc = ?8, track_no = ?9, duration_ms = ?10, \
     codec = ?11, lossless = ?12, bitrate_kbps = ?13, bits = ?14, sample_rate = ?15, \
-    rg_track_gain = ?16, rg_track_peak = ?17, rg_album_gain = ?18, rg_album_peak = ?19 \
-    WHERE id = ?20";
+    rg_track_gain = ?16, rg_track_peak = ?17, rg_album_gain = ?18, rg_album_peak = ?19, \
+    match_key = ?20 WHERE id = ?21";
 
 fn root_id(tx: &Transaction<'_>, path: &[u8]) -> Result<i64> {
     tx.execute("INSERT INTO roots (path) VALUES (?1) ON CONFLICT (path) DO NOTHING", [path])?;

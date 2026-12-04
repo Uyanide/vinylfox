@@ -10,7 +10,10 @@ use rusqlite::Connection;
 use crate::consts::DB_BUSY_TIMEOUT;
 
 /// Index `i` migrates `user_version` `i` to `i + 1`; append only, never edit.
-pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/001_library.sql")];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/001_library.sql"),
+    include_str!("../migrations/002_match_key.sql"),
+];
 
 /// Opens the single write connection and brings the schema up to date.
 pub fn open(path: &Path) -> Result<Connection> {
@@ -79,7 +82,6 @@ impl Store {
         Ok(Self { handle: StoreHandle { tx }, thread })
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller is the startup sync"))]
     pub fn handle(&self) -> StoreHandle {
         self.handle.clone()
     }

@@ -19,6 +19,7 @@ crossterm = "0.29.0"
 clap = { version = "4.6.10", features = ["derive"] }
 dirs = "7.0.0"
 lofty = "0.25.5"
+notify = "9.0.0"
 ratatui = "0.30.2"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }

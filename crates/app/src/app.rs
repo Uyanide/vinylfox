@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::Instant;
 
 use anyhow::{Result, bail};
 use crossterm::event::{KeyCode, KeyEventKind};
@@ -10,19 +11,25 @@ use ratatui::layout::{Constraint, Flex, Layout};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
-use crate::consts::{APP_NAME, LOOP_TICK, QUIT_KEY, RUNTIME_SHUTDOWN, RUNTIME_WORKERS};
+use crate::config::LibraryConfig;
+use crate::consts::{
+    APP_NAME, LOOP_TICK, QUIT_KEY, RUNTIME_SHUTDOWN, RUNTIME_WORKERS, THREAD_JOIN_TIMEOUT,
+};
 use crate::event::{self, AppEvent, QuitReason};
+use crate::library::Library;
 use crate::store::Store;
 use crate::terminal::{self, Tui};
 
-/// Runs until quit, then shuts down: input thread, tokio runtime, terminal, database.
-pub fn run(store: Store) -> Result<()> {
+/// Runs until quit, then shuts down: input and library threads, tokio runtime, terminal,
+/// database.
+pub fn run(store: Store, library: &LibraryConfig) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(RUNTIME_WORKERS)
         .thread_name("tokio")
         .enable_all()
         .build()?;
+    let library = Library::spawn(store.handle(), library)?;
     let stop = Arc::new(AtomicBool::new(false));
     let result = event::spawn_signals(&runtime, tx.clone())
         .and_then(|()| terminal::enter())
@@ -30,13 +37,17 @@ pub fn run(store: Store) -> Result<()> {
             // Input starts only once raw mode is on.
             let result = event::spawn_input(tx, Arc::clone(&stop)).and_then(|input| {
                 let result = event_loop(&mut tui, &rx);
+                // Both threads stop concurrently and share one join deadline.
+                let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
                 stop.store(true, Ordering::SeqCst);
-                input.finish();
+                library.stop();
+                input.finish(deadline);
                 result
             });
             terminal::release(tui);
             result
         });
+    library.finish();
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
     terminal::restore();
     store.close();

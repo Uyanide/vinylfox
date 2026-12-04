@@ -4,7 +4,9 @@ pub mod index;
 pub mod meta;
 pub mod names;
 pub mod scan;
+mod service;
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -12,18 +14,23 @@ use anyhow::Result;
 
 use crate::consts::SYNC_BATCH;
 use crate::store::StoreHandle;
-use index::Scanned;
+use index::{Known, Scanned};
+pub use service::Library;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SyncStats {
     /// Files whose tags were read: new or changed since the last sync.
     pub read: usize,
     pub unchanged: usize,
+    /// Vanished tracks found again at a new path, keeping their ids.
+    pub relocated: usize,
+    pub removed: usize,
 }
 
 /// Brings the index up to date with the files under `roots`; `None` once `stop` is set.
 ///
 /// Tags are read on the calling thread; the store thread only runs short batch writes.
+/// Nothing is removed before the walk and all reads complete.
 pub fn sync(
     store: &StoreHandle,
     roots: &[PathBuf],
@@ -33,25 +40,37 @@ pub fn sync(
     let Ok(walk) = scan::walk(roots, stop) else { return Ok(None) };
     let known = store.call(|conn| index::known_files(conn))??;
     let root_keys = roots.iter().map(|root| index::path_blob(root)).collect::<Result<Vec<_>>>()?;
+    let unreachable =
+        walk.unreachable.iter().map(|path| index::path_blob(path)).collect::<Result<Vec<_>>>()?;
+    let mut files = Vec::with_capacity(walk.files.len());
+    for file in walk.files {
+        match index::path_blob(&file.path) {
+            Ok(key) => files.push((key, file)),
+            Err(err) => tracing::warn!("skipped: {err:#}"),
+        }
+    }
+    let walked: HashSet<&[u8]> = files.iter().map(|(key, _)| key.as_slice()).collect();
+    let vanished: Vec<&Known> = known
+        .iter()
+        .filter(|(key, _)| !walked.contains(key.as_slice()))
+        .filter(|(key, _)| !unreachable.iter().any(|dir| is_under(key, dir)))
+        .map(|(_, known)| known)
+        .collect();
+    let candidate_sizes: HashSet<u64> =
+        vanished.iter().filter(|known| known.match_key.is_some()).map(|known| known.size).collect();
+
     let mut stats = SyncStats::default();
-    let mut batch = Vec::new();
-    let flush = |batch: &mut Vec<Scanned>| -> Result<()> {
-        let (batch, separators) = (std::mem::take(batch), separators.to_vec());
+    let (mut batch, mut held) = (Vec::new(), Vec::new());
+    let flush = |batch: Vec<Scanned>| -> Result<()> {
+        let separators = separators.to_vec();
         store.call(move |conn| index::upsert(conn, &batch, &separators))?
     };
-    for file in walk.files {
+    for (key, file) in &files {
         if stop.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let key = match index::path_blob(&file.path) {
-            Ok(key) => key,
-            Err(err) => {
-                tracing::warn!("skipped: {err:#}");
-                continue;
-            }
-        };
-        let existing = known.get(&key);
-        if existing.is_some_and(|known| known.matches(&file, &root_keys[file.root])) {
+        let existing = known.get(key);
+        if existing.is_some_and(|known| known.matches(file, &root_keys[file.root])) {
             stats.unchanged += 1;
             continue;
         }
@@ -60,20 +79,77 @@ pub fn sync(
             tracing::debug!("{err}");
         }
         let root = roots[file.root].clone();
-        batch.push(Scanned { root, file, meta, existing: existing.map(|known| known.id) });
+        let existing = existing.map(|known| known.id);
+        let scanned = Scanned { root, file: file.clone(), meta, existing };
         stats.read += 1;
+        // A new file that may be a vanished one waits until every vanished track is matched.
+        if existing.is_none() && candidate_sizes.contains(&file.size) {
+            held.push(scanned);
+            continue;
+        }
+        batch.push(scanned);
         if batch.len() >= SYNC_BATCH {
-            flush(&mut batch)?;
+            flush(std::mem::take(&mut batch))?;
         }
     }
-    if !batch.is_empty() {
-        flush(&mut batch)?;
+    let removed = relocate(&mut held, &vanished);
+    stats.relocated = held.iter().filter(|scanned| scanned.existing.is_some()).count();
+    stats.removed = removed.len();
+    batch.append(&mut held);
+    // Stopping between batches is safe: unwritten files are still new on the next sync.
+    while !batch.is_empty() {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let rest = batch.split_off(batch.len().min(SYNC_BATCH));
+        flush(std::mem::replace(&mut batch, rest))?;
     }
-    // Rows only change through re-read files until removals are implemented.
-    if stats.read > 0 {
-        store.call(|conn| index::prune_orphans(conn))??;
+    if stats.read > 0 || !removed.is_empty() {
+        store.call(move |conn| {
+            index::remove(conn, &removed)?;
+            index::prune_orphans(conn)
+        })??;
     }
     Ok(Some(stats))
+}
+
+/// Gives a vanished track's id to the only new file with its size and match key, unless
+/// that file also matches another vanished track; returns the ids left unmatched.
+///
+/// Unmatched tracks are deleted, since nothing can reference a track yet.
+fn relocate(held: &mut [Scanned], vanished: &[&Known]) -> Vec<i64> {
+    let mut new_files: HashMap<(u64, Vec<u8>), Vec<usize>> = HashMap::new();
+    for (index, scanned) in held.iter().enumerate() {
+        if let Ok(meta) = &scanned.meta {
+            let key = (scanned.file.size, index::match_key(meta));
+            new_files.entry(key).or_default().push(index);
+        }
+    }
+    let mut gone: HashMap<(u64, Vec<u8>), Vec<i64>> = HashMap::new();
+    let mut unmatched = Vec::new();
+    for known in vanished {
+        match &known.match_key {
+            Some(key) => gone.entry((known.size, key.clone())).or_default().push(known.id),
+            None => unmatched.push(known.id),
+        }
+    }
+    for (key, ids) in gone {
+        match (ids.as_slice(), new_files.get(&key).map(Vec::as_slice)) {
+            (&[id], Some(&[index])) => held[index].existing = Some(id),
+            _ => unmatched.extend(ids),
+        }
+    }
+    unmatched
+}
+
+/// Whether path blob `path` is `dir` or lies below it.
+fn is_under(path: &[u8], dir: &[u8]) -> bool {
+    let is_separator = |byte: &u8| std::path::is_separator(char::from(*byte));
+    path.strip_prefix(dir).is_some_and(|rest| {
+        rest.is_empty()
+            || rest.first().is_some_and(is_separator)
+            || dir.last().is_some_and(is_separator)
+    })
 }
 
 /// Path of a committed audio fixture (`tests/fixtures/generate.sh`).
@@ -86,13 +162,23 @@ pub fn fixture(name: &str) -> std::path::PathBuf {
 mod tests {
     use std::collections::HashMap;
     use std::fs;
+    use std::path::Path;
 
     use super::*;
     use crate::consts::DEFAULT_ARTIST_SEPARATORS;
     use crate::store::{self, Store};
 
-    fn track_ids(store: &StoreHandle) -> HashMap<Vec<u8>, i64> {
-        store
+    pub(super) fn separators() -> Vec<String> {
+        DEFAULT_ARTIST_SEPARATORS.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    pub(super) fn open_store(dir: &Path) -> Store {
+        Store::spawn(store::open(&dir.join("store.db")).unwrap()).unwrap()
+    }
+
+    /// Track ids by path relative to `base`.
+    pub(super) fn track_ids(store: &StoreHandle, base: &Path) -> HashMap<PathBuf, i64> {
+        let rows: Vec<(Vec<u8>, i64)> = store
             .call(|conn| {
                 let mut stmt = conn.prepare("SELECT path, id FROM tracks").unwrap();
                 stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
@@ -100,7 +186,105 @@ mod tests {
                     .collect::<rusqlite::Result<_>>()
                     .unwrap()
             })
-            .unwrap()
+            .unwrap();
+        let relative = |blob| PathBuf::from(String::from_utf8(blob).unwrap());
+        rows.into_iter()
+            .map(|(blob, id)| (relative(blob).strip_prefix(base).unwrap().to_owned(), id))
+            .collect()
+    }
+
+    /// A file change and the tracks it must leave: each path with the original path whose
+    /// id it keeps, or `None` for a new id.
+    pub(super) struct Scenario {
+        pub name: &'static str,
+        pub change: fn(&Path),
+        pub expect: &'static [(&'static str, Option<&'static str>)],
+    }
+
+    const KEEP: (&str, Option<&str>) = ("a/keep.mp3", Some("a/keep.mp3"));
+
+    pub(super) const SCENARIOS: &[Scenario] = &[
+        Scenario {
+            name: "move",
+            change: |root| {
+                fs::create_dir(root.join("b")).unwrap();
+                fs::rename(root.join("a/x.flac"), root.join("b/x.flac")).unwrap();
+            },
+            expect: &[KEEP, ("b/x.flac", Some("a/x.flac"))],
+        },
+        Scenario {
+            name: "rename",
+            change: |root| fs::rename(root.join("a/x.flac"), root.join("a/y.flac")).unwrap(),
+            expect: &[KEEP, ("a/y.flac", Some("a/x.flac"))],
+        },
+        Scenario {
+            name: "delete",
+            change: |root| fs::remove_file(root.join("a/x.flac")).unwrap(),
+            expect: &[KEEP],
+        },
+        Scenario {
+            name: "copy",
+            change: |root| {
+                fs::create_dir(root.join("b")).unwrap();
+                fs::copy(root.join("a/x.flac"), root.join("b/x.flac")).unwrap();
+            },
+            expect: &[KEEP, ("a/x.flac", Some("a/x.flac")), ("b/x.flac", None)],
+        },
+        Scenario {
+            name: "move with two identical candidates",
+            change: |root| {
+                fs::create_dir(root.join("b")).unwrap();
+                fs::create_dir(root.join("c")).unwrap();
+                fs::copy(root.join("a/x.flac"), root.join("c/x.flac")).unwrap();
+                fs::rename(root.join("a/x.flac"), root.join("b/x.flac")).unwrap();
+            },
+            expect: &[KEEP, ("b/x.flac", None), ("c/x.flac", None)],
+        },
+    ];
+
+    /// A root holding the files every scenario starts from.
+    pub(super) fn scenario_root(dir: &Path) -> PathBuf {
+        let root = dir.join("root");
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::copy(fixture("flac16.flac"), root.join("a/x.flac")).unwrap();
+        fs::copy(fixture("cbr320.mp3"), root.join("a/keep.mp3")).unwrap();
+        root
+    }
+
+    impl Scenario {
+        pub(super) fn holds(
+            &self,
+            before: &HashMap<PathBuf, i64>,
+            after: &HashMap<PathBuf, i64>,
+        ) -> bool {
+            after.len() == self.expect.len()
+                && self.expect.iter().all(|(path, origin)| {
+                    let Some(id) = after.get(Path::new(path)) else { return false };
+                    match origin {
+                        Some(origin) => before.get(Path::new(origin)) == Some(id),
+                        None => !before.values().any(|old| old == id),
+                    }
+                })
+        }
+    }
+
+    #[test]
+    fn changes_while_stopped() {
+        for scenario in SCENARIOS {
+            let dir = tempfile::tempdir().unwrap();
+            let root = scenario_root(dir.path());
+            let store = open_store(dir.path());
+            let handle = store.handle();
+            let roots = [root.clone()];
+            let sync = || sync(&handle, &roots, &separators(), &AtomicBool::new(false)).unwrap();
+            sync();
+            let before = track_ids(&handle, &root);
+            (scenario.change)(&root);
+            sync();
+            let after = track_ids(&handle, &root);
+            assert!(scenario.holds(&before, &after), "{}: {before:?} -> {after:?}", scenario.name);
+            store.close();
+        }
     }
 
     #[test]
@@ -112,37 +296,41 @@ mod tests {
             fs::copy(fixture(name), root.join(name)).unwrap();
         }
         fs::write(root.join("broken.flac"), "not audio").unwrap();
-        let store = Store::spawn(store::open(&dir.path().join("store.db")).unwrap()).unwrap();
+        let store = open_store(dir.path());
         let handle = store.handle();
-        let separators: Vec<String> =
-            DEFAULT_ARTIST_SEPARATORS.iter().map(|s| (*s).to_owned()).collect();
+        let separators = separators();
         let roots = [root.clone()];
-        let sync = || sync(&handle, &roots, &separators, &AtomicBool::new(false)).unwrap();
+        let sync = |roots: &[PathBuf]| {
+            super::sync(&handle, roots, &separators, &AtomicBool::new(false)).unwrap().unwrap()
+        };
         let changes = || handle.call(|conn| conn.total_changes()).unwrap();
+        let stats = |read, unchanged| SyncStats { read, unchanged, ..SyncStats::default() };
 
-        assert_eq!(sync(), Some(SyncStats { read: 4, unchanged: 0 }));
-        let (ids, written) = (track_ids(&handle), changes());
+        assert_eq!(sync(&roots), stats(4, 0));
+        let (ids, written) = (track_ids(&handle, dir.path()), changes());
         assert_eq!(ids.len(), 4);
-        assert_eq!(sync(), Some(SyncStats { read: 0, unchanged: 4 }));
+        assert_eq!(sync(&roots), stats(0, 4));
         assert_eq!(changes(), written, "unchanged rescan must not write");
 
         fs::copy(fixture("flac24.flac"), root.join("flac16.flac")).unwrap();
-        assert_eq!(sync(), Some(SyncStats { read: 1, unchanged: 3 }));
-        assert_eq!(track_ids(&handle), ids);
+        assert_eq!(sync(&roots), stats(1, 3));
+        assert_eq!(track_ids(&handle, dir.path()), ids);
 
         // Moving the root up a level re-reads every file into the new root, keeping ids.
-        let parent = [dir.path().to_owned()];
-        let stats = super::sync(&handle, &parent, &separators, &AtomicBool::new(false)).unwrap();
-        assert_eq!(stats, Some(SyncStats { read: 4, unchanged: 0 }));
-        assert_eq!(track_ids(&handle), ids);
-        let roots = handle
+        assert_eq!(sync(&[dir.path().to_owned()]), stats(4, 0));
+        assert_eq!(track_ids(&handle, dir.path()), ids);
+        let root_rows = handle
             .call(|conn| {
                 conn.query_row("SELECT count(*) FROM roots", [], |row| row.get::<_, i64>(0))
             })
             .unwrap()
             .unwrap();
-        assert_eq!(roots, 1, "the old root is pruned");
-        drop(handle);
+        assert_eq!(root_rows, 1, "the old root is pruned");
+
+        // An offline root keeps its rows.
+        fs::rename(&root, dir.path().join("moved")).unwrap();
+        assert_eq!(sync(&roots), SyncStats::default());
+        assert_eq!(track_ids(&handle, dir.path()), ids);
         store.close();
     }
 }

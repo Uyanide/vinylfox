@@ -1,0 +1,241 @@
+//! Library thread: startup sync, manual rescans and debounced file watching.
+
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::Instant;
+
+use anyhow::Result;
+use notify::{EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
+
+use crate::config::LibraryConfig;
+use crate::consts::{THREAD_JOIN_TIMEOUT, WATCH_DEBOUNCE};
+use crate::store::StoreHandle;
+use crate::worker::Worker;
+
+enum Request {
+    Rescan,
+    /// Something under a watched root changed.
+    Changed,
+    Stop,
+}
+
+pub struct Library {
+    worker: Worker,
+    tx: Sender<Request>,
+    stop: Arc<AtomicBool>,
+    stopped_at: Cell<Option<Instant>>,
+}
+
+impl Library {
+    /// Starts the thread, which syncs right away and again after every change or rescan.
+    pub fn spawn(store: StoreHandle, config: &LibraryConfig) -> Result<Self> {
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = LibraryThread {
+            store,
+            roots: config.roots.clone(),
+            separators: config.artist_separators.clone(),
+            stop: Arc::clone(&stop),
+        };
+        let watcher_tx = tx.clone();
+        let worker = Worker::spawn("library", move || thread.run(&rx, watcher_tx))?;
+        Ok(Self { worker, tx, stop, stopped_at: Cell::new(None) })
+    }
+
+    /// Queues a full sync; requests arriving during one coalesce into the next.
+    #[cfg_attr(not(test), expect(dead_code, reason = "first caller is the rescan key"))]
+    pub fn rescan(&self) {
+        let _ = self.tx.send(Request::Rescan);
+    }
+
+    /// Asks the thread to stop, abandoning a sync in progress.
+    pub fn stop(&self) {
+        if self.stopped_at.get().is_none() {
+            self.stopped_at.set(Some(Instant::now()));
+        }
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.tx.send(Request::Stop);
+    }
+
+    /// Stops the thread, waiting up to `THREAD_JOIN_TIMEOUT` from the first stop request.
+    pub fn finish(self) {
+        self.stop();
+        let stopped_at = self.stopped_at.get().unwrap_or_else(Instant::now);
+        self.worker.finish(stopped_at + THREAD_JOIN_TIMEOUT);
+    }
+}
+
+struct LibraryThread {
+    store: StoreHandle,
+    roots: Vec<PathBuf>,
+    separators: Vec<String>,
+    stop: Arc<AtomicBool>,
+}
+
+impl LibraryThread {
+    fn run(self, rx: &Receiver<Request>, watcher_tx: Sender<Request>) {
+        // Changes during a sync queue up and trigger the next one, so watch before syncing.
+        let mut watcher = new_watcher(watcher_tx)
+            .inspect_err(|err| tracing::warn!("library changes are not watched: {err}"))
+            .ok();
+        let mut watched = HashSet::new();
+        loop {
+            if let Some(watcher) = &mut watcher {
+                watch_roots(watcher, &self.roots, &mut watched);
+            }
+            let started = Instant::now();
+            match super::sync(&self.store, &self.roots, &self.separators, &self.stop) {
+                Ok(Some(stats)) => {
+                    tracing::info!(?stats, elapsed = ?started.elapsed(), "library synced");
+                }
+                Ok(None) => return,
+                Err(err) => tracing::error!("library sync failed: {err:#}"),
+            }
+            if !wait(rx) {
+                return;
+            }
+        }
+    }
+}
+
+fn new_watcher(tx: Sender<Request>) -> notify::Result<RecommendedWatcher> {
+    let handler = move |event: notify::Result<notify::Event>| {
+        // Errors such as a queue overflow may hide changes; a sync catches up.
+        if let Err(err) = event {
+            tracing::warn!("file watcher: {err}");
+        }
+        let _ = tx.send(Request::Changed);
+    };
+    // Access events are left out: the tag reads of a sync would trigger the next one.
+    let config = notify::Config::default().with_event_kinds(EventKindMask::CORE);
+    RecommendedWatcher::new(handler, config)
+}
+
+/// Watches online roots not watched yet; an offline root is retried before the next sync.
+fn watch_roots(
+    watcher: &mut RecommendedWatcher,
+    roots: &[PathBuf],
+    watched: &mut HashSet<PathBuf>,
+) {
+    for root in roots {
+        if !root.is_dir() {
+            watched.remove(root);
+        } else if !watched.contains(root) {
+            match watcher.watch(root, RecursiveMode::Recursive) {
+                Ok(()) => {
+                    watched.insert(root.clone());
+                }
+                Err(err) => tracing::warn!("not watching {}: {err}", root.display()),
+            }
+        }
+    }
+}
+
+/// Blocks until a sync is due: on request, or once changes settle; `false` on stop.
+fn wait(rx: &Receiver<Request>) -> bool {
+    let mut changed = false;
+    loop {
+        let request = if changed {
+            rx.recv_timeout(WATCH_DEBOUNCE)
+        } else {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        match request {
+            Ok(Request::Rescan) | Err(RecvTimeoutError::Timeout) => return true,
+            Ok(Request::Changed) => changed = true,
+            Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => return false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::consts::SYNC_BATCH;
+    use crate::library::fixture;
+    use crate::library::tests::{SCENARIOS, open_store, scenario_root, separators, track_ids};
+
+    fn config(root: &Path) -> LibraryConfig {
+        LibraryConfig { roots: vec![root.to_owned()], artist_separators: separators() }
+    }
+
+    /// Polls `done` until it holds; panics after `timeout`.
+    fn wait_until(what: &str, timeout: Duration, mut done: impl FnMut() -> bool) {
+        let started = Instant::now();
+        while !done() {
+            assert!(started.elapsed() < timeout, "{what}: not within {timeout:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    const STARTUP: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn changes_while_running() {
+        for scenario in SCENARIOS {
+            let dir = tempfile::tempdir().unwrap();
+            let root = scenario_root(dir.path());
+            let store = open_store(dir.path());
+            let handle = store.handle();
+            let library = Library::spawn(store.handle(), &config(&root)).unwrap();
+            wait_until("startup sync", STARTUP, || track_ids(&handle, &root).len() == 2);
+            let before = track_ids(&handle, &root);
+            (scenario.change)(&root);
+            wait_until(scenario.name, WATCH_DEBOUNCE + Duration::from_secs(1), || {
+                scenario.holds(&before, &track_ids(&handle, &root))
+            });
+            library.finish();
+            store.close();
+        }
+    }
+
+    #[test]
+    fn rescan_picks_up_a_root_that_came_online_and_watches_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let store = open_store(dir.path());
+        let handle = store.handle();
+        let library = Library::spawn(store.handle(), &config(&root)).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::copy(fixture("flac16.flac"), root.join("one.flac")).unwrap();
+        library.rescan();
+        wait_until("rescan", STARTUP, || track_ids(&handle, &root).len() == 1);
+        fs::copy(fixture("cbr320.mp3"), root.join("two.mp3")).unwrap();
+        wait_until("watched change", WATCH_DEBOUNCE + Duration::from_secs(1), || {
+            track_ids(&handle, &root).len() == 2
+        });
+        library.finish();
+        store.close();
+    }
+
+    #[test]
+    fn quitting_mid_scan_joins_in_time() {
+        const FILES: usize = 2000;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir(&root).unwrap();
+        for index in 0..FILES {
+            fs::copy(fixture("opus.opus"), root.join(format!("{index}.opus"))).unwrap();
+        }
+        let store = open_store(dir.path());
+        let handle = store.handle();
+        let library = Library::spawn(store.handle(), &config(&root)).unwrap();
+        wait_until("first batch", STARTUP, || !track_ids(&handle, &root).is_empty());
+        let (started, indexed) = (Instant::now(), track_ids(&handle, &root).len());
+        library.finish();
+        let elapsed = started.elapsed();
+        assert!(elapsed < THREAD_JOIN_TIMEOUT, "{elapsed:?}");
+        // At most the batch in flight lands after the stop request.
+        let after = track_ids(&handle, &root).len();
+        assert!(after <= indexed + SYNC_BATCH && after < FILES, "{indexed} -> {after}");
+        store.close();
+    }
+}
