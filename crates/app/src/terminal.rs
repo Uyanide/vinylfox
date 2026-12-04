@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use crossterm::cursor::{Hide, Show};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -25,10 +25,11 @@ pub fn restore() {
     }
 }
 
-/// Takes over the terminal; marks it active first so a partial failure is undone.
+/// Takes over the terminal; marked active once raw mode is on, so a later failure is
+/// undone and a failed start (no tty) writes nothing to stdout.
 pub fn enter() -> Result<Tui> {
+    enable_raw_mode().context("cannot set up the terminal")?;
     ACTIVE.store(true, Ordering::SeqCst);
-    enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen, Hide)?;
     Ok(Terminal::new(CrosstermBackend::new(io::stdout()))?)
 }

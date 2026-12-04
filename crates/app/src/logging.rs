@@ -3,6 +3,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use std::env::VarError;
+
 use anyhow::{Context, Result};
 use tracing_subscriber::EnvFilter;
 
@@ -22,11 +24,20 @@ pub fn rotate(log_dir: &Path) -> io::Result<PathBuf> {
 ///
 /// The writer is synchronous so nothing buffered is lost when a panic exits the process.
 /// Failed writes are dropped silently.
+/// Picks the filter spec: a non-empty env var wins, an empty or unset one falls back.
+fn filter_spec(env: Result<String, VarError>, config_level: Option<&str>) -> Result<String> {
+    match env {
+        Ok(spec) if !spec.is_empty() => Ok(spec),
+        Ok(_) | Err(VarError::NotPresent) => {
+            Ok(config_level.unwrap_or(DEFAULT_LOG_LEVEL).to_owned())
+        }
+        Err(err) => Err(err).with_context(|| format!("invalid {LOG_ENV_VAR}")),
+    }
+}
+
 pub fn init(log_file: &Path, config_level: Option<&str>) -> Result<()> {
-    let filter = match std::env::var(LOG_ENV_VAR) {
-        Ok(spec) => EnvFilter::try_new(&spec).with_context(|| format!("invalid {LOG_ENV_VAR}"))?,
-        Err(_) => EnvFilter::new(config_level.unwrap_or(DEFAULT_LOG_LEVEL)),
-    };
+    let spec = filter_spec(std::env::var(LOG_ENV_VAR), config_level)?;
+    let filter = EnvFilter::try_new(&spec).with_context(|| format!("invalid {LOG_ENV_VAR}"))?;
     let file = File::create(log_file)
         .with_context(|| format!("cannot create log file {}", log_file.display()))?;
     tracing_subscriber::fmt()
@@ -46,6 +57,19 @@ mod tests {
 
     use super::*;
     use crate::consts::{LOG_FILE_NAME, LOG_PREVIOUS_FILE_NAME};
+
+    #[test]
+    fn empty_env_falls_back_to_config() {
+        assert_eq!(filter_spec(Ok(String::new()), Some("warn")).unwrap(), "warn");
+        assert_eq!(filter_spec(Err(VarError::NotPresent), None).unwrap(), "info");
+        assert_eq!(filter_spec(Ok("debug".into()), Some("warn")).unwrap(), "debug");
+    }
+
+    #[test]
+    fn non_unicode_env_is_error() {
+        let err = filter_spec(Err(VarError::NotUnicode("\u{fffd}".into())), None).unwrap_err();
+        assert!(format!("{err:#}").contains("VINYLFOX_LOG"));
+    }
 
     #[test]
     fn rotate_keeps_previous_run() {

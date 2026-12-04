@@ -12,14 +12,16 @@ pub const MIGRATIONS: &[&str] = &[];
 
 /// Opens the single write connection and brings the schema up to date.
 pub fn open(path: &Path) -> Result<Connection> {
-    let shown = path.display();
-    let mut conn =
-        Connection::open(path).with_context(|| format!("cannot open database {shown}"))?;
-    conn.busy_timeout(DB_BUSY_TIMEOUT)?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
-    conn.pragma_update(None, "foreign_keys", "ON")?;
-    migrate(&mut conn, MIGRATIONS).with_context(|| format!("cannot migrate database {shown}"))?;
-    Ok(conn)
+    // The file is only read on first use, so a corrupt one fails in the pragmas.
+    let init = || -> Result<Connection> {
+        let mut conn = Connection::open(path)?;
+        conn.busy_timeout(DB_BUSY_TIMEOUT)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        migrate(&mut conn, MIGRATIONS)?;
+        Ok(conn)
+    };
+    init().with_context(|| format!("cannot open database {}", path.display()))
 }
 
 /// Each migration commits with its version bump, so a failure keeps the last good version.
@@ -57,6 +59,15 @@ mod tests {
         })
         .unwrap()
             == 1
+    }
+
+    #[test]
+    fn open_non_sqlite_file_names_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vinylfox.db");
+        std::fs::write(&path, vec![b'x'; 4096]).unwrap();
+        let err = open(&path).unwrap_err();
+        assert!(format!("{err:#}").contains(&path.display().to_string()), "{err:#}");
     }
 
     #[test]

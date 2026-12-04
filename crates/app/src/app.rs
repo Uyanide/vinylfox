@@ -24,23 +24,25 @@ pub fn run(db: Connection) -> Result<()> {
         .enable_all()
         .build()?;
     let stop = Arc::new(AtomicBool::new(false));
-    let result = event::spawn_signals(&runtime, tx.clone()).and_then(|()| {
-        let input = event::spawn_input(tx, Arc::clone(&stop))?;
-        let result = terminal::enter().and_then(|mut tui| {
-            let result = event_loop(&mut tui, &rx);
+    let result = event::spawn_signals(&runtime, tx.clone())
+        .and_then(|()| terminal::enter())
+        .and_then(|mut tui| {
+            // Input starts only once raw mode is on.
+            let result = event::spawn_input(tx, Arc::clone(&stop)).and_then(|input| {
+                let result = event_loop(&mut tui, &rx);
+                stop.store(true, Ordering::SeqCst);
+                input.finish();
+                result
+            });
             terminal::release(tui);
             result
         });
-        stop.store(true, Ordering::SeqCst);
-        input.finish();
-        result
-    });
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
     terminal::restore();
     drop(db);
     match &result {
         Ok(reason) => tracing::info!("quit: {reason}"),
-        Err(err) => tracing::error!("event loop failed: {err:#}"),
+        Err(err) => tracing::error!("{err:#}"),
     }
     #[cfg(all(debug_assertions, target_os = "linux"))]
     log_thread_count();
