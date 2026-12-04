@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::Instant;
 
 use anyhow::Result;
@@ -124,6 +124,8 @@ fn watch_roots(watcher: &mut RecommendedWatcher, roots: &[PathBuf]) {
 }
 
 /// Blocks until a sync is due: on request, or once changes settle; `false` on stop.
+///
+/// Requests queued by then are covered by that sync and dropped, except a stop.
 fn wait(rx: &Receiver<Request>) -> bool {
     let mut changed = false;
     loop {
@@ -133,9 +135,16 @@ fn wait(rx: &Receiver<Request>) -> bool {
             rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
         match request {
-            Ok(Request::Rescan) | Err(RecvTimeoutError::Timeout) => return true,
+            Ok(Request::Rescan) | Err(RecvTimeoutError::Timeout) => break,
             Ok(Request::Changed) => changed = true,
             Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => return false,
+        }
+    }
+    loop {
+        match rx.try_recv() {
+            Ok(Request::Rescan | Request::Changed) => {}
+            Ok(Request::Stop) | Err(TryRecvError::Disconnected) => return false,
+            Err(TryRecvError::Empty) => return true,
         }
     }
 }
@@ -165,6 +174,19 @@ mod tests {
     }
 
     const STARTUP: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn queued_requests_coalesce_but_stop_wins() {
+        let (tx, rx) = mpsc::channel();
+        for request in [Request::Rescan, Request::Rescan, Request::Changed] {
+            tx.send(request).unwrap();
+        }
+        assert!(wait(&rx));
+        assert!(rx.try_recv().is_err(), "one sync covers every queued request");
+        tx.send(Request::Rescan).unwrap();
+        tx.send(Request::Stop).unwrap();
+        assert!(!wait(&rx));
+    }
 
     #[test]
     fn changes_while_running() {
