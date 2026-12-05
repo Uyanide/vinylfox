@@ -121,7 +121,11 @@ impl LibraryThread {
 }
 
 impl LibraryThread {
+    /// Skipped once stopping: a rebuild would only eat into the join deadline.
     fn publish_index(&self) {
+        if self.stop.load(Ordering::Relaxed) {
+            return;
+        }
         let started = Instant::now();
         // A fresh connection reads the latest commit; the index is rebuilt rarely.
         match store::open_reader(&self.db).and_then(|conn| SearchIndex::load(&conn)) {
