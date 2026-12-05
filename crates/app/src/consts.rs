@@ -37,6 +37,10 @@ pub const SYNC_BATCH: usize = 256;
 /// Split points inside artist tags; never a comma ("Earth, Wind & Fire").
 /// Reference: mygo-music `internal/local/catalog.go:98-100`.
 pub const DEFAULT_ARTIST_SEPARATORS: &[&str] = &[" / ", ";", "、", " feat. ", " ft. "];
+/// Lossy bitrates (kbps) offered as quality choices: MPEG-1 Layer III (ISO/IEC 11172-3).
+/// Measured bitrates snap to the nearest, so VBR averages do not scatter.
+pub const LOSSY_BITRATE_STEPS: &[u32] =
+    &[32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
 /// Quiet period after the last file change before a rescan; a file still being copied waits.
 pub const WATCH_DEBOUNCE: Duration = Duration::from_millis(500);
 
