@@ -10,6 +10,7 @@ use crossterm::event::{self, Event, KeyEvent};
 use tokio::runtime::Runtime;
 
 use crate::consts::INPUT_POLL;
+use crate::library::search::SearchIndex;
 use crate::worker::Worker;
 
 #[derive(Debug)]
@@ -18,6 +19,8 @@ pub enum AppEvent {
     /// Size is read at draw time.
     Resize,
     Quit(QuitReason),
+    /// The library changed; carries its new search index.
+    LibraryChanged(Arc<SearchIndex>),
 }
 
 #[derive(Debug, Clone, Copy)]

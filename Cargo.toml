@@ -21,6 +21,8 @@ dirs = "7.0.0"
 encoding_rs = "0.8.44"
 lofty = "0.25.5"
 notify = "9.0.0"
+# Plain readings with every heteronym; tone styles are not needed.
+pinyin = { version = "0.11.0", default-features = false, features = ["plain", "heteronym"] }
 ratatui = "0.30.2"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -31,6 +33,7 @@ toml = "1.2.3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "signal", "macros"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["env-filter", "fmt", "std"] }
+unicode-normalization = "0.1.26"
 walkdir = "2.5.1"
 
 # Unoptimized decoding and resampling are too slow to play in real time.

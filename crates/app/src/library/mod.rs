@@ -7,6 +7,7 @@ pub mod local;
 pub mod meta;
 pub mod names;
 pub mod scan;
+pub mod search;
 mod service;
 
 use std::collections::{HashMap, HashSet};

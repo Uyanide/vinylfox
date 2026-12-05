@@ -1,5 +1,6 @@
 //! Main loop and ordered shutdown.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -17,19 +18,20 @@ use crate::consts::{
 };
 use crate::event::{self, AppEvent, QuitReason};
 use crate::library::Library;
+use crate::library::search::SearchIndex;
 use crate::store::Store;
 use crate::terminal::{self, Tui};
 
 /// Runs until quit, then shuts down: input and library threads, tokio runtime, terminal,
 /// database.
-pub fn run(store: Store, library: &LibraryConfig) -> Result<()> {
+pub fn run(store: Store, db: &Path, library: &LibraryConfig) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(RUNTIME_WORKERS)
         .thread_name("tokio")
         .enable_all()
         .build()?;
-    let library = Library::spawn(store.handle(), library)?;
+    let library = Library::spawn(store.handle(), db, library, tx.clone())?;
     let stop = Arc::new(AtomicBool::new(false));
     let result = event::spawn_signals(&runtime, tx.clone())
         .and_then(|()| terminal::enter())
@@ -61,10 +63,15 @@ pub fn run(store: Store, library: &LibraryConfig) -> Result<()> {
 }
 
 fn event_loop(tui: &mut Tui, rx: &Receiver<AppEvent>) -> Result<QuitReason> {
-    draw(tui)?;
+    let mut search: Option<Arc<SearchIndex>> = None;
+    draw(tui, search.as_deref())?;
     loop {
         match rx.recv_timeout(LOOP_TICK) {
-            Ok(AppEvent::Resize) => draw(tui)?,
+            Ok(AppEvent::Resize) => draw(tui, search.as_deref())?,
+            Ok(AppEvent::LibraryChanged(index)) => {
+                draw(tui, Some(&index))?;
+                search = Some(index);
+            }
             Ok(AppEvent::Key(key))
                 if key.kind == KeyEventKind::Press && key.code == KeyCode::Char(QUIT_KEY) =>
             {
@@ -78,12 +85,14 @@ fn event_loop(tui: &mut Tui, rx: &Receiver<AppEvent>) -> Result<QuitReason> {
 }
 
 /// Placeholder frame until the views exist.
-fn draw(tui: &mut Tui) -> Result<()> {
+fn draw(tui: &mut Tui, search: Option<&SearchIndex>) -> Result<()> {
     tui.draw(|frame| {
         let area = frame.area();
         let size = format!("{}x{}", area.width, area.height);
-        let [middle] = Layout::vertical([Constraint::Length(2)]).flex(Flex::Center).areas(area);
-        let text = Paragraph::new(vec![Line::from(APP_NAME), Line::from(size)]);
+        let tracks =
+            search.map_or_else(String::new, |index| format!("{} tracks", index.track_count()));
+        let [middle] = Layout::vertical([Constraint::Length(3)]).flex(Flex::Center).areas(area);
+        let text = Paragraph::new(vec![Line::from(APP_NAME), Line::from(size), Line::from(tracks)]);
         frame.render_widget(text.centered(), middle);
     })?;
     Ok(())

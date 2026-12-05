@@ -11,6 +11,7 @@ mod panic;
 mod paths;
 mod store;
 mod terminal;
+mod text;
 mod worker;
 
 use std::process::ExitCode;
@@ -46,13 +47,14 @@ fn run(cli: Cli) -> Result<()> {
     }
     panic::install();
     tracing::info!(data_dir = %paths.data_dir.display(), "started");
-    let store = store::Store::spawn(store::open(&paths.data_dir.join(DB_FILE_NAME))?)?;
+    let db = paths.data_dir.join(DB_FILE_NAME);
+    let store = store::Store::spawn(store::open(&db)?)?;
 
     #[cfg(debug_assertions)]
     if cli.debug_panic {
         spawn_debug_panic();
     }
-    app::run(store, &loaded.config.library)
+    app::run(store, &db, &loaded.config.library)
 }
 
 #[cfg(debug_assertions)]

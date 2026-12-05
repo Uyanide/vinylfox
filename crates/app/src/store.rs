@@ -31,7 +31,6 @@ pub fn open(path: &Path) -> Result<Connection> {
 }
 
 /// Opens a read-only connection; under WAL it never blocks the writer.
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller is the search index"))]
 pub fn open_reader(path: &Path) -> Result<Connection> {
     let open = || -> Result<Connection> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;

@@ -1,7 +1,7 @@
 //! Library thread: startup sync, manual rescans and debounced file watching.
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -12,9 +12,11 @@ use notify::event::ModifyKind;
 use notify::{EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 
 use super::scan;
+use super::search::SearchIndex;
 use crate::config::LibraryConfig;
 use crate::consts::{THREAD_JOIN_TIMEOUT, WATCH_DEBOUNCE};
-use crate::store::StoreHandle;
+use crate::event::AppEvent;
+use crate::store::{self, StoreHandle};
 use crate::worker::Worker;
 
 enum Request {
@@ -33,11 +35,20 @@ pub struct Library {
 
 impl Library {
     /// Starts the thread, which syncs right away and again after every change or rescan.
-    pub fn spawn(store: StoreHandle, config: &LibraryConfig) -> Result<Self> {
+    ///
+    /// A fresh search index goes to `events` at start and after every sync that changed rows.
+    pub fn spawn(
+        store: StoreHandle,
+        db: &Path,
+        config: &LibraryConfig,
+        events: Sender<AppEvent>,
+    ) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let thread = LibraryThread {
             store,
+            db: db.to_owned(),
+            events,
             roots: config.roots.clone(),
             separators: config.artist_separators.clone(),
             stop: Arc::clone(&stop),
@@ -72,6 +83,8 @@ impl Library {
 
 struct LibraryThread {
     store: StoreHandle,
+    db: PathBuf,
+    events: Sender<AppEvent>,
     roots: Vec<PathBuf>,
     separators: Vec<String>,
     stop: Arc<AtomicBool>,
@@ -83,6 +96,8 @@ impl LibraryThread {
         let mut watcher = new_watcher(watcher_tx)
             .inspect_err(|err| tracing::warn!("library changes are not watched: {err}"))
             .ok();
+        // The index serves searches while the first sync is still running.
+        self.publish_index();
         loop {
             if let Some(watcher) = &mut watcher {
                 watch_roots(watcher, &self.roots);
@@ -91,6 +106,9 @@ impl LibraryThread {
             match super::sync(&self.store, &self.roots, &self.separators, &self.stop) {
                 Ok(Some(stats)) => {
                     tracing::info!(?stats, elapsed = ?started.elapsed(), "library synced");
+                    if stats.read + stats.removed > 0 {
+                        self.publish_index();
+                    }
                 }
                 Ok(None) => return,
                 Err(err) => tracing::error!("library sync failed: {err:#}"),
@@ -98,6 +116,20 @@ impl LibraryThread {
             if !wait(rx) {
                 return;
             }
+        }
+    }
+}
+
+impl LibraryThread {
+    fn publish_index(&self) {
+        let started = Instant::now();
+        // A fresh connection reads the latest commit; the index is rebuilt rarely.
+        match store::open_reader(&self.db).and_then(|conn| SearchIndex::load(&conn)) {
+            Ok(index) => {
+                tracing::debug!(tracks = index.track_count(), elapsed = ?started.elapsed(), "search index built");
+                let _ = self.events.send(AppEvent::LibraryChanged(Arc::new(index)));
+            }
+            Err(err) => tracing::error!("cannot build the search index: {err:#}"),
         }
     }
 }
@@ -173,18 +205,26 @@ fn wait(rx: &Receiver<Request>) -> bool {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::Path;
     use std::time::Duration;
 
     use super::*;
-    use crate::consts::SYNC_BATCH;
+    use crate::consts::{DB_FILE_NAME, SYNC_BATCH};
     use crate::library::fixture;
     use crate::library::tests::{
         SCENARIOS, SHEET, open_store, rows, scenario_root, separators, track_ids,
     };
+    use crate::store::Store;
 
     fn config(root: &Path) -> LibraryConfig {
         LibraryConfig { roots: vec![root.to_owned()], artist_separators: separators() }
+    }
+
+    /// Starts a library over `root` whose store lives in `dir`.
+    fn spawn(store: &Store, dir: &Path, root: &Path) -> (Library, Receiver<AppEvent>) {
+        let (tx, rx) = mpsc::channel();
+        let library =
+            Library::spawn(store.handle(), &dir.join(DB_FILE_NAME), &config(root), tx).unwrap();
+        (library, rx)
     }
 
     /// Polls `done` until it holds; panics after `timeout`.
@@ -235,7 +275,7 @@ mod tests {
             let root = scenario_root(dir.path());
             let store = open_store(dir.path());
             let handle = store.handle();
-            let library = Library::spawn(store.handle(), &config(&root)).unwrap();
+            let (library, _events) = spawn(&store, dir.path(), &root);
             wait_until("startup sync", STARTUP, || track_ids(&handle, &root).len() == 2);
             let before = track_ids(&handle, &root);
             (scenario.change)(&root);
@@ -248,6 +288,24 @@ mod tests {
     }
 
     #[test]
+    fn search_index_follows_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = scenario_root(dir.path());
+        let store = open_store(dir.path());
+        let (library, events) = spawn(&store, dir.path(), &root);
+        let next_count = || match events.recv_timeout(STARTUP).unwrap() {
+            AppEvent::LibraryChanged(index) => index.track_count(),
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(next_count(), 0, "published before the first sync");
+        assert_eq!(next_count(), 2);
+        fs::remove_file(root.join("a/x.flac")).unwrap();
+        assert_eq!(next_count(), 1);
+        library.finish();
+        store.close();
+    }
+
+    #[test]
     fn edited_cue_sheet_is_reindexed_while_running() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
@@ -256,7 +314,7 @@ mod tests {
         fs::write(root.join("a.cue"), SHEET).unwrap();
         let store = open_store(dir.path());
         let handle = store.handle();
-        let library = Library::spawn(store.handle(), &config(&root)).unwrap();
+        let (library, _events) = spawn(&store, dir.path(), &root);
         wait_until("startup sync", STARTUP, || rows(&handle, &root).len() == 2);
         fs::write(root.join("a.cue"), SHEET.replace("二", "贰")).unwrap();
         wait_until("edited sheet", WATCH_DEBOUNCE + Duration::from_secs(1), || {
@@ -272,7 +330,7 @@ mod tests {
         let root = dir.path().join("root");
         let store = open_store(dir.path());
         let handle = store.handle();
-        let library = Library::spawn(store.handle(), &config(&root)).unwrap();
+        let (library, _events) = spawn(&store, dir.path(), &root);
         fs::create_dir(&root).unwrap();
         fs::copy(fixture("flac16.flac"), root.join("one.flac")).unwrap();
         library.rescan();
@@ -291,7 +349,7 @@ mod tests {
         let root = scenario_root(dir.path());
         let store = open_store(dir.path());
         let handle = store.handle();
-        let library = Library::spawn(store.handle(), &config(&root)).unwrap();
+        let (library, _events) = spawn(&store, dir.path(), &root);
         wait_until("startup sync", STARTUP, || track_ids(&handle, &root).len() == 2);
         fs::rename(&root, dir.path().join("old")).unwrap();
         fs::create_dir(&root).unwrap();
@@ -314,7 +372,7 @@ mod tests {
         }
         let store = open_store(dir.path());
         let handle = store.handle();
-        let library = Library::spawn(store.handle(), &config(&root)).unwrap();
+        let (library, _events) = spawn(&store, dir.path(), &root);
         wait_until("first batch", STARTUP, || !track_ids(&handle, &root).is_empty());
         let started = Instant::now();
         library.stop();
