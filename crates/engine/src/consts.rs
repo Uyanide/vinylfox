@@ -10,7 +10,7 @@ pub const OUTPUT_CHANNELS: usize = 2;
 ///
 /// The host default is unsafe: PulseAudio then asks for ~2 s at once, more than the ring holds.
 pub const PERIOD_FRAMES: u32 = 1024;
-/// Id of cpal's synthetic PipeWire device that follows the default sink; never listed.
+/// Id of cpal's synthetic PipeWire device that follows the default sink; excluded from the device list.
 pub const PIPEWIRE_DEFAULT_SINK: &str = "sink_default";
 
 // Device loss

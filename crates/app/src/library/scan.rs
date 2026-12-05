@@ -1,4 +1,4 @@
-//! Walks library roots and classifies audio files and CUE sheets; reads nothing and writes nothing.
+//! Walks library roots and classifies audio files and CUE sheets.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

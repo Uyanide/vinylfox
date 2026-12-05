@@ -345,7 +345,7 @@ mod tests {
 
     #[test]
     fn polyphone_runs_do_not_backtrack() {
-        // Readings with equal plain forms used to branch per character: ~55 ms at 20.
+        // Readings with equal plain forms must not branch per character: 20 of them took ~55 ms.
         let title = "子".repeat(60);
         let started = Instant::now();
         let hits = index(&[title.as_str()]).search(&format!("{}x", "zi".repeat(59)));

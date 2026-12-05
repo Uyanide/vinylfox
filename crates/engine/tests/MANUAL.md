@@ -42,8 +42,7 @@ what to type; `i` prints the position.
 
 Once per host, with `beeps-44100.flac` as the file.
 
-1. `play` with no file lists the host's output devices: each sink once, no other program's
-   playback stream and no synthetic default entry.
+1. `play` with no file lists the host's output devices, one entry per sink.
 2. `play --device nosuch:id <file>`: `DeviceFallback` names `nosuch:id` and the beeps play on
    the default device.
 3. `play --device <id> <file>` with an id from step 1 that is not the default: the beeps play
