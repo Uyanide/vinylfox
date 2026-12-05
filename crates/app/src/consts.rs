@@ -16,12 +16,15 @@ pub const DB_FILE_NAME: &str = "store.db";
 pub const DB_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 // Library
-/// Extensions the decoder stack plays and `lofty` can read; lowercase.
-/// CAF and Matroska/WebM wait for engine probing.
+/// Extensions the decoder stack plays; lowercase.
+/// `.mkv` is left out: it is mostly video, whose audio would list as tracks.
 pub const DECODABLE_EXTENSIONS: &[&str] = &[
     "flac", "mp3", "mp2", "mp1", "m4a", "m4b", "mp4", "aac", "ogg", "oga", "opus", "wav", "wave",
-    "aif", "aiff", "aifc",
+    "aif", "aiff", "aifc", "caf", "mka", "webm", "weba",
 ];
+/// Decodable extensions `lofty` has no reader for; the engine probe reads their headers.
+/// Not left to `lofty`'s content sniffing, which takes Matroska for AAC (measured).
+pub const PROBED_EXTENSIONS: &[&str] = &["caf", "mka", "webm", "weba"];
 /// Known audio formats the decoder stack cannot play; indexed and marked unsupported.
 pub const UNSUPPORTED_EXTENSIONS: &[&str] =
     &["ape", "wv", "tta", "dsf", "dff", "wma", "mpc", "mp+", "mpp"];

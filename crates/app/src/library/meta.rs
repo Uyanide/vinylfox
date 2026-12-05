@@ -1,10 +1,10 @@
-//! Reads tags and audio properties of one file via `lofty`.
+//! Reads tags and audio properties of one file via `lofty`, else via the engine probe.
 
 use std::io::{Seek, SeekFrom};
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use lofty::config::ParseOptions;
 use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::mp4::{Mp4Codec, Mp4File};
@@ -12,6 +12,8 @@ use lofty::mpeg::{Layer, MpegFile};
 use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag};
 use provider::{AudioQuality, Codec, Gain, ReplayGain};
+
+use crate::consts::PROBED_EXTENSIONS;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TrackMeta {
@@ -29,7 +31,32 @@ pub struct TrackMeta {
 }
 
 pub fn read(path: &Path) -> Result<TrackMeta> {
-    read_inner(path).with_context(|| format!("cannot read tags of {}", path.display()))
+    let probe = || engine::probe(path).map(from_probe);
+    let ext = path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
+    let meta = if ext.is_some_and(|ext| PROBED_EXTENSIONS.contains(&ext.as_str())) {
+        probe().map_err(anyhow::Error::from)
+    } else {
+        read_inner(path).or_else(|lofty| probe().map_err(|err| anyhow!("{lofty:#}; probe: {err}")))
+    };
+    meta.with_context(|| format!("cannot read tags of {}", path.display()))
+}
+
+fn from_probe(probe: engine::Probe) -> TrackMeta {
+    let tags = probe.tags;
+    TrackMeta {
+        title: tags.title,
+        artists: tags.artists,
+        album: tags.album,
+        album_artists: tags.album_artists,
+        disc: tags.disc,
+        track: tags.track,
+        duration: probe.info.duration.unwrap_or_default(),
+        quality: probe.info.quality,
+        gain: ReplayGain {
+            track: gain(tags.track_gain.as_deref(), tags.track_peak.as_deref()),
+            album: gain(tags.album_gain.as_deref(), tags.album_peak.as_deref()),
+        },
+    }
 }
 
 fn read_inner(path: &Path) -> Result<TrackMeta> {
@@ -126,16 +153,18 @@ fn fill_from_tag(meta: &mut TrackMeta, tag: &Tag) {
     meta.album_artists = list(ItemKey::AlbumArtist);
     meta.disc = tag.disk();
     meta.track = tag.track();
-    let gain = |gain_key, peak_key| {
-        let db = parse_number(tag.get_string(gain_key)?)?;
-        // A peak must be positive to serve as a limiting divisor.
-        let peak = tag.get_string(peak_key).and_then(parse_number).filter(|peak| *peak > 0.0);
-        Some(Gain { db, peak })
-    };
+    let tag_gain = |gain_key, peak_key| gain(tag.get_string(gain_key), tag.get_string(peak_key));
     meta.gain = ReplayGain {
-        track: gain(ItemKey::ReplayGainTrackGain, ItemKey::ReplayGainTrackPeak),
-        album: gain(ItemKey::ReplayGainAlbumGain, ItemKey::ReplayGainAlbumPeak),
+        track: tag_gain(ItemKey::ReplayGainTrackGain, ItemKey::ReplayGainTrackPeak),
+        album: tag_gain(ItemKey::ReplayGainAlbumGain, ItemKey::ReplayGainAlbumPeak),
     };
+}
+
+fn gain(db: Option<&str>, peak: Option<&str>) -> Option<Gain> {
+    let db = parse_number(db?)?;
+    // A peak must be positive to serve as a limiting divisor.
+    let peak = peak.and_then(parse_number).filter(|peak| *peak > 0.0);
+    Some(Gain { db, peak })
 }
 
 /// Parses ReplayGain values such as `-6.54 dB` or `0.988`.
@@ -153,10 +182,9 @@ mod tests {
     use super::*;
     use crate::library::fixture;
 
-    #[test]
-    fn reads_tags_and_replaygain() {
-        let meta = read(&fixture("flac16.flac")).unwrap();
-        let expected = TrackMeta {
+    /// The tags written into `flac16.flac` and `tagged.mka`.
+    fn tagged() -> TrackMeta {
+        TrackMeta {
             title: Some("Title".into()),
             artists: vec!["A / B".into()],
             album: Some("Album".into()),
@@ -173,8 +201,17 @@ mod tests {
                 track: Some(Gain { db: -6.5, peak: Some(0.9) }),
                 album: Some(Gain { db: -7.0, peak: None }),
             },
-        };
-        assert_eq!(meta, expected);
+        }
+    }
+
+    #[test]
+    fn reads_tags_and_replaygain() {
+        assert_eq!(read(&fixture("flac16.flac")).unwrap(), tagged());
+    }
+
+    #[test]
+    fn reads_matroska_through_the_engine_probe() {
+        assert_eq!(read(&fixture("tagged.mka")).unwrap(), tagged());
     }
 
     #[test]
@@ -187,6 +224,7 @@ mod tests {
         for (name, codec, bits, rate) in [
             ("flac24.flac", Codec::Flac, 24, 96000),
             ("alac.m4a", Codec::Alac, 16, 44100),
+            ("alac.caf", Codec::Alac, 16, 44100),
             ("pcm.wav", Codec::Pcm, 16, 44100),
             ("wavpack.wv", Codec::WavPack, 16, 44100),
         ] {

@@ -454,6 +454,44 @@ mod tests {
     }
 
     #[test]
+    fn formats_only_the_engine_reads_index_and_relocate() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::copy(fixture("alac.caf"), root.join("a/x.caf")).unwrap();
+        fs::copy(fixture("tagged.mka"), root.join("a/y.mka")).unwrap();
+        let store = open_store(dir.path());
+        let handle = store.handle();
+        let roots = [root.clone()];
+        let sync = || sync(&handle, &roots, &separators(), &AtomicBool::new(false)).unwrap();
+        sync();
+        let quality: Vec<(Option<i64>, Option<String>, Option<i64>)> = handle
+            .call(|conn| {
+                let mut stmt = conn
+                    .prepare("SELECT duration_ms, codec, sample_rate FROM tracks ORDER BY path")
+                    .unwrap();
+                stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                    .unwrap()
+                    .collect::<rusqlite::Result<_>>()
+                    .unwrap()
+            })
+            .unwrap();
+        assert!(
+            quality.iter().all(|(ms, codec, rate)| *ms == Some(200)
+                && codec.is_some()
+                && *rate == Some(44100)),
+            "{quality:?}"
+        );
+        let before = track_ids(&handle, &root);
+        fs::create_dir(root.join("b")).unwrap();
+        fs::rename(root.join("a/x.caf"), root.join("b/x.caf")).unwrap();
+        sync();
+        let after = track_ids(&handle, &root);
+        assert_eq!(after.get(Path::new("b/x.caf")), before.get(Path::new("a/x.caf")));
+        store.close();
+    }
+
+    #[test]
     fn rescan_writes_only_changes_and_keeps_ids() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");

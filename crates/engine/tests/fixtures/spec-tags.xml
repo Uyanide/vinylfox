@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Tags>
+  <Tag>
+    <Targets><TargetTypeValue>50</TargetTypeValue></Targets>
+    <Simple><Name>TITLE</Name><String>Album</String></Simple>
+    <Simple><Name>ARTIST</Name><String>AA</String></Simple>
+    <Simple><Name>REPLAYGAIN_GAIN</Name><String>-7.00 dB</String></Simple>
+  </Tag>
+  <Tag>
+    <Targets><TargetTypeValue>40</TargetTypeValue></Targets>
+    <Simple><Name>PART_NUMBER</Name><String>1</String></Simple>
+  </Tag>
+  <Tag>
+    <Targets><TargetTypeValue>30</TargetTypeValue></Targets>
+    <Simple><Name>TITLE</Name><String>Title</String></Simple>
+    <Simple><Name>PART_NUMBER</Name><String>2</String></Simple>
+  </Tag>
+</Tags>

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Regenerates the engine fixtures; needs ffmpeg.
+# Regenerates the engine fixtures; needs ffmpeg with libopus, and mkvpropedit.
 set -eu
 cd "$(dirname "$0")"
 
@@ -22,3 +22,19 @@ ffmpeg -nostdin -hide_banner -loglevel error -y \
 ffmpeg -nostdin -hide_banner -loglevel error -y \
     -f lavfi -i "aevalsrc=exprs=0.9*t:s=48000:d=0.5" \
     -c:a pcm_s16le pcm768k.wav
+
+# Probe fixtures: 0.5 s of stereo silence.
+probe() {
+    ffmpeg -nostdin -hide_banner -loglevel error -y \
+        -f lavfi -i "anullsrc=r=48000:cl=stereo" -t 0.5 "$@"
+}
+probe -c:a alac -sample_fmt s16p alac.caf
+probe -c:a libopus -b:a 96k opus.webm
+# ffmpeg's own layout: title in the segment info, the rest at album level under its names.
+probe -c:a flac -sample_fmt s16 \
+    -metadata title=Title -metadata artist=Artist -metadata album=Album \
+    -metadata album_artist=AA -metadata disc=1 -metadata track=2/9 \
+    -metadata REPLAYGAIN_TRACK_GAIN="-6.50 dB" ffmpeg.mka
+# The spec layout: TITLE per level, the album artist inherited by the track.
+probe -c:a flac -sample_fmt s16 -map_metadata -1 -metadata title=Ignored spec.mka
+mkvpropedit --quiet spec.mka --tags global:spec-tags.xml

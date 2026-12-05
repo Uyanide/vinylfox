@@ -1,4 +1,5 @@
 //! Provider-agnostic playback: decode, resample, buffer, output, stream download.
+//! Also reads what a file's headers tell, for indexing.
 //!
 //! The engine plays one track at a time; which track comes next is the caller's business.
 //! Commands take effect asynchronously, within milliseconds; events report what was heard.
@@ -7,7 +8,9 @@ mod consts;
 mod decode;
 mod downmix;
 mod error;
+mod matroska;
 mod output;
+mod probe;
 mod resample;
 mod shared;
 mod source;
@@ -27,6 +30,7 @@ use provider::{AudioQuality, Source};
 
 pub use error::Error;
 pub use output::hosts;
+pub use probe::{Probe, Tags, probe};
 #[cfg(any(test, feature = "test-output"))]
 pub use test_output::TestOutput;
 

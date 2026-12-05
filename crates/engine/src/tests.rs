@@ -228,3 +228,44 @@ fn seeks_into_a_fully_decoded_tail() {
     let events: Vec<_> = events.try_iter().collect();
     assert!(matches!(events[..], [Event::Started { .. }, Event::Ended { token: t }] if t == token));
 }
+
+#[test]
+fn probes_containers_lofty_cannot_read() {
+    let near = |got: Option<Duration>| {
+        got.is_some_and(|d| d.abs_diff(Duration::from_millis(500)).as_millis() < 30)
+    };
+    let caf = probe(&fixture("alac.caf")).unwrap().info;
+    let lossless = AudioQuality::Lossless { codec: Codec::Alac, bits: Some(16), sample_rate: RATE };
+    assert_eq!((caf.quality, caf.channels), (Some(lossless), Some(2)));
+    assert!(near(caf.duration), "{:?}", caf.duration);
+    let webm = probe(&fixture("opus.webm")).unwrap().info;
+    assert!(
+        matches!(
+            webm.quality,
+            Some(AudioQuality::Lossy { codec: Codec::Opus, bitrate_kbps: Some(_) })
+        ),
+        "{:?}",
+        webm.quality
+    );
+    // Matroska states the duration of the segment only.
+    assert!(near(webm.duration), "{:?}", webm.duration);
+}
+
+#[test]
+fn reads_matroska_tags_by_spec_and_as_ffmpeg_writes_them() {
+    let some = |value: &str| Some(value.to_owned());
+    let base = Tags {
+        title: some("Title"),
+        album: some("Album"),
+        album_artists: vec!["AA".into()],
+        disc: Some(1),
+        track: Some(2),
+        ..Tags::default()
+    };
+    let ffmpeg =
+        Tags { artists: vec!["Artist".into()], track_gain: some("-6.50 dB"), ..base.clone() };
+    assert_eq!(probe(&fixture("ffmpeg.mka")).unwrap().tags, ffmpeg);
+    // The track inherits the album artist; the track TITLE wins over the segment title.
+    let spec = Tags { artists: vec!["AA".into()], album_gain: some("-7.00 dB"), ..base };
+    assert_eq!(probe(&fixture("spec.mka")).unwrap().tags, spec);
+}

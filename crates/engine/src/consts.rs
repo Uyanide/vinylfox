@@ -35,6 +35,10 @@ pub const BITRATE_WINDOW: Duration = Duration::from_secs(1);
 /// Heard audio needed before a bitrate is reported; shorter spans are too noisy.
 pub const BITRATE_MIN_SPAN: Duration = Duration::from_millis(100);
 
+// Probe
+/// Longest Matroska segment title read; anything longer is not a title.
+pub const MATROSKA_TITLE_MAX_BYTES: u64 = 64 * 1024;
+
 // Downmix levels per speaker group (reference: PipeWire `channelmix-ops.c`).
 pub const FRONT_LEVEL: f32 = 1.0;
 /// Rear, side and rear center speakers: -3 dB.

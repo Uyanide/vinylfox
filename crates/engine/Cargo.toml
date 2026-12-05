@@ -21,6 +21,7 @@ rtrb.workspace = true
 rubato.workspace = true
 symphonia.workspace = true
 symphonia-adapter-libopus.workspace = true
+symphonia-common.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
