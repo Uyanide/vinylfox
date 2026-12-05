@@ -192,7 +192,7 @@ pub fn snap(kbps: u32) -> u32 {
     let steps = LOSSY_BITRATE_STEPS;
     steps
         .windows(2)
-        .find(|pair| 2 * kbps < pair[0] + pair[1])
+        .find(|pair| 2 * u64::from(kbps) < u64::from(pair[0] + pair[1]))
         .map_or(steps[steps.len() - 1], |pair| pair[0])
 }
 
@@ -401,8 +401,8 @@ mod tests {
     #[test]
     fn snapping_matches_the_queried_ranges() {
         assert_eq!(
-            [snap(1), snap(35), snap(36), snap(287), snap(288), snap(999)],
-            [32, 32, 40, 256, 320, 320]
+            [snap(1), snap(35), snap(36), snap(287), snap(288), snap(999), snap(u32::MAX)],
+            [32, 32, 40, 256, 320, 320, 320]
         );
         let conn = Connection::open_in_memory().unwrap();
         for kbps in [1, 35, 36, 250, 287, 288, 999] {
