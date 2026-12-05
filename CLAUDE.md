@@ -8,7 +8,7 @@
 
 - VCS is jj (colocated with git); git commands are fine. A detached HEAD in git is the normal state under jj: expected, not something to report or fix. Never move `master` (or any bookmark) on the side.
 - Committed files and commit messages never reference milestones (e.g. `M1.4`) or anything that exists only in `docs/` (file names, section names, terms defined there).
-- Commit messages are written in English and follow Conventional Commits (`type(scope): summary`).
+- Commit messages are written in English and follow Conventional Commits (`type(scope): summary`). The body explains what changed and why; it never reports routine verification (tests, fmt, clippy, CI passing).
 - Never push anything (no `jj git push`, no `git push`); pushing is left to the user.
 - Half-width punctuation in every file, everywhere. Characters that are data themselves (e.g. separator literals) stay as they are.
 - Code comments and doc comments are written in English.
