@@ -290,6 +290,8 @@ fn resolve(
 ) -> Option<usize> {
     // Sheets written on Windows separate directories with backslashes.
     let name = if cfg!(unix) { name.replace('\\', "/") } else { name.to_owned() };
+    // Names such as "" or "." point at a directory, whose stem would match a sibling file.
+    Path::new(&name).file_name()?;
     let path: PathBuf = sheet.parent()?.join(name).components().collect();
     if let Some(index) = path_blob(&path).ok().and_then(|key| exact.get(key.as_slice()).copied()) {
         return Some(index);
@@ -392,6 +394,15 @@ mod tests {
             |track: &str, time: &str| format!("FILE a WAVE\nTRACK {track} AUDIO\nINDEX 01 {time}");
         assert!(parse(&sheet("01", "999999999999999999:00:00")).is_err(), "overflows");
         assert!(parse(&sheet("00", "00:00:00")).is_err(), "0 marks a whole file");
+    }
+
+    #[test]
+    fn a_file_name_without_a_file_matches_nothing() {
+        let sheet = Path::new("/music/album/a.cue");
+        let by_stem = HashMap::from([(stem_key(Path::new("/music/album.flac")).unwrap(), vec![0])]);
+        for name in ["", ".", "sub/.."] {
+            assert_eq!(resolve(sheet, name, &HashMap::new(), &by_stem), None, "{name:?}");
+        }
     }
 
     #[test]
