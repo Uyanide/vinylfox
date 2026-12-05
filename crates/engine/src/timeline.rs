@@ -2,6 +2,7 @@
 //!
 //! The decode thread runs up to a ring ahead of what is heard, so it records marks at
 //! output frame numbers; events fire once the output has consumed up to a mark.
+//!
 //! Compressed bytes are recorded the same way, so the live bitrate follows what is heard.
 
 use std::collections::VecDeque;

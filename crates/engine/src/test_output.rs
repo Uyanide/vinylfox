@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use crate::consts::{OUTPUT_CHANNELS, TEST_POLL};
+use crate::consts::{OUTPUT_CHANNELS, PERIOD_FRAMES, TEST_POLL};
 use crate::shared::{Renderer, Shared};
 
 pub struct TestOutput {
@@ -49,7 +49,7 @@ impl TestOutput {
         assert!(!self.shared.paused.load(Ordering::Relaxed), "paused output never ends");
         let mut all = Vec::new();
         loop {
-            let (data, taken) = self.render_counted(1024);
+            let (data, taken) = self.render_counted(PERIOD_FRAMES as usize);
             all.extend_from_slice(&data[..taken * OUTPUT_CHANNELS]);
             if self.drained() && self.queued() == 0 {
                 return all;

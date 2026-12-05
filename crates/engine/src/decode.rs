@@ -1,4 +1,4 @@
-//! Decode thread: source -> symphonia -> downmix -> resample -> gain -> ring.
+//! Decode thread: source -> symphonia -> downmix -> resample -> ring.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

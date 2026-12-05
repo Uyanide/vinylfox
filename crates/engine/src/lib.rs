@@ -51,7 +51,9 @@ pub struct TrackInfo {
 
 #[derive(Debug)]
 pub enum Event {
-    /// The track became audible.
+    /// The track became the current one, as of where its audio begins in the output.
+    ///
+    /// This also fires while paused; `position` is `Some` from here on.
     Started { token: Token, info: TrackInfo },
     /// The track played to its end.
     Ended { token: Token },
