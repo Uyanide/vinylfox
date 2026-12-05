@@ -34,7 +34,7 @@ pub struct FilterSet {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Quality {
     Lossy { codec: String, bitrate_kbps: Option<u32> },
-    Lossless { codec: String, bits: Option<u32>, sample_rate: u32 },
+    Lossless { codec: String, bits: Option<u8>, sample_rate: u32 },
 }
 
 /// A choice offered for a dimension: its key and a display name.
