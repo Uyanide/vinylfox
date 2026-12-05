@@ -122,6 +122,8 @@ fn parse(text: &str) -> Result<Sheet> {
                     finish(&mut sheet, track.take());
                     let (number, kind) = split_word(rest);
                     let number = number.parse().context("invalid track number")?;
+                    // 0 is the index key of a whole file.
+                    ensure!(number > 0, "invalid track number 0");
                     let audio = kind.eq_ignore_ascii_case("AUDIO");
                     track = Some(Pending { number, audio, ..Pending::default() });
                 }
@@ -389,6 +391,7 @@ mod tests {
         let sheet =
             |track: &str, time: &str| format!("FILE a WAVE\nTRACK {track} AUDIO\nINDEX 01 {time}");
         assert!(parse(&sheet("01", "999999999999999999:00:00")).is_err(), "overflows");
+        assert!(parse(&sheet("00", "00:00:00")).is_err(), "0 marks a whole file");
     }
 
     #[test]
