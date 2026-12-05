@@ -139,12 +139,17 @@ impl SearchIndex {
     /// Every whitespace-separated term must match; a track term may match its title, one
     /// of its artists or its album.
     pub fn search(&self, query: &str) -> Hits {
-        let terms: Vec<Box<[char]>> =
-            query.split_whitespace().map(fold).filter(|term| !term.is_empty()).collect();
+        // Past `MAX_TERM` a term is cut short, which only widens what it matches.
+        let terms: Vec<Box<[char]>> = query
+            .split_whitespace()
+            .map(|term| -> Box<[char]> { fold(term).iter().copied().take(MAX_TERM).collect() })
+            .filter(|term| !term.is_empty())
+            .collect();
         if terms.is_empty() {
             return Hits::default();
         }
-        let whole: Box<[char]> = terms.iter().flat_map(|term| term.iter().copied()).collect();
+        let whole: Box<[char]> =
+            terms.iter().flat_map(|term| term.iter().copied()).take(MAX_TERM).collect();
         let named = |entries: &[Entry]| -> Vec<Vec<bool>> {
             terms
                 .iter()
@@ -183,6 +188,9 @@ impl SearchIndex {
     }
 }
 
+/// Longest term the matcher's bitset holds: one bit per position, plus the end.
+const MAX_TERM: usize = u128::BITS as usize - 1;
+
 fn fold(text: &str) -> Box<[char]> {
     text::words(text).iter().flat_map(|word| word.chars()).collect()
 }
@@ -193,9 +201,9 @@ fn file_stem(path: Vec<u8>) -> String {
 }
 
 fn rank(text: &[char], query: &[char]) -> Rank {
-    if matches_at(text, 0, query, 0, true) {
+    if matches(text, query, true, true) {
         Rank::Exact
-    } else if matches_at(text, 0, query, 0, false) {
+    } else if matches(text, query, true, false) {
         Rank::Prefix
     } else {
         Rank::Inside
@@ -203,33 +211,56 @@ fn rank(text: &[char], query: &[char]) -> Rank {
 }
 
 fn contains(text: &[char], term: &[char]) -> bool {
-    (0..text.len()).any(|at| matches_at(text, at, term, 0, false))
+    matches(text, term, false, false)
 }
 
-/// Whether `term[j..]` matches `text` from `i`, through to its end if `to_end`.
-fn matches_at(text: &[char], i: usize, term: &[char], j: usize, to_end: bool) -> bool {
-    let Some(&query) = term.get(j) else { return !to_end || i == text.len() };
-    let Some(&c) = text.get(i) else { return false };
-    if c == query && matches_at(text, i + 1, term, j + 1, to_end) {
-        return true;
-    }
-    if !query.is_ascii_lowercase() {
-        return false;
-    }
-    let Some(readings) = c.to_pinyin_multi() else { return false };
-    readings.into_iter().any(|reading| {
-        let mut next = j;
-        for letter in reading.plain().chars() {
-            if !term.get(next).is_some_and(|&q| same_letter(letter, q)) {
-                return false;
+/// Whether `term` matches `text` from its start (`anchored`) or anywhere, through to its
+/// end if `to_end`.
+///
+/// Tracks the set of term positions reached so far as a bitset, so polyphones sharing
+/// prefixes cost O(text x term) instead of backtracking. `term` holds at most `MAX_TERM`.
+fn matches(text: &[char], term: &[char], anchored: bool, to_end: bool) -> bool {
+    let len = term.len();
+    let done = 1u128 << len;
+    let mut reached = 1u128;
+    for &c in text {
+        if !anchored {
+            reached |= 1;
+        }
+        if reached & done != 0 && !to_end {
+            return true;
+        }
+        let mut next = 0u128;
+        let mut readings = None;
+        let mut pending = reached & (done - 1);
+        while pending != 0 {
+            let j = pending.trailing_zeros() as usize;
+            pending &= pending - 1;
+            let query = term[j];
+            if c == query {
+                next |= 1 << (j + 1);
             }
-            next += 1;
-            if matches_at(text, i + 1, term, next, to_end) {
-                return true;
+            if !query.is_ascii_lowercase() {
+                continue;
+            }
+            let Some(multi) = *readings.get_or_insert_with(|| c.to_pinyin_multi()) else {
+                continue;
+            };
+            for reading in multi {
+                for (k, letter) in (j..len).zip(reading.plain().chars()) {
+                    if !same_letter(letter, term[k]) {
+                        break;
+                    }
+                    next |= 1 << (k + 1);
+                }
             }
         }
-        false
-    })
+        reached = next;
+        if anchored && reached == 0 {
+            return false;
+        }
+    }
+    reached & done != 0
 }
 
 /// `ü` is typed as `v` by convention, or as `u`.
@@ -311,6 +342,18 @@ mod tests {
         let hits = index.search("zhou");
         assert_eq!((hits.artists, hits.tracks), (vec![10], vec![1, 2]));
         assert_eq!(index.search(" ~ ").tracks, [] as [i64; 0], "nothing left to match");
+    }
+
+    #[test]
+    fn polyphone_runs_do_not_backtrack() {
+        // Readings with equal plain forms used to branch per character: ~55 ms at 20.
+        let title = "子".repeat(60);
+        let started = Instant::now();
+        let hits = index(&[title.as_str()]).search(&format!("{}x", "zi".repeat(59)));
+        assert!(hits.tracks.is_empty());
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        let long = "a".repeat(300);
+        assert_eq!(index(&[long.as_str()]).search(&long).tracks, [1], "long terms are cut");
     }
 
     /// Acceptance: `cargo test --release -- --ignored search_benchmark`.
