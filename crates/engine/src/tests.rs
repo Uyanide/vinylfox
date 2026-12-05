@@ -177,3 +177,54 @@ fn events_may_query_the_position() {
     let events: Vec<_> = events.try_iter().collect();
     assert!(matches!(events[..], [Event::Started { .. }, Event::Ended { .. }]), "{events:?}");
 }
+
+#[test]
+fn volume_ramps_and_clamps() {
+    let (mut engine, mut output, _events) = engine();
+    engine.load(source("ramp-48000.flac"));
+    output.render(4800);
+    engine.set_volume(f32::NAN);
+    let silent = left(&output.render(4800));
+    let ramp = (consts::VOLUME_RAMP.as_secs_f32() * RATE as f32) as usize;
+    assert!(silent[..ramp].windows(2).all(|w| w[1].abs() <= w[0].abs() + 1e-6), "no ramp down");
+    assert!(silent[ramp + 1..].iter().all(|&s| s == 0.0), "NaN is silence");
+    engine.set_volume(7.0);
+    let loud = left(&output.render(4800));
+    assert_ramp(&loud, ramp + 1..4800, Duration::from_millis(200), "volume clamped to 1");
+}
+
+#[test]
+fn replacing_a_track_ends_only_the_new_one() {
+    let (mut engine, mut output, events) = engine();
+    let first = engine.load(source("ramp-44100.flac"));
+    output.render(4800);
+    let second = engine.load(source("ramp-48000.flac"));
+    let data = output.render_to_end();
+    assert_eq!(left(&data).len(), RAMP_FRAMES);
+    let events: Vec<_> = events.try_iter().collect();
+    assert!(
+        matches!(
+            events[..],
+            [Event::Started { token: a, .. }, Event::Started { token: b, .. }, Event::Ended { token: c }]
+                if a == first && b == second && c == second
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn seeks_into_a_fully_decoded_tail() {
+    let (mut engine, mut output, events) = engine();
+    let token = engine.load(source("ramp-48000.flac"));
+    // The 0.5 s track fits the ring whole, so decoding is done before the seek.
+    output.render(1);
+    engine.seek(Duration::from_millis(200));
+    let frames = left(&output.render(2400));
+    assert_ramp(&frames, EDGE..2400, Duration::from_millis(200), "tail seek");
+
+    output.render_to_end();
+    engine.seek(Duration::ZERO);
+    assert!(output.render(2400).iter().all(|&s| s == 0.0), "seek after the end heard");
+    let events: Vec<_> = events.try_iter().collect();
+    assert!(matches!(events[..], [Event::Started { .. }, Event::Ended { token: t }] if t == token));
+}
