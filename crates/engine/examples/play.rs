@@ -1,0 +1,100 @@
+//! Plays files on the default output device, driven by commands on stdin.
+//!
+//! The file list is the queue: the next file loads when one ends or fails.
+
+use std::io::BufRead;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use engine::{Engine, Event};
+use provider::{Input, ReplayGain, Source};
+
+const USAGE: &str = "\
+usage: play [--host <name>] <file>...
+commands: p (pause/resume) | s <secs> (seek) | v <0..1> (volume) | n (next) | x (stop)
+          i (position) | q (quit)";
+
+enum Message {
+    Engine(Event),
+    Line(String),
+}
+
+fn main() {
+    tracing_subscriber::fmt().with_writer(std::io::stderr).init();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let host = match args.first().map(String::as_str) {
+        Some("--host") if args.len() > 1 => Some(args.drain(..2).nth(1).expect("checked")),
+        _ => None,
+    };
+    let files: Vec<PathBuf> = args.into_iter().map(PathBuf::from).collect();
+    if files.is_empty() {
+        println!("{USAGE}\nhosts: {}", engine::hosts().join(", "));
+        return;
+    }
+    let (tx, rx) = mpsc::channel();
+    let events = tx.clone();
+    let mut engine = match Engine::start(host.as_deref(), move |event| {
+        let _ = events.send(Message::Engine(event));
+    }) {
+        Ok(engine) => engine,
+        Err(err) => {
+            println!("{err}");
+            return;
+        }
+    };
+    println!("output at {} Hz\n{USAGE}", engine.output_rate());
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if tx.send(Message::Line(line)).is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut index = 0;
+    let mut current = engine.load(source(&files[index]));
+    println!("loading {}", files[index].display());
+    while let Ok(message) = rx.recv() {
+        let advance = match message {
+            Message::Engine(event) => {
+                println!("{event:?}");
+                matches!(event, Event::Ended { token } | Event::Failed { token, .. } if token == current)
+            }
+            Message::Line(line) => {
+                let mut words = line.split_whitespace();
+                match (words.next(), words.next()) {
+                    (Some("p"), _) if engine.is_paused() => engine.play(),
+                    (Some("p"), _) => engine.pause(),
+                    (Some("s"), Some(secs)) => match secs.parse::<f64>() {
+                        Ok(secs) if secs >= 0.0 => engine.seek(Duration::from_secs_f64(secs)),
+                        _ => println!("bad seconds: {secs}"),
+                    },
+                    (Some("v"), Some(volume)) => match volume.parse() {
+                        Ok(volume) => engine.set_volume(volume),
+                        Err(_) => println!("bad volume: {volume}"),
+                    },
+                    (Some("x"), _) => engine.stop(),
+                    (Some("i"), _) => println!("{:?}", engine.position()),
+                    (Some("q"), _) => break,
+                    (Some("n"), _) => {}
+                    _ => println!("{USAGE}"),
+                }
+                line.trim() == "n"
+            }
+        };
+        if advance {
+            index += 1;
+            let Some(file) = files.get(index) else {
+                println!("queue finished");
+                continue;
+            };
+            println!("loading {}", file.display());
+            current = engine.load(source(file));
+        }
+    }
+}
+
+fn source(path: &std::path::Path) -> Source {
+    Source { input: Input::File(path.to_owned()), segment: None, gain: ReplayGain::default() }
+}

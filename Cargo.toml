@@ -17,6 +17,8 @@ provider = { package = "vinylfox-provider", path = "crates/provider" }
 anyhow = "1.0.105"
 crossterm = "0.29.0"
 clap = { version = "4.6.10", features = ["derive"] }
+# Linux: PipeWire first, then PulseAudio, then ALSA (cpal `default_host` order).
+cpal = { version = "0.18.2", features = ["pipewire", "pulseaudio"] }
 dirs = "7.0.0"
 encoding_rs = "0.8.44"
 lofty = "0.25.5"
@@ -24,10 +26,18 @@ notify = "9.0.0"
 # Plain readings with every heteronym; tone styles are not needed.
 pinyin = { version = "0.11.0", default-features = false, features = ["plain", "heteronym"] }
 ratatui = "0.30.2"
+rtrb = "0.4.1"
+rubato = "5.1.0"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_ignored = "0.1.14"
 serde_path_to_error = "0.1.20"
+# Formats the library indexes as playable; CAF and Matroska wait for header probing.
+symphonia = { version = "0.6.1", default-features = false, features = [
+    "opt-simd", "all-meta", "aac", "adpcm", "aiff", "alac", "flac", "isomp4", "mpa", "ogg",
+    "pcm", "vorbis", "wav",
+] }
+symphonia-adapter-libopus = "0.3.0"
 tempfile = "3.27.0"
 toml = "1.2.3"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "signal", "macros"] }

@@ -42,6 +42,14 @@ jobs:
       - name: Install toolchain
         run: rustup toolchain install
 
+      # The PipeWire and ALSA bindings link system libraries; bindgen needs libclang.
+      # The bundled libopus builds with cmake, preinstalled on every runner.
+      - name: Install audio libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev libasound2-dev libclang-dev
+
       - uses: Swatinem/rust-cache@v2
 
       - name: Clippy

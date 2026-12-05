@@ -1,1 +1,221 @@
 //! Provider-agnostic playback: decode, resample, buffer, output, stream download.
+//!
+//! The engine plays one track at a time; which track comes next is the caller's business.
+//! Commands take effect asynchronously, within milliseconds; events report what was heard.
+
+mod consts;
+mod decode;
+mod downmix;
+mod error;
+mod output;
+mod resample;
+mod shared;
+mod source;
+#[cfg(any(test, feature = "test-output"))]
+mod test_output;
+#[cfg(test)]
+mod tests;
+mod timeline;
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Sender};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use provider::{AudioQuality, Source};
+
+pub use error::Error;
+pub use output::hosts;
+#[cfg(any(test, feature = "test-output"))]
+pub use test_output::TestOutput;
+
+use consts::{OUTPUT_CHANNELS, REPORT_INTERVAL, RING_CAPACITY};
+use decode::{Command, Decoder};
+use output::Output;
+use shared::{EventSink, Shared};
+
+/// Names a loaded track in events; assigned by the engine, unique per engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Token(u64);
+
+/// Properties measured when a track is opened.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackInfo {
+    /// `None` for codecs outside `provider::Codec`.
+    pub quality: Option<AudioQuality>,
+    pub duration: Option<Duration>,
+    /// Channels of the source, before the downmix to stereo.
+    pub channels: Option<usize>,
+}
+
+#[derive(Debug)]
+pub enum Event {
+    /// The track became audible.
+    Started { token: Token, info: TrackInfo },
+    /// The track played to its end.
+    Ended { token: Token },
+    /// The track could not be opened, or stopped on an error.
+    Failed { token: Token, error: Error },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    pub token: Token,
+    /// Position within the track, as heard.
+    pub at: Duration,
+    /// Compressed bitrate of the last second heard; `None` until enough was heard.
+    pub bitrate_kbps: Option<u32>,
+}
+
+pub struct Engine {
+    shared: Arc<Shared>,
+    commands: Sender<Command>,
+    next_token: u64,
+    decoder: Option<JoinHandle<()>>,
+    /// Dropped to stop the reporter thread.
+    reporter: Option<(Sender<()>, JoinHandle<()>)>,
+    output: Option<Output>,
+}
+
+impl Engine {
+    /// Opens the default output device of `host` (one of `hosts()`, `None` for the platform's
+    /// preferred one); `events` is called from engine threads.
+    pub fn start(
+        host: Option<&str>,
+        events: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Result<Self, Error> {
+        let rate = output::probe_rate(host)?;
+        let (mut engine, producer) = Self::new(rate, Arc::new(events));
+        engine.output = Some(Output::start(host, Arc::clone(&engine.shared))?);
+        engine.spawn_reporter()?;
+        engine.spawn_decoder(producer)?;
+        Ok(engine)
+    }
+
+    /// An engine whose output the caller drives; events fire during `TestOutput::render`.
+    #[cfg(any(test, feature = "test-output"))]
+    pub fn with_test_output(
+        rate: u32,
+        events: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Result<(Self, TestOutput), Error> {
+        let (mut engine, producer) = Self::new(rate, Arc::new(events));
+        engine.spawn_decoder(producer)?;
+        let output = TestOutput::new(Arc::clone(&engine.shared));
+        Ok((engine, output))
+    }
+
+    fn new(rate: u32, events: EventSink) -> (Self, rtrb::Producer<f32>) {
+        let capacity = (RING_CAPACITY.as_secs_f64() * f64::from(rate)) as usize * OUTPUT_CHANNELS;
+        let (producer, consumer) = rtrb::RingBuffer::new(capacity);
+        let shared = Arc::new(Shared::new(consumer, rate, events));
+        let (commands, _) = mpsc::channel();
+        let engine =
+            Self { shared, commands, next_token: 0, decoder: None, reporter: None, output: None };
+        (engine, producer)
+    }
+
+    fn spawn_decoder(&mut self, producer: rtrb::Producer<f32>) -> Result<(), Error> {
+        let (commands, rx) = mpsc::channel();
+        let decoder = Decoder::new(Arc::clone(&self.shared), producer, rx);
+        let thread = std::thread::Builder::new()
+            .name("decode".into())
+            .spawn(move || decoder.run())
+            .map_err(|err| Error::Output(err.to_string()))?;
+        self.commands = commands;
+        self.decoder = Some(thread);
+        Ok(())
+    }
+
+    fn spawn_reporter(&mut self) -> Result<(), Error> {
+        let (stop, stop_rx) = mpsc::channel::<()>();
+        let shared = Arc::clone(&self.shared);
+        let mut underruns = 0;
+        let thread = std::thread::Builder::new()
+            .name("engine-events".into())
+            .spawn(move || {
+                while let Err(mpsc::RecvTimeoutError::Timeout) =
+                    stop_rx.recv_timeout(REPORT_INTERVAL)
+                {
+                    shared.report();
+                    let total = shared.underrun_frames.load(Ordering::Relaxed);
+                    if total != underruns {
+                        tracing::debug!("output underrun: {} frames", total - underruns);
+                        underruns = total;
+                    }
+                }
+            })
+            .map_err(|err| Error::Output(err.to_string()))?;
+        self.reporter = Some((stop, thread));
+        Ok(())
+    }
+
+    fn send(&self, command: Command) {
+        self.shared.backlog.fetch_add(1, Ordering::SeqCst);
+        if self.commands.send(command).is_err() {
+            self.shared.backlog.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Replaces whatever plays with `source`; the paused state is kept.
+    pub fn load(&mut self, source: Source) -> Token {
+        let token = Token(self.next_token);
+        self.next_token += 1;
+        self.send(Command::Load(token, Box::new(source)));
+        token
+    }
+
+    pub fn play(&self) {
+        self.shared.paused.store(false, Ordering::Relaxed);
+    }
+
+    pub fn pause(&self) {
+        self.shared.paused.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.shared.paused.load(Ordering::Relaxed)
+    }
+
+    /// Seeks within the current track; past its end, the track ends.
+    pub fn seek(&self, to: Duration) {
+        self.send(Command::Seek(to));
+    }
+
+    /// Linear gain applied at the output, clamped to `0.0..=1.0`; takes effect within a period.
+    pub fn set_volume(&self, volume: f32) {
+        let volume = if volume.is_nan() { 0.0 } else { volume.clamp(0.0, 1.0) };
+        self.shared.volume.store(volume.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Stops playback; no `Ended` follows.
+    pub fn stop(&self) {
+        self.send(Command::Stop);
+    }
+
+    /// The track being heard and the position within it.
+    pub fn position(&self) -> Option<Position> {
+        self.shared.report();
+        let consumed = self.shared.consumed.load(Ordering::Acquire);
+        self.shared.timeline().position(consumed)
+    }
+
+    /// Sample rate every track is resampled to.
+    pub fn output_rate(&self) -> u32 {
+        self.shared.rate
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.commands.send(Command::Quit);
+        if let Some(thread) = self.decoder.take() {
+            let _ = thread.join();
+        }
+        if let Some((stop, thread)) = self.reporter.take() {
+            drop(stop);
+            let _ = thread.join();
+        }
+        drop(self.output.take());
+    }
+}

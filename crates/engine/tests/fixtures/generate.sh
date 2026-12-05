@@ -1,0 +1,24 @@
+#!/bin/sh
+# Regenerates the engine fixtures; needs ffmpeg.
+set -eu
+cd "$(dirname "$0")"
+
+# Ramps rise by 0.9 per second over 0.5 s, so a sample's value tells the time it was taken from.
+for rate in 44100 48000 96000 192000; do
+    ffmpeg -nostdin -hide_banner -loglevel error -y \
+        -f lavfi -i "aevalsrc=exprs=0.9*t|0.9*t:s=$rate:d=0.5" \
+        -c:a flac -sample_fmt s16 "ramp-$rate.flac"
+done
+
+# Constant levels per speaker: FL, FR, FC, LFE, BL, BR (the FLAC default 5.1 order).
+ffmpeg -nostdin -hide_banner -loglevel error -y \
+    -f lavfi -i "aevalsrc=exprs=0.1|0.2|0.3|0.05|0.15|0.25:s=48000:d=0.5:channel_layout=5.1" \
+    -c:a flac -sample_fmt s16 surround51.flac
+ffmpeg -nostdin -hide_banner -loglevel error -y \
+    -f lavfi -i "aevalsrc=exprs=0.4:s=48000:d=0.5" \
+    -c:a flac -sample_fmt s16 mono.flac
+
+# Uncompressed, so the bitrate is exact: 48000 Hz * 16 bit * 1 channel = 768 kbps.
+ffmpeg -nostdin -hide_banner -loglevel error -y \
+    -f lavfi -i "aevalsrc=exprs=0.9*t:s=48000:d=0.5" \
+    -c:a pcm_s16le pcm768k.wav
