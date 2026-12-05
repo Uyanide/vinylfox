@@ -22,7 +22,7 @@ jobs:
       - name: Generate audio
         run: crates/engine/tests/manual-audio.sh audio
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: audio
           path: audio
@@ -54,7 +54,7 @@ jobs:
       - name: Build player
         run: cargo build --release --locked --workspace --example play
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: audio
           path: pack/audio
@@ -69,7 +69,7 @@ jobs:
           cp crates/engine/tests/PACK.md pack/README.md
           ls -l pack pack/audio
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: test-pack-${{ runner.os }}
           path: pack
