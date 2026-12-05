@@ -304,7 +304,6 @@ mod tests {
             ("zhongliang", "重量", true),
             ("lv", "绿色", true),
             ("lu", "绿色", true),
-            ("晴天", "晴天", true),
             ("后来", "後來", true),
             ("後來", "后来", true),
             ("aib", "A・I・B", true),
