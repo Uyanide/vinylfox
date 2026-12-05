@@ -269,3 +269,11 @@ fn reads_matroska_tags_by_spec_and_as_ffmpeg_writes_them() {
     let spec = Tags { artists: vec!["AA".into()], album_gain: some("-7.00 dB"), ..base };
     assert_eq!(probe(&fixture("spec.mka")).unwrap().tags, spec);
 }
+
+#[test]
+fn older_tag_blocks_fill_gaps() {
+    let tags = probe(&fixture("id3.mp3")).unwrap().tags;
+    let expected =
+        Tags { title: Some("Title".into()), album: Some("Album".into()), ..Tags::default() };
+    assert_eq!(tags, expected);
+}

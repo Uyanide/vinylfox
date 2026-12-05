@@ -38,3 +38,6 @@ probe -c:a flac -sample_fmt s16 \
 # The spec layout: TITLE per level, the album artist inherited by the track.
 probe -c:a flac -sample_fmt s16 -map_metadata -1 -metadata title=Ignored spec.mka
 mkvpropedit --quiet spec.mka --tags global:spec-tags.xml
+# ID3v2 with the title only, then an ID3v1 block that alone names the album.
+probe -c:a libmp3lame -id3v2_version 3 -write_id3v1 0 -metadata title=Title id3.mp3
+printf 'TAG%-30s%-30s%-30s%-4s%-30s\377' '' '' Album '' '' >> id3.mp3

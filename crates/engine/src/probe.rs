@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use provider::AudioQuality;
 use symphonia::core::formats::well_known::FORMAT_ID_MKV;
-use symphonia::core::meta::{StandardTag, Tag};
+use symphonia::core::meta::{Metadata, MetadataRevision, StandardTag, Tag};
 
 use crate::source::{self, AudioTrack};
 use crate::{Error, TrackInfo, matroska};
@@ -35,6 +35,25 @@ pub struct Tags {
     pub album_peak: Option<String>,
 }
 
+impl Tags {
+    /// Fills the fields this lacks from `other`.
+    fn or(self, other: Tags) -> Tags {
+        let list = |list: Vec<String>, other| if list.is_empty() { other } else { list };
+        Tags {
+            title: self.title.or(other.title),
+            artists: list(self.artists, other.artists),
+            album: self.album.or(other.album),
+            album_artists: list(self.album_artists, other.album_artists),
+            disc: self.disc.or(other.disc),
+            track: self.track.or(other.track),
+            track_gain: self.track_gain.or(other.track_gain),
+            track_peak: self.track_peak.or(other.track_peak),
+            album_gain: self.album_gain.or(other.album_gain),
+            album_peak: self.album_peak.or(other.album_peak),
+        }
+    }
+}
+
 pub fn probe(path: &Path) -> Result<Probe, Error> {
     let mut format = source::open_format(path)?;
     let mut info = AudioTrack::of(format.as_ref())?.info;
@@ -47,16 +66,32 @@ pub fn probe(path: &Path) -> Result<Probe, Error> {
     let matroska = format.format_info().format == FORMAT_ID_MKV;
     // Tags aimed at a track name it by an id the reader does not map to its tracks.
     let single = format.tracks().len() == 1;
-    let tags: Vec<Tag> = match format.metadata().skip_to_latest() {
-        Some(revision) => {
-            let per_track = revision.per_track.iter().filter(|_| single);
-            let per_track = per_track.flat_map(|track| &track.metadata.tags);
-            revision.media.tags.iter().chain(per_track).cloned().collect()
-        }
-        None => Vec::new(),
+    let tags_of = |revision: &MetadataRevision| -> Vec<Tag> {
+        let per_track = revision.per_track.iter().filter(|_| single);
+        let per_track = per_track.flat_map(|track| &track.metadata.tags);
+        revision.media.tags.iter().chain(per_track).cloned().collect()
     };
-    let tags = if matroska { matroska::tags(path, &tags) } else { standard(&tags) };
+    let revisions = newest_first(format.metadata());
+    let tags = if matroska {
+        // The Tags elements of one segment stand side by side.
+        matroska::tags(path, &revisions.iter().flat_map(tags_of).collect::<Vec<_>>())
+    } else {
+        // Blocks around the container (ID3v1 next to ID3v2, say) only fill gaps.
+        let each = revisions.iter().map(|revision| standard(&tags_of(revision)));
+        each.fold(Tags::default(), Tags::or)
+    };
     Ok(Probe { info, tags })
+}
+
+/// Every revision, the newest first; a reader pushes the container's own tags last.
+fn newest_first(mut log: Metadata<'_>) -> Vec<MetadataRevision> {
+    let mut revisions = Vec::new();
+    while let Some(older) = log.pop() {
+        revisions.push(older);
+    }
+    revisions.extend(log.current().cloned());
+    revisions.reverse();
+    revisions
 }
 
 fn estimate_kbps(size: u64, duration: Duration) -> Option<u32> {
