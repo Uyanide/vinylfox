@@ -22,8 +22,8 @@ pub const RING_FULL_BACKOFF: Duration = Duration::from_millis(5);
 pub const RESAMPLE_CHUNK_FRAMES: usize = 1024;
 
 // Volume
-/// Length of the linear volume ramp, in output frames; avoids clicks on change.
-pub const VOLUME_RAMP_FRAMES: usize = 480;
+/// Length of the linear volume ramp; avoids clicks on change.
+pub const VOLUME_RAMP: Duration = Duration::from_millis(10);
 
 // Events
 /// How often playback is checked for crossing a track boundary.

@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
-use crate::consts::{OUTPUT_CHANNELS, VOLUME_RAMP_FRAMES};
+use crate::consts::{OUTPUT_CHANNELS, VOLUME_RAMP};
 use crate::timeline::Timeline;
 use crate::{Event, Position};
 
@@ -114,11 +114,14 @@ impl Shared {
 /// Output-side state: the volume as currently ramped.
 pub struct Renderer {
     volume: f32,
+    /// Volume change per frame while ramping.
+    step: f32,
 }
 
 impl Renderer {
     pub fn new(shared: &Shared) -> Self {
-        Self { volume: shared.volume() }
+        let ramp_frames = (VOLUME_RAMP.as_secs_f64() * f64::from(shared.rate)).max(1.0);
+        Self { volume: shared.volume(), step: (1.0 / ramp_frames) as f32 }
     }
 
     /// Fills `data` (interleaved stereo) from the ring; never blocks unless `wait` is set.
@@ -163,7 +166,7 @@ impl Renderer {
         if self.volume == target && target == 1.0 {
             return;
         }
-        let step = 1.0 / VOLUME_RAMP_FRAMES as f32;
+        let step = self.step;
         for frame in data.as_chunks_mut::<OUTPUT_CHANNELS>().0 {
             self.volume += (target - self.volume).clamp(-step, step);
             for sample in frame {
