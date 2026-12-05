@@ -1,11 +1,12 @@
 //! State shared by the engine handle, the decode thread and the output.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
-use crate::Event;
 use crate::consts::{OUTPUT_CHANNELS, VOLUME_RAMP_FRAMES};
 use crate::timeline::Timeline;
+use crate::{Event, Position};
 
 pub type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
 
@@ -25,6 +26,10 @@ pub struct Shared {
     pub backlog: AtomicU64,
     pub underrun_frames: AtomicU64,
     pub timeline: Mutex<Timeline>,
+    /// Events taken from the timeline, in order, not yet sent.
+    outbox: Mutex<VecDeque<Event>>,
+    /// Held while the sink runs, so events go out one at a time.
+    delivery: Mutex<()>,
     pub events: EventSink,
 }
 
@@ -40,6 +45,8 @@ impl Shared {
             backlog: AtomicU64::new(0),
             underrun_frames: AtomicU64::new(0),
             timeline: Mutex::new(Timeline::new(rate)),
+            outbox: Mutex::new(VecDeque::new()),
+            delivery: Mutex::new(()),
             events,
         }
     }
@@ -53,14 +60,53 @@ impl Shared {
     }
 
     /// Applies reached timeline marks and sends their events.
-    ///
-    /// Sends under the timeline lock, so events from concurrent callers keep their order.
     pub fn report(&self) {
-        let mut events = Vec::new();
+        drop(self.settle());
+        self.deliver();
+    }
+
+    /// The current track and position, after applying the marks reached so far.
+    pub fn position(&self) -> Option<Position> {
+        let (timeline, consumed) = self.settle();
+        let position = timeline.position(consumed);
+        drop(timeline);
+        self.deliver();
+        position
+    }
+
+    /// Queues the events of the marks reached by `consumed`, which is returned with the lock.
+    fn settle(&self) -> (MutexGuard<'_, Timeline>, u64) {
         let mut timeline = self.timeline();
-        timeline.advance(self.consumed.load(Ordering::Acquire), &mut events);
-        for event in events {
-            (self.events)(event);
+        let consumed = self.consumed.load(Ordering::Acquire);
+        let mut events = Vec::new();
+        timeline.advance(consumed, &mut events);
+        self.outbox.lock().unwrap_or_else(PoisonError::into_inner).extend(events);
+        (timeline, consumed)
+    }
+
+    /// Sends queued events outside the timeline lock, so the sink may call back into the engine.
+    ///
+    /// When another call is already sending (or this is a callback from the sink), that
+    /// call sends the new events too.
+    fn deliver(&self) {
+        loop {
+            {
+                let _turn = match self.delivery.try_lock() {
+                    Ok(turn) => turn,
+                    Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                    Err(TryLockError::WouldBlock) => return,
+                };
+                loop {
+                    let next =
+                        self.outbox.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
+                    let Some(event) = next else { break };
+                    (self.events)(event);
+                }
+            }
+            // An event queued while the last one was being sent saw the turn taken.
+            if self.outbox.lock().unwrap_or_else(PoisonError::into_inner).is_empty() {
+                return;
+            }
         }
     }
 }

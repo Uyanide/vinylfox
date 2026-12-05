@@ -158,3 +158,22 @@ fn pause_holds_and_stop_silences() {
         "{events:?}"
     );
 }
+
+#[test]
+fn events_may_query_the_position() {
+    let slot: Arc<std::sync::OnceLock<Arc<Shared>>> = Arc::default();
+    let (tx, events) = mpsc::channel();
+    let callback_slot = Arc::clone(&slot);
+    let (mut engine, mut output) = Engine::with_test_output(RATE, move |event| {
+        if let Some(shared) = callback_slot.get() {
+            shared.position();
+        }
+        let _ = tx.send(event);
+    })
+    .unwrap();
+    let _ = slot.set(Arc::clone(&engine.shared));
+    engine.load(source("ramp-48000.flac"));
+    output.render_to_end();
+    let events: Vec<_> = events.try_iter().collect();
+    assert!(matches!(events[..], [Event::Started { .. }, Event::Ended { .. }]), "{events:?}");
+}

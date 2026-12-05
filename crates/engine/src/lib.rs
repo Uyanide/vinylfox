@@ -195,9 +195,7 @@ impl Engine {
 
     /// The track being heard and the position within it.
     pub fn position(&self) -> Option<Position> {
-        self.shared.report();
-        let consumed = self.shared.consumed.load(Ordering::Acquire);
-        self.shared.timeline().position(consumed)
+        self.shared.position()
     }
 
     /// Sample rate every track is resampled to.
