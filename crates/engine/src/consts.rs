@@ -13,6 +13,22 @@ pub const PERIOD_FRAMES: u32 = 1024;
 /// Id of cpal's synthetic PipeWire device that follows the default sink; never listed.
 pub const PIPEWIRE_DEFAULT_SINK: &str = "sink_default";
 
+// Device loss
+/// Callback silence that counts as a lost pinned device; ALSA bridges can stall silently.
+pub const WATCHDOG_STALL: Duration = Duration::from_millis(500);
+/// How often the output thread checks the watchdog.
+pub const WATCHDOG_POLL: Duration = Duration::from_millis(100);
+/// How long after a default-device change a vanishing device still counts as its cause.
+///
+/// The device list lags the change notice by up to a few hundred ms.
+pub const DEVICE_SETTLE: Duration = Duration::from_millis(500);
+/// Device list polling while a default-device change is checked.
+pub const DEVICE_SETTLE_POLL: Duration = Duration::from_millis(10);
+/// Wait before rebuilding a lost stream on the default device.
+pub const REBUILD_DELAY: Duration = Duration::from_millis(100);
+/// Wait between rebuild attempts while no device can be opened.
+pub const REBUILD_RETRY: Duration = Duration::from_secs(1);
+
 // Ring buffer
 /// Decoded audio held between the decode thread and the output.
 pub const RING_CAPACITY: Duration = Duration::from_millis(500);

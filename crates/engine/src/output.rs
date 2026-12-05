@@ -1,15 +1,24 @@
-//! cpal output on its own thread, which owns the stream (not `Send` on every host).
+//! cpal output on its own thread, which owns the stream (not `Send` on every host) and
+//! rebuilds it when its device goes away.
 
+use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, DeviceDirection, DeviceId, HostId, OutputCallbackInfo, StreamConfig};
+use cpal::{
+    BufferSize, DeviceDirection, DeviceId, ErrorKind, HostId, OutputCallbackInfo, StreamConfig,
+};
 
-use crate::Error;
-use crate::consts::{OUTPUT_CHANNELS, PERIOD_FRAMES, PIPEWIRE_DEFAULT_SINK};
+use crate::consts::{
+    DEVICE_SETTLE, DEVICE_SETTLE_POLL, OUTPUT_CHANNELS, PERIOD_FRAMES, PIPEWIRE_DEFAULT_SINK,
+    REBUILD_DELAY, REBUILD_RETRY, WATCHDOG_POLL, WATCHDOG_STALL,
+};
 use crate::shared::{Renderer, Shared};
+use crate::{Error, Event};
 
 /// Where the engine plays.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -108,29 +117,40 @@ fn default_device(host: &cpal::Host) -> Result<cpal::Device, Error> {
     host.default_output_device().ok_or_else(|| Error::Output("no output device".into()))
 }
 
-/// Keeps the stream alive until dropped.
+/// Keeps the stream alive and watched until dropped.
 pub struct Output {
-    stop: Option<mpsc::Sender<()>>,
+    notices: Sender<Notice>,
     thread: Option<JoinHandle<()>>,
+}
+
+enum Notice {
+    /// From the error callback of the stream built as `generation`.
+    Error {
+        generation: u64,
+        kind: ErrorKind,
+        message: String,
+    },
+    Quit,
 }
 
 impl Output {
     pub fn start(target: Target, shared: Arc<Shared>) -> Result<Self, Error> {
         let (ready_tx, ready_rx) = mpsc::channel();
-        let (stop, stop_rx) = mpsc::channel();
+        let (notices, rx) = mpsc::channel();
+        let mut supervisor = Supervisor::new(target, shared, notices.clone());
         let thread = std::thread::Builder::new()
             .name("output".into())
-            .spawn(move || match build(&target, shared) {
-                Ok(stream) => {
+            .spawn(move || match supervisor.build() {
+                Ok(()) => {
                     let _ = ready_tx.send(Ok(()));
-                    hold(stream, &stop_rx);
+                    supervisor.run(&rx);
                 }
                 Err(err) => {
                     let _ = ready_tx.send(Err(err));
                 }
             })
             .map_err(|err| Error::Output(err.to_string()))?;
-        let output = Self { stop: Some(stop), thread: Some(thread) };
+        let output = Self { notices, thread: Some(thread) };
         match ready_rx.recv() {
             Ok(Ok(())) => Ok(output),
             Ok(Err(err)) => Err(err),
@@ -141,44 +161,295 @@ impl Output {
 
 impl Drop for Output {
     fn drop(&mut self) {
-        drop(self.stop.take());
+        let _ = self.notices.send(Notice::Quit);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
     }
 }
 
-fn hold(stream: cpal::Stream, stop: &Receiver<()>) {
-    // Returns once the sender is dropped.
-    let _ = stop.recv();
-    drop(stream);
+/// Owns the stream on the output thread and rebuilds it when its device goes away.
+///
+/// A lost device pauses playback; output moves to the default device and stays paused.
+struct Supervisor {
+    /// The device is dropped once lost: output follows the default from then on.
+    target: Target,
+    shared: Arc<Shared>,
+    notices: Sender<Notice>,
+    stream: Option<cpal::Stream>,
+    /// Counts builds, so errors of a dropped stream are told apart.
+    generation: u64,
+    watch: DefaultWatch,
+    /// Watchdog baseline: `epoch` plus this many nanoseconds is the last callback.
+    beat: Arc<AtomicU64>,
+    epoch: Instant,
+    /// When the current stream was built; the watchdog baseline until its first callback.
+    built: Instant,
+    /// Next rebuild attempt while no stream runs.
+    retry_at: Instant,
+    /// A rebuild failed since the loss; later failures log quietly.
+    failing: bool,
 }
 
-fn build(target: &Target, shared: Arc<Shared>) -> Result<cpal::Stream, Error> {
-    let host = open_host(target.host.as_deref())?;
-    let device = match target.device.as_deref() {
-        Some(id) => {
-            find(&host, id).ok_or_else(|| Error::Output(format!("output device {id} went away")))?
+impl Supervisor {
+    fn new(target: Target, shared: Arc<Shared>, notices: Sender<Notice>) -> Self {
+        let now = Instant::now();
+        Self {
+            target,
+            shared,
+            notices,
+            stream: None,
+            generation: 0,
+            watch: DefaultWatch::default(),
+            beat: Arc::new(AtomicU64::new(0)),
+            epoch: now,
+            built: now,
+            retry_at: now,
+            failing: false,
         }
-        None => default_device(&host)?,
-    };
-    let config = StreamConfig {
-        channels: OUTPUT_CHANNELS as u16,
-        sample_rate: shared.rate,
-        buffer_size: BufferSize::Fixed(PERIOD_FRAMES),
-    };
-    let mut renderer = Renderer::new(&shared);
-    let rate = shared.rate;
-    let stream = device
-        .build_output_stream(
-            config,
-            move |data: &mut [f32], _: &OutputCallbackInfo| renderer.render(&shared, data, false),
-            |err: cpal::Error| tracing::warn!("output stream error: {err}"),
-            None,
-        )
-        .map_err(|err| Error::Output(err.to_string()))?;
-    stream.play().map_err(|err| Error::Output(err.to_string()))?;
-    let name = device.description().map(|d| d.to_string()).unwrap_or_default();
-    tracing::info!("output on {name} at {rate} Hz");
-    Ok(stream)
+    }
+
+    fn run(&mut self, notices: &Receiver<Notice>) {
+        loop {
+            let poll = if self.watch.is_checking() { DEVICE_SETTLE_POLL } else { WATCHDOG_POLL };
+            match notices.recv_timeout(poll) {
+                Ok(Notice::Error { generation, kind, message }) => {
+                    if generation == self.generation && self.stream.is_some() {
+                        self.on_error(kind, message);
+                    }
+                }
+                Ok(Notice::Quit) | Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            let now = Instant::now();
+            self.check_default(now);
+            self.check_callbacks(now);
+            self.retry(now);
+        }
+    }
+
+    fn on_error(&mut self, kind: ErrorKind, message: String) {
+        match kind {
+            ErrorKind::DeviceChanged => {
+                self.watch.changed(Instant::now(), self.consumed());
+            }
+            ErrorKind::DeviceNotAvailable
+            | ErrorKind::StreamInvalidated
+            | ErrorKind::HostUnavailable => self.lose(message, self.consumed()),
+            _ => tracing::warn!("output stream error: {message}"),
+        }
+    }
+
+    /// Settles a pending default-device change once the device list tells why it happened.
+    fn check_default(&mut self, now: Instant) {
+        if !self.watch.is_checking() {
+            return;
+        }
+        // A failed listing would make every device look gone; the next poll lists again.
+        let Some(listed) = self.listed_ids() else { return };
+        match self.watch.check(listed, now) {
+            Check::Pending => {}
+            Check::Switched => tracing::info!("default output device switched, following"),
+            Check::Vanished { ids, consumed } => {
+                // The stream already follows the new default; only playback stops.
+                self.pause(format!("{} went away", ids.join(", ")), consumed);
+            }
+        }
+    }
+
+    /// A pinned device that stalls without reporting an error (an ALSA bridge) is caught here.
+    ///
+    /// Not while following the default: rerouting it after a removal stalls callbacks ~1 s.
+    fn check_callbacks(&mut self, now: Instant) {
+        if self.stream.is_none() || self.target.device.is_none() {
+            return;
+        }
+        let beat = self.epoch + Duration::from_nanos(self.beat.load(Ordering::Relaxed));
+        let silent = now.duration_since(beat.max(self.built));
+        if silent > WATCHDOG_STALL {
+            let message = format!("no audio callback for {} ms", silent.as_millis());
+            self.lose(message, self.consumed());
+        }
+    }
+
+    fn retry(&mut self, now: Instant) {
+        if self.stream.is_some() || now < self.retry_at {
+            return;
+        }
+        match self.build() {
+            Ok(()) => self.failing = false,
+            Err(err) => {
+                match self.failing {
+                    false => tracing::warn!("cannot rebuild output, retrying: {err}"),
+                    true => tracing::debug!("cannot rebuild output: {err}"),
+                }
+                self.failing = true;
+                self.retry_at = now + REBUILD_RETRY;
+            }
+        }
+    }
+
+    /// Pauses, drops the stream and schedules a rebuild on the default device.
+    fn lose(&mut self, why: String, consumed: u64) {
+        self.pause(why, consumed);
+        self.stream = None;
+        self.watch.cancel();
+        self.target.device = None;
+        self.retry_at = Instant::now() + REBUILD_DELAY;
+    }
+
+    /// `consumed` is the frame count when the loss was first noticed.
+    fn pause(&self, why: String, consumed: u64) {
+        self.shared.paused.store(true, Ordering::Relaxed);
+        // Audio handed to the device after the loss may have played on another one.
+        let leaked = self.consumed().saturating_sub(consumed) as f64 / f64::from(self.shared.rate);
+        tracing::warn!(
+            "output device lost ({why}), paused; {:.0} ms handed out after the loss",
+            leaked * 1e3
+        );
+        self.shared.emit(Event::DeviceLost { reason: why });
+    }
+
+    fn consumed(&self) -> u64 {
+        self.shared.consumed.load(Ordering::Acquire)
+    }
+
+    fn listed_ids(&self) -> Option<HashSet<String>> {
+        let listed = listed(&open_host(self.target.host.as_deref()).ok()?).ok()?;
+        Some(listed.into_iter().map(|(id, _)| id.to_string()).collect())
+    }
+
+    fn build(&mut self) -> Result<(), Error> {
+        let host = open_host(self.target.host.as_deref())?;
+        let device = match self.target.device.as_deref() {
+            Some(id) => find(&host, id)
+                .ok_or_else(|| Error::Output(format!("output device {id} went away")))?,
+            None => default_device(&host)?,
+        };
+        let config = StreamConfig {
+            channels: OUTPUT_CHANNELS as u16,
+            sample_rate: self.shared.rate,
+            buffer_size: BufferSize::Fixed(PERIOD_FRAMES),
+        };
+        self.generation += 1;
+        let generation = self.generation;
+        let notices = self.notices.clone();
+        let shared = Arc::clone(&self.shared);
+        let mut renderer = Renderer::new(&shared);
+        let (beat, epoch) = (Arc::clone(&self.beat), self.epoch);
+        let stream = device
+            .build_output_stream(
+                config,
+                move |data: &mut [f32], _: &OutputCallbackInfo| {
+                    beat.store(epoch.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    renderer.render(&shared, data, false);
+                },
+                move |err: cpal::Error| {
+                    let (kind, message) = (err.kind(), err.to_string());
+                    let _ = notices.send(Notice::Error { generation, kind, message });
+                },
+                None,
+            )
+            .map_err(|err| Error::Output(err.to_string()))?;
+        stream.play().map_err(|err| Error::Output(err.to_string()))?;
+        let name = device.description().map(|d| d.to_string()).unwrap_or_default();
+        tracing::info!("output on {name} at {} Hz", self.shared.rate);
+        self.built = Instant::now();
+        self.stream = Some(stream);
+        self.watch.reset(self.listed_ids().unwrap_or_default());
+        Ok(())
+    }
+}
+
+/// Tells a switch of the default device from its removal: cpal reports both as `DeviceChanged`.
+///
+/// A device that leaves the list within `DEVICE_SETTLE` of the change counts as removed; the
+/// list lags the change, so it is polled for that long.
+#[derive(Default)]
+struct DefaultWatch {
+    /// Device ids listed when last settled.
+    known: HashSet<String>,
+    /// When the change under check fired, and the frames consumed by then.
+    pending: Option<(Instant, u64)>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Check {
+    Pending,
+    Switched,
+    Vanished { ids: Vec<String>, consumed: u64 },
+}
+
+impl DefaultWatch {
+    fn reset(&mut self, listed: HashSet<String>) {
+        self.known = listed;
+        self.pending = None;
+    }
+
+    fn cancel(&mut self) {
+        self.pending = None;
+    }
+
+    /// A change while one is under check extends nothing: the first one bounds the wait.
+    fn changed(&mut self, now: Instant, consumed: u64) {
+        self.pending.get_or_insert((now, consumed));
+    }
+
+    fn is_checking(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn check(&mut self, listed: HashSet<String>, now: Instant) -> Check {
+        let Some((since, consumed)) = self.pending else { return Check::Pending };
+        let mut ids: Vec<String> = self.known.difference(&listed).cloned().collect();
+        if ids.is_empty() && now.duration_since(since) < DEVICE_SETTLE {
+            return Check::Pending;
+        }
+        self.reset(listed);
+        if ids.is_empty() {
+            return Check::Switched;
+        }
+        ids.sort();
+        Check::Vanished { ids, consumed }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(names: &[&str]) -> HashSet<String> {
+        names.iter().map(|&name| name.to_owned()).collect()
+    }
+
+    #[test]
+    fn a_device_leaving_late_in_the_window_counts_as_removed() {
+        let start = Instant::now();
+        let mut watch = DefaultWatch::default();
+        watch.reset(ids(&["speakers", "headphones"]));
+        watch.changed(start, 7);
+
+        let early = start + DEVICE_SETTLE / 10;
+        assert_eq!(watch.check(ids(&["speakers", "headphones"]), early), Check::Pending);
+        let late = start + DEVICE_SETTLE * 9 / 10;
+        let vanished = Check::Vanished { ids: vec!["headphones".into()], consumed: 7 };
+        assert_eq!(watch.check(ids(&["speakers"]), late), vanished);
+        assert!(!watch.is_checking());
+    }
+
+    #[test]
+    fn a_switch_adopts_new_devices_so_their_removal_counts_later() {
+        let start = Instant::now();
+        let mut watch = DefaultWatch::default();
+        watch.reset(ids(&["speakers"]));
+        watch.changed(start, 0);
+        let both = ids(&["speakers", "headphones"]);
+        assert_eq!(watch.check(both.clone(), start + DEVICE_SETTLE / 2), Check::Pending);
+        assert_eq!(watch.check(both, start + DEVICE_SETTLE), Check::Switched);
+
+        let later = start + DEVICE_SETTLE * 4;
+        watch.changed(later, 0);
+        let vanished = Check::Vanished { ids: vec!["headphones".into()], consumed: 0 };
+        assert_eq!(watch.check(ids(&["speakers"]), later), vanished);
+    }
 }

@@ -65,6 +65,9 @@ pub enum Event {
     Failed { token: Token, error: Error },
     /// The configured output device was missing at start; the default device plays instead.
     DeviceFallback { requested: String },
+    /// The output device went away: playback paused and moves to the default device,
+    /// staying paused until `play`.
+    DeviceLost { reason: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

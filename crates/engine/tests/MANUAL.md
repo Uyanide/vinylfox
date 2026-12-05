@@ -49,4 +49,15 @@ Once per host, with `beeps-44100.flac` as the file.
 3. `play --device <id> <file>` with an id from step 1 that is not the default: the beeps play
    on that device.
 
+The next steps need a removable device (USB or Bluetooth) next to a built-in one. Under
+PulseAudio, steps 4 and 6 instead move playback to another device silently, without
+`DeviceLost`: that host reports no loss.
+
+4. `play --device <removable id> <file>`, then unplug or disconnect it: `DeviceLost` at once
+   and silence; `p` resumes on the default device from where it stopped.
+5. `play <file>` with the built-in device as the system default, then make the removable one
+   the default: the beeps move over, no `DeviceLost`.
+6. Then unplug or disconnect it: `DeviceLost` at once and silence; `p` resumes on the built-in
+   device from where it stopped.
+
 Passes when every step behaves as described on both hosts.
