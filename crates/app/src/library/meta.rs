@@ -215,6 +215,19 @@ mod tests {
     }
 
     #[test]
+    fn falls_back_to_the_probe_when_lofty_fails() {
+        // `lofty` reads it as MP4 by its name and fails; the probe goes by content.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("misnamed.m4a");
+        std::fs::copy(fixture("alac.caf"), &path).unwrap();
+        assert!(read_inner(&path).is_err());
+        let quality = read(&path).unwrap().quality;
+        let alac =
+            AudioQuality::Lossless { codec: Codec::Alac, bits: Some(16), sample_rate: 44100 };
+        assert_eq!(quality, Some(alac));
+    }
+
+    #[test]
     fn quality_per_container() {
         let lossless = |codec, bits, sample_rate| AudioQuality::Lossless {
             codec,
