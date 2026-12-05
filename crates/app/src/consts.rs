@@ -25,6 +25,8 @@ pub const DECODABLE_EXTENSIONS: &[&str] = &[
 /// Known audio formats the decoder stack cannot play; indexed and marked unsupported.
 pub const UNSUPPORTED_EXTENSIONS: &[&str] =
     &["ape", "wv", "tta", "dsf", "dff", "wma", "mpc", "mp+", "mpp"];
+/// CUE sheets split an audio file into virtual tracks; lowercase.
+pub const CUE_EXTENSION: &str = "cue";
 
 /// Rows per write transaction while syncing; bounds how long other store jobs wait.
 pub const SYNC_BATCH: usize = 256;

@@ -1,4 +1,4 @@
-//! Walks library roots and classifies audio files; reads no tags and writes nothing.
+//! Walks library roots and classifies audio files and CUE sheets; reads nothing and writes nothing.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -7,12 +7,18 @@ use std::time::SystemTime;
 
 use walkdir::{DirEntry, WalkDir};
 
-use crate::consts::{DECODABLE_EXTENSIONS, UNSUPPORTED_EXTENSIONS};
+use crate::consts::{CUE_EXTENSION, DECODABLE_EXTENSIONS, UNSUPPORTED_EXTENSIONS};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FileClass {
     Decodable,
     Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Audio(FileClass),
+    CueSheet,
 }
 
 #[derive(Debug, Clone)]
@@ -26,9 +32,18 @@ pub struct FoundFile {
     pub class: FileClass,
 }
 
+/// A CUE sheet found by the walk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SheetFile {
+    pub path: PathBuf,
+    pub size: u64,
+    pub mtime: SystemTime,
+}
+
 #[derive(Debug, Default)]
 pub struct Walk {
     pub files: Vec<FoundFile>,
+    pub sheets: Vec<SheetFile>,
     /// Offline roots and entries that failed to read; indexed rows under them stay untouched.
     pub unreachable: Vec<PathBuf>,
 }
@@ -67,9 +82,23 @@ pub fn walk(roots: &[PathBuf], stop: &AtomicBool) -> Result<Walk, Stopped> {
             if !entry.file_type().is_file() {
                 continue;
             }
-            let Some(class) = classify(entry.path()) else { continue };
-            match found(&entry, root_index, class, &mut seen) {
-                Ok(Some(file)) => walk.files.push(file),
+            let Some(kind) = classify(entry.path()) else { continue };
+            match stat(&entry, &mut seen) {
+                Ok(Some((size, mtime))) => {
+                    let path = entry.path().to_owned();
+                    match kind {
+                        Kind::Audio(class) => {
+                            walk.files.push(FoundFile {
+                                root: root_index,
+                                path,
+                                size,
+                                mtime,
+                                class,
+                            });
+                        }
+                        Kind::CueSheet => walk.sheets.push(SheetFile { path, size, mtime }),
+                    }
+                }
                 Ok(None) => {}
                 Err(err) => {
                     tracing::warn!("skipped {}: {err}", entry.path().display());
@@ -81,35 +110,29 @@ pub fn walk(roots: &[PathBuf], stop: &AtomicBool) -> Result<Walk, Stopped> {
     Ok(walk)
 }
 
-pub(super) fn classify(path: &Path) -> Option<FileClass> {
+pub(super) fn classify(path: &Path) -> Option<Kind> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     if DECODABLE_EXTENSIONS.contains(&ext.as_str()) {
-        Some(FileClass::Decodable)
+        Some(Kind::Audio(FileClass::Decodable))
     } else if UNSUPPORTED_EXTENSIONS.contains(&ext.as_str()) {
-        Some(FileClass::Unsupported)
+        Some(Kind::Audio(FileClass::Unsupported))
+    } else if ext == CUE_EXTENSION {
+        Some(Kind::CueSheet)
     } else {
         None
     }
 }
 
-/// `None` when the same file was already reached through another path.
-fn found(
+/// Size and mtime; `None` when the same file was already reached through another path.
+fn stat(
     entry: &DirEntry,
-    root: usize,
-    class: FileClass,
     seen: &mut HashSet<FileId>,
-) -> std::io::Result<Option<FoundFile>> {
+) -> std::io::Result<Option<(u64, SystemTime)>> {
     let metadata = entry.metadata()?;
     if !seen.insert(file_id(entry.path(), &metadata)?) {
         return Ok(None);
     }
-    Ok(Some(FoundFile {
-        root,
-        path: entry.path().to_owned(),
-        size: metadata.len(),
-        mtime: metadata.modified()?,
-        class,
-    }))
+    Ok(Some((metadata.len(), metadata.modified()?)))
 }
 
 #[cfg(unix)]

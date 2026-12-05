@@ -1,0 +1,396 @@
+//! CUE sheets: decoding, parsing, and splitting the audio files they reference.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use anyhow::{Context, Result, bail, ensure};
+use encoding_rs::{Encoding, GB18030};
+use provider::{Gain, ReplayGain};
+
+use super::index::path_blob;
+use super::meta::{TrackMeta, parse_number};
+use super::scan::{FoundFile, SheetFile};
+
+/// CD frames per second, the unit of CUE timestamps.
+const FRAMES_PER_SECOND: u64 = 75;
+
+/// Fields of the whole sheet, shared by its tracks.
+#[derive(Debug, Default, PartialEq)]
+pub struct Album {
+    pub title: Option<String>,
+    pub performer: Option<String>,
+    pub disc: Option<u32>,
+    pub gain: Option<Gain>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Track {
+    pub number: u32,
+    /// The `FILE` name as written in the sheet.
+    pub file: String,
+    /// Position of `INDEX 01`; a pregap before it belongs to the previous track.
+    pub start_ms: u64,
+    pub title: Option<String>,
+    pub performer: Option<String>,
+    pub gain: Option<Gain>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Sheet {
+    pub album: Album,
+    pub tracks: Vec<Track>,
+}
+
+/// An audio file split by a sheet.
+#[derive(Debug)]
+pub struct Claim {
+    pub sheet: SheetFile,
+    pub album: Rc<Album>,
+    /// Ordered by start.
+    pub tracks: Vec<Track>,
+}
+
+/// One virtual track of a claimed file.
+#[derive(Debug)]
+pub struct Virtual {
+    pub number: u32,
+    pub start_ms: u64,
+    /// `None` runs to the end of the file.
+    pub end_ms: Option<u64>,
+    pub meta: Result<TrackMeta, String>,
+}
+
+pub fn read(path: &Path) -> Result<Sheet> {
+    let read = || {
+        let bytes = std::fs::read(path)?;
+        let text = decode(&bytes).context("neither UTF-8 nor GB18030")?;
+        parse(&text)
+    };
+    read().with_context(|| format!("cannot read CUE sheet {}", path.display()))
+}
+
+/// A BOM decides; otherwise UTF-8, then GB18030.
+fn decode(bytes: &[u8]) -> Option<String> {
+    let (encoding, text) = match Encoding::for_bom(bytes) {
+        Some((encoding, bom)) => (encoding, &bytes[bom..]),
+        None => match std::str::from_utf8(bytes) {
+            Ok(text) => return Some(text.to_owned()),
+            Err(_) => (GB18030, bytes),
+        },
+    };
+    let (text, had_errors) = encoding.decode_without_bom_handling(text);
+    (!had_errors).then(|| text.into_owned())
+}
+
+#[derive(Default)]
+struct Pending {
+    number: u32,
+    audio: bool,
+    file: Option<String>,
+    start_ms: Option<u64>,
+    title: Option<String>,
+    performer: Option<String>,
+    gain: GainParts,
+}
+
+#[derive(Default)]
+struct GainParts {
+    db: Option<f32>,
+    peak: Option<f32>,
+}
+
+impl GainParts {
+    fn gain(&self) -> Option<Gain> {
+        // A peak must be positive to serve as a limiting divisor.
+        Some(Gain { db: self.db?, peak: self.peak.filter(|peak| *peak > 0.0) })
+    }
+}
+
+/// Tolerant of indentation, case and unknown commands; data tracks are dropped.
+fn parse(text: &str) -> Result<Sheet> {
+    let mut sheet = Sheet::default();
+    let mut album_gain = GainParts::default();
+    let mut file = None;
+    let mut track: Option<Pending> = None;
+    for (index, line) in text.lines().enumerate() {
+        let mut parse_line = || -> Result<()> {
+            let (command, rest) = split_word(line);
+            match command.to_ascii_uppercase().as_str() {
+                "FILE" => file = Some(file_name(rest)),
+                "TRACK" => {
+                    finish(&mut sheet, track.take());
+                    let (number, kind) = split_word(rest);
+                    let number = number.parse().context("invalid track number")?;
+                    let audio = kind.eq_ignore_ascii_case("AUDIO");
+                    track = Some(Pending { number, audio, ..Pending::default() });
+                }
+                "INDEX" => {
+                    let (number, time) = split_word(rest);
+                    if let Some(track) = &mut track
+                        && number.parse::<u32>() == Ok(1)
+                    {
+                        track.start_ms = Some(parse_time(time)?);
+                        track.file = Some(file.clone().context("INDEX before any FILE")?);
+                    }
+                }
+                "TITLE" => match &mut track {
+                    Some(track) => track.title = text_value(rest),
+                    None => sheet.album.title = text_value(rest),
+                },
+                "PERFORMER" => match &mut track {
+                    Some(track) => track.performer = text_value(rest),
+                    None => sheet.album.performer = text_value(rest),
+                },
+                "REM" => {
+                    let (key, value) = split_word(rest);
+                    let value = text_value(value).unwrap_or_default();
+                    let in_track = track.is_some();
+                    let gain = match &mut track {
+                        Some(track) => &mut track.gain,
+                        None => &mut album_gain,
+                    };
+                    match (key.to_ascii_uppercase().as_str(), in_track) {
+                        ("DISCNUMBER", false) => sheet.album.disc = value.parse().ok(),
+                        ("REPLAYGAIN_ALBUM_GAIN", false) | ("REPLAYGAIN_TRACK_GAIN", true) => {
+                            gain.db = parse_number(&value);
+                        }
+                        ("REPLAYGAIN_ALBUM_PEAK", false) | ("REPLAYGAIN_TRACK_PEAK", true) => {
+                            gain.peak = parse_number(&value);
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        };
+        parse_line().with_context(|| format!("line {}", index + 1))?;
+    }
+    finish(&mut sheet, track);
+    sheet.album.gain = album_gain.gain();
+    let mut numbers: Vec<u32> = sheet.tracks.iter().map(|track| track.number).collect();
+    numbers.sort_unstable();
+    if let Some(pair) = numbers.windows(2).find(|pair| pair[0] == pair[1]) {
+        bail!("track {} appears twice", pair[0]);
+    }
+    Ok(sheet)
+}
+
+fn finish(sheet: &mut Sheet, track: Option<Pending>) {
+    let Some(track) = track.filter(|track| track.audio) else { return };
+    let (Some(file), Some(start_ms)) = (track.file, track.start_ms) else {
+        tracing::debug!("CUE track {} has no INDEX 01; skipped", track.number);
+        return;
+    };
+    sheet.tracks.push(Track {
+        number: track.number,
+        file,
+        start_ms,
+        title: track.title,
+        performer: track.performer,
+        gain: track.gain.gain(),
+    });
+}
+
+/// First whitespace-separated word and the trimmed rest.
+fn split_word(text: &str) -> (&str, &str) {
+    let text = text.trim();
+    match text.split_once(char::is_whitespace) {
+        Some((word, rest)) => (word, rest.trim()),
+        None => (text, ""),
+    }
+}
+
+/// A quoted string up to its closing quote, or the whole rest; `None` when empty.
+fn text_value(rest: &str) -> Option<String> {
+    let value = match rest.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"').map_or(quoted, |(value, _)| value),
+        None => rest,
+    };
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// `FILE "name" TYPE`; an unquoted name runs up to the last word, the type.
+fn file_name(rest: &str) -> String {
+    if rest.starts_with('"') {
+        return text_value(rest).unwrap_or_default();
+    }
+    rest.rsplit_once(char::is_whitespace).map_or(rest, |(name, _)| name).trim().to_owned()
+}
+
+/// `mm:ss:ff` with 75 frames per second, rounded to milliseconds.
+fn parse_time(time: &str) -> Result<u64> {
+    let parts: Vec<u64> = time.split(':').map(str::parse).collect::<Result<_, _>>()?;
+    let &[minutes, seconds, frames] = parts.as_slice() else { bail!("invalid time {time}") };
+    ensure!(seconds < 60 && frames < FRAMES_PER_SECOND, "invalid time {time}");
+    let frames = (minutes * 60 + seconds) * FRAMES_PER_SECOND + frames;
+    Ok((frames * 1000 + FRAMES_PER_SECOND / 2) / FRAMES_PER_SECOND)
+}
+
+/// Reads every sheet and claims the walked audio files it references, keyed by index in
+/// `files`; a file already claimed by an earlier sheet stays with that one.
+pub fn claim(sheets: &[SheetFile], files: &[(Vec<u8>, FoundFile)]) -> HashMap<usize, Claim> {
+    let exact: HashMap<&[u8], usize> =
+        files.iter().enumerate().map(|(index, (key, _))| (key.as_slice(), index)).collect();
+    let mut by_stem: HashMap<(PathBuf, String), Vec<usize>> = HashMap::new();
+    for (index, (_, file)) in files.iter().enumerate() {
+        if let Some(key) = stem_key(&file.path) {
+            by_stem.entry(key).or_default().push(index);
+        }
+    }
+    let mut claims = HashMap::new();
+    for sheet_file in sheets {
+        let sheet = match read(&sheet_file.path) {
+            Ok(sheet) => sheet,
+            Err(err) => {
+                tracing::warn!("{err:#}");
+                continue;
+            }
+        };
+        let album = Rc::new(sheet.album);
+        let mut by_file: Vec<(String, Vec<Track>)> = Vec::new();
+        for track in sheet.tracks {
+            match by_file.iter_mut().find(|(name, _)| *name == track.file) {
+                Some((_, tracks)) => tracks.push(track),
+                None => by_file.push((track.file.clone(), vec![track])),
+            }
+        }
+        let cue = sheet_file.path.display();
+        for (name, mut tracks) in by_file {
+            let Some(index) = resolve(&sheet_file.path, &name, &exact, &by_stem) else {
+                tracing::warn!("{cue}: referenced file {name} not found; its tracks are skipped");
+                continue;
+            };
+            if let Some(other) = claims.get(&index).map(|claim: &Claim| claim.sheet.path.display())
+            {
+                tracing::warn!("{cue}: {name} is already split by {other}; skipped");
+                continue;
+            }
+            tracks.sort_by_key(|track| track.start_ms);
+            let claim = Claim { sheet: sheet_file.clone(), album: Rc::clone(&album), tracks };
+            claims.insert(index, claim);
+        }
+    }
+    claims
+}
+
+/// The walked file a `FILE` name refers to: that exact path, else the only audio file
+/// with the same stem in that directory (sheets often still name the ripped `.wav`).
+fn resolve(
+    sheet: &Path,
+    name: &str,
+    exact: &HashMap<&[u8], usize>,
+    by_stem: &HashMap<(PathBuf, String), Vec<usize>>,
+) -> Option<usize> {
+    // Sheets written on Windows separate directories with backslashes.
+    let name = if cfg!(unix) { name.replace('\\', "/") } else { name.to_owned() };
+    let path: PathBuf = sheet.parent()?.join(name).components().collect();
+    if let Some(index) = path_blob(&path).ok().and_then(|key| exact.get(key.as_slice()).copied()) {
+        return Some(index);
+    }
+    match by_stem.get(&stem_key(&path)?).map(Vec::as_slice) {
+        Some(&[index]) => Some(index),
+        _ => None,
+    }
+}
+
+/// Directory and case-folded stem.
+fn stem_key(path: &Path) -> Option<(PathBuf, String)> {
+    let stem = path.file_stem()?.to_string_lossy().to_lowercase();
+    Some((path.parent()?.to_owned(), stem))
+}
+
+/// Virtual tracks of a claimed file; each ends where the next one in the file starts.
+///
+/// Sheet fields win; tags of the file fill album-level gaps.
+pub fn split(claim: &Claim, file: &Result<TrackMeta, String>) -> Vec<Virtual> {
+    let album = &claim.album;
+    claim
+        .tracks
+        .iter()
+        .enumerate()
+        .map(|(index, track)| {
+            let end_ms = claim.tracks.get(index + 1).map(|next| next.start_ms);
+            let meta = file.as_ref().map_err(Clone::clone).and_then(|file| {
+                let file_end = u64::try_from(file.duration.as_millis()).unwrap_or(u64::MAX);
+                let end = end_ms.unwrap_or(file_end);
+                if end <= track.start_ms {
+                    return Err(format!("CUE track {} is empty", track.number));
+                }
+                let or_file = |value: &Option<String>, fallback: &[String]| match value {
+                    Some(value) => vec![value.clone()],
+                    None => fallback.to_vec(),
+                };
+                let performer = track.performer.as_ref().or(album.performer.as_ref());
+                Ok(TrackMeta {
+                    title: track.title.clone(),
+                    artists: or_file(&performer.cloned(), &file.artists),
+                    album: album.title.clone().or_else(|| file.album.clone()),
+                    album_artists: or_file(&album.performer, &file.album_artists),
+                    disc: album.disc.or(file.disc),
+                    track: Some(track.number),
+                    duration: std::time::Duration::from_millis(end - track.start_ms),
+                    quality: file.quality,
+                    // The whole file is one album, so its own track gain is album gain.
+                    gain: ReplayGain {
+                        track: track.gain,
+                        album: album.gain.or(file.gain.album).or(file.gain.track),
+                    },
+                })
+            });
+            Virtual { number: track.number, start_ms: track.start_ms, end_ms, meta }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_a_real_world_sheet() {
+        let text = "REM GENRE Pop\r\nREM DISCNUMBER 2\r\nREM REPLAYGAIN_ALBUM_GAIN -7.00 dB\r\n\
+            PERFORMER \"Album Artist\"\r\nTITLE \"Album\"\r\nFILE \"CD 1.wav\" WAVE\r\n\
+            \tTRACK 01 AUDIO\r\n\t\tTITLE \"One\"\r\n\t\tREM REPLAYGAIN_TRACK_GAIN -6.5 dB\r\n\
+            \t\tREM REPLAYGAIN_TRACK_PEAK 0.9\r\n\t\tINDEX 01 00:00:00\r\n\
+            track 02 mode1/2352\r\n  INDEX 01 01:00:00\r\n\
+            FILE two.flac WAVE\r\n  TRACK 03 AUDIO\r\n    PERFORMER Guest\r\n\
+            INDEX 00 00:00:00\r\n    INDEX 01 00:01:74\r\n  TRACK 04 AUDIO\r\n";
+        let sheet = parse(text).unwrap();
+        let album = Album {
+            title: Some("Album".into()),
+            performer: Some("Album Artist".into()),
+            disc: Some(2),
+            gain: Some(Gain { db: -7.0, peak: None }),
+        };
+        assert_eq!(sheet.album, album);
+        let track = |number, file: &str, start_ms| Track {
+            number,
+            file: file.into(),
+            start_ms,
+            title: None,
+            performer: None,
+            gain: None,
+        };
+        let one = Track {
+            title: Some("One".into()),
+            gain: Some(Gain { db: -6.5, peak: Some(0.9) }),
+            ..track(1, "CD 1.wav", 0)
+        };
+        let three = Track { performer: Some("Guest".into()), ..track(3, "two.flac", 1987) };
+        assert_eq!(sheet.tracks, [one, three]);
+        let twice =
+            "FILE a WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 01 AUDIO\nINDEX 01 00:01:00";
+        assert!(parse(twice).is_err());
+    }
+
+    #[test]
+    fn decodes_by_bom_then_utf8_then_gb18030() {
+        assert_eq!(decode("\u{feff}标题".as_bytes()).unwrap(), "标题");
+        assert_eq!(decode("标题".as_bytes()).unwrap(), "标题");
+        assert_eq!(decode(&[0xB1, 0xEA, 0xCC, 0xE2]).unwrap(), "标题");
+        assert_eq!(decode(&[0xFF, 0xFE, 0x07, 0x68]).unwrap(), "标");
+    }
+}

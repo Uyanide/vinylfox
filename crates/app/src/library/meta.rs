@@ -139,7 +139,7 @@ fn fill_from_tag(meta: &mut TrackMeta, tag: &Tag) {
 }
 
 /// Parses ReplayGain values such as `-6.54 dB` or `0.988`.
-fn parse_number(value: &str) -> Option<f32> {
+pub(super) fn parse_number(value: &str) -> Option<f32> {
     let value = value.trim();
     let number = match value.len().checked_sub(2).and_then(|at| value.split_at_checked(at)) {
         Some((number, unit)) if unit.eq_ignore_ascii_case("db") => number,

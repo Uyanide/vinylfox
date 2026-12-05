@@ -13,6 +13,7 @@ anyhow.workspace = true
 clap.workspace = true
 crossterm.workspace = true
 dirs.workspace = true
+encoding_rs.workspace = true
 lofty.workspace = true
 notify.workspace = true
 ratatui.workspace = true

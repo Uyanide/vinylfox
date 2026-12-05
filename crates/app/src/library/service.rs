@@ -122,8 +122,8 @@ fn new_watcher(tx: Sender<Request>) -> notify::Result<RecommendedWatcher> {
     RecommendedWatcher::new(handler, notify::Config::default().with_event_kinds(kinds))
 }
 
-/// Content changes count only for audio files and directories, so a file written for long
-/// next to the music (a download, a cover) cannot hold off the sync; the rest always counts.
+/// Content changes count only for audio files, CUE sheets and directories, so a file written
+/// for long next to the music (a download, a cover) cannot hold off the sync; the rest counts.
 fn relevant(event: &notify::Event) -> bool {
     match event.kind {
         EventKind::Access(_)
@@ -179,7 +179,9 @@ mod tests {
     use super::*;
     use crate::consts::SYNC_BATCH;
     use crate::library::fixture;
-    use crate::library::tests::{SCENARIOS, open_store, scenario_root, separators, track_ids};
+    use crate::library::tests::{
+        SCENARIOS, SHEET, open_store, rows, scenario_root, separators, track_ids,
+    };
 
     fn config(root: &Path) -> LibraryConfig {
         LibraryConfig { roots: vec![root.to_owned()], artist_separators: separators() }
@@ -197,7 +199,7 @@ mod tests {
     const STARTUP: Duration = Duration::from_secs(5);
 
     #[test]
-    fn content_changes_count_only_for_audio_and_directories() {
+    fn content_changes_count_only_for_audio_sheets_and_directories() {
         use notify::event::{AccessKind, AccessMode, CreateKind, DataChange};
 
         let dir = tempfile::tempdir().unwrap();
@@ -206,6 +208,7 @@ mod tests {
         let close = EventKind::Access(AccessKind::Close(AccessMode::Write));
         assert!(relevant(&event(write, "a.FLAC")));
         assert!(relevant(&event(close, "a.mp3")));
+        assert!(relevant(&event(write, "a.cue")));
         assert!(!relevant(&event(write, "cover.jpg")));
         assert!(!relevant(&event(close, "download.part")));
         assert!(relevant(&event(write, "")), "a directory");
@@ -242,6 +245,25 @@ mod tests {
             library.finish();
             store.close();
         }
+    }
+
+    #[test]
+    fn edited_cue_sheet_is_reindexed_while_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir(&root).unwrap();
+        fs::copy(fixture("flac16.flac"), root.join("img.flac")).unwrap();
+        fs::write(root.join("a.cue"), SHEET).unwrap();
+        let store = open_store(dir.path());
+        let handle = store.handle();
+        let library = Library::spawn(store.handle(), &config(&root)).unwrap();
+        wait_until("startup sync", STARTUP, || rows(&handle, &root).len() == 2);
+        fs::write(root.join("a.cue"), SHEET.replace("二", "贰")).unwrap();
+        wait_until("edited sheet", WATCH_DEBOUNCE + Duration::from_secs(1), || {
+            rows(&handle, &root)[1].2.as_deref() == Some("贰")
+        });
+        library.finish();
+        store.close();
     }
 
     #[test]

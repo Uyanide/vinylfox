@@ -13,6 +13,7 @@ use crate::consts::DB_BUSY_TIMEOUT;
 pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/001_library.sql"),
     include_str!("../migrations/002_match_key.sql"),
+    include_str!("../migrations/003_cue.sql"),
 ];
 
 /// Opens the single write connection and brings the schema up to date.

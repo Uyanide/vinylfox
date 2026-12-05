@@ -1,5 +1,6 @@
 //! Local library: scanning and indexing of the configured roots.
 
+pub mod cue;
 pub mod index;
 pub mod meta;
 pub mod names;
@@ -14,12 +15,12 @@ use anyhow::Result;
 
 use crate::consts::SYNC_BATCH;
 use crate::store::StoreHandle;
-use index::{Known, Scanned};
+use index::{CueTrack, Known, Scanned, TrackKey};
 pub use service::Library;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SyncStats {
-    /// Files whose tags were read: new or changed since the last sync.
+    /// Tracks whose tags were read: new or changed since the last sync.
     pub read: usize,
     pub unchanged: usize,
     /// Vanished tracks found again at a new path, keeping their ids.
@@ -50,11 +51,20 @@ pub fn sync(
             Err(err) => tracing::warn!("skipped: {err:#}"),
         }
     }
-    let walked: HashSet<&[u8]> = files.iter().map(|(key, _)| key.as_slice()).collect();
+    // A file split by a sheet is indexed only as its virtual tracks.
+    let claims = cue::claim(&walk.sheets, &files);
+    let numbers = |index: usize| -> Vec<u32> {
+        claims.get(&index).map_or(vec![0], |claim| claim.tracks.iter().map(|t| t.number).collect())
+    };
+    let walked: HashSet<TrackKey> = files
+        .iter()
+        .enumerate()
+        .flat_map(|(index, (key, _))| numbers(index).into_iter().map(|n| (key.clone(), n)))
+        .collect();
     let vanished: Vec<&Known> = known
         .iter()
-        .filter(|(key, _)| !walked.contains(key.as_slice()))
-        .filter(|(key, _)| !unreachable.iter().any(|dir| is_under(key, dir)))
+        .filter(|(key, _)| !walked.contains(*key))
+        .filter(|((path, _), _)| !unreachable.iter().any(|dir| is_under(path, dir)))
         .map(|(_, known)| known)
         .collect();
     let candidate_sizes: HashSet<u64> =
@@ -66,31 +76,57 @@ pub fn sync(
         let separators = separators.to_vec();
         store.call(move |conn| index::upsert(conn, &batch, &separators))?
     };
-    for (key, file) in &files {
+    for (index, (key, file)) in files.iter().enumerate() {
         if stop.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let existing = known.get(key);
-        if existing.is_some_and(|known| known.matches(file, &root_keys[file.root])) {
-            stats.unchanged += 1;
+        let claim = claims.get(&index);
+        let sheet = claim.map(|claim| &claim.sheet);
+        let numbers = numbers(index);
+        let known_id = |number: u32| known.get(&(key.clone(), number));
+        if numbers.iter().all(|&number| {
+            known_id(number).is_some_and(|known| known.matches(file, &root_keys[file.root], sheet))
+        }) {
+            stats.unchanged += numbers.len();
             continue;
         }
         let meta = meta::read(&file.path).map_err(|err| format!("{err:#}"));
         if let Err(err) = &meta {
             tracing::debug!("{err}");
         }
-        let root = roots[file.root].clone();
-        let existing = existing.map(|known| known.id);
-        let scanned = Scanned { root, file: file.clone(), meta, existing };
-        stats.read += 1;
-        // A new file that may be a vanished one waits until every vanished track is matched.
-        if existing.is_none() && candidate_sizes.contains(&file.size) {
-            held.push(scanned);
-            continue;
-        }
-        batch.push(scanned);
-        if batch.len() >= SYNC_BATCH {
-            flush(std::mem::take(&mut batch))?;
+        let scanned = |meta, number, cue| Scanned {
+            root: roots[file.root].clone(),
+            file: file.clone(),
+            meta,
+            existing: known_id(number).map(|known| known.id),
+            cue,
+        };
+        let tracks = match claim {
+            None => vec![scanned(meta, 0, None)],
+            Some(claim) => cue::split(claim, &meta)
+                .into_iter()
+                .map(|track| {
+                    let cue = CueTrack {
+                        number: track.number,
+                        sheet: claim.sheet.clone(),
+                        start_ms: track.start_ms,
+                        end_ms: track.end_ms,
+                    };
+                    scanned(track.meta, track.number, Some(cue))
+                })
+                .collect(),
+        };
+        for scanned in tracks {
+            stats.read += 1;
+            // A new track that may be a vanished one waits until every vanished track is matched.
+            if scanned.existing.is_none() && candidate_sizes.contains(&file.size) {
+                held.push(scanned);
+                continue;
+            }
+            batch.push(scanned);
+            if batch.len() >= SYNC_BATCH {
+                flush(std::mem::take(&mut batch))?;
+            }
         }
     }
     let removed = relocate(&mut held, &vanished);
@@ -285,6 +321,138 @@ mod tests {
             assert!(scenario.holds(&before, &after), "{}: {before:?} -> {after:?}", scenario.name);
             store.close();
         }
+    }
+
+    /// Track rows: path relative to `base`, CUE track, title, start, end, duration.
+    pub(super) type Row = (String, u32, Option<String>, Option<i64>, Option<i64>, Option<i64>);
+
+    pub(super) fn rows(store: &StoreHandle, base: &Path) -> Vec<Row> {
+        let base = base.to_owned();
+        store
+            .call(move |conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT path, cue_track, title, start_ms, end_ms, duration_ms \
+                         FROM tracks ORDER BY path, cue_track",
+                    )
+                    .unwrap();
+                stmt.query_map([], |row| {
+                    let path = PathBuf::from(String::from_utf8(row.get(0)?).unwrap());
+                    let path = path.strip_prefix(&base).unwrap().to_string_lossy().into_owned();
+                    Ok((path, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+            })
+            .unwrap()
+    }
+
+    pub(super) fn row(path: &str, number: u32, title: &str, start: i64, end: Option<i64>) -> Row {
+        // Fixture audio lasts 200 ms.
+        let duration = end.unwrap_or(200) - start;
+        (path.into(), number, Some(title.into()), Some(start), end, Some(duration))
+    }
+
+    /// Two tracks of one image: 9 frames are exactly 120 ms.
+    pub(super) const SHEET: &str = "PERFORMER \"P\"\nTITLE \"专辑\"\nFILE \"img.flac\" WAVE\n\
+        TRACK 01 AUDIO\nTITLE \"一\"\nINDEX 01 00:00:00\n\
+        TRACK 02 AUDIO\nTITLE \"二\"\nINDEX 01 00:00:09\n";
+
+    #[test]
+    fn cue_sheets_index_as_virtual_tracks() {
+        let image =
+            || vec![row("img.flac", 1, "一", 0, Some(120)), row("img.flac", 2, "二", 120, None)];
+        let gb18030 = encoding_rs::GB18030.encode(SHEET).0.into_owned();
+        let multi = "FILE a.flac WAVE\nTRACK 01 AUDIO\nTITLE x\nINDEX 01 00:00:00\n\
+            FILE b.flac WAVE\nTRACK 02 AUDIO\nTITLE y\nINDEX 01 00:00:00\n\
+            TRACK 03 AUDIO\nTITLE z\nINDEX 01 00:00:09\n";
+        // `img.wav` was renamed when encoded; `gone.flac` does not exist.
+        let missing = "FILE gone.flac WAVE\nTRACK 01 AUDIO\nTITLE x\nINDEX 01 00:00:00\n\
+            FILE img.wav WAVE\nTRACK 02 AUDIO\nTITLE y\nINDEX 01 00:00:00\n";
+        // Name, sheet bytes, audio files, expected rows.
+        type Case = (&'static str, Vec<u8>, &'static [&'static str], Vec<Row>);
+        let cases: [Case; 5] = [
+            ("utf-8", SHEET.into(), &["img.flac"], image()),
+            ("bom", format!("\u{feff}{SHEET}").into(), &["img.flac"], image()),
+            ("gb18030", gb18030, &["img.flac"], image()),
+            (
+                "multiple files",
+                multi.into(),
+                &["a.flac", "b.flac"],
+                vec![
+                    row("a.flac", 1, "x", 0, None),
+                    row("b.flac", 2, "y", 0, Some(120)),
+                    row("b.flac", 3, "z", 120, None),
+                ],
+            ),
+            (
+                "missing file",
+                missing.into(),
+                &["img.flac", "other.flac"],
+                vec![row("img.flac", 2, "y", 0, None), {
+                    let mut other = row("other.flac", 0, "Title", 0, None);
+                    (other.3, other.4) = (None, None);
+                    other
+                }],
+            ),
+        ];
+        for (name, sheet, audio, expected) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("root");
+            fs::create_dir(&root).unwrap();
+            for file in audio {
+                fs::copy(fixture("flac16.flac"), root.join(file)).unwrap();
+            }
+            fs::write(root.join("a.cue"), &sheet).unwrap();
+            // A second sheet for the same file is ignored.
+            fs::write(root.join("b.cue"), "FILE img.flac WAVE\nTRACK 05 AUDIO\nINDEX 01 00:00:00")
+                .unwrap();
+            let store = open_store(dir.path());
+            let roots = [root.clone()];
+            sync(&store.handle(), &roots, &separators(), &AtomicBool::new(false)).unwrap();
+            assert_eq!(rows(&store.handle(), &root), expected, "{name}");
+            store.close();
+        }
+    }
+
+    #[test]
+    fn editing_a_cue_sheet_reindexes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir(&root).unwrap();
+        fs::copy(fixture("flac16.flac"), root.join("img.flac")).unwrap();
+        fs::write(root.join("a.cue"), SHEET).unwrap();
+        let store = open_store(dir.path());
+        let handle = store.handle();
+        let roots = [root.clone()];
+        let sync =
+            || sync(&handle, &roots, &separators(), &AtomicBool::new(false)).unwrap().unwrap();
+        let ids = || {
+            let query = "SELECT id FROM tracks ORDER BY cue_track";
+            let collect = |conn: &mut rusqlite::Connection| -> Vec<i64> {
+                let mut stmt = conn.prepare(query).unwrap();
+                stmt.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+            };
+            handle.call(collect).unwrap()
+        };
+        assert_eq!(sync().read, 2);
+        let before = ids();
+        assert_eq!(sync(), SyncStats { unchanged: 2, ..SyncStats::default() });
+
+        fs::write(root.join("a.cue"), SHEET.replace("二", "贰").replace("00:00:09", "00:00:06"))
+            .unwrap();
+        assert_eq!(sync().read, 2);
+        let expected = [row("img.flac", 1, "一", 0, Some(80)), row("img.flac", 2, "贰", 80, None)];
+        assert_eq!(rows(&handle, &root), expected);
+        assert_eq!(ids(), before, "edited tracks keep their ids");
+
+        // Without its sheet the file is a whole track again.
+        fs::remove_file(root.join("a.cue")).unwrap();
+        sync();
+        let rows = rows(&handle, &root);
+        assert_eq!((rows.len(), rows[0].1), (1, 0));
+        store.close();
     }
 
     #[test]

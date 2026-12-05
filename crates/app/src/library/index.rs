@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_i
 
 use super::meta::TrackMeta;
 use super::names::{fold, split_artists};
-use super::scan::{FileClass, FoundFile};
+use super::scan::{FileClass, FoundFile, SheetFile};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -21,7 +21,10 @@ pub enum Status {
     Unreadable = 2,
 }
 
-/// What the index holds for a whole-file track, enough to skip unchanged files.
+/// Index key of a track: path blob and CUE track number (0 for a whole file).
+pub type TrackKey = (Vec<u8>, u32);
+
+/// What the index holds for a track, enough to skip unchanged files.
 #[derive(Debug, Clone)]
 pub struct Known {
     pub id: i64,
@@ -31,12 +34,37 @@ pub struct Known {
     pub mtime_ns: i64,
     /// See [`match_key`]; `None` for an unreadable file.
     pub match_key: Option<Vec<u8>>,
+    /// Path blob, size and mtime of the CUE sheet of a virtual track.
+    pub sheet: Option<(Vec<u8>, u64, i64)>,
 }
 
 impl Known {
-    pub fn matches(&self, file: &FoundFile, root: &[u8]) -> bool {
-        self.root == root && self.size == file.size && self.mtime_ns == mtime_ns(file.mtime)
+    /// Whether neither the audio file nor the sheet splitting it changed.
+    pub fn matches(&self, file: &FoundFile, root: &[u8], sheet: Option<&SheetFile>) -> bool {
+        let sheet_matches = match (&self.sheet, sheet) {
+            (None, None) => true,
+            (Some((path, size, mtime)), Some(sheet)) => {
+                *size == sheet.size
+                    && *mtime == mtime_ns(sheet.mtime)
+                    && path_blob(&sheet.path).is_ok_and(|blob| blob == *path)
+            }
+            _ => false,
+        };
+        sheet_matches
+            && self.root == root
+            && self.size == file.size
+            && self.mtime_ns == mtime_ns(file.mtime)
     }
+}
+
+/// Where a virtual track lies within its audio file.
+#[derive(Debug, Clone)]
+pub struct CueTrack {
+    pub number: u32,
+    pub sheet: SheetFile,
+    pub start_ms: u64,
+    /// `None` runs to the end of the file.
+    pub end_ms: Option<u64>,
 }
 
 /// A file whose tags were (re)read, ready to be written.
@@ -47,24 +75,31 @@ pub struct Scanned {
     pub meta: Result<TrackMeta, String>,
     /// Row to update in place; `None` inserts.
     pub existing: Option<i64>,
+    /// Set for a virtual track; `file` is then the audio file it lies in.
+    pub cue: Option<CueTrack>,
 }
 
-/// Whole-file tracks keyed by path blob.
-pub fn known_files(conn: &Connection) -> Result<HashMap<Vec<u8>, Known>> {
+/// Every indexed track by key.
+pub fn known_files(conn: &Connection) -> Result<HashMap<TrackKey, Known>> {
     let mut stmt = conn.prepare(
-        "SELECT t.path, t.id, r.path, t.size, t.mtime_ns, t.match_key FROM tracks t \
-         JOIN roots r ON r.id = t.root_id WHERE t.cue_track = 0",
+        "SELECT t.path, t.cue_track, t.id, r.path, t.size, t.mtime_ns, t.match_key, \
+         t.cue_path, t.cue_size, t.cue_mtime_ns FROM tracks t JOIN roots r ON r.id = t.root_id",
     )?;
     let rows = stmt.query_map([], |row| {
-        let size: i64 = row.get(3)?;
-        let known = Known {
-            id: row.get(1)?,
-            root: row.get(2)?,
-            size: size.try_into().unwrap_or(0),
-            mtime_ns: row.get(4)?,
-            match_key: row.get(5)?,
+        let unsigned = |value: i64| u64::try_from(value).unwrap_or(0);
+        let sheet = match (row.get(7)?, row.get(8)?, row.get(9)?) {
+            (Some(path), Some(size), Some(mtime)) => Some((path, unsigned(size), mtime)),
+            _ => None,
         };
-        Ok((row.get::<_, Vec<u8>>(0)?, known))
+        let known = Known {
+            id: row.get(2)?,
+            root: row.get(3)?,
+            size: unsigned(row.get(4)?),
+            mtime_ns: row.get(5)?,
+            match_key: row.get(6)?,
+            sheet,
+        };
+        Ok(((row.get::<_, Vec<u8>>(0)?, row.get(1)?), known))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
@@ -149,6 +184,9 @@ fn upsert_one(tx: &Transaction<'_>, scanned: &Scanned, separators: &[String]) ->
     };
     let duration_ms = i64::try_from(meta.duration.as_millis()).unwrap_or(i64::MAX);
     let (track_gain, album_gain) = (meta.gain.track, meta.gain.album);
+    let cue = scanned.cue.as_ref();
+    let to_i64 = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+    let cue_path = cue.map(|cue| path_blob(&cue.sheet.path)).transpose()?;
     let values: &[&dyn ToSql] = params![
         root_id,
         path,
@@ -170,6 +208,12 @@ fn upsert_one(tx: &Transaction<'_>, scanned: &Scanned, separators: &[String]) ->
         album_gain.map(|g| g.db),
         album_gain.and_then(|g| g.peak),
         scanned.meta.as_ref().ok().map(match_key),
+        cue.map_or(0, |cue| cue.number),
+        cue_path,
+        cue.map(|cue| to_i64(cue.sheet.size)),
+        cue.map(|cue| mtime_ns(cue.sheet.mtime)),
+        cue.map(|cue| to_i64(cue.start_ms)),
+        cue.and_then(|cue| cue.end_ms).map(to_i64),
     ];
     let track_id = match scanned.existing {
         Some(id) => {
@@ -196,15 +240,17 @@ fn upsert_one(tx: &Transaction<'_>, scanned: &Scanned, separators: &[String]) ->
 
 const INSERT_TRACK: &str = "INSERT INTO tracks (root_id, path, size, mtime_ns, status, title, \
     album_id, disc, track_no, duration_ms, codec, lossless, bitrate_kbps, bits, sample_rate, \
-    rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, match_key) \
+    rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, match_key, cue_track, cue_path, \
+    cue_size, cue_mtime_ns, start_ms, end_ms) \
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, \
-    ?20)";
+    ?20, ?21, ?22, ?23, ?24, ?25, ?26)";
 
 const UPDATE_TRACK: &str = "UPDATE tracks SET root_id = ?1, path = ?2, size = ?3, mtime_ns = ?4, \
     status = ?5, title = ?6, album_id = ?7, disc = ?8, track_no = ?9, duration_ms = ?10, \
     codec = ?11, lossless = ?12, bitrate_kbps = ?13, bits = ?14, sample_rate = ?15, \
     rg_track_gain = ?16, rg_track_peak = ?17, rg_album_gain = ?18, rg_album_peak = ?19, \
-    match_key = ?20 WHERE id = ?21";
+    match_key = ?20, cue_track = ?21, cue_path = ?22, cue_size = ?23, cue_mtime_ns = ?24, \
+    start_ms = ?25, end_ms = ?26 WHERE id = ?27";
 
 fn root_id(tx: &Transaction<'_>, path: &[u8]) -> Result<i64> {
     tx.execute("INSERT INTO roots (path) VALUES (?1) ON CONFLICT (path) DO NOTHING", [path])?;
@@ -311,7 +357,7 @@ mod tests {
             mtime: UNIX_EPOCH,
             class: FileClass::Decodable,
         };
-        Scanned { root: PathBuf::from("/r"), file, meta: Ok(meta), existing: None }
+        Scanned { root: PathBuf::from("/r"), file, meta: Ok(meta), existing: None, cue: None }
     }
 
     /// Album ids in input order.
