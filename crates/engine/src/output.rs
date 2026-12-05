@@ -9,9 +9,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{
-    BufferSize, DeviceDirection, DeviceId, ErrorKind, HostId, OutputCallbackInfo, StreamConfig,
-};
+use cpal::{BufferSize, DeviceDirection, DeviceId, ErrorKind, OutputCallbackInfo, StreamConfig};
 
 use crate::consts::{
     DEVICE_SETTLE, DEVICE_SETTLE_POLL, OUTPUT_CHANNELS, PERIOD_FRAMES, PIPEWIRE_DEFAULT_SINK,
@@ -60,7 +58,7 @@ pub fn devices(host: Option<&str>) -> Result<Vec<OutputDevice>, Error> {
 /// Devices a stream can be pinned to, with their ids.
 fn listed(host: &cpal::Host) -> Result<Vec<(DeviceId, cpal::Device)>, Error> {
     let devices = host.output_devices().map_err(|err| Error::Output(err.to_string()))?;
-    let pipewire = host.id() == HostId::PipeWire;
+    let pipewire = is_pipewire(host);
     Ok(devices
         .filter_map(|device| {
             let id = device.id().ok()?;
@@ -72,6 +70,27 @@ fn listed(host: &cpal::Host) -> Result<Vec<(DeviceId, cpal::Device)>, Error> {
             (!skip).then_some((id, device))
         })
         .collect())
+}
+
+/// cpal has the PipeWire host only on these targets.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "dragonfly",
+    target_os = "freebsd",
+    target_os = "netbsd"
+))]
+fn is_pipewire(host: &cpal::Host) -> bool {
+    host.id() == cpal::HostId::PipeWire
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "dragonfly",
+    target_os = "freebsd",
+    target_os = "netbsd"
+)))]
+fn is_pipewire(_host: &cpal::Host) -> bool {
+    false
 }
 
 /// The device a stream is built on and the rate it runs at, settled once at start.
