@@ -38,4 +38,15 @@ what to type; `i` prints the position.
 5. `play "$dir/beeps-48000.flac" /missing.flac "$dir/beeps-44100.flac"`: after the first file,
    `Failed` names the missing file and the third file plays.
 
+## Devices
+
+Once per host, with `beeps-44100.flac` as the file.
+
+1. `play` with no file lists the host's output devices: each sink once, no other program's
+   playback stream and no synthetic default entry.
+2. `play --device nosuch:id <file>`: `DeviceFallback` names `nosuch:id` and the beeps play on
+   the default device.
+3. `play --device <id> <file>` with an id from step 1 that is not the default: the beeps play
+   on that device.
+
 Passes when every step behaves as described on both hosts.

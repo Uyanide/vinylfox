@@ -7,13 +7,13 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use engine::{Engine, Event};
+use engine::{Engine, Event, OutputConfig};
 use provider::{Input, ReplayGain, Source};
 
 const USAGE: &str = "\
-usage: play [--host <name>] <file>...
+usage: play [--host <name>] [--device <id>] <file>...
 commands: p (pause/resume) | s <secs> (seek) | v <0..1> (volume) | n (next) | x (stop)
-          i (position) | q (quit)";
+          i (position) | d (devices) | q (quit)";
 
 enum Message {
     Engine(Event),
@@ -23,18 +23,27 @@ enum Message {
 fn main() {
     tracing_subscriber::fmt().with_writer(std::io::stderr).init();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let host = match args.first().map(String::as_str) {
-        Some("--host") if args.len() > 1 => Some(args.drain(..2).nth(1).expect("checked")),
-        _ => None,
-    };
+    let mut config = OutputConfig::default();
+    loop {
+        let slot = match args.first().map(String::as_str) {
+            Some("--host") => &mut config.host,
+            Some("--device") => &mut config.device,
+            _ => break,
+        };
+        if args.len() < 2 {
+            break;
+        }
+        *slot = args.drain(..2).nth(1);
+    }
     let files: Vec<PathBuf> = args.into_iter().map(PathBuf::from).collect();
     if files.is_empty() {
         println!("{USAGE}\nhosts: {}", engine::hosts().join(", "));
+        list_devices(config.host.as_deref());
         return;
     }
     let (tx, rx) = mpsc::channel();
     let events = tx.clone();
-    let mut engine = match Engine::start(host.as_deref(), move |event| {
+    let mut engine = match Engine::start(&config, move |event| {
         let _ = events.send(Message::Engine(event));
     }) {
         Ok(engine) => engine,
@@ -58,10 +67,16 @@ fn main() {
     while let Ok(message) = rx.recv() {
         let advance = match message {
             Message::Engine(event) => {
-                let (Event::Started { token, .. }
-                | Event::Ended { token }
-                | Event::Failed { token, .. }) = &event;
-                let is_current = *token == current;
+                let token = match &event {
+                    Event::Started { token, .. }
+                    | Event::Ended { token }
+                    | Event::Failed { token, .. } => *token,
+                    _ => {
+                        println!("{event:?}");
+                        continue;
+                    }
+                };
+                let is_current = token == current;
                 // Events carry only the token; this queue knows its file.
                 match is_current {
                     true => println!("{event:?} ({})", files[index].display()),
@@ -86,6 +101,7 @@ fn main() {
                     },
                     (Some("x"), _) => engine.stop(),
                     (Some("i"), _) => println!("{:?}", engine.position()),
+                    (Some("d"), _) => list_devices(config.host.as_deref()),
                     (Some("q"), _) => break,
                     (Some("n"), _) => {}
                     _ => println!("{USAGE}"),
@@ -102,6 +118,17 @@ fn main() {
             println!("loading {}", file.display());
             current = engine.load(source(file));
         }
+    }
+}
+
+fn list_devices(host: Option<&str>) {
+    match engine::devices(host) {
+        Ok(devices) => {
+            for device in devices {
+                println!("device {}: {}", device.id, device.name);
+            }
+        }
+        Err(err) => println!("{err}"),
     }
 }
 

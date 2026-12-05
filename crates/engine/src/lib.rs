@@ -29,7 +29,7 @@ use std::time::Duration;
 use provider::{AudioQuality, Source};
 
 pub use error::Error;
-pub use output::hosts;
+pub use output::{OutputConfig, OutputDevice, devices, hosts};
 pub use probe::{Probe, Tags, probe};
 #[cfg(any(test, feature = "test-output"))]
 pub use test_output::TestOutput;
@@ -63,6 +63,8 @@ pub enum Event {
     Ended { token: Token },
     /// The track could not be opened, or stopped on an error.
     Failed { token: Token, error: Error },
+    /// The configured output device was missing at start; the default device plays instead.
+    DeviceFallback { requested: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,15 +87,19 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Opens the default output device of `host` (one of `hosts()`, `None` for the platform's
-    /// preferred one); `events` is called from engine threads.
+    /// Opens the configured output device, playing at its rate; `events` is called from engine
+    /// threads.
     pub fn start(
-        host: Option<&str>,
+        config: &OutputConfig,
         events: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Self, Error> {
-        let rate = output::probe_rate(host)?;
-        let (mut engine, producer) = Self::new(rate, Arc::new(events));
-        engine.output = Some(Output::start(host, Arc::clone(&engine.shared))?);
+        let (target, missing) = output::select(config)?;
+        let (mut engine, producer) = Self::new(target.rate, Arc::new(events));
+        if let Some(requested) = missing {
+            tracing::warn!("output device {requested} not found, using the default");
+            engine.shared.emit(Event::DeviceFallback { requested });
+        }
+        engine.output = Some(Output::start(target, Arc::clone(&engine.shared))?);
         engine.spawn_reporter()?;
         engine.spawn_decoder(producer)?;
         Ok(engine)

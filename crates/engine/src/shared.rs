@@ -74,6 +74,12 @@ impl Shared {
         position
     }
 
+    /// Sends an event that no timeline mark carries.
+    pub fn emit(&self, event: Event) {
+        self.outbox.lock().unwrap_or_else(PoisonError::into_inner).push_back(event);
+        self.deliver();
+    }
+
     /// Queues the events of the marks reached by `consumed`, which is returned with the lock.
     fn settle(&self) -> (MutexGuard<'_, Timeline>, u64) {
         let mut timeline = self.timeline();
