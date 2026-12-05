@@ -58,8 +58,16 @@ fn main() {
     while let Ok(message) = rx.recv() {
         let advance = match message {
             Message::Engine(event) => {
-                println!("{event:?}");
-                matches!(event, Event::Ended { token } | Event::Failed { token, .. } if token == current)
+                let (Event::Started { token, .. }
+                | Event::Ended { token }
+                | Event::Failed { token, .. }) = &event;
+                let is_current = *token == current;
+                // Events carry only the token; this queue knows its file.
+                match is_current {
+                    true => println!("{event:?} ({})", files[index].display()),
+                    false => println!("{event:?}"),
+                }
+                is_current && matches!(event, Event::Ended { .. } | Event::Failed { .. })
             }
             Message::Line(line) => {
                 let mut words = line.split_whitespace();
