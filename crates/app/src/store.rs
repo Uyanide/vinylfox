@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 
 use anyhow::{Context, Result, anyhow, bail};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 use crate::consts::DB_BUSY_TIMEOUT;
 
@@ -28,6 +28,18 @@ pub fn open(path: &Path) -> Result<Connection> {
         Ok(conn)
     };
     init().with_context(|| format!("cannot open database {}", path.display()))
+}
+
+/// Opens a read-only connection; under WAL it never blocks the writer.
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller is the search index"))]
+pub fn open_reader(path: &Path) -> Result<Connection> {
+    let open = || -> Result<Connection> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)?;
+        conn.busy_timeout(DB_BUSY_TIMEOUT)?;
+        Ok(conn)
+    };
+    open().with_context(|| format!("cannot open database {} for reading", path.display()))
 }
 
 /// Each migration commits with its version bump, so a failure keeps the last good version.

@@ -315,6 +315,18 @@ pub fn path_blob(path: &Path) -> Result<Vec<u8>> {
     Ok(text.as_bytes().to_vec())
 }
 
+/// Inverse of [`path_blob`].
+#[cfg(unix)]
+pub fn blob_path(blob: Vec<u8>) -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    std::ffi::OsString::from_vec(blob).into()
+}
+
+#[cfg(not(unix))]
+pub fn blob_path(blob: Vec<u8>) -> std::path::PathBuf {
+    String::from_utf8_lossy(&blob).into_owned().into()
+}
+
 fn codec_name(codec: Codec) -> &'static str {
     match codec {
         Codec::Mp1 => "mp1",

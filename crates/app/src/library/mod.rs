@@ -2,6 +2,7 @@
 
 pub mod cue;
 pub mod index;
+pub mod local;
 pub mod meta;
 pub mod names;
 pub mod scan;

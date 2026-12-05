@@ -28,6 +28,10 @@ pub const UNSUPPORTED_EXTENSIONS: &[&str] =
 /// CUE sheets split an audio file into virtual tracks; lowercase.
 pub const CUE_EXTENSION: &str = "cue";
 
+/// Provider identity of library tracks, stored in track refs.
+#[cfg_attr(not(test), expect(dead_code, reason = "first caller is the playback queue"))]
+pub const LOCAL_PROVIDER: &str = "local";
+
 /// Rows per write transaction while syncing; bounds how long other store jobs wait.
 pub const SYNC_BATCH: usize = 256;
 /// Split points inside artist tags; never a comma ("Earth, Wind & Fire").
