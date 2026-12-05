@@ -1,0 +1,11 @@
+FILE "a.flac" WAVE
+  TRACK 01 AUDIO
+    TITLE "x"
+    INDEX 01 00:00:00
+FILE "b.flac" WAVE
+  TRACK 02 AUDIO
+    TITLE "y"
+    INDEX 01 00:00:00
+  TRACK 03 AUDIO
+    TITLE "z"
+    INDEX 01 00:00:09

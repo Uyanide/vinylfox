@@ -1,0 +1,3 @@
+FILE "img.flac" WAVE
+  TRACK 05 AUDIO
+    INDEX 01 00:00:00

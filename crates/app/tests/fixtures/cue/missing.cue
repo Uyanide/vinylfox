@@ -1,0 +1,8 @@
+FILE "gone.flac" WAVE
+  TRACK 01 AUDIO
+    TITLE "x"
+    INDEX 01 00:00:00
+FILE "img.wav" WAVE
+  TRACK 02 AUDIO
+    TITLE "y"
+    INDEX 01 00:00:00

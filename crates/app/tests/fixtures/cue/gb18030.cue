@@ -1,0 +1,11 @@
+REM GENRE Pop
+PERFORMER "P"
+TITLE "×¨¼­"
+FILE "img.flac" WAVE
+  TRACK 01 AUDIO
+    TITLE "Ò»"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "¶þ"
+    INDEX 00 00:00:07
+    INDEX 01 00:00:09

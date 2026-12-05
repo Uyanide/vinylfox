@@ -209,10 +209,10 @@ mod tests {
 
     use super::*;
     use crate::consts::{DB_FILE_NAME, SYNC_BATCH};
-    use crate::library::fixture;
     use crate::library::tests::{
         SCENARIOS, SHEET, open_store, rows, scenario_root, separators, track_ids,
     };
+    use crate::library::{fixture, sheet_fixture};
     use crate::store::Store;
 
     fn config(root: &Path) -> LibraryConfig {
@@ -311,7 +311,7 @@ mod tests {
         let root = dir.path().join("root");
         fs::create_dir(&root).unwrap();
         fs::copy(fixture("flac16.flac"), root.join("img.flac")).unwrap();
-        fs::write(root.join("a.cue"), SHEET).unwrap();
+        fs::copy(sheet_fixture("utf8.cue"), root.join("a.cue")).unwrap();
         let store = open_store(dir.path());
         let handle = store.handle();
         let (library, _events) = spawn(&store, dir.path(), &root);

@@ -197,6 +197,12 @@ pub fn fixture(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio").join(name)
 }
 
+/// Path of a committed CUE sheet fixture.
+#[cfg(test)]
+pub fn sheet_fixture(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cue").join(name)
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -357,31 +363,21 @@ mod tests {
         (path.into(), number, Some(title.into()), Some(start), end, Some(duration))
     }
 
-    /// Two tracks of one image: 9 frames are exactly 120 ms.
-    pub(super) const SHEET: &str = "PERFORMER \"P\"\nTITLE \"专辑\"\nFILE \"img.flac\" WAVE\n\
-        TRACK 01 AUDIO\nTITLE \"一\"\nINDEX 01 00:00:00\n\
-        TRACK 02 AUDIO\nTITLE \"二\"\nINDEX 01 00:00:09\n";
+    /// Two tracks of `img.flac`: 9 frames are exactly 120 ms.
+    pub(super) const SHEET: &str = include_str!("../../tests/fixtures/cue/utf8.cue");
 
     #[test]
     fn cue_sheets_index_as_virtual_tracks() {
         let image =
             || vec![row("img.flac", 1, "一", 0, Some(120)), row("img.flac", 2, "二", 120, None)];
-        let gb18030 = encoding_rs::GB18030.encode(SHEET).0.into_owned();
-        let multi = "FILE a.flac WAVE\nTRACK 01 AUDIO\nTITLE x\nINDEX 01 00:00:00\n\
-            FILE b.flac WAVE\nTRACK 02 AUDIO\nTITLE y\nINDEX 01 00:00:00\n\
-            TRACK 03 AUDIO\nTITLE z\nINDEX 01 00:00:09\n";
-        // `img.wav` was renamed when encoded; `gone.flac` does not exist.
-        let missing = "FILE gone.flac WAVE\nTRACK 01 AUDIO\nTITLE x\nINDEX 01 00:00:00\n\
-            FILE img.wav WAVE\nTRACK 02 AUDIO\nTITLE y\nINDEX 01 00:00:00\n";
-        // Name, sheet bytes, audio files, expected rows.
-        type Case = (&'static str, Vec<u8>, &'static [&'static str], Vec<Row>);
+        // Sheet, audio files, expected rows.
+        type Case = (&'static str, &'static [&'static str], Vec<Row>);
         let cases: [Case; 5] = [
-            ("utf-8", SHEET.into(), &["img.flac"], image()),
-            ("bom", format!("\u{feff}{SHEET}").into(), &["img.flac"], image()),
-            ("gb18030", gb18030, &["img.flac"], image()),
+            ("utf8.cue", &["img.flac"], image()),
+            ("bom.cue", &["img.flac"], image()),
+            ("gb18030.cue", &["img.flac"], image()),
             (
-                "multiple files",
-                multi.into(),
+                "multi.cue",
                 &["a.flac", "b.flac"],
                 vec![
                     row("a.flac", 1, "x", 0, None),
@@ -389,9 +385,9 @@ mod tests {
                     row("b.flac", 3, "z", 120, None),
                 ],
             ),
+            // `img.wav` was renamed when encoded; `gone.flac` does not exist.
             (
-                "missing file",
-                missing.into(),
+                "missing.cue",
                 &["img.flac", "other.flac"],
                 vec![row("img.flac", 2, "y", 0, None), {
                     let mut other = row("other.flac", 0, "Title", 0, None);
@@ -400,17 +396,16 @@ mod tests {
                 }],
             ),
         ];
-        for (name, sheet, audio, expected) in cases {
+        for (name, audio, expected) in cases {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path().join("root");
             fs::create_dir(&root).unwrap();
             for file in audio {
                 fs::copy(fixture("flac16.flac"), root.join(file)).unwrap();
             }
-            fs::write(root.join("a.cue"), &sheet).unwrap();
+            fs::copy(sheet_fixture(name), root.join("a.cue")).unwrap();
             // A second sheet for the same file is ignored.
-            fs::write(root.join("b.cue"), "FILE img.flac WAVE\nTRACK 05 AUDIO\nINDEX 01 00:00:00")
-                .unwrap();
+            fs::copy(sheet_fixture("second.cue"), root.join("b.cue")).unwrap();
             let store = open_store(dir.path());
             let roots = [root.clone()];
             sync(&store.handle(), &roots, &separators(), &AtomicBool::new(false)).unwrap();
@@ -425,7 +420,7 @@ mod tests {
         let root = dir.path().join("root");
         fs::create_dir(&root).unwrap();
         fs::copy(fixture("flac16.flac"), root.join("img.flac")).unwrap();
-        fs::write(root.join("a.cue"), SHEET).unwrap();
+        fs::copy(sheet_fixture("utf8.cue"), root.join("a.cue")).unwrap();
         let store = open_store(dir.path());
         let handle = store.handle();
         let roots = [root.clone()];

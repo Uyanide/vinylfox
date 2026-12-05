@@ -98,8 +98,8 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use super::*;
-    use crate::library::tests::{SHEET, open_store, separators};
-    use crate::library::{fixture, sync};
+    use crate::library::tests::{open_store, separators};
+    use crate::library::{fixture, sheet_fixture, sync};
     use crate::store::{self, StoreHandle};
 
     fn resolve(provider: &dyn Provider, id: i64) -> Result<Playback, Error> {
@@ -139,7 +139,7 @@ mod tests {
         ] {
             fs::copy(fixture(from), root.join(to)).unwrap();
         }
-        fs::write(root.join("img.cue"), SHEET).unwrap();
+        fs::copy(sheet_fixture("utf8.cue"), root.join("img.cue")).unwrap();
         let store = open_store(dir.path());
         let handle = store.handle();
         sync(&handle, std::slice::from_ref(&root), &separators(), &AtomicBool::new(false)).unwrap();

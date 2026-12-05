@@ -1,5 +1,6 @@
 #!/bin/sh
-# Regenerates the audio fixtures; needs ffmpeg with libmp3lame, libvorbis and libopus.
+# Regenerates the audio fixtures and the encoded CUE sheets; needs ffmpeg with libmp3lame,
+# libvorbis and libopus, and iconv.
 set -eu
 cd "$(dirname "$0")/audio"
 
@@ -25,3 +26,8 @@ gen 44100 -c:a aac aac.m4a
 gen 44100 -c:a alac -sample_fmt s16p alac.m4a
 gen 44100 -c:a pcm_s16le pcm.wav
 gen 44100 -c:a wavpack -sample_fmt s16p wavpack.wv
+
+# Encoded copies of the UTF-8 sheet; the GB18030 one with Windows line endings.
+cd ../cue
+{ printf '\357\273\277'; cat utf8.cue; } > bom.cue
+sed 's/$/\r/' utf8.cue | iconv -f UTF-8 -t GB18030 > gb18030.cue
