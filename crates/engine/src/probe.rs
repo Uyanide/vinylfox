@@ -94,10 +94,10 @@ fn newest_first(mut log: Metadata<'_>) -> Vec<MetadataRevision> {
     revisions
 }
 
+/// `None` when degenerate headers give no plausible rate (0, or beyond `u32`).
 fn estimate_kbps(size: u64, duration: Duration) -> Option<u32> {
-    let seconds = duration.as_secs_f64();
-    let kbps = (size as f64 * 8.0 / 1000.0 / seconds).round();
-    (seconds > 0.0 && kbps.is_finite()).then_some(kbps as u32)
+    let kbps = (size as f64 * 8.0 / 1000.0 / duration.as_secs_f64()).round();
+    (1.0..=f64::from(u32::MAX)).contains(&kbps).then_some(kbps as u32)
 }
 
 /// Tags the format reader mapped to standard ones.

@@ -154,9 +154,11 @@ const PCM: &[AudioCodecId] = &[
 fn quality(params: &AudioCodecParameters, rate: u32) -> Option<AudioQuality> {
     let id = params.codec;
     // Containers report 0 bits for compressed audio; ALAC states its depth in the cookie.
+    // A depth of 0, from either, means unknown.
     let cookie = || MagicCookie::read(params.extra_data.as_deref()?).ok().map(|c| c.bit_depth);
     let bits = params.bits_per_sample.and_then(|bits| u8::try_from(bits).ok()).filter(|&b| b > 0);
-    let bits = if id == CODEC_ID_ALAC { bits.or_else(cookie) } else { bits };
+    let bits =
+        if id == CODEC_ID_ALAC { bits.or_else(|| cookie().filter(|&b| b > 0)) } else { bits };
     let lossless = |codec| AudioQuality::Lossless { codec, bits, sample_rate: rate };
     let lossy = |codec| AudioQuality::Lossy { codec, bitrate_kbps: None };
     Some(match id {
