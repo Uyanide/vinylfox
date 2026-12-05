@@ -28,6 +28,8 @@ pub enum Command {
 /// Why the packet loop of a track returned.
 enum TrackEnd {
     Eof,
+    /// A seek past the end; the seek command is still to be marked handled.
+    SeekedPastEnd,
     Failed(Error),
     /// A command other than seek arrived; it waits in `pending`.
     Interrupted,
@@ -134,9 +136,13 @@ impl Decoder {
                     self.shared.playing.store(false, Ordering::SeqCst);
                     return;
                 }
-                TrackEnd::Eof => {
+                end @ (TrackEnd::Eof | TrackEnd::SeekedPastEnd) => {
                     self.mark(Mark::End);
                     self.shared.playing.store(false, Ordering::SeqCst);
+                    if matches!(end, TrackEnd::SeekedPastEnd) {
+                        // After the end mark, so a test output never settles without it.
+                        self.handled();
+                    }
                 }
             }
             if !self.await_tail_seek(&mut track) {
@@ -192,10 +198,10 @@ impl Decoder {
             match self.pending.take().or_else(|| self.commands.try_recv().ok()) {
                 Some(Command::Seek(to)) => {
                     let landed = self.seek(track, to);
-                    self.handled();
                     if !landed {
-                        return TrackEnd::Eof;
+                        return TrackEnd::SeekedPastEnd;
                     }
+                    self.handled();
                     continue;
                 }
                 Some(command) => {
