@@ -19,6 +19,8 @@ pub enum Mark {
     End,
     /// The current track stopped on an error.
     Failed(Error),
+    /// A track could not be opened; nothing plays.
+    Rejected { token: Token, error: Error },
     /// Nothing plays (stopped).
     Idle,
 }
@@ -119,6 +121,10 @@ impl Timeline {
                 if let Some(current) = self.current.take() {
                     events.push(Event::Failed { token: current.token, error });
                 }
+            }
+            Mark::Rejected { token, error } => {
+                self.current = None;
+                events.push(Event::Failed { token, error });
             }
             Mark::Idle => self.current = None,
         }

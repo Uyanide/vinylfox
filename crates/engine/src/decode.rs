@@ -16,7 +16,7 @@ use crate::resample::Resampler;
 use crate::shared::Shared;
 use crate::source::{self, Track};
 use crate::timeline::Mark;
-use crate::{Error, Event, Token};
+use crate::{Error, Token};
 
 pub enum Command {
     Load(Token, Box<Source>),
@@ -101,25 +101,25 @@ impl Decoder {
         self.shared.timeline().push(self.pushed, mark);
     }
 
+    /// Reports a track that never started, in order with the events of earlier ones.
+    fn reject(&self, token: Token, error: Error) {
+        self.mark(Mark::Rejected { token, error });
+        self.shared.playing.store(false, Ordering::SeqCst);
+        self.handled();
+    }
+
     fn play(&mut self, token: Token, source: &Source) {
         self.flush();
         let mut track = match source::open(source) {
             Ok(track) => track,
             Err(error) => {
                 tracing::warn!("cannot play {:?}: {error}", source.input);
-                self.mark(Mark::Idle);
-                self.shared.playing.store(false, Ordering::SeqCst);
-                // Sent before `handled`, so a test output that waits on it sees the event.
-                (self.shared.events)(Event::Failed { token, error });
-                self.handled();
+                self.reject(token, error);
                 return;
             }
         };
         if let Err(error) = self.prepare_resampler(track.rate) {
-            self.mark(Mark::Idle);
-            self.shared.playing.store(false, Ordering::SeqCst);
-            (self.shared.events)(Event::Failed { token, error });
-            self.handled();
+            self.reject(token, error);
             return;
         }
         self.mark(Mark::Start { token, info: track.info.clone() });

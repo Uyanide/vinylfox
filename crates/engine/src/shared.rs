@@ -30,7 +30,7 @@ pub struct Shared {
     outbox: Mutex<VecDeque<Event>>,
     /// Held while the sink runs, so events go out one at a time.
     delivery: Mutex<()>,
-    pub events: EventSink,
+    events: EventSink,
 }
 
 impl Shared {
