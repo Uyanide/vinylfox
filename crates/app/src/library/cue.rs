@@ -225,8 +225,10 @@ fn parse_time(time: &str) -> Result<u64> {
     let parts: Vec<u64> = time.split(':').map(str::parse).collect::<Result<_, _>>()?;
     let &[minutes, seconds, frames] = parts.as_slice() else { bail!("invalid time {time}") };
     ensure!(seconds < 60 && frames < FRAMES_PER_SECOND, "invalid time {time}");
-    let frames = (minutes * 60 + seconds) * FRAMES_PER_SECOND + frames;
-    Ok((frames * 1000 + FRAMES_PER_SECOND / 2) / FRAMES_PER_SECOND)
+    // Wide enough that no `u64` minute count overflows.
+    let fps = u128::from(FRAMES_PER_SECOND);
+    let frames = (u128::from(minutes) * 60 + u128::from(seconds)) * fps + u128::from(frames);
+    u64::try_from((frames * 1000 + fps / 2) / fps).with_context(|| format!("time {time} too large"))
 }
 
 /// Reads every sheet and claims the walked audio files it references, keyed by index in
@@ -384,6 +386,9 @@ mod tests {
         let twice =
             "FILE a WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nTRACK 01 AUDIO\nINDEX 01 00:01:00";
         assert!(parse(twice).is_err());
+        let sheet =
+            |track: &str, time: &str| format!("FILE a WAVE\nTRACK {track} AUDIO\nINDEX 01 {time}");
+        assert!(parse(&sheet("01", "999999999999999999:00:00")).is_err(), "overflows");
     }
 
     #[test]
