@@ -99,8 +99,9 @@ impl Renderer {
             data[a.len()..n].copy_from_slice(b);
             chunk.commit_all();
         }
-        drop(consumer);
+        // Counted before unlocking, so a flush never sees frames dequeued but not counted.
         shared.consumed.fetch_add((n / OUTPUT_CHANNELS) as u64, Ordering::Release);
+        drop(consumer);
         self.apply_volume(&mut data[..n], shared.volume());
         if n < data.len() {
             data[n..].fill(0.0);
