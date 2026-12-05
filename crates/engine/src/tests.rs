@@ -268,6 +268,16 @@ fn reads_matroska_tags_by_spec_and_as_ffmpeg_writes_them() {
     // The track inherits the album artist; the track TITLE wins over the segment title.
     let spec = Tags { artists: vec!["AA".into()], album_gain: some("-7.00 dB"), ..base };
     assert_eq!(probe(&fixture("spec.mka")).unwrap().tags, spec);
+    // A video track renames the levels: album level is MOVIE then.
+    let video = Tags {
+        title: some("Title"),
+        artists: vec!["Artist".into()],
+        album: some("Album"),
+        album_artists: vec!["Artist".into()],
+        track: Some(2),
+        ..Tags::default()
+    };
+    assert_eq!(probe(&fixture("video.webm")).unwrap().tags, video);
 }
 
 #[test]

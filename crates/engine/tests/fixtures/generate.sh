@@ -1,5 +1,5 @@
 #!/bin/sh
-# Regenerates the engine fixtures; needs ffmpeg with libopus, and mkvpropedit.
+# Regenerates the engine fixtures; needs ffmpeg with libopus and libvpx, and mkvpropedit.
 set -eu
 cd "$(dirname "$0")"
 
@@ -35,6 +35,11 @@ probe -c:a flac -sample_fmt s16 \
     -metadata title=Title -metadata artist=Artist -metadata album=Album \
     -metadata album_artist=AA -metadata disc=1 -metadata track=2/9 \
     -metadata REPLAYGAIN_TRACK_GAIN="-6.50 dB" ffmpeg.mka
+# A video track switches the reader to video target names.
+ffmpeg -nostdin -hide_banner -loglevel error -y \
+    -f lavfi -i "color=c=black:s=16x16:d=0.5" -f lavfi -i "anullsrc=r=48000:cl=stereo" -t 0.5 \
+    -c:v libvpx-vp9 -c:a libopus -metadata title=Title -metadata artist=Artist \
+    -metadata album=Album -metadata track=2 video.webm
 # The spec layout: TITLE per level, the album artist inherited by the track.
 probe -c:a flac -sample_fmt s16 -map_metadata -1 -metadata title=Ignored spec.mka
 mkvpropedit --quiet spec.mka --tags global:spec-tags.xml

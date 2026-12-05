@@ -71,11 +71,12 @@ fn item(tag: &Tag) -> Option<Item<'_>> {
     if name.contains('/') {
         return None;
     }
+    // Names per target value from the spec; symphonia picks the video ones when any track
+    // is video, such as a cover. A missing target means the default, 50.
     let level = match target.to_ascii_uppercase().as_str() {
-        // A missing target means the spec default, 50.
-        "" | "ALBUM" | "#50" => Level::Album,
-        "TRACK" | "SONG" | "#30" => Level::Track,
-        "PART" | "SESSION" | "#40" => Level::Part,
+        "" | "ALBUM" | "OPERA" | "CONCERT" | "MOVIE" | "EPISODE" => Level::Album,
+        "PART" | "SESSION" => Level::Part,
+        "TRACK" | "SONG" | "CHAPTER" => Level::Track,
         _ => Level::Other,
     };
     Some(Item { level, name: name.to_ascii_uppercase(), value })
