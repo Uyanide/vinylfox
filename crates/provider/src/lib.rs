@@ -3,7 +3,6 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::future::Future;
-use std::ops::Range;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::time::Duration;
@@ -41,8 +40,15 @@ pub enum Playback {
 pub struct Source {
     pub input: Input,
     /// Part of the input to play, e.g. a CUE virtual track; `None` plays all of it.
-    pub segment: Option<Range<Duration>>,
+    pub segment: Option<Segment>,
     pub gain: ReplayGain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Segment {
+    pub start: Duration,
+    /// `None` runs to the end of the input, whose length may be known only roughly.
+    pub end: Option<Duration>,
 }
 
 #[derive(Debug, Clone)]
