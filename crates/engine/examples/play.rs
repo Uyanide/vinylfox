@@ -66,10 +66,12 @@ fn main() {
                 match (words.next(), words.next()) {
                     (Some("p"), _) if engine.is_paused() => engine.play(),
                     (Some("p"), _) => engine.pause(),
-                    (Some("s"), Some(secs)) => match secs.parse::<f64>() {
-                        Ok(secs) if secs >= 0.0 => engine.seek(Duration::from_secs_f64(secs)),
-                        _ => println!("bad seconds: {secs}"),
-                    },
+                    (Some("s"), Some(secs)) => {
+                        match secs.parse().ok().and_then(|s| Duration::try_from_secs_f64(s).ok()) {
+                            Some(to) => engine.seek(to),
+                            None => println!("bad seconds: {secs}"),
+                        }
+                    }
                     (Some("v"), Some(volume)) => match volume.parse() {
                         Ok(volume) => engine.set_volume(volume),
                         Err(_) => println!("bad volume: {volume}"),
