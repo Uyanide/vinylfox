@@ -98,13 +98,13 @@ impl Engine {
     ) -> Result<Self, Error> {
         let (target, missing) = output::select(config)?;
         let (mut engine, producer) = Self::new(target.rate, Arc::new(events));
+        engine.output = Some(Output::start(target, Arc::clone(&engine.shared))?);
+        engine.spawn_reporter()?;
+        engine.spawn_decoder(producer)?;
         if let Some(requested) = missing {
             tracing::warn!("output device {requested} not found, using the default");
             engine.shared.emit(Event::DeviceFallback { requested });
         }
-        engine.output = Some(Output::start(target, Arc::clone(&engine.shared))?);
-        engine.spawn_reporter()?;
-        engine.spawn_decoder(producer)?;
         Ok(engine)
     }
 
