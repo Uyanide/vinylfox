@@ -216,8 +216,9 @@ impl Decoder {
         if self.stopped {
             return;
         }
-        let Some(loaded) = self.open_next(token, source) else { return };
-        self.replace_next(Some(loaded));
+        // Replaces the old next track even when this one fails to open.
+        let loaded = self.open_next(token, source);
+        self.replace_next(loaded);
     }
 
     /// Sets what follows the heard track.

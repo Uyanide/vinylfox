@@ -303,6 +303,19 @@ fn next_track_failing_to_open_fails_at_once() {
 }
 
 #[test]
+fn unopenable_next_track_still_replaces_the_old_one() {
+    let (mut engine, mut output, events) = engine();
+    // Longer than the ring, so decoding cannot reach its end before the output pulls.
+    let a = engine.load(source("sine.flac"));
+    engine.set_next(source("ramp-48000.flac"));
+    let missing = engine.set_next(source("missing.flac"));
+    let frames = left(&output.render_to_end());
+    assert_eq!(frames.len(), (0.6 * f64::from(RATE)) as usize);
+    let (failed, rest): (Vec<_>, Vec<_>) = kinds(&events).into_iter().partition(|k| k.0 == 'f');
+    assert_eq!((failed, rest), (vec![('f', missing)], vec![('s', a), ('e', a)]));
+}
+
+#[test]
 fn next_track_is_ignored_while_stopped() {
     let (mut engine, mut output, events) = engine();
     engine.set_next(source("missing.flac"));
@@ -313,7 +326,7 @@ fn next_track_is_ignored_while_stopped() {
 
 #[test]
 fn changes_after_decoding_moved_on_replay_the_heard_track() {
-    for change in ["seek", "set next", "clear next"] {
+    for change in ["seek", "set next", "set unopenable", "clear next"] {
         let (mut engine, mut output, events) = engine();
         // The 0.5 s track fills the ring whole, so decoding moves on to the next one.
         let a = engine.load(source("ramp-48000.flac"));
@@ -324,6 +337,7 @@ fn changes_after_decoding_moved_on_replay_the_heard_track() {
             assert!(start.elapsed() < TIMEOUT, "{change}: decoding never moved on");
             std::thread::sleep(Duration::from_millis(1));
         }
+        let mut failed = None;
         let (resume, follower) = match change {
             "seek" => {
                 engine.seek(Duration::from_millis(300));
@@ -331,6 +345,10 @@ fn changes_after_decoding_moved_on_replay_the_heard_track() {
             }
             "set next" => {
                 (Duration::from_millis(100), Some(engine.set_next(source("ramp-96000.flac"))))
+            }
+            "set unopenable" => {
+                failed = Some(engine.set_next(source("missing.flac")));
+                (Duration::from_millis(100), None)
             }
             _ => {
                 engine.clear_next();
@@ -343,7 +361,9 @@ fn changes_after_decoding_moved_on_replay_the_heard_track() {
         assert_eq!(frames.len(), expected, "{change}: length");
         let edge = if change == "seek" { EDGE } else { 0 };
         assert_ramp(&frames, edge..rest - EDGE, resume, change);
-        let mut order = vec![('s', a), ('e', a)];
+        let mut order = vec![('s', a)];
+        order.extend(failed.map(|t| ('f', t)));
+        order.push(('e', a));
         order.extend(follower.into_iter().flat_map(|t| [('s', t), ('e', t)]));
         assert_eq!(kinds(&events), order, "{change}");
     }
