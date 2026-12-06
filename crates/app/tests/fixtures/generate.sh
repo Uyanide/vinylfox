@@ -27,7 +27,8 @@ gen 96000 -c:a flac -sample_fmt s32 -bits_per_raw_sample 24 flac24.flac
 gen 44100 -c:a libmp3lame -b:a 320k -id3v2_version 3 \
     -metadata title=Title -metadata artist=Artist -metadata track=3 cbr320.mp3
 gen 44100 -c:a libvorbis vorbis.ogg
-gen 48000 -c:a libopus opus.opus
+# R128 gains in Q7.8 dB: -10 and +2 relative to -23 LUFS.
+gen 48000 -c:a libopus -metadata R128_TRACK_GAIN=-2560 -metadata R128_ALBUM_GAIN=512 opus.opus
 gen 44100 -c:a aac aac.m4a
 gen 44100 -c:a alac -sample_fmt s16p alac.m4a
 gen 44100 -c:a alac -sample_fmt s16p alac.caf

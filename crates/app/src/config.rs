@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Deserializer, de};
 
-use crate::consts::DEFAULT_ARTIST_SEPARATORS;
+use crate::consts::{DEFAULT_ARTIST_SEPARATORS, REPLAYGAIN_DB_RANGE};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub log: LogConfig,
     pub library: LibraryConfig,
+    pub playback: PlaybackConfig,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,6 +66,51 @@ fn separators<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>,
         return Err(de::Error::custom("an empty separator would split every name"));
     }
     Ok(raw)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct PlaybackConfig {
+    pub replaygain: ReplayGainConfig,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ReplayGainConfig {
+    pub mode: ReplayGainMode,
+    #[serde(deserialize_with = "gain_db")]
+    pub preamp_db: f32,
+    #[serde(deserialize_with = "gain_db")]
+    pub untagged_db: f32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReplayGainMode {
+    #[default]
+    Track,
+    Album,
+    Off,
+}
+
+impl From<&ReplayGainConfig> for engine::ReplayGainSettings {
+    fn from(config: &ReplayGainConfig) -> Self {
+        let mode = match config.mode {
+            ReplayGainMode::Track => engine::ReplayGainMode::Track,
+            ReplayGainMode::Album => engine::ReplayGainMode::Album,
+            ReplayGainMode::Off => engine::ReplayGainMode::Off,
+        };
+        Self { mode, preamp_db: config.preamp_db, untagged_db: config.untagged_db }
+    }
+}
+
+fn gain_db<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+    let db = f32::deserialize(deserializer)?;
+    if !REPLAYGAIN_DB_RANGE.contains(&db) {
+        let (min, max) = (REPLAYGAIN_DB_RANGE.start(), REPLAYGAIN_DB_RANGE.end());
+        return Err(de::Error::custom(format!("{db} dB lies outside {min}..={max} dB")));
+    }
+    Ok(db)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -199,6 +245,22 @@ mod tests {
         let msg = format!("{err:#}");
         assert!(msg.starts_with("/cfg/config.toml:2:"), "{msg}");
         assert!(msg.contains("library.roots"), "{msg}");
+    }
+
+    #[test]
+    fn replaygain_settings_parse_and_stay_in_range() {
+        let src = "[playback.replaygain]\nmode = \"album\"\npreamp_db = 3.5\nuntagged_db = -6\n";
+        let config = parse(src, &file()).unwrap().config;
+        let settings = engine::ReplayGainSettings::from(&config.playback.replaygain);
+        let expected = engine::ReplayGainSettings {
+            mode: engine::ReplayGainMode::Album,
+            preamp_db: 3.5,
+            untagged_db: -6.0,
+        };
+        assert_eq!(settings, expected);
+        let err = parse("[playback.replaygain]\npreamp_db = 40\n", &file()).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("playback.replaygain.preamp_db"), "{msg}");
     }
 
     #[test]

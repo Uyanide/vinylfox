@@ -47,6 +47,10 @@ pub const LOSSY_BITRATE_STEPS: &[u32] =
 /// Quiet period after the last file change before a rescan; a file still being copied waits.
 pub const WATCH_DEBOUNCE: Duration = Duration::from_millis(500);
 
+// Playback
+/// Accepted ReplayGain preamp and untagged gain; beyond it a typo could blast the speakers.
+pub const REPLAYGAIN_DB_RANGE: std::ops::RangeInclusive<f32> = -20.0..=20.0;
+
 // Logging
 pub const LOG_DIR_NAME: &str = "log";
 pub const LOG_FILE_NAME: &str = "latest.log";

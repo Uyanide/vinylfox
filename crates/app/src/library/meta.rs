@@ -154,11 +154,21 @@ fn fill_from_tag(meta: &mut TrackMeta, tag: &Tag) {
     meta.disc = tag.disk();
     meta.track = tag.track();
     let tag_gain = |gain_key, peak_key| gain(tag.get_string(gain_key), tag.get_string(peak_key));
+    // Opus states loudness as R128 gains (RFC 7845); they carry no peak.
+    let r128 = |key| {
+        let q78: i16 = tag.get_string(key)?.trim().parse().ok()?;
+        Some(Gain { db: f32::from(q78) / 256.0 + R128_TO_REPLAYGAIN_DB, peak: None })
+    };
     meta.gain = ReplayGain {
-        track: tag_gain(ItemKey::ReplayGainTrackGain, ItemKey::ReplayGainTrackPeak),
-        album: tag_gain(ItemKey::ReplayGainAlbumGain, ItemKey::ReplayGainAlbumPeak),
+        track: r128(ItemKey::R128TrackGain)
+            .or_else(|| tag_gain(ItemKey::ReplayGainTrackGain, ItemKey::ReplayGainTrackPeak)),
+        album: r128(ItemKey::R128AlbumGain)
+            .or_else(|| tag_gain(ItemKey::ReplayGainAlbumGain, ItemKey::ReplayGainAlbumPeak)),
     };
 }
+
+/// R128 gains target -23 LUFS, ReplayGain 2.0 -18 LUFS.
+const R128_TO_REPLAYGAIN_DB: f32 = 5.0;
 
 fn gain(db: Option<&str>, peak: Option<&str>) -> Option<Gain> {
     let db = parse_number(db?)?;
@@ -207,6 +217,16 @@ mod tests {
     #[test]
     fn reads_tags_and_replaygain() {
         assert_eq!(read(&fixture("flac16.flac")).unwrap(), tagged());
+    }
+
+    #[test]
+    fn reads_r128_gains_as_replaygain() {
+        let gain = read(&fixture("opus.opus")).unwrap().gain;
+        let expected = ReplayGain {
+            track: Some(Gain { db: -5.0, peak: None }),
+            album: Some(Gain { db: 7.0, peak: None }),
+        };
+        assert_eq!(gain, expected);
     }
 
     #[test]
