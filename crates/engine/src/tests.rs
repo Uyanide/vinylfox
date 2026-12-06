@@ -303,6 +303,15 @@ fn next_track_failing_to_open_fails_at_once() {
 }
 
 #[test]
+fn next_track_is_ignored_while_stopped() {
+    let (mut engine, mut output, events) = engine();
+    engine.set_next(source("missing.flac"));
+    engine.set_next(source("ramp-48000.flac"));
+    assert!(output.render(4800).iter().all(|&s| s == 0.0));
+    assert_eq!(kinds(&events), []);
+}
+
+#[test]
 fn changes_after_decoding_moved_on_replay_the_heard_track() {
     for change in ["seek", "set next", "clear next"] {
         let (mut engine, mut output, events) = engine();

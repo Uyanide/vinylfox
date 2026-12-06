@@ -213,10 +213,11 @@ impl Decoder {
     }
 
     fn set_next(&mut self, token: Token, source: Box<Source>) {
-        let Some(loaded) = self.open_next(token, source) else { return };
-        if !self.stopped {
-            self.replace_next(Some(loaded));
+        if self.stopped {
+            return;
         }
+        let Some(loaded) = self.open_next(token, source) else { return };
+        self.replace_next(Some(loaded));
     }
 
     /// Sets what follows the heard track.
