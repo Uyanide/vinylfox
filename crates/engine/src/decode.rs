@@ -56,7 +56,7 @@ pub struct Decoder {
     /// Set by stop and before the first load; a next track is then ignored.
     stopped: bool,
     resampler: Option<Resampler>,
-    /// Output frames pushed into the ring, counted like `Shared::consumed`.
+    /// Output frames pushed into the ring, counted like `Shared::consumed`; a flush rewinds it.
     pushed: u64,
     /// Source frames to drop after an accurate seek landed early.
     skip_frames: usize,
@@ -435,8 +435,9 @@ impl Decoder {
         if let Ok(chunk) = consumer.read_chunk(slots) {
             chunk.commit_all();
         }
-        self.shared.consumed.fetch_add((slots / OUTPUT_CHANNELS) as u64, Ordering::Release);
         drop(consumer);
+        // Frames after `heard` are numbered again, so the position holds until the next mark.
+        self.pushed = heard;
         if let Some(resampler) = &mut self.resampler {
             resampler.reset();
         }

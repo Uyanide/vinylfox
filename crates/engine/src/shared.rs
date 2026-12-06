@@ -18,7 +18,7 @@ pub struct Shared {
     pub paused: AtomicBool,
     /// `f32` bits of the linear volume.
     pub volume: AtomicU32,
-    /// Frames removed from the ring by the output or by a flush.
+    /// Frames the output took from the ring.
     pub consumed: AtomicU64,
     /// The decode thread will deliver more audio for the current track.
     pub playing: AtomicBool,
