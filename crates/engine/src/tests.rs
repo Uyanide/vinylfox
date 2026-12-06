@@ -6,6 +6,7 @@ use std::time::Duration;
 use provider::{AudioQuality, Codec, Gain, Input, ReplayGain, Segment, Source};
 
 use super::*;
+use crate::consts::GAIN_RAMP;
 
 const RATE: u32 = 48_000;
 /// Rise of the ramp fixtures per second; they last 0.5 s.
@@ -200,7 +201,53 @@ fn applies_the_opus_header_gain_in_every_mode() {
     let plain = render_with("sine.opus", off, ReplayGain::default());
     let header = render_with("gain.opus", off, ReplayGain::default());
     // The fixture states -1536 / 256 = -6 dB.
-    assert_scaled(&header, &plain, 10f32.powf(-6.0 / 20.0), "header gain");
+    assert_scaled(&header, &plain, gain::linear(-6.0), "off");
+    let tagged = ReplayGain { track: Some(Gain { db: -3.0, peak: None }), album: None };
+    let both = render_with("gain.opus", ReplayGainSettings::default(), tagged);
+    assert_scaled(&both, &plain, gain::linear(-9.0), "track");
+}
+
+#[test]
+fn replaygain_changes_ramp_the_decoded_track_and_retune_the_next() {
+    let rate = 44_100;
+    let tagged = ReplayGain { track: Some(Gain { db: -6.0, peak: None }), album: None };
+    let off = ReplayGainSettings { mode: ReplayGainMode::Off, ..Default::default() };
+    let play = |change: bool| {
+        let (mut engine, mut output, _) = engine_at(rate);
+        engine.set_replaygain(if change { ReplayGainSettings::default() } else { off });
+        engine.load(Source { gain: tagged, ..source("sine.flac") });
+        engine.set_next(Source { gain: tagged, ..source("sine.flac") });
+        let mut data = output.render(1000);
+        // The 0.6 s track outlasts the ring, so its decoding is still underway.
+        if change {
+            engine.set_replaygain(off);
+        }
+        data.extend(output.render_to_end());
+        data
+    };
+    let (reference, changed) = (play(false), play(true));
+    assert_eq!(changed.len(), reference.len(), "length");
+    let old = gain::linear(-6.0);
+    let at = |i: usize, factor: f32| (changed[i] - reference[i] * factor).abs() < 1e-6;
+    let change = (0..changed.len()).find(|&i| !at(i, old)).expect("the change took effect") / 2;
+    let first_end = frames_at(Duration::from_millis(600), rate);
+    assert!((1000..first_end).contains(&change), "changed at frame {change}");
+    let ramp = frames_at(GAIN_RAMP, rate);
+    // Linear from the old level to the new one; near a zero crossing the change shows a frame
+    // late, so a few steps of slack.
+    let step = (1.0 - old) / ramp as f32;
+    for i in change * 2..(change + ramp) * 2 {
+        let expected = old + step * (i / 2 - change + 1) as f32;
+        let slack = reference[i].abs() * step * 3.0 + 1e-6;
+        assert!(
+            (changed[i] - reference[i] * expected).abs() <= slack,
+            "frame {} off the ramp",
+            i / 2
+        );
+    }
+    // The rest of the first track and all of the next one play at the new level.
+    let after = (change + ramp) * 2..changed.len();
+    assert!(after.clone().all(|i| at(i, 1.0)), "new level not reached");
 }
 
 #[test]
