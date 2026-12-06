@@ -40,8 +40,14 @@ what to type; `i` prints the position.
 6. `play "$dir"/tone-*.flac`: one steady tone for 9 s; no gap or click where `Started` of the
    next file prints. Again with `s 2.9` while the first file plays: the tone runs on into the
    second file the same way.
-7. `play "$dir"/tone-*.mp3`: as step 6, without a gap; a faint tick at a cut may remain, since
-   each file was encoded on its own (ffmpeg decodes the same tick).
+7. `play "$dir"/tone-*.mp3`: as step 6, sounding continuous. Each file was encoded on its own,
+   so a cut may carry a tiny discontinuity (ffmpeg decodes the same), usually inaudible.
+8. `play "$dir/tone.flac@0-3" "$dir/tone.flac@3-6" "$dir/tone.flac@6-"`: as step 6, the parts
+   of one file joining the same way; `i` counts from 0 in each part. Again with `s 2.9` while
+   the first part plays, then `s 4` while the second plays: `Ended` at once and the third
+   part follows.
+9. As step 8 with `tone.mp3`; the parts come from one encoding, so the cuts match the uncut
+   file sample for sample.
 
 ## Devices
 

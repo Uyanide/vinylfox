@@ -44,6 +44,10 @@ pub struct Window {
     rate: u32,
     /// Frames before this one are dropped.
     from: u64,
+    /// Where the played part starts; positions and seeks count from here.
+    start: u64,
+    /// Where the played part ends; `None` plays to the end of the stream.
+    end: Option<u64>,
     /// Frames decoded and dropped before a seek target.
     preroll: u64,
 }
@@ -62,9 +66,6 @@ pub fn open(source: &Source) -> Result<Track, Error> {
     let Input::File(path) = &source.input else {
         return Err(Error::Unsupported("streamed input".into()));
     };
-    if source.segment.is_some() {
-        return Err(Error::Unsupported("playing part of a file".into()));
-    }
     let format = open_format(path)?;
     let audio = AudioTrack::of(format.as_ref())?;
     let mut params = audio.params.clone();
@@ -80,15 +81,34 @@ pub fn open(source: &Source) -> Result<Track, Error> {
     let downmix = audio.params.channels.as_ref().map(Downmix::new).transpose()?;
     let preroll = preroll(audio.params.codec, audio.rate);
     let AudioTrack { id, rate, time_base, info, .. } = audio;
-    let window = Window { time_base, shift, rate, from: 0, preroll };
-    Ok(Track { id, rate, info, downmix, format, decoder, window })
+    let window = Window { time_base, shift, rate, from: 0, start: 0, end: None, preroll };
+    let mut track = Track { id, rate, info, downmix, format, decoder, window };
+    if let Some(segment) = source.segment {
+        if time_base.is_none() {
+            return Err(Error::Unsupported("part of a stream without timestamps".into()));
+        }
+        let (start, end) = (frames(segment.start, rate), segment.end.map(|end| frames(end, rate)));
+        if end.is_some_and(|end| end <= start) {
+            return Err(Error::Unsupported("empty segment".into()));
+        }
+        (track.window.start, track.window.end) = (start, end);
+        let end = segment.end.or(track.info.duration);
+        track.info.duration = end.map(|end| end.saturating_sub(segment.start));
+        if start > 0 {
+            track.seek(Duration::ZERO)?;
+        }
+    }
+    Ok(track)
 }
 
 impl Track {
-    /// Seeks to `to`, decoding a preroll before it.
+    /// Seeks to `to` after the start of the played part, decoding a preroll before it.
     pub fn seek(&mut self, to: Duration) -> Result<(), Error> {
         let window = &mut self.window;
-        let target = frames(to, window.rate);
+        let target = window.start + frames(to, window.rate);
+        if window.end.is_some_and(|end| target >= end) {
+            return Err(Error::Decode("seek past the end".into()));
+        }
         let from = target.saturating_sub(window.preroll);
         // A timestamp rounded down, so the frames from `from` on are all decoded.
         let to = match window.time_base {
@@ -114,11 +134,11 @@ impl Track {
 }
 
 impl Window {
-    /// The frames to play of `frames` decoded from `packet`.
+    /// The frames to play of `frames` decoded from `packet`, and whether the track ends there.
     ///
     /// Decoded frames start at the packet's timestamp plus its trim; streams without a time
     /// base play whole.
-    pub fn keep(&self, packet: &Packet, frames: usize) -> Range<usize> {
+    pub fn keep(&self, packet: &Packet, frames: usize) -> (Range<usize>, bool) {
         let first =
             self.time_base.zip(packet.pts.checked_add(packet.trim_start)).map(|(base, ts)| {
                 let ts = i128::from(ts.get()) - i128::from(self.shift);
@@ -126,9 +146,14 @@ impl Window {
                 let denom = i128::from(base.denom.get());
                 (scaled + denom / 2).div_euclid(denom)
             });
-        let Some(first) = first else { return 0..frames };
-        let start = (i128::from(self.from) - first).clamp(0, frames as i128) as usize;
-        start..frames
+        let Some(first) = first else { return (0..frames, false) };
+        let count = frames as i128;
+        let offset = |frame: u64| (i128::from(frame) - first).clamp(0, count) as usize;
+        let start = offset(self.from);
+        match self.end {
+            Some(end) => (start..offset(end).max(start), first + count >= i128::from(end)),
+            None => (start..frames, false),
+        }
     }
 }
 

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-use provider::{AudioQuality, Codec, Input, ReplayGain, Source};
+use provider::{AudioQuality, Codec, Input, ReplayGain, Segment, Source};
 
 use super::*;
 
@@ -21,6 +21,14 @@ fn fixture(name: &str) -> PathBuf {
 
 fn source(name: &str) -> Source {
     Source { input: Input::File(fixture(name)), segment: None, gain: ReplayGain::default() }
+}
+
+fn part(name: &str, start: Duration, end: Option<Duration>) -> Source {
+    Source { segment: Some(Segment { start, end }), ..source(name) }
+}
+
+fn ms(ms: u64) -> Duration {
+    Duration::from_millis(ms)
 }
 
 fn engine() -> (Engine, TestOutput, Receiver<Event>) {
@@ -267,7 +275,12 @@ const SINE_CUT: u64 = 11_964;
 
 /// The cut in output frames at `rate`, as the resampler rounds it.
 fn sine_cut(rate: u32) -> usize {
-    ((SINE_CUT * u64::from(rate) + SINE_RATE / 2) / SINE_RATE) as usize
+    output_frames(SINE_CUT, rate)
+}
+
+/// Sine source frames as output frames at `rate`, as the resampler rounds them.
+fn output_frames(frames: u64, rate: u32) -> usize {
+    ((frames * u64::from(rate) + SINE_RATE / 2) / SINE_RATE) as usize
 }
 
 /// Token order of `Started`, `Ended` and `Failed` events, tagged by kind.
@@ -310,6 +323,74 @@ fn joins_next_track_without_a_gap() {
             assert_eq!(kinds(&events), [('s', a), ('e', a), ('s', b), ('e', b)], "{what}");
         }
     }
+}
+
+#[test]
+fn joins_adjacent_segments_without_a_gap() {
+    // A CUE time in whole milliseconds, inside a FLAC frame.
+    let cut = ms(271);
+    for rate in [44_100, 48_000] {
+        let (mut engine, mut output, _) = engine_at(rate);
+        engine.load(source("sine.flac"));
+        let whole = output.render_to_end();
+
+        let (mut engine, mut output, events) = engine_at(rate);
+        let a = engine.load(part("sine.flac", Duration::ZERO, Some(cut)));
+        let b = engine.set_next(part("sine.flac", cut, None));
+        let join = output_frames(frames_at(cut, SINE_RATE as u32) as u64, rate);
+        let mut joined = output.render(join - 1);
+        assert_eq!(engine.position().unwrap().token, a, "{rate} Hz");
+        joined.extend(output.render(1));
+        let position = engine.position().unwrap();
+        assert_eq!((position.token, position.at), (b, Duration::ZERO), "{rate} Hz");
+        joined.extend(output.render_to_end());
+
+        assert_eq!(joined.len(), whole.len(), "{rate} Hz: length");
+        let worst = joined.iter().zip(&whole).map(|(j, w)| (j - w).abs()).fold(0.0, f32::max);
+        assert!(worst < 1e-6, "{rate} Hz: off the uncut sine by {worst}");
+        let durations: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Started { token, info } => Some((token, info.duration)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(durations, [(a, Some(cut)), (b, Some(ms(600) - cut))], "{rate} Hz");
+    }
+}
+
+#[test]
+fn seeks_count_from_the_segment_start() {
+    let segment = || part("ramp-48000.flac", ms(100), Some(ms(400)));
+    let (mut engine, mut output, _) = engine_at(RATE);
+    engine.load(segment());
+    let frames = left(&output.render_to_end());
+    assert_eq!(frames.len(), RATE as usize * 3 / 10);
+    assert_ramp(&frames, 0..frames.len(), ms(100), "whole segment");
+
+    let (mut engine, mut output, _) = engine_at(RATE);
+    let token = engine.load(segment());
+    engine.seek(ms(100));
+    let frames = left(&output.render(4800));
+    assert_ramp(&frames, 0..4800, ms(200), "after seek");
+    let position = engine.position().unwrap();
+    assert_eq!((position.token, position.at), (token, ms(200)));
+    assert_eq!(left(&output.render_to_end()).len(), 4800);
+
+    // Past the segment's end, though inside the file.
+    let (mut engine, mut output, events) = engine_at(RATE);
+    let token = engine.load(segment());
+    engine.seek(ms(300));
+    assert!(output.render_to_end().is_empty());
+    assert_eq!(kinds(&events), [('s', token), ('e', token)]);
+}
+
+#[test]
+fn segment_past_the_end_of_its_file_fails() {
+    let (mut engine, mut output, events) = engine();
+    let token = engine.load(part("ramp-48000.flac", ms(800), None));
+    output.render(4800);
+    assert_eq!(kinds(&events), [('f', token)]);
 }
 
 #[test]

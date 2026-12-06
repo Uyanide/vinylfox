@@ -319,7 +319,7 @@ impl Decoder {
         }
     }
 
-    /// Returns false at the end of the track.
+    /// Returns false at the end of the track; output decoded up to there is in `out`.
     fn decode_packet(&mut self) -> Result<bool, Error> {
         let current = self.current.as_mut().expect("decoding");
         let track = &mut current.track;
@@ -342,9 +342,9 @@ impl Decoder {
         if track.downmix.as_ref().is_none_or(|d| d.layout() != layout) {
             track.downmix = Some(Downmix::new(layout)?);
         }
-        let keep = track.window.keep(&packet, buffer.frames());
+        let (keep, ended) = track.window.keep(&packet, buffer.frames());
         if keep.is_empty() {
-            return Ok(true);
+            return Ok(!ended);
         }
         let channels = layout.count();
         self.decoded.resize(buffer.samples_interleaved(), 0.0);
@@ -357,7 +357,7 @@ impl Decoder {
         }
         let bytes = packet.data.len() as u64;
         self.shared.timeline().push_bytes(self.decoded_to(), bytes);
-        Ok(true)
+        Ok(!ended)
     }
 
     /// The current track was decoded to its end; the next one, if any, follows without a gap.

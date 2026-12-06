@@ -28,6 +28,9 @@ for codec in flac mp3; do
         flac) args='-c:a flac -sample_fmt s16' ;;
         mp3) args='-c:a libmp3lame -b:a 320k' ;;
     esac
+    # The uncut tone, for playing the same parts as segments of one file.
+    # shellcheck disable=SC2086
+    ffmpeg -nostdin -loglevel error -y -f lavfi -i "$tone" $args "$dir/tone.$codec"
     set -- $cuts
     for part in 1 2 3; do
         # shellcheck disable=SC2086

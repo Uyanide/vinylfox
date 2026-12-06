@@ -6,6 +6,9 @@
 //!
 //! A file that cannot be opened is skipped at once; its failure is printed when the file
 //! before it ends, which is when it would have played.
+//!
+//! `<file>@<start>-<end>` plays only that part of the file, in seconds; `<end>` may be left
+//! out to play to the end.
 
 use std::io::BufRead;
 use std::path::PathBuf;
@@ -13,10 +16,10 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use engine::{Engine, Event, OutputConfig, Token};
-use provider::{Input, ReplayGain, Source};
+use provider::{Input, ReplayGain, Segment, Source};
 
 const USAGE: &str = "\
-usage: play [--host <name>] [--device <id>] <file>...
+usage: play [--host <name>] [--device <id>] <file>[@<start>-[<end>]]...
 commands: p (pause/resume) | s <secs> (seek) | v <0..1> (volume) | n (next) | x (stop)
           i (position) | d (devices) | q (quit)";
 
@@ -40,7 +43,7 @@ fn main() {
         }
         *slot = args.drain(..2).nth(1);
     }
-    let files: Vec<PathBuf> = args.into_iter().map(PathBuf::from).collect();
+    let files = args;
     if files.is_empty() {
         println!("{USAGE}\nhosts: {}", engine::hosts().join(", "));
         list_devices(config.host.as_deref());
@@ -72,7 +75,7 @@ fn main() {
     // The file set as next, and failures of skipped files, held until the current one ends.
     let mut next: Option<(usize, Token)> = None;
     let mut held = Vec::new();
-    println!("loading {}", files[index].display());
+    println!("loading {}", files[index]);
     while let Ok(message) = rx.recv() {
         // A file to load, for when no next track carries playback on.
         let mut load = None;
@@ -92,7 +95,7 @@ fn main() {
                     && t == token
                 {
                     if let Event::Failed { .. } = event {
-                        held.push(format!("{event:?} ({})", files[i].display()));
+                        held.push(format!("{event:?} ({})", files[i]));
                         next = set_next(&mut engine, &files, i + 1);
                         continue;
                     }
@@ -102,7 +105,7 @@ fn main() {
                     println!("{event:?}");
                     continue;
                 }
-                println!("{event:?} ({})", files[index].display());
+                println!("{event:?} ({})", files[index]);
                 match event {
                     Event::Started { .. } => {
                         started = true;
@@ -150,16 +153,16 @@ fn main() {
                 println!("queue finished");
                 continue;
             };
-            println!("loading {}", file.display());
+            println!("loading {file}");
             (index, current, started) = (i, engine.load(source(file)), false);
         }
     }
 }
 
 /// Sets `files[from]` as the next track; `None` past the end.
-fn set_next(engine: &mut Engine, files: &[PathBuf], from: usize) -> Option<(usize, Token)> {
+fn set_next(engine: &mut Engine, files: &[String], from: usize) -> Option<(usize, Token)> {
     let file = files.get(from)?;
-    println!("next {}", file.display());
+    println!("next {file}");
     Some((from, engine.set_next(source(file))))
 }
 
@@ -174,6 +177,17 @@ fn list_devices(host: Option<&str>) {
     }
 }
 
-fn source(path: &std::path::Path) -> Source {
-    Source { input: Input::File(path.to_owned()), segment: None, gain: ReplayGain::default() }
+/// A file argument, with the part to play when it names one.
+fn source(arg: &str) -> Source {
+    let secs = |s: &str| s.parse().ok().and_then(|s| Duration::try_from_secs_f64(s).ok());
+    let part = arg.rsplit_once('@').and_then(|(path, part)| {
+        let (start, end) = part.split_once('-')?;
+        let end = if end.is_empty() { None } else { Some(secs(end)?) };
+        Some((path, Segment { start: secs(start)?, end }))
+    });
+    let (path, segment) = match part {
+        Some((path, segment)) => (path, Some(segment)),
+        None => (arg, None),
+    };
+    Source { input: Input::File(PathBuf::from(path)), segment, gain: ReplayGain::default() }
 }
