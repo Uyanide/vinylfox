@@ -1,4 +1,5 @@
-//! Plays files on the default output device, driven by commands on stdin.
+//! Plays files on the output device chosen by flags (the default one without), driven by
+//! commands on stdin.
 //!
 //! The file list is the queue: the next file loads when one ends or fails.
 
