@@ -19,6 +19,12 @@ sine() {
         -f lavfi -i "sine=f=440:r=44100:d=0.6,volume=0.5,aformat=channel_layouts=stereo,$name" "$@"
 }
 sine anull -c:a flac -sample_fmt s16 sine.flac
+# The uncut sine in codecs whose frames after a seek depend on earlier ones; MP3 at a
+# bitrate high enough that frames start without bit reservoir data.
+sine anull -c:a libmp3lame -b:a 320k sine.mp3
+sine anull -c:a libvorbis -q:a 2 sine.ogg
+sine anull -c:a aac -b:a 96k sine.m4a
+sine anull -c:a libopus -b:a 96k -ar 48000 sine.opus
 for codec in "flac -sample_fmt s16" "libmp3lame -b:a 320k"; do
     ext=${codec%% *}
     [ "$ext" = libmp3lame ] && ext=mp3

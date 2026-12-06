@@ -37,6 +37,15 @@ pub const RING_CAPACITY: Duration = Duration::from_millis(500);
 /// Decode thread sleep while the ring is full; also bounds its command latency.
 pub const RING_FULL_BACKOFF: Duration = Duration::from_millis(5);
 
+// Seeking
+// Decoded before a seek target and dropped, for codecs whose frames overlap earlier ones.
+/// MPEG audio: two frames; one is measured enough.
+pub const MPEG_PREROLL_FRAMES: u64 = 2 * 1152;
+/// AAC: two frames; one is measured enough.
+pub const AAC_PREROLL_FRAMES: u64 = 2 * 1024;
+/// Opus: the preroll RFC 7845 recommends; the output converges, never matching exactly.
+pub const OPUS_PREROLL: Duration = Duration::from_millis(80);
+
 // Resampling
 /// Fixed input chunk of the synchronous FFT resampler, in frames.
 pub const RESAMPLE_CHUNK_FRAMES: usize = 1024;

@@ -1,6 +1,7 @@
 //! Opens a source: container probe, decoder, layout and measured properties.
 
 use std::fs::File;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -11,13 +12,15 @@ use symphonia::core::codecs::audio::well_known::*;
 use symphonia::core::codecs::audio::{AudioCodecId, AudioCodecParameters, AudioDecoder};
 use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
+use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::units::TimeBase;
+use symphonia::core::packet::Packet;
+use symphonia::core::units::{Time, TimeBase, Timestamp};
 use symphonia_adapter_libopus::OpusDecoder;
 use symphonia_common::apple::audio::alac::MagicCookie;
 
+use crate::consts::{AAC_PREROLL_FRAMES, MPEG_PREROLL_FRAMES, OPUS_PREROLL};
 use crate::downmix::Downmix;
 use crate::{Error, TrackInfo};
 
@@ -27,10 +30,22 @@ pub struct Track {
     pub id: u32,
     /// Source sample rate.
     pub rate: u32,
-    pub time_base: Option<TimeBase>,
     pub info: TrackInfo,
     /// Built from the codec parameters when known, else from the first decoded buffer.
     pub downmix: Option<Downmix>,
+    pub window: Window,
+}
+
+/// The source frames to play, counted from the stream's time zero at the source rate.
+pub struct Window {
+    time_base: Option<TimeBase>,
+    /// Timestamp of time zero; Ogg Opus timestamps count the pre-skip before it.
+    shift: u64,
+    rate: u32,
+    /// Frames before this one are dropped.
+    from: u64,
+    /// Frames decoded and dropped before a seek target.
+    preroll: u64,
 }
 
 fn codecs() -> &'static CodecRegistry {
@@ -52,10 +67,85 @@ pub fn open(source: &Source) -> Result<Track, Error> {
     }
     let format = open_format(path)?;
     let audio = AudioTrack::of(format.as_ref())?;
-    let decoder = codecs().make_audio_decoder(&audio.params, &AudioDecoderOptions::default())?;
+    let mut params = audio.params.clone();
+    let mut shift = 0;
+    if params.codec == CODEC_ID_OPUS {
+        // The adapter drops the pre-skip from the first packet it decodes, wherever a seek put
+        // it [code: `symphonia-adapter-libopus-0.3.0/src/lib.rs:156-162`]; the window drops it.
+        params.extra_data = None;
+        // Ogg timestamps count the pre-skip, stated as the delay; Matroska's leave it out.
+        shift = audio.delay.map_or(0, u64::from);
+    }
+    let decoder = codecs().make_audio_decoder(&params, &AudioDecoderOptions::default())?;
     let downmix = audio.params.channels.as_ref().map(Downmix::new).transpose()?;
+    let preroll = preroll(audio.params.codec, audio.rate);
     let AudioTrack { id, rate, time_base, info, .. } = audio;
-    Ok(Track { id, rate, time_base, info, downmix, format, decoder })
+    let window = Window { time_base, shift, rate, from: 0, preroll };
+    Ok(Track { id, rate, info, downmix, format, decoder, window })
+}
+
+impl Track {
+    /// Seeks to `to`, decoding a preroll before it.
+    pub fn seek(&mut self, to: Duration) -> Result<(), Error> {
+        let window = &mut self.window;
+        let target = frames(to, window.rate);
+        let from = target.saturating_sub(window.preroll);
+        // A timestamp rounded down, so the frames from `from` on are all decoded.
+        let to = match window.time_base {
+            Some(base) => {
+                let ts = u128::from(from) * u128::from(base.denom.get())
+                    / (u128::from(base.numer.get()) * u128::from(window.rate))
+                    + u128::from(window.shift);
+                let ts = Timestamp::new(i64::try_from(ts).unwrap_or(i64::MAX));
+                SeekTo::Timestamp { ts, track_id: self.id }
+            }
+            None => {
+                let nanos = u128::from(from) * 1_000_000_000 / u128::from(window.rate);
+                let time = Time::try_from_nanos_u128(nanos)
+                    .ok_or_else(|| Error::Decode("seek target out of range".into()))?;
+                SeekTo::Time { time, track_id: Some(self.id) }
+            }
+        };
+        self.format.seek(SeekMode::Accurate, to)?;
+        self.decoder.reset();
+        window.from = target;
+        Ok(())
+    }
+}
+
+impl Window {
+    /// The frames to play of `frames` decoded from `packet`.
+    ///
+    /// Decoded frames start at the packet's timestamp plus its trim; streams without a time
+    /// base play whole.
+    pub fn keep(&self, packet: &Packet, frames: usize) -> Range<usize> {
+        let first =
+            self.time_base.zip(packet.pts.checked_add(packet.trim_start)).map(|(base, ts)| {
+                let ts = i128::from(ts.get()) - i128::from(self.shift);
+                let scaled = ts * i128::from(base.numer.get()) * i128::from(self.rate);
+                let denom = i128::from(base.denom.get());
+                (scaled + denom / 2).div_euclid(denom)
+            });
+        let Some(first) = first else { return 0..frames };
+        let start = (i128::from(self.from) - first).clamp(0, frames as i128) as usize;
+        start..frames
+    }
+}
+
+/// Source frames in `time` at `rate`, rounded to the nearest.
+fn frames(time: Duration, rate: u32) -> u64 {
+    let frames = (time.as_nanos() * u128::from(rate) + 500_000_000) / 1_000_000_000;
+    u64::try_from(frames).unwrap_or(u64::MAX)
+}
+
+/// Source frames to decode and drop before a seek target.
+fn preroll(codec: AudioCodecId, rate: u32) -> u64 {
+    match codec {
+        CODEC_ID_MP1 | CODEC_ID_MP2 | CODEC_ID_MP3 => MPEG_PREROLL_FRAMES,
+        CODEC_ID_AAC => AAC_PREROLL_FRAMES,
+        CODEC_ID_OPUS => frames(OPUS_PREROLL, rate),
+        _ => 0,
+    }
 }
 
 /// Reads the container headers; no decoder is created.
@@ -80,6 +170,8 @@ pub struct AudioTrack {
     pub rate: u32,
     pub time_base: Option<TimeBase>,
     pub params: AudioCodecParameters,
+    /// Leading frames the container states as encoder delay, in timestamp units.
+    pub delay: Option<u32>,
     pub info: TrackInfo,
 }
 
@@ -105,7 +197,8 @@ impl AudioTrack {
             duration.and_then(|time| u64::try_from(time.as_nanos()).ok()).map(Duration::from_nanos);
         let channels = params.channels.as_ref().map(|layout| layout.count());
         let info = TrackInfo { quality: quality(params, rate), duration, channels };
-        Ok(Self { id: track.id, rate, time_base: track.time_base, params: params.clone(), info })
+        let (id, time_base, delay) = (track.id, track.time_base, track.delay);
+        Ok(Self { id, rate, time_base, params: params.clone(), delay, info })
     }
 }
 

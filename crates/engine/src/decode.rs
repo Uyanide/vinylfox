@@ -11,8 +11,6 @@ use std::time::Duration;
 
 use provider::Source;
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::{SeekMode, SeekTo};
-use symphonia::core::units::{Time, Timestamp};
 
 use crate::consts::{OUTPUT_CHANNELS, RING_FULL_BACKOFF};
 use crate::downmix::Downmix;
@@ -58,8 +56,6 @@ pub struct Decoder {
     resampler: Option<Resampler>,
     /// Output frames pushed into the ring, counted like `Shared::consumed`; a flush rewinds it.
     pushed: u64,
-    /// Source frames to drop after an accurate seek landed early.
-    skip_frames: usize,
     decoded: Vec<f32>,
     mixed: Vec<f32>,
     /// Output not yet in the ring; it follows the pushed frames.
@@ -83,7 +79,6 @@ impl Decoder {
             stopped: true,
             resampler: None,
             pushed: 0,
-            skip_frames: 0,
             decoded: Vec::new(),
             mixed: Vec::new(),
             out: Vec::new(),
@@ -202,7 +197,6 @@ impl Decoder {
             self.mark(frame, Mark::Rejected { token: loaded.token, error });
             return;
         }
-        self.skip_frames = 0;
         self.mark(frame, Mark::Start { token: loaded.token, info: loaded.track.info.clone() });
         self.current = Some(loaded);
     }
@@ -348,13 +342,15 @@ impl Decoder {
         if track.downmix.as_ref().is_none_or(|d| d.layout() != layout) {
             track.downmix = Some(Downmix::new(layout)?);
         }
+        let keep = track.window.keep(&packet, buffer.frames());
+        if keep.is_empty() {
+            return Ok(true);
+        }
         let channels = layout.count();
         self.decoded.resize(buffer.samples_interleaved(), 0.0);
         buffer.copy_to_slice_interleaved(&mut self.decoded);
-        let skip = self.skip_frames.min(self.decoded.len() / channels);
-        self.skip_frames -= skip;
         let downmix = track.downmix.as_ref().expect("set above");
-        downmix.apply(&self.decoded[skip * channels..], &mut self.mixed);
+        downmix.apply(&self.decoded[keep.start * channels..keep.end * channels], &mut self.mixed);
         match &mut self.resampler {
             Some(resampler) => resampler.push(&self.mixed, &mut self.out),
             None => self.out.extend_from_slice(&self.mixed),
@@ -404,16 +400,8 @@ impl Decoder {
     /// Seeks the current track; returns false when the seek failed, e.g. past the end.
     fn seek(&mut self, to: Duration) -> bool {
         let track = &mut self.current.as_mut().expect("seeking the current track").track;
-        let Some(time) = Time::try_from_nanos_u128(to.as_nanos()) else { return false };
-        let target = SeekTo::Time { time, track_id: Some(track.id) };
-        match track.format.seek(SeekMode::Accurate, target) {
-            Ok(seeked) => {
-                track.decoder.reset();
-                let secs = |ts: Timestamp| {
-                    track.time_base.map_or(0.0, |base| base.calc_time_saturating(ts).as_secs_f64())
-                };
-                let early = secs(seeked.required_ts) - secs(seeked.actual_ts);
-                self.skip_frames = (early.max(0.0) * f64::from(track.rate)).round() as usize;
+        match track.seek(to) {
+            Ok(()) => {
                 self.mark(self.written(), Mark::Seek { at: to });
                 true
             }
@@ -444,7 +432,6 @@ impl Decoder {
         if let Some(resampler) = &mut self.resampler {
             resampler.reset();
         }
-        self.skip_frames = 0;
         self.out.clear();
     }
 

@@ -96,6 +96,34 @@ fn seeks_land_on_target() {
     assert!(matches!(events[..], [Event::Started { .. }, Event::Ended { token: t }] if t == token));
 }
 
+/// Source frames from the start to `time`, rounded as the engine rounds them.
+fn frames_at(time: Duration, rate: u32) -> usize {
+    ((time.as_nanos() * u128::from(rate) + 500_000_000) / 1_000_000_000) as usize
+}
+
+#[test]
+fn seeks_land_on_the_exact_sample() {
+    // Opus decoding never converges exactly, however long the preroll.
+    let cases = [("flac", 1e-6), ("mp3", 1e-6), ("ogg", 1e-6), ("m4a", 1e-6), ("opus", 1e-3)];
+    let target = Duration::from_micros(271_300);
+    for (ext, tolerance) in cases {
+        // Played at the source rate, so no resampler edge hides an offset.
+        let rate = if ext == "opus" { 48_000 } else { 44_100 };
+        let (mut engine, mut output, _) = engine_at(rate);
+        engine.load(source(&format!("sine.{ext}")));
+        let whole = output.render_to_end();
+
+        let (mut engine, mut output, _) = engine_at(rate);
+        engine.load(source(&format!("sine.{ext}")));
+        engine.seek(target);
+        let part = output.render_to_end();
+        let rest = &whole[frames_at(target, rate) * 2..];
+        assert_eq!(part.len(), rest.len(), "{ext}: length");
+        let worst = part.iter().zip(rest).map(|(p, w)| (p - w).abs()).fold(0.0, f32::max);
+        assert!(worst < tolerance, "{ext}: off the unseeked decode by {worst}");
+    }
+}
+
 #[test]
 fn live_bitrate_follows_what_is_heard() {
     let (mut engine, mut output, _events) = engine();
