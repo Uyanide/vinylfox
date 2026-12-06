@@ -2,7 +2,7 @@
 //!
 //! Row ids survive relocation, while paths do not.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use provider::{BoxFuture, Error, Gain, Input, Playback, Provider, ReplayGain, Segment, Source};
@@ -13,20 +13,20 @@ use crate::consts::LOCAL_PROVIDER;
 
 #[cfg_attr(not(test), expect(dead_code, reason = "first caller is the playback queue"))]
 pub struct LocalProvider {
-    /// A read-only connection; a lookup takes microseconds, so callers never wait long.
-    conn: Mutex<Connection>,
+    /// A read-only connection, shared with lookups on the blocking pool.
+    conn: Arc<Mutex<Connection>>,
 }
 
 #[cfg_attr(not(test), expect(dead_code, reason = "first caller is the playback queue"))]
 impl LocalProvider {
     pub fn new(conn: Connection) -> Self {
-        Self { conn: Mutex::new(conn) }
+        Self { conn: Arc::new(Mutex::new(conn)) }
     }
 
-    fn lookup(&self, track_id: &str) -> Result<Playback, Error> {
+    fn lookup(conn: &Mutex<Connection>, track_id: &str) -> Result<Playback, Error> {
         let id: i64 =
             track_id.parse().map_err(|_| Error::Unplayable(format!("bad track id {track_id}")))?;
-        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let conn = conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let row = conn
             .query_row(
                 "SELECT path, status, start_ms, end_ms, rg_track_gain, rg_track_peak, \
@@ -86,7 +86,14 @@ impl Provider for LocalProvider {
     }
 
     fn resolve<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {
-        Box::pin(std::future::ready(self.lookup(track_id)))
+        let conn = Arc::clone(&self.conn);
+        let track_id = track_id.to_owned();
+        Box::pin(async move {
+            // The mutex and `is_file()` can block on a sleeping disk or a network mount.
+            tokio::task::spawn_blocking(move || Self::lookup(&conn, &track_id))
+                .await
+                .map_err(|err| Error::Other(err.into()))?
+        })
     }
 }
 
@@ -95,7 +102,6 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use std::sync::atomic::AtomicBool;
-    use std::task::{Context, Poll, Waker};
 
     use super::*;
     use crate::library::tests::{open_store, separators};
@@ -104,11 +110,8 @@ mod tests {
 
     fn resolve(provider: &dyn Provider, id: i64) -> Result<Playback, Error> {
         let id = id.to_string();
-        let mut future = provider.resolve(&id);
-        match future.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(result) => result,
-            Poll::Pending => panic!("lookup must not wait"),
-        }
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        runtime.block_on(provider.resolve(&id))
     }
 
     /// Row id of `name` (and CUE track `number`) under `root`.
