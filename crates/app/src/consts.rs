@@ -51,6 +51,12 @@ pub const WATCH_DEBOUNCE: Duration = Duration::from_millis(500);
 /// Accepted ReplayGain preamp and untagged gain; beyond it a typo could blast the speakers.
 pub const REPLAYGAIN_DB_RANGE: std::ops::RangeInclusive<f32> = -20.0..=20.0;
 
+// Queue
+/// A new shuffle deck opens with `n / SHUFFLE_GUARD_DIVISOR` entries (at least 1, at most
+/// `SHUFFLE_GUARD_MAX`) that were not among the old deck's last as many.
+pub const SHUFFLE_GUARD_DIVISOR: usize = 4;
+pub const SHUFFLE_GUARD_MAX: usize = 50;
+
 // Logging
 pub const LOG_DIR_NAME: &str = "log";
 pub const LOG_FILE_NAME: &str = "latest.log";

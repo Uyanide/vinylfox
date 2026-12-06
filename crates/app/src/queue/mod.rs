@@ -2,10 +2,12 @@
 //!
 //! Pure state: a `Pick` says what would play, `advance_to` commits it once it starts.
 
+mod deck;
 mod stack;
 
 use provider::TrackRef;
 
+use deck::{Deck, Slot};
 use stack::Stack;
 pub use stack::{StackEntry, StackId};
 
@@ -42,9 +44,12 @@ pub enum Origin {
 pub struct Pick {
     pub origin: Origin,
     pub track: TrackRef,
+    /// Where in the shuffle deck: the same entry can sit both behind and ahead of the cursor
+    /// across a reshuffle.
+    slot: Option<Slot>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Queue {
     entries: Vec<SourceEntry>,
     /// Source index of the last committed source entry.
@@ -52,28 +57,48 @@ pub struct Queue {
     current: Option<Pick>,
     stack: Stack,
     repeat: Repeat,
-    shuffle: bool,
+    /// `Some` while shuffle is on.
+    deck: Option<Deck>,
+    rng: fastrand::Rng,
 }
 
 impl Queue {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(rng: fastrand::Rng) -> Self {
+        Self {
+            entries: Vec::new(),
+            cursor: None,
+            current: None,
+            stack: Stack::default(),
+            repeat: Repeat::default(),
+            deck: None,
+            rng,
+        }
     }
 
-    /// Binds to a new source; the stack is kept. Returns the pick to play: `start`, or the
-    /// first entry.
+    /// Binds to a new source; the stack is kept. Returns the pick to play: `start`, else the
+    /// first entry of the source or, under shuffle, of the deck.
     pub fn replace(&mut self, entries: Vec<SourceEntry>, start: Option<EntryId>) -> Option<Pick> {
         self.entries = entries;
         self.cursor = None;
+        if self.deck.is_some() {
+            self.deck = Some(Deck::new(self.ids(), start, false, &mut self.rng));
+            return self.deck_pick(Deck::next);
+        }
         match start {
             Some(id) => self.pick(id),
             None => self.entries.first().map(source_pick),
         }
     }
 
-    /// The pick for an entry of the current source chosen directly.
+    /// The pick for an entry of the current source chosen directly; under shuffle, it moves
+    /// to the cursor and the unplayed rest is reshuffled.
     pub fn pick(&mut self, id: EntryId) -> Option<Pick> {
-        self.entries.iter().find(|entry| entry.id == id).map(source_pick)
+        let entry = self.entries.iter().find(|entry| entry.id == id)?;
+        let mut pick = source_pick(entry);
+        if let Some(deck) = &mut self.deck {
+            pick.slot = deck.pick(id, &mut self.rng);
+        }
+        Some(pick)
     }
 
     /// What follows when the current track ends; stable until the queue changes.
@@ -81,14 +106,21 @@ impl Queue {
         if self.repeat == Repeat::One
             && let Some(current) = &self.current
         {
-            return Some(Pick { origin: Origin::Again, track: current.track.clone() });
+            return Some(again(current));
         }
         self.manual_next()
     }
 
     pub fn manual_next(&mut self) -> Option<Pick> {
         if let Some(top) = self.stack.top() {
-            return Some(Pick { origin: Origin::Stack(top.id), track: top.track.clone() });
+            return Some(Pick {
+                origin: Origin::Stack(top.id),
+                track: top.track.clone(),
+                slot: None,
+            });
+        }
+        if self.deck.is_some() {
+            return self.deck_pick(Deck::next);
         }
         let next = match self.cursor {
             None => 0,
@@ -101,16 +133,21 @@ impl Queue {
 
     /// The previous source entry; from a stack track, the source entry played before it.
     ///
-    /// At the first entry, sequential replays the current pick; the repeat modes wrap.
+    /// At the first entry, sequential and shuffle replay the current pick; repeat wraps.
     pub fn prev(&mut self) -> Option<Pick> {
         let current = self.current.as_ref()?;
-        let again = Pick { origin: Origin::Again, track: current.track.clone() };
+        let again = again(current);
+        let from_stack = matches!(current.origin, Origin::Stack(_));
+        if self.deck.is_some() {
+            let step = if from_stack { Deck::current } else { Deck::prev };
+            return self.deck_pick(|deck, _| step(deck)).or(Some(again));
+        }
         let Some(at) = self.cursor else { return Some(again) };
-        let at = match current.origin {
-            Origin::Stack(_) => at,
-            _ if at > 0 => at - 1,
-            _ if self.repeat != Repeat::Off => self.entries.len() - 1,
-            _ => return Some(again),
+        let at = match at {
+            _ if from_stack => at,
+            0 if self.repeat == Repeat::Off => return Some(again),
+            0 => self.entries.len() - 1,
+            _ => at - 1,
         };
         self.entries.get(at).map(source_pick)
     }
@@ -122,6 +159,11 @@ impl Queue {
                 let Some(at) = self.entries.iter().position(|entry| entry.id == id) else {
                     return false;
                 };
+                if let Some(deck) = &mut self.deck
+                    && !deck.commit(pick.slot, id)
+                {
+                    return false;
+                }
                 self.cursor = Some(at);
             }
             Origin::Stack(id) => {
@@ -161,8 +203,30 @@ impl Queue {
         self.repeat = repeat;
     }
 
+    /// Turning shuffle on deals a deck that opens with the current source entry; turning it
+    /// off goes on in source order after that entry.
     pub fn set_shuffle(&mut self, on: bool) {
-        self.shuffle = on;
+        if on == self.deck.is_some() {
+            return;
+        }
+        self.deck = on.then(|| {
+            let current = self.cursor.map(|at| self.entries[at].id);
+            Deck::new(self.ids(), current, true, &mut self.rng)
+        });
+    }
+
+    fn ids(&self) -> Vec<EntryId> {
+        self.entries.iter().map(|entry| entry.id).collect()
+    }
+
+    /// The deck's choice as a pick.
+    fn deck_pick(
+        &mut self,
+        step: impl FnOnce(&mut Deck, &mut fastrand::Rng) -> Option<(Slot, EntryId)>,
+    ) -> Option<Pick> {
+        let (slot, id) = step(self.deck.as_mut()?, &mut self.rng)?;
+        let entry = self.entries.iter().find(|entry| entry.id == id)?;
+        Some(Pick { slot: Some(slot), ..source_pick(entry) })
     }
 
     /// Source and stack entries together.
@@ -176,7 +240,11 @@ impl Queue {
 }
 
 fn source_pick(entry: &SourceEntry) -> Pick {
-    Pick { origin: Origin::Source(entry.id), track: entry.track.clone() }
+    Pick { origin: Origin::Source(entry.id), track: entry.track.clone(), slot: None }
+}
+
+fn again(current: &Pick) -> Pick {
+    Pick { origin: Origin::Again, track: current.track.clone(), slot: None }
 }
 
 #[cfg(test)]
@@ -193,7 +261,7 @@ mod tests {
 
     /// A queue over entries `1..=n`, playing entry 1.
     fn playing(n: u64) -> Queue {
-        let mut queue = Queue::new();
+        let mut queue = Queue::new(fastrand::Rng::with_seed(1));
         let first = queue.replace(entries(n), None).unwrap();
         assert!(queue.advance_to(&first));
         queue
@@ -252,7 +320,7 @@ mod tests {
 
     #[test]
     fn empty_source_has_no_next() {
-        let mut queue = Queue::new();
+        let mut queue = Queue::new(fastrand::Rng::with_seed(1));
         assert_eq!(queue.replace(Vec::new(), None), None);
         for repeat in [Repeat::Off, Repeat::All, Repeat::One] {
             queue.set_repeat(repeat);
@@ -333,5 +401,116 @@ mod tests {
         let start = queue.replace(entries(4), Some(EntryId(3)));
         assert_eq!(start.map(|pick| pick.origin), source(3));
         assert_eq!(ids(&queue), [a, c]);
+    }
+
+    /// Plays `count` natural ends, returning the source entry ids heard.
+    fn run(queue: &mut Queue, count: usize) -> Vec<u64> {
+        (0..count)
+            .map(|_| {
+                let next = queue.upcoming();
+                play(queue, next)
+            })
+            .map(|origin| match origin {
+                Some(Origin::Source(EntryId(id))) => id,
+                other => panic!("expected a source entry, got {other:?}"),
+            })
+            .collect()
+    }
+
+    fn shuffled(n: u64) -> Queue {
+        let mut queue = playing(n);
+        queue.set_shuffle(true);
+        queue
+    }
+
+    #[test]
+    fn next_and_prev_move_without_reshuffle() {
+        let mut queue = shuffled(5);
+        let mut deck = vec![1];
+        deck.extend(run(&mut queue, 4));
+        let mut sorted = deck.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, [1, 2, 3, 4, 5], "one deck plays every entry once");
+        for back in [3, 2, 1, 0] {
+            let prev = queue.prev();
+            assert_eq!(play(&mut queue, prev), source(deck[back]));
+        }
+        assert_eq!(queue.prev().map(|pick| pick.origin), Some(Origin::Again), "deck start");
+        assert_eq!(run(&mut queue, 4), deck[1..]);
+    }
+
+    #[test]
+    fn two_entries_alternate_in_shuffle() {
+        let mut queue = shuffled(2);
+        let heard = run(&mut queue, 20);
+        assert!(heard.windows(2).all(|pair| pair[0] != pair[1]), "{heard:?}");
+        assert_ne!(heard[0], 1);
+    }
+
+    #[test]
+    fn upcoming_is_stable_across_peeks() {
+        let mut queue = shuffled(4);
+        run(&mut queue, 3);
+        let first = queue.upcoming();
+        assert_eq!(queue.upcoming(), first);
+        assert_eq!(queue.manual_next(), first);
+        let Some(Origin::Source(EntryId(first))) = play(&mut queue, first) else {
+            panic!("expected a source entry");
+        };
+        let mut deck = [vec![first], run(&mut queue, 3)].concat();
+        deck.sort_unstable();
+        assert_eq!(deck, [1, 2, 3, 4], "the next deck plays every entry once");
+    }
+
+    #[test]
+    fn single_entry_loops_in_shuffle() {
+        let mut queue = shuffled(1);
+        assert_eq!(run(&mut queue, 3), [1, 1, 1]);
+    }
+
+    #[test]
+    fn pick_moves_to_cursor_and_reshuffles_unplayed() {
+        let mut queue = shuffled(8);
+        let played = [vec![1], run(&mut queue, 1)].concat();
+        let target = (1..=8).find(|id| !played.contains(id)).unwrap();
+        let pick = queue.pick(EntryId(target));
+        assert_eq!(play(&mut queue, pick), source(target));
+        for back in [1, 0] {
+            let prev = queue.prev();
+            assert_eq!(play(&mut queue, prev), source(played[back]), "played part kept");
+        }
+        run(&mut queue, 2);
+        let mut rest = run(&mut queue, 5);
+        rest.sort_unstable();
+        let mut expected: Vec<u64> =
+            (1..=8).filter(|id| !played.contains(id) && *id != target).collect();
+        expected.sort_unstable();
+        assert_eq!(rest, expected);
+    }
+
+    #[test]
+    fn toggle_keeps_current_entry() {
+        let mut queue = playing(6);
+        let next = queue.upcoming();
+        play(&mut queue, next);
+        queue.set_shuffle(true);
+        assert_eq!(queue.prev().map(|pick| pick.origin), Some(Origin::Again));
+        let heard = run(&mut queue, 2);
+        queue.set_shuffle(false);
+        let last = heard[1];
+        let expected = if last == 6 { None } else { source(last + 1) };
+        assert_eq!(queue.upcoming().map(|pick| pick.origin), expected);
+    }
+
+    #[test]
+    fn shuffle_starts_a_source_at_its_pick_or_anywhere() {
+        let mut queue = Queue::new(fastrand::Rng::with_seed(7));
+        queue.set_shuffle(true);
+        let start = queue.replace(entries(9), Some(EntryId(5)));
+        assert_eq!(play(&mut queue, start), source(5));
+        let mut rest = run(&mut queue, 8);
+        rest.sort_unstable();
+        assert_eq!(rest, [1, 2, 3, 4, 6, 7, 8, 9]);
+        assert!(queue.replace(entries(9), None).is_some());
     }
 }

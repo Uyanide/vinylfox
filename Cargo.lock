@@ -3204,6 +3204,7 @@ dependencies = [
  "crossterm",
  "dirs",
  "encoding_rs",
+ "fastrand",
  "lofty",
  "notify",
  "pinyin",

@@ -1,0 +1,150 @@
+//! The shuffled play order of a source: played through, then shuffled anew.
+
+use std::collections::HashSet;
+
+use super::EntryId;
+use crate::consts::{SHUFFLE_GUARD_DIVISOR, SHUFFLE_GUARD_MAX};
+
+/// A position in one deck; a new deck or a reorder starts a new generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slot {
+    generation: u64,
+    index: usize,
+}
+
+#[derive(Debug)]
+pub(super) struct Deck {
+    order: Vec<EntryId>,
+    /// Index of the entry playing; `None` before the first one starts.
+    cursor: Option<usize>,
+    /// The deck after this one, shuffled once something looked past the end.
+    pending: Option<Vec<EntryId>>,
+    generation: u64,
+}
+
+impl Deck {
+    /// Shuffles `ids` with `first` at the front, playing it when `playing`.
+    pub fn new(
+        mut ids: Vec<EntryId>,
+        first: Option<EntryId>,
+        playing: bool,
+        rng: &mut fastrand::Rng,
+    ) -> Self {
+        rng.shuffle(&mut ids);
+        if let Some(at) = first.and_then(|first| ids.iter().position(|&id| id == first)) {
+            ids.swap(0, at);
+        }
+        let cursor = (playing && first.is_some() && !ids.is_empty()).then_some(0);
+        Self { order: ids, cursor, pending: None, generation: 0 }
+    }
+
+    fn slot(&self, index: usize) -> (Slot, EntryId) {
+        (Slot { generation: self.generation, index }, self.order[index])
+    }
+
+    pub fn current(&self) -> Option<(Slot, EntryId)> {
+        self.cursor.map(|at| self.slot(at))
+    }
+
+    /// The entry after the cursor; past the end, the first of the next deck.
+    pub fn next(&mut self, rng: &mut fastrand::Rng) -> Option<(Slot, EntryId)> {
+        let index = self.cursor.map_or(0, |at| at + 1);
+        if index < self.order.len() {
+            return Some(self.slot(index));
+        }
+        let next = self.pending.get_or_insert_with(|| reshuffled(&self.order, rng));
+        let first = *next.first()?;
+        Some((Slot { generation: self.generation + 1, index: 0 }, first))
+    }
+
+    /// The entry before the cursor; `None` at the start of the deck.
+    pub fn prev(&self) -> Option<(Slot, EntryId)> {
+        let at = self.cursor?.checked_sub(1)?;
+        Some(self.slot(at))
+    }
+
+    /// Moves the cursor to `slot`, falling back to wherever `id` is now; `false` if gone.
+    pub fn commit(&mut self, slot: Option<Slot>, id: EntryId) -> bool {
+        if let Some(slot) = slot {
+            if slot.generation == self.generation && self.order.get(slot.index) == Some(&id) {
+                self.cursor = Some(slot.index);
+                return true;
+            }
+            if slot.generation == self.generation + 1
+                && let Some(next) = self.pending.take_if(|next| next.get(slot.index) == Some(&id))
+            {
+                self.order = next;
+                self.generation += 1;
+                self.cursor = Some(slot.index);
+                return true;
+            }
+        }
+        let Some(at) = self.order.iter().position(|&entry| entry == id) else { return false };
+        self.cursor = Some(at);
+        true
+    }
+
+    /// Moves `id` right after the played part and reshuffles what follows it.
+    pub fn pick(&mut self, id: EntryId, rng: &mut fastrand::Rng) -> Option<Slot> {
+        let at = self.order.iter().position(|&entry| entry == id)?;
+        let mut played = self.cursor.map_or(0, |cursor| cursor + 1);
+        if at < played {
+            played -= 1;
+        }
+        self.order.remove(at);
+        self.order.insert(played, id);
+        rng.shuffle(&mut self.order[played + 1..]);
+        self.cursor = played.checked_sub(1);
+        self.pending = None;
+        self.generation += 1;
+        Some(Slot { generation: self.generation, index: played })
+    }
+}
+
+/// Entries at the head of a new deck that must not repeat the old deck's tail.
+fn guard_len(n: usize) -> usize {
+    if n < 2 { 0 } else { (n / SHUFFLE_GUARD_DIVISOR).clamp(1, SHUFFLE_GUARD_MAX) }
+}
+
+/// A new deck whose first `guard_len` entries avoid the last `guard_len` of `old`.
+fn reshuffled(old: &[EntryId], rng: &mut fastrand::Rng) -> Vec<EntryId> {
+    let n = old.len();
+    let k = guard_len(n);
+    let banned: HashSet<EntryId> = old[n - k..].iter().copied().collect();
+    let mut deck = old.to_vec();
+    rng.shuffle(&mut deck);
+    for i in 0..k {
+        if banned.contains(&deck[i]) {
+            // k <= n / 2 leaves at least as many allowed entries behind the head as banned in it.
+            let allowed: Vec<usize> = (k..n).filter(|&j| !banned.contains(&deck[j])).collect();
+            deck.swap(i, allowed[rng.usize(..allowed.len())]);
+        }
+    }
+    deck
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reshuffle_avoids_previous_tail() {
+        for n in [2, 3, 5, 8, 400] {
+            for seed in 0..50 {
+                let mut rng = fastrand::Rng::with_seed(seed);
+                let mut old: Vec<EntryId> = (0..n).map(EntryId).collect();
+                for _ in 0..3 {
+                    let new = reshuffled(&old, &mut rng);
+                    let mut sorted = new.clone();
+                    sorted.sort_by_key(|id| id.0);
+                    assert_eq!(sorted, (0..n).map(EntryId).collect::<Vec<_>>(), "permutation");
+                    let k = guard_len(n as usize);
+                    assert!(k >= 1);
+                    let tail = &old[old.len() - k..];
+                    assert!(new[..k].iter().all(|id| !tail.contains(id)), "n {n} seed {seed}");
+                    old = new;
+                }
+            }
+        }
+    }
+}
