@@ -152,6 +152,11 @@ impl Decoder {
         self.pushed + (self.out.len() / OUTPUT_CHANNELS) as u64
     }
 
+    /// Output frame where the input decoded so far ends, counting what the resampler holds.
+    fn decoded_to(&self) -> u64 {
+        self.written() + self.resampler.as_ref().map_or(0, Resampler::backlog)
+    }
+
     fn clear(&mut self) {
         self.tails.clear();
         self.current = None;
@@ -355,7 +360,7 @@ impl Decoder {
             None => self.out.extend_from_slice(&self.mixed),
         }
         let bytes = packet.data.len() as u64;
-        self.shared.timeline().push_bytes(self.written(), bytes);
+        self.shared.timeline().push_bytes(self.decoded_to(), bytes);
         Ok(true)
     }
 
@@ -364,10 +369,8 @@ impl Decoder {
         let ended = self.current.take().expect("decoding");
         let rate = ended.track.rate;
         // Same rate: the resampler runs on, so the join is as smooth as within a track.
-        let end = match (&self.next, &self.resampler) {
-            (Some(next), Some(resampler)) if next.track.rate == rate => {
-                self.written() + resampler.backlog()
-            }
+        let end = match &self.next {
+            Some(next) if next.track.rate == rate => self.decoded_to(),
             _ => self.cut(),
         };
         self.mark(end, Mark::End);
