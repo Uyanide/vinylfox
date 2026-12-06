@@ -327,35 +327,40 @@ fn joins_next_track_without_a_gap() {
 
 #[test]
 fn joins_adjacent_segments_without_a_gap() {
-    // A CUE time in whole milliseconds, inside a FLAC frame.
+    // A CUE time in whole milliseconds, inside a codec frame; the MP3 part after it starts
+    // through a preroll.
     let cut = ms(271);
-    for rate in [44_100, 48_000] {
-        let (mut engine, mut output, _) = engine_at(rate);
-        engine.load(source("sine.flac"));
-        let whole = output.render_to_end();
+    for ext in ["flac", "mp3"] {
+        for rate in [44_100, 48_000] {
+            let what = format!("{ext} at {rate} Hz");
+            let name = format!("sine.{ext}");
+            let (mut engine, mut output, _) = engine_at(rate);
+            engine.load(source(&name));
+            let whole = output.render_to_end();
 
-        let (mut engine, mut output, events) = engine_at(rate);
-        let a = engine.load(part("sine.flac", Duration::ZERO, Some(cut)));
-        let b = engine.set_next(part("sine.flac", cut, None));
-        let join = output_frames(frames_at(cut, SINE_RATE as u32) as u64, rate);
-        let mut joined = output.render(join - 1);
-        assert_eq!(engine.position().unwrap().token, a, "{rate} Hz");
-        joined.extend(output.render(1));
-        let position = engine.position().unwrap();
-        assert_eq!((position.token, position.at), (b, Duration::ZERO), "{rate} Hz");
-        joined.extend(output.render_to_end());
+            let (mut engine, mut output, events) = engine_at(rate);
+            let a = engine.load(part(&name, Duration::ZERO, Some(cut)));
+            let b = engine.set_next(part(&name, cut, None));
+            let join = output_frames(frames_at(cut, SINE_RATE as u32) as u64, rate);
+            let mut joined = output.render(join - 1);
+            assert_eq!(engine.position().unwrap().token, a, "{what}");
+            joined.extend(output.render(1));
+            let position = engine.position().unwrap();
+            assert_eq!((position.token, position.at), (b, Duration::ZERO), "{what}");
+            joined.extend(output.render_to_end());
 
-        assert_eq!(joined.len(), whole.len(), "{rate} Hz: length");
-        let worst = joined.iter().zip(&whole).map(|(j, w)| (j - w).abs()).fold(0.0, f32::max);
-        assert!(worst < 1e-6, "{rate} Hz: off the uncut sine by {worst}");
-        let durations: Vec<_> = events
-            .try_iter()
-            .filter_map(|event| match event {
-                Event::Started { token, info } => Some((token, info.duration)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(durations, [(a, Some(cut)), (b, Some(ms(600) - cut))], "{rate} Hz");
+            assert_eq!(joined.len(), whole.len(), "{what}: length");
+            let worst = joined.iter().zip(&whole).map(|(j, w)| (j - w).abs()).fold(0.0, f32::max);
+            assert!(worst < 1e-6, "{what}: off the uncut sine by {worst}");
+            let durations: Vec<_> = events
+                .try_iter()
+                .filter_map(|event| match event {
+                    Event::Started { token, info } => Some((token, info.duration)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(durations, [(a, Some(cut)), (b, Some(ms(600) - cut))], "{what}");
+        }
     }
 }
 
