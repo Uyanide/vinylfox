@@ -54,6 +54,10 @@ pub const RESAMPLE_CHUNK_FRAMES: usize = 1024;
 /// Length of the linear volume ramp; avoids clicks on change.
 pub const VOLUME_RAMP: Duration = Duration::from_millis(10);
 
+// ReplayGain
+/// Length of the linear ramp when a playing track's gain changes; avoids clicks.
+pub const GAIN_RAMP: Duration = Duration::from_millis(10);
+
 // Events
 /// How often playback is checked for crossing a track boundary.
 pub const REPORT_INTERVAL: Duration = Duration::from_millis(10);

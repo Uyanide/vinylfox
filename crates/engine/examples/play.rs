@@ -9,19 +9,21 @@
 //!
 //! `<file>@<start>-<end>` plays only that part of the file, in seconds; `<end>` may be left
 //! out to play to the end.
+//!
+//! `--gain <dB>` tags every file with that track gain, for trying ReplayGain modes.
 
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use engine::{Engine, Event, OutputConfig, Token};
-use provider::{Input, ReplayGain, Segment, Source};
+use engine::{Engine, Event, OutputConfig, ReplayGainMode, ReplayGainSettings, Token};
+use provider::{Gain, Input, ReplayGain, Segment, Source};
 
 const USAGE: &str = "\
-usage: play [--host <name>] [--device <id>] <file>[@<start>-[<end>]]...
+usage: play [--host <name>] [--device <id>] [--gain <dB>] <file>[@<start>-[<end>]]...
 commands: p (pause/resume) | s <secs> (seek) | v <0..1> (volume) | n (next) | x (stop)
-          i (position) | d (devices) | q (quit)";
+          g track|album|off (ReplayGain) | i (position) | d (devices) | q (quit)";
 
 enum Message {
     Engine(Event),
@@ -32,10 +34,12 @@ fn main() {
     tracing_subscriber::fmt().with_writer(std::io::stderr).init();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut config = OutputConfig::default();
+    let mut gain = None;
     loop {
         let slot = match args.first().map(String::as_str) {
             Some("--host") => &mut config.host,
             Some("--device") => &mut config.device,
+            Some("--gain") => &mut gain,
             _ => break,
         };
         if args.len() < 2 {
@@ -43,6 +47,14 @@ fn main() {
         }
         *slot = args.drain(..2).nth(1);
     }
+    let gain = match gain.map(|db| db.parse()) {
+        None => ReplayGain::default(),
+        Some(Ok(db)) => ReplayGain { track: Some(Gain { db, peak: None }), album: None },
+        Some(Err(_)) => {
+            println!("{USAGE}");
+            return;
+        }
+    };
     let files = args;
     if files.is_empty() {
         println!("{USAGE}\nhosts: {}", engine::hosts().join(", "));
@@ -70,7 +82,7 @@ fn main() {
     });
 
     let mut index = 0;
-    let mut current = engine.load(source(&files[index]));
+    let mut current = engine.load(source(&files[index], gain));
     let mut started = false;
     // The file set as next, and failures of skipped files, held until the current one ends.
     let mut next: Option<(usize, Token)> = None;
@@ -96,7 +108,7 @@ fn main() {
                 {
                     if let Event::Failed { .. } = event {
                         held.push(format!("{event:?} ({})", files[i]));
-                        next = set_next(&mut engine, &files, i + 1);
+                        next = set_next(&mut engine, &files, gain, i + 1);
                         continue;
                     }
                     (index, current, started, next) = (i, token, false, None);
@@ -109,7 +121,7 @@ fn main() {
                 match event {
                     Event::Started { .. } => {
                         started = true;
-                        next = set_next(&mut engine, &files, index + 1);
+                        next = set_next(&mut engine, &files, gain, index + 1);
                     }
                     _ => {
                         held.drain(..).for_each(|line| println!("{line}"));
@@ -137,6 +149,18 @@ fn main() {
                         Ok(volume) => engine.set_volume(volume),
                         Err(_) => println!("bad volume: {volume}"),
                     },
+                    (Some("g"), Some(mode)) => {
+                        let mode = match mode {
+                            "track" => ReplayGainMode::Track,
+                            "album" => ReplayGainMode::Album,
+                            "off" => ReplayGainMode::Off,
+                            _ => {
+                                println!("bad mode: {mode}");
+                                continue;
+                            }
+                        };
+                        engine.set_replaygain(ReplayGainSettings { mode, ..Default::default() });
+                    }
                     (Some("x"), _) => engine.stop(),
                     (Some("i"), _) => println!("{:?}", engine.position()),
                     (Some("d"), _) => list_devices(config.host.as_deref()),
@@ -154,16 +178,21 @@ fn main() {
                 continue;
             };
             println!("loading {file}");
-            (index, current, started) = (i, engine.load(source(file)), false);
+            (index, current, started) = (i, engine.load(source(file, gain)), false);
         }
     }
 }
 
 /// Sets `files[from]` as the next track; `None` past the end.
-fn set_next(engine: &mut Engine, files: &[String], from: usize) -> Option<(usize, Token)> {
+fn set_next(
+    engine: &mut Engine,
+    files: &[String],
+    gain: ReplayGain,
+    from: usize,
+) -> Option<(usize, Token)> {
     let file = files.get(from)?;
     println!("next {file}");
-    Some((from, engine.set_next(source(file))))
+    Some((from, engine.set_next(source(file, gain))))
 }
 
 fn list_devices(host: Option<&str>) {
@@ -178,7 +207,7 @@ fn list_devices(host: Option<&str>) {
 }
 
 /// A file argument, with the part to play when it names one.
-fn source(arg: &str) -> Source {
+fn source(arg: &str, gain: ReplayGain) -> Source {
     let secs = |s: &str| s.parse().ok().and_then(|s| Duration::try_from_secs_f64(s).ok());
     let part = arg.rsplit_once('@').and_then(|(path, part)| {
         let (start, end) = part.split_once('-')?;
@@ -189,5 +218,5 @@ fn source(arg: &str) -> Source {
         Some((path, segment)) => (path, Some(segment)),
         None => (arg, None),
     };
-    Source { input: Input::File(PathBuf::from(path)), segment, gain: ReplayGain::default() }
+    Source { input: Input::File(PathBuf::from(path)), segment, gain }
 }

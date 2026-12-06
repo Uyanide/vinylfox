@@ -22,6 +22,7 @@ use symphonia_common::apple::audio::alac::MagicCookie;
 
 use crate::consts::{AAC_PREROLL_FRAMES, MPEG_PREROLL_FRAMES, OPUS_PREROLL};
 use crate::downmix::Downmix;
+use crate::gain;
 use crate::{Error, TrackInfo};
 
 pub struct Track {
@@ -34,6 +35,8 @@ pub struct Track {
     /// Built from the codec parameters when known, else from the first decoded buffer.
     pub downmix: Option<Downmix>,
     pub window: Window,
+    /// Linear gain the stream's own header asks for, e.g. the Opus output gain.
+    pub header_gain: f32,
 }
 
 /// The source frames to play, counted from the stream's time zero at the source rate.
@@ -70,7 +73,10 @@ pub fn open(source: &Source) -> Result<Track, Error> {
     let audio = AudioTrack::of(format.as_ref())?;
     let mut params = audio.params.clone();
     let mut shift = 0;
+    let mut header_gain = 1.0;
     if params.codec == CODEC_ID_OPUS {
+        // Neither symphonia nor the adapter applies it, though RFC 7845 requires it.
+        header_gain = params.extra_data.as_deref().and_then(opus_output_gain).unwrap_or(1.0);
         // The adapter drops the pre-skip from the first packet it decodes, wherever a seek put
         // it [code: `symphonia-adapter-libopus-0.3.0/src/lib.rs:156-162`]; the window drops it.
         params.extra_data = None;
@@ -82,7 +88,7 @@ pub fn open(source: &Source) -> Result<Track, Error> {
     let preroll = preroll(audio.params.codec, audio.rate);
     let AudioTrack { id, rate, time_base, info, .. } = audio;
     let window = Window { time_base, shift, rate, from: 0, start: 0, end: None, preroll };
-    let mut track = Track { id, rate, info, downmix, format, decoder, window };
+    let mut track = Track { id, rate, info, downmix, format, decoder, window, header_gain };
     if let Some(segment) = source.segment {
         if time_base.is_none() {
             return Err(Error::Unsupported("part of a stream without timestamps".into()));
@@ -162,6 +168,12 @@ impl Window {
             None => (start..frames, false),
         }
     }
+}
+
+/// Linear output gain of an `OpusHead`: Q7.8 dB at bytes 16-17, little endian.
+fn opus_output_gain(head: &[u8]) -> Option<f32> {
+    let bytes = head.strip_prefix(b"OpusHead")?.get(8..10)?;
+    Some(gain::linear(f32::from(i16::from_le_bytes([bytes[0], bytes[1]])) / 256.0))
 }
 
 /// Source frames in `time` at `rate`, rounded to the nearest.

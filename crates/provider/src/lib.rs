@@ -77,6 +77,7 @@ pub struct ReplayGain {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Gain {
+    /// Relative to the ReplayGain 2.0 reference, -18 LUFS; R128 gains (-23 LUFS) add 5 dB.
     pub db: f32,
     /// Linear sample peak; `None` disables peak limiting for this gain.
     pub peak: Option<f32>,

@@ -10,6 +10,7 @@ mod consts;
 mod decode;
 mod downmix;
 mod error;
+mod gain;
 mod matroska;
 mod output;
 mod probe;
@@ -31,6 +32,7 @@ use std::time::Duration;
 use provider::{AudioQuality, Source};
 
 pub use error::Error;
+pub use gain::{ReplayGainMode, ReplayGainSettings};
 pub use output::{OutputConfig, OutputDevice, devices, hosts};
 pub use probe::{Probe, Tags, probe};
 #[cfg(any(test, feature = "test-output"))]
@@ -231,6 +233,12 @@ impl Engine {
     pub fn set_volume(&self, volume: f32) {
         let volume = if volume.is_nan() { 0.0 } else { volume.clamp(0.0, 1.0) };
         self.shared.volume.store(volume.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Picks the gain each track's `Source::gain` turns into; tracks opened since use it at
+    /// once, the track being decoded ramps to it (heard after the ring, about half a second).
+    pub fn set_replaygain(&self, settings: ReplayGainSettings) {
+        self.send(Command::SetReplayGain(settings.sanitized()));
     }
 
     /// Stops playback and drops the next track; no `Ended` follows.

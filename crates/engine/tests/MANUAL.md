@@ -48,6 +48,9 @@ what to type; `i` prints the position.
    part follows.
 9. As step 8 with `tone.mp3`; the parts come from one encoding, so the cuts match the uncut
    file sample for sample.
+10. `play --gain -12 "$dir/tone.flac"`: quieter than in step 6. `g off`: louder within about
+    half a second, without a click; `g track`: quiet again the same way. `g album` stays quiet
+    (no album gain, so the track gain applies).
 
 ## Devices
 

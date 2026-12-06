@@ -1,5 +1,5 @@
 #!/bin/sh
-# Regenerates the engine fixtures; needs ffmpeg with libopus and libvpx, and mkvpropedit.
+# Regenerates the engine fixtures; needs ffmpeg with libopus and libvpx, mkvpropedit and python3.
 set -eu
 cd "$(dirname "$0")"
 
@@ -25,6 +25,23 @@ sine anull -c:a libmp3lame -b:a 320k sine.mp3
 sine anull -c:a libvorbis -q:a 2 sine.ogg
 sine anull -c:a aac -b:a 96k sine.m4a
 sine anull -c:a libopus -b:a 96k -ar 48000 sine.opus
+# The same stream with an OpusHead output gain of -6 dB (Q7.8: -1536); encoders leave it 0.
+python3 - sine.opus gain.opus <<'PY'
+import struct, sys
+data = bytearray(open(sys.argv[1], "rb").read())
+head = data.index(b"OpusHead")
+struct.pack_into("<h", data, head + 16, -1536)
+# The first page holds only the header; its CRC covers it with the CRC field zeroed.
+end = 27 + data[26] + sum(data[27:27 + data[26]])
+data[22:26] = bytes(4)
+crc = 0
+for byte in data[:end]:
+    crc ^= byte << 24
+    for _ in range(8):
+        crc = ((crc << 1) ^ 0x04C11DB7 if crc & 0x80000000 else crc << 1) & 0xFFFFFFFF
+struct.pack_into("<I", data, 22, crc)
+open(sys.argv[2], "wb").write(data)
+PY
 for codec in "flac -sample_fmt s16" "libmp3lame -b:a 320k"; do
     ext=${codec%% *}
     [ "$ext" = libmp3lame ] && ext=mp3

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
-use provider::{AudioQuality, Codec, Input, ReplayGain, Segment, Source};
+use provider::{AudioQuality, Codec, Gain, Input, ReplayGain, Segment, Source};
 
 use super::*;
 
@@ -166,6 +166,41 @@ fn downmixes_by_speaker_position() {
             );
         }
     }
+}
+
+/// Renders `source` whole after setting `settings`.
+fn render_with(name: &str, settings: ReplayGainSettings, gain: ReplayGain) -> Vec<f32> {
+    let (mut engine, mut output, _) = engine();
+    engine.set_replaygain(settings);
+    engine.load(Source { gain, ..source(name) });
+    output.render_to_end()
+}
+
+/// Asserts that `scaled` is `reference` times `factor`, sample by sample.
+fn assert_scaled(scaled: &[f32], reference: &[f32], factor: f32, what: &str) {
+    assert_eq!(scaled.len(), reference.len(), "{what}: length");
+    let worst =
+        scaled.iter().zip(reference).map(|(s, r)| (s - r * factor).abs()).fold(0.0, f32::max);
+    assert!(worst < 1e-6, "{what}: off by {worst}");
+}
+
+#[test]
+fn applies_replaygain_before_the_output() {
+    let off = ReplayGainSettings { mode: ReplayGainMode::Off, ..Default::default() };
+    let reference = render_with("ramp-48000.flac", off, ReplayGain::default());
+    let album = ReplayGainSettings { mode: ReplayGainMode::Album, ..Default::default() };
+    let gain = ReplayGain { track: None, album: Some(Gain { db: 9.0, peak: Some(0.5) }) };
+    // +9 dB would raise the 0.5 peak past full scale, so the peak caps it at x2.
+    assert_scaled(&render_with("ramp-48000.flac", album, gain), &reference, 2.0, "album");
+}
+
+#[test]
+fn applies_the_opus_header_gain_in_every_mode() {
+    let off = ReplayGainSettings { mode: ReplayGainMode::Off, ..Default::default() };
+    let plain = render_with("sine.opus", off, ReplayGain::default());
+    let header = render_with("gain.opus", off, ReplayGain::default());
+    // The fixture states -1536 / 256 = -6 dB.
+    assert_scaled(&header, &plain, 10f32.powf(-6.0 / 20.0), "header gain");
 }
 
 #[test]

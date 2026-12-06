@@ -1,4 +1,4 @@
-//! Decode thread: source -> symphonia -> downmix -> resample -> ring.
+//! Decode thread: source -> symphonia -> downmix -> ReplayGain -> resample -> ring.
 //!
 //! The decode chain holds, in play order: tracks whose decoding ended but whose end is not heard
 //! yet (kept so a seek can reach them), the track being decoded, and the next track, open.
@@ -14,6 +14,7 @@ use symphonia::core::errors::Error as SymphoniaError;
 
 use crate::consts::{OUTPUT_CHANNELS, RING_FULL_BACKOFF};
 use crate::downmix::Downmix;
+use crate::gain::{Level, ReplayGainSettings};
 use crate::resample::Resampler;
 use crate::shared::Shared;
 use crate::source::{self, Track};
@@ -25,6 +26,7 @@ pub enum Command {
     SetNext(Token, Box<Source>),
     ClearNext,
     Seek(Duration),
+    SetReplayGain(ReplayGainSettings),
     Stop,
     Quit,
 }
@@ -33,6 +35,7 @@ struct Loaded {
     token: Token,
     source: Box<Source>,
     track: Track,
+    level: Level,
 }
 
 /// A track whose decoding ended, until its end is heard.
@@ -53,6 +56,7 @@ pub struct Decoder {
     next: Option<Loaded>,
     /// Set by stop and before the first load; a next track is then ignored.
     stopped: bool,
+    replaygain: ReplayGainSettings,
     resampler: Option<Resampler>,
     /// Output frames pushed into the ring, counted like `Shared::consumed`; a flush rewinds it.
     pushed: u64,
@@ -77,6 +81,7 @@ impl Decoder {
             current: None,
             next: None,
             stopped: true,
+            replaygain: ReplayGainSettings::default(),
             resampler: None,
             pushed: 0,
             decoded: Vec::new(),
@@ -121,6 +126,7 @@ impl Decoder {
             Command::SetNext(token, source) => self.set_next(token, source),
             Command::ClearNext => self.replace_next(None),
             Command::Seek(to) => self.seek_heard(to),
+            Command::SetReplayGain(settings) => self.set_replaygain(settings),
             Command::Stop => {
                 self.flush();
                 self.clear();
@@ -158,9 +164,12 @@ impl Decoder {
         self.next = None;
     }
 
-    fn open(token: Token, source: Box<Source>) -> Result<Loaded, Error> {
+    fn open(&self, token: Token, source: Box<Source>) -> Result<Loaded, Error> {
         match source::open(&source) {
-            Ok(track) => Ok(Loaded { token, source, track }),
+            Ok(track) => {
+                let level = Level::new(factor(&self.replaygain, &source, &track), track.rate);
+                Ok(Loaded { token, source, track, level })
+            }
             Err(error) => {
                 tracing::warn!("cannot play {:?}: {error}", source.input);
                 Err(error)
@@ -172,7 +181,7 @@ impl Decoder {
     ///
     /// Queued, not sent: a slow sink must not stall decoding.
     fn open_next(&self, token: Token, source: Box<Source>) -> Option<Loaded> {
-        match Self::open(token, source) {
+        match self.open(token, source) {
             Ok(loaded) => Some(loaded),
             Err(error) => {
                 self.shared.queue(Event::Failed { token, error });
@@ -185,7 +194,7 @@ impl Decoder {
         self.flush();
         self.clear();
         self.stopped = false;
-        match Self::open(token, source) {
+        match self.open(token, source) {
             Ok(loaded) => self.begin(loaded, self.written()),
             Err(error) => self.mark(self.written(), Mark::Rejected { token, error }),
         }
@@ -242,6 +251,18 @@ impl Decoder {
         }
     }
 
+    /// The track being decoded ramps to its new factor; it reaches the ear after the ring.
+    fn set_replaygain(&mut self, settings: ReplayGainSettings) {
+        self.replaygain = settings;
+        // Their audio is decoded whole or not at all; a rewind decodes it afresh.
+        for loaded in self.tails.iter_mut().map(|tail| &mut tail.loaded).chain(&mut self.next) {
+            loaded.level.jump_to(factor(&settings, &loaded.source, &loaded.track));
+        }
+        if let Some(current) = &mut self.current {
+            current.level.ramp_to(factor(&settings, &current.source, &current.track));
+        }
+    }
+
     fn seek_heard(&mut self, to: Duration) {
         let shared = Arc::clone(&self.shared);
         let consumer = shared.consumer.lock().unwrap_or_else(PoisonError::into_inner);
@@ -283,7 +304,9 @@ impl Decoder {
         let mut chain: Vec<Loaded> =
             self.tails.drain(..).map(|tail| tail.loaded).chain(self.current.take()).collect();
         let later = chain.split_off(index + 1);
-        let heard = chain.pop().expect("index lies in the chain");
+        let mut heard = chain.pop().expect("index lies in the chain");
+        // A ramp in progress was flushed with the rest; decode afresh at its target.
+        heard.level.settle();
         match next {
             Some(next) => self.next = next,
             // Decoding already moved past it: open it again from its start.
@@ -351,6 +374,7 @@ impl Decoder {
         buffer.copy_to_slice_interleaved(&mut self.decoded);
         let downmix = track.downmix.as_ref().expect("set above");
         downmix.apply(&self.decoded[keep.start * channels..keep.end * channels], &mut self.mixed);
+        current.level.apply(&mut self.mixed);
         match &mut self.resampler {
             Some(resampler) => resampler.push(&self.mixed, &mut self.out),
             None => self.out.extend_from_slice(&self.mixed),
@@ -465,4 +489,9 @@ impl Decoder {
         self.out.clear();
         true
     }
+}
+
+/// Linear factor `track` plays at under `settings`.
+fn factor(settings: &ReplayGainSettings, source: &Source, track: &Track) -> f32 {
+    settings.factor(&source.gain) * track.header_gain
 }
