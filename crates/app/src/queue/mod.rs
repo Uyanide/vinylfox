@@ -54,6 +54,8 @@ pub struct Queue {
     entries: Vec<SourceEntry>,
     /// Source index of the last committed source entry.
     cursor: Option<usize>,
+    /// That entry was removed; `cursor` is where the rest resumes.
+    detached: bool,
     current: Option<Pick>,
     stack: Stack,
     repeat: Repeat,
@@ -67,6 +69,7 @@ impl Queue {
         Self {
             entries: Vec::new(),
             cursor: None,
+            detached: false,
             current: None,
             stack: Stack::default(),
             repeat: Repeat::default(),
@@ -80,6 +83,7 @@ impl Queue {
     pub fn replace(&mut self, entries: Vec<SourceEntry>, start: Option<EntryId>) -> Option<Pick> {
         self.entries = entries;
         self.cursor = None;
+        self.detached = false;
         if self.deck.is_some() {
             self.deck = Some(Deck::new(self.ids(), start, false, &mut self.rng));
             return self.deck_pick(Deck::next);
@@ -124,7 +128,8 @@ impl Queue {
         }
         let next = match self.cursor {
             None => 0,
-            Some(at) if at + 1 < self.entries.len() => at + 1,
+            Some(at) if self.detached && at < self.entries.len() => at,
+            Some(at) if !self.detached && at + 1 < self.entries.len() => at + 1,
             Some(_) if self.repeat != Repeat::Off => 0,
             Some(_) => return None,
         };
@@ -144,6 +149,7 @@ impl Queue {
         }
         let Some(at) = self.cursor else { return Some(again) };
         let at = match at {
+            _ if from_stack && self.detached => return Some(again),
             _ if from_stack => at,
             0 if self.repeat == Repeat::Off => return Some(again),
             0 => self.entries.len() - 1,
@@ -165,6 +171,7 @@ impl Queue {
                     return false;
                 }
                 self.cursor = Some(at);
+                self.detached = false;
             }
             Origin::Stack(id) => {
                 if self.stack.remove(id).is_none() {
@@ -210,7 +217,7 @@ impl Queue {
             return;
         }
         self.deck = on.then(|| {
-            let current = self.cursor.map(|at| self.entries[at].id);
+            let current = self.cursor.filter(|_| !self.detached).map(|at| self.entries[at].id);
             Deck::new(self.ids(), current, true, &mut self.rng)
         });
     }
@@ -229,6 +236,18 @@ impl Queue {
         Some(Pick { slot: Some(slot), ..source_pick(entry) })
     }
 
+    /// Takes the source's new entries, matched by id; the current entry plays on even when it
+    /// was removed, and what follows it is what followed its old place.
+    pub fn update_source(&mut self, entries: Vec<SourceEntry>) {
+        let old: Vec<EntryId> = self.ids();
+        self.entries = entries;
+        let ids = self.ids();
+        (self.cursor, self.detached) = relocate(&old, &ids, self.cursor, self.detached);
+        if let Some(deck) = &mut self.deck {
+            deck.update(&ids, &mut self.rng);
+        }
+    }
+
     /// Source and stack entries together.
     pub fn len(&self) -> usize {
         self.entries.len() + self.stack.len()
@@ -237,6 +256,24 @@ impl Queue {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// Where a cursor into `old` lands in `new`, and whether its entry is gone; a cursor whose
+/// entry is gone points at the first entry that followed it.
+fn relocate(
+    old: &[EntryId],
+    new: &[EntryId],
+    cursor: Option<usize>,
+    detached: bool,
+) -> (Option<usize>, bool) {
+    let Some(at) = cursor else { return (None, false) };
+    let position = |id: &EntryId| new.iter().position(|entry| entry == id);
+    if !detached && let Some(found) = position(&old[at]) {
+        return (Some(found), false);
+    }
+    let from = if detached { at } else { at + 1 };
+    let resume = old[from..].iter().find_map(position);
+    (Some(resume.unwrap_or(new.len())), true)
 }
 
 fn source_pick(entry: &SourceEntry) -> Pick {
@@ -512,5 +549,56 @@ mod tests {
         rest.sort_unstable();
         assert_eq!(rest, [1, 2, 3, 4, 6, 7, 8, 9]);
         assert!(queue.replace(entries(9), None).is_some());
+    }
+
+    fn without(n: u64, gone: &[u64]) -> Vec<SourceEntry> {
+        entries(n).into_iter().filter(|entry| !gone.contains(&entry.id.0)).collect()
+    }
+
+    #[test]
+    fn added_entries_land_in_unplayed_part() {
+        let mut queue = shuffled(6);
+        let played = [vec![1], run(&mut queue, 1)].concat();
+        queue.update_source(entries(9));
+        let mut rest = run(&mut queue, 7);
+        rest.sort_unstable();
+        let mut expected: Vec<u64> = (1..=9).filter(|id| !played.contains(id)).collect();
+        expected.sort_unstable();
+        assert_eq!(rest, expected);
+        for _ in 0..7 {
+            let prev = queue.prev();
+            play(&mut queue, prev);
+        }
+        let prev = queue.prev();
+        assert_eq!(play(&mut queue, prev), source(played[0]), "played part kept");
+    }
+
+    #[test]
+    fn removed_entries_leave_the_deck() {
+        let mut queue = shuffled(6);
+        let played = [vec![1], run(&mut queue, 1)].concat();
+        let gone = (1..=6).find(|id| !played.contains(id)).unwrap();
+        queue.update_source(without(6, &[gone]));
+        let mut rest = run(&mut queue, 3);
+        rest.sort_unstable();
+        let expected: Vec<u64> = (1..=6).filter(|id| !played.contains(id) && *id != gone).collect();
+        assert_eq!(rest, expected);
+    }
+
+    #[test]
+    fn removed_current_entry_continues_after_its_old_place() {
+        let mut queue = playing(4);
+        let next = queue.upcoming();
+        play(&mut queue, next);
+        queue.update_source(without(4, &[2]));
+        assert_eq!(queue.current().map(|pick| pick.origin), source(2), "plays to its end");
+        assert_eq!(queue.upcoming().map(|pick| pick.origin), source(3));
+        assert_eq!(queue.prev().map(|pick| pick.origin), source(1));
+
+        let mut queue = shuffled(5);
+        let current = run(&mut queue, 1)[0];
+        let following = queue.upcoming().map(|pick| pick.origin);
+        queue.update_source(without(5, &[current]));
+        assert_eq!(queue.upcoming().map(|pick| pick.origin), following);
     }
 }

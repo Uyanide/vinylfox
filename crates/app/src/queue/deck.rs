@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use super::EntryId;
+use super::{EntryId, relocate};
 use crate::consts::{SHUFFLE_GUARD_DIVISOR, SHUFFLE_GUARD_MAX};
 
 /// A position in one deck; a new deck or a reorder starts a new generation.
@@ -17,6 +17,8 @@ pub(super) struct Deck {
     order: Vec<EntryId>,
     /// Index of the entry playing; `None` before the first one starts.
     cursor: Option<usize>,
+    /// The entry playing was removed; `cursor` is where the rest resumes.
+    detached: bool,
     /// The deck after this one, shuffled once something looked past the end.
     pending: Option<Vec<EntryId>>,
     generation: u64,
@@ -35,7 +37,7 @@ impl Deck {
             ids.swap(0, at);
         }
         let cursor = (playing && first.is_some() && !ids.is_empty()).then_some(0);
-        Self { order: ids, cursor, pending: None, generation: 0 }
+        Self { order: ids, cursor, detached: false, pending: None, generation: 0 }
     }
 
     fn slot(&self, index: usize) -> (Slot, EntryId) {
@@ -43,12 +45,17 @@ impl Deck {
     }
 
     pub fn current(&self) -> Option<(Slot, EntryId)> {
-        self.cursor.map(|at| self.slot(at))
+        self.cursor.filter(|_| !self.detached).map(|at| self.slot(at))
+    }
+
+    /// Index of the first entry not played yet.
+    fn unplayed(&self) -> usize {
+        self.cursor.map_or(0, |at| if self.detached { at } else { at + 1 })
     }
 
     /// The entry after the cursor; past the end, the first of the next deck.
     pub fn next(&mut self, rng: &mut fastrand::Rng) -> Option<(Slot, EntryId)> {
-        let index = self.cursor.map_or(0, |at| at + 1);
+        let index = self.unplayed();
         if index < self.order.len() {
             return Some(self.slot(index));
         }
@@ -68,6 +75,7 @@ impl Deck {
         if let Some(slot) = slot {
             if slot.generation == self.generation && self.order.get(slot.index) == Some(&id) {
                 self.cursor = Some(slot.index);
+                self.detached = false;
                 return true;
             }
             if slot.generation == self.generation + 1
@@ -76,18 +84,20 @@ impl Deck {
                 self.order = next;
                 self.generation += 1;
                 self.cursor = Some(slot.index);
+                self.detached = false;
                 return true;
             }
         }
         let Some(at) = self.order.iter().position(|&entry| entry == id) else { return false };
         self.cursor = Some(at);
+        self.detached = false;
         true
     }
 
     /// Moves `id` right after the played part and reshuffles what follows it.
     pub fn pick(&mut self, id: EntryId, rng: &mut fastrand::Rng) -> Option<Slot> {
         let at = self.order.iter().position(|&entry| entry == id)?;
-        let mut played = self.cursor.map_or(0, |cursor| cursor + 1);
+        let mut played = self.unplayed();
         if at < played {
             played -= 1;
         }
@@ -95,9 +105,28 @@ impl Deck {
         self.order.insert(played, id);
         rng.shuffle(&mut self.order[played + 1..]);
         self.cursor = played.checked_sub(1);
+        self.detached = false;
         self.pending = None;
         self.generation += 1;
         Some(Slot { generation: self.generation, index: played })
+    }
+}
+
+impl Deck {
+    /// Follows the source's new entries: removed ones leave, added ones land at random in the
+    /// unplayed part. A removed current entry leaves the cursor where the rest resumes.
+    pub fn update(&mut self, ids: &[EntryId], rng: &mut fastrand::Rng) {
+        let kept: HashSet<EntryId> = ids.iter().copied().collect();
+        let old = std::mem::take(&mut self.order);
+        self.order = old.iter().copied().filter(|id| kept.contains(id)).collect();
+        (self.cursor, self.detached) = relocate(&old, &self.order, self.cursor, self.detached);
+        let known: HashSet<EntryId> = old.into_iter().collect();
+        for &id in ids.iter().filter(|id| !known.contains(id)) {
+            let at = rng.usize(self.unplayed()..=self.order.len());
+            self.order.insert(at, id);
+        }
+        self.pending = None;
+        self.generation += 1;
     }
 }
 
