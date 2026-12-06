@@ -109,7 +109,7 @@ impl Track {
     /// Seeks to `to` after the start of the played part, decoding a preroll before it.
     pub fn seek(&mut self, to: Duration) -> Result<(), Error> {
         let window = &mut self.window;
-        let target = window.start + frames(to, window.rate);
+        let target = window.start.saturating_add(frames(to, window.rate));
         if window.end.is_some_and(|end| target >= end) {
             return Err(Error::Decode("seek past the end".into()));
         }
