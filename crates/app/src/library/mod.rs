@@ -18,7 +18,7 @@ use anyhow::Result;
 
 use crate::consts::SYNC_BATCH;
 use crate::store::StoreHandle;
-use index::{CueTrack, Known, Scanned, TrackKey};
+use index::{CueTrack, Known, Lost, Scanned, TrackKey, Vanished};
 pub use service::Library;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -29,6 +29,8 @@ pub struct SyncStats {
     /// Vanished tracks found again at a new path, keeping their ids.
     pub relocated: usize,
     pub removed: usize,
+    /// Vanished tracks that became missing or broken, kept for their references.
+    pub lost: usize,
 }
 
 /// Brings the index up to date with the files under `roots`; `None` once `stop` is set.
@@ -70,8 +72,11 @@ pub fn sync(
         .filter(|((path, _), _)| !unreachable.iter().any(|dir| is_under(path, dir)))
         .map(|(_, known)| known)
         .collect();
-    let candidate_sizes: HashSet<u64> =
-        vanished.iter().filter(|known| known.match_key.is_some()).map(|known| known.size).collect();
+    let candidate_sizes: HashSet<u64> = vanished
+        .iter()
+        .filter(|known| known.match_key.is_some() && known.lost != Some(Lost::Broken))
+        .map(|known| known.size)
+        .collect();
 
     let mut stats = SyncStats::default();
     let (mut batch, mut held) = (Vec::new(), Vec::new());
@@ -132,9 +137,8 @@ pub fn sync(
             }
         }
     }
-    let removed = relocate(&mut held, &vanished);
+    let vanished = relocate(&mut held, &vanished);
     stats.relocated = held.iter().filter(|scanned| scanned.existing.is_some()).count();
-    stats.removed = removed.len();
     batch.append(&mut held);
     // Stopping between batches is safe: unwritten files are still new on the next sync.
     while !batch.is_empty() {
@@ -148,15 +152,16 @@ pub fn sync(
         return Ok(None);
     }
     // Pruning even when nothing changed cleans up after a sync stopped between batches.
-    store.call(move |conn| index::remove_and_prune(conn, &removed))??;
+    (stats.removed, stats.lost) =
+        store.call(move |conn| index::remove_and_prune(conn, &vanished))??;
     Ok(Some(stats))
 }
 
 /// Gives a vanished track's id to the only new file with its size and match key, unless
-/// that file also matches another vanished track; returns the ids left unmatched.
+/// that file also matches another vanished track.
 ///
-/// Unmatched tracks are deleted, since nothing can reference a track yet.
-fn relocate(held: &mut [Scanned], vanished: &[&Known]) -> Vec<i64> {
+/// A broken track never moves here; the user relinks it.
+fn relocate(held: &mut [Scanned], vanished: &[&Known]) -> Vanished {
     let mut new_files: HashMap<(u64, Vec<u8>), Vec<usize>> = HashMap::new();
     for (index, scanned) in held.iter().enumerate() {
         if let Ok(meta) = &scanned.meta {
@@ -165,20 +170,23 @@ fn relocate(held: &mut [Scanned], vanished: &[&Known]) -> Vec<i64> {
         }
     }
     let mut gone: HashMap<(u64, Vec<u8>), Vec<i64>> = HashMap::new();
-    let mut unmatched = Vec::new();
+    let mut result = Vanished::default();
     for known in vanished {
         match &known.match_key {
-            Some(key) => gone.entry((known.size, key.clone())).or_default().push(known.id),
-            None => unmatched.push(known.id),
+            Some(key) if known.lost != Some(Lost::Broken) => {
+                gone.entry((known.size, key.clone())).or_default().push(known.id);
+            }
+            _ => result.unmatched.push(known.id),
         }
     }
     for (key, ids) in gone {
         match (ids.as_slice(), new_files.get(&key).map(Vec::as_slice)) {
             (&[id], Some(&[index])) => held[index].existing = Some(id),
-            _ => unmatched.extend(ids),
+            (_, None) => result.unmatched.extend(ids),
+            (_, Some(_)) => result.ambiguous.extend(ids),
         }
     }
-    unmatched
+    result
 }
 
 /// Whether path blob `path` is `dir` or lies below it.
@@ -238,13 +246,44 @@ mod tests {
             .collect()
     }
 
+    /// Lost tracks: id to state.
+    pub(super) fn lost_ids(store: &StoreHandle) -> HashMap<i64, i64> {
+        store
+            .call(|conn| {
+                let mut stmt =
+                    conn.prepare("SELECT id, lost FROM tracks WHERE lost IS NOT NULL").unwrap();
+                stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                    .unwrap()
+                    .collect::<rusqlite::Result<_>>()
+                    .unwrap()
+            })
+            .unwrap()
+    }
+
+    /// Likes the track at `path` below `base`, so that something references it.
+    pub(super) fn reference(store: &StoreHandle, base: &Path, path: &str) -> i64 {
+        let id = track_ids(store, base)[Path::new(path)];
+        store
+            .call(move |conn| {
+                crate::playlists::set_favorite(conn, &crate::refs::local(id), None, true)
+            })
+            .unwrap()
+            .unwrap();
+        id
+    }
+
     /// A file change and the tracks it must leave: each path with the original path whose
     /// id it keeps, or `None` for a new id.
     pub(super) struct Scenario {
         pub name: &'static str,
         pub change: fn(&Path),
         pub expect: &'static [(&'static str, Option<&'static str>)],
+        /// What `REFERENCED` becomes when referenced, keeping its path and id.
+        pub lost: Option<Lost>,
     }
+
+    /// The track a referenced run references.
+    pub(super) const REFERENCED: &str = "a/x.flac";
 
     const KEEP: (&str, Option<&str>) = ("a/keep.mp3", Some("a/keep.mp3"));
 
@@ -256,16 +295,19 @@ mod tests {
                 fs::rename(root.join("a/x.flac"), root.join("b/x.flac")).unwrap();
             },
             expect: &[KEEP, ("b/x.flac", Some("a/x.flac"))],
+            lost: None,
         },
         Scenario {
             name: "rename",
             change: |root| fs::rename(root.join("a/x.flac"), root.join("a/y.flac")).unwrap(),
             expect: &[KEEP, ("a/y.flac", Some("a/x.flac"))],
+            lost: None,
         },
         Scenario {
             name: "delete",
             change: |root| fs::remove_file(root.join("a/x.flac")).unwrap(),
             expect: &[KEEP],
+            lost: Some(Lost::Missing),
         },
         Scenario {
             name: "copy",
@@ -274,6 +316,7 @@ mod tests {
                 fs::copy(root.join("a/x.flac"), root.join("b/x.flac")).unwrap();
             },
             expect: &[KEEP, ("a/x.flac", Some("a/x.flac")), ("b/x.flac", None)],
+            lost: None,
         },
         Scenario {
             name: "move with two identical candidates",
@@ -284,6 +327,7 @@ mod tests {
                 fs::rename(root.join("a/x.flac"), root.join("b/x.flac")).unwrap();
             },
             expect: &[KEEP, ("b/x.flac", None), ("c/x.flac", None)],
+            lost: Some(Lost::Broken),
         },
     ];
 
@@ -297,13 +341,27 @@ mod tests {
     }
 
     impl Scenario {
+        /// Whether ids and lost states after the change are as expected; `referenced` says
+        /// whether `REFERENCED` was referenced before it.
         pub(super) fn holds(
             &self,
+            referenced: bool,
             before: &HashMap<PathBuf, i64>,
             after: &HashMap<PathBuf, i64>,
+            lost: &HashMap<i64, i64>,
         ) -> bool {
-            after.len() == self.expect.len()
-                && self.expect.iter().all(|(path, origin)| {
+            let kept = self.lost.filter(|_| referenced);
+            let mut expect = self.expect.to_vec();
+            if kept.is_some() {
+                expect.push((REFERENCED, Some(REFERENCED)));
+            }
+            let expected_lost: HashMap<i64, i64> = kept
+                .map(|state| (before[Path::new(REFERENCED)], state as i64))
+                .into_iter()
+                .collect();
+            after.len() == expect.len()
+                && *lost == expected_lost
+                && expect.iter().all(|(path, origin)| {
                     let Some(id) = after.get(Path::new(path)) else { return false };
                     match origin {
                         Some(origin) => before.get(Path::new(origin)) == Some(id),
@@ -315,7 +373,7 @@ mod tests {
 
     #[test]
     fn changes_while_stopped() {
-        for scenario in SCENARIOS {
+        for (scenario, referenced) in SCENARIOS.iter().flat_map(|s| [(s, false), (s, true)]) {
             let dir = tempfile::tempdir().unwrap();
             let root = scenario_root(dir.path());
             let store = open_store(dir.path());
@@ -323,13 +381,52 @@ mod tests {
             let roots = [root.clone()];
             let sync = || sync(&handle, &roots, &separators(), &AtomicBool::new(false)).unwrap();
             sync();
+            if referenced {
+                reference(&handle, &root, REFERENCED);
+            }
             let before = track_ids(&handle, &root);
             (scenario.change)(&root);
             sync();
-            let after = track_ids(&handle, &root);
-            assert!(scenario.holds(&before, &after), "{}: {before:?} -> {after:?}", scenario.name);
+            let (after, lost) = (track_ids(&handle, &root), lost_ids(&handle));
+            assert!(
+                scenario.holds(referenced, &before, &after, &lost),
+                "{} (referenced: {referenced}): {before:?} -> {after:?}, lost {lost:?}",
+                scenario.name
+            );
             store.close();
         }
+    }
+
+    #[test]
+    fn lost_track_returns_and_goes_with_its_last_reference() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = scenario_root(dir.path());
+        let store = open_store(dir.path());
+        let handle = store.handle();
+        let roots = [root.clone()];
+        let sync =
+            || sync(&handle, &roots, &separators(), &AtomicBool::new(false)).unwrap().unwrap();
+        sync();
+        let id = reference(&handle, &root, REFERENCED);
+        // Moving out and back keeps size and mtime, so only the lost state marks it changed.
+        let away = dir.path().join("away.flac");
+        fs::rename(root.join(REFERENCED), &away).unwrap();
+        assert_eq!(sync().lost, 1);
+        assert_eq!(lost_ids(&handle), HashMap::from([(id, Lost::Missing as i64)]));
+        assert_eq!(sync(), SyncStats { unchanged: 1, ..SyncStats::default() }, "stays missing");
+        fs::rename(&away, root.join(REFERENCED)).unwrap();
+        sync();
+        assert!(lost_ids(&handle).is_empty());
+        assert_eq!(track_ids(&handle, &root)[Path::new(REFERENCED)], id);
+
+        fs::remove_file(root.join(REFERENCED)).unwrap();
+        sync();
+        let unlike = move |conn: &mut rusqlite::Connection| {
+            crate::playlists::set_favorite(conn, &crate::refs::local(id), None, false)
+        };
+        handle.call(unlike).unwrap().unwrap();
+        assert!(!track_ids(&handle, &root).values().any(|&row| row == id));
+        store.close();
     }
 
     /// Track rows: path relative to `base`, CUE track, title, start, end, duration.

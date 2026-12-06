@@ -22,6 +22,24 @@ pub enum Status {
     Unreadable = 2,
 }
 
+/// Why a vanished track's row is kept: something references it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lost {
+    /// No new file matched it.
+    Missing = 1,
+    /// Several files could be it; the user picks.
+    Broken = 2,
+}
+
+impl Lost {
+    fn from_sql(value: Option<i64>) -> Option<Self> {
+        match value? {
+            1 => Some(Self::Missing),
+            _ => Some(Self::Broken),
+        }
+    }
+}
+
 /// Index key of a track: path blob and CUE track number (0 for a whole file).
 pub type TrackKey = (Vec<u8>, u32);
 
@@ -37,10 +55,13 @@ pub struct Known {
     pub match_key: Option<Vec<u8>>,
     /// Path blob, size and mtime of the CUE sheet of a virtual track.
     pub sheet: Option<(Vec<u8>, u64, i64)>,
+    pub lost: Option<Lost>,
 }
 
 impl Known {
     /// Whether neither the audio file nor the sheet splitting it changed.
+    ///
+    /// Never for a lost track: its file returning unchanged must still clear the state.
     pub fn matches(&self, file: &FoundFile, root: &[u8], sheet: Option<&SheetFile>) -> bool {
         let sheet_matches = match (&self.sheet, sheet) {
             (None, None) => true,
@@ -51,7 +72,8 @@ impl Known {
             }
             _ => false,
         };
-        sheet_matches
+        self.lost.is_none()
+            && sheet_matches
             && self.root == root
             && self.size == file.size
             && self.mtime_ns == mtime_ns(file.mtime)
@@ -84,7 +106,8 @@ pub struct Scanned {
 pub fn known_files(conn: &Connection) -> Result<HashMap<TrackKey, Known>> {
     let mut stmt = conn.prepare(
         "SELECT t.path, t.cue_track, t.id, r.path, t.size, t.mtime_ns, t.match_key, \
-         t.cue_path, t.cue_size, t.cue_mtime_ns FROM tracks t JOIN roots r ON r.id = t.root_id",
+         t.cue_path, t.cue_size, t.cue_mtime_ns, t.lost \
+         FROM tracks t JOIN roots r ON r.id = t.root_id",
     )?;
     let rows = stmt.query_map([], |row| {
         let unsigned = |value: i64| u64::try_from(value).unwrap_or(0);
@@ -99,6 +122,7 @@ pub fn known_files(conn: &Connection) -> Result<HashMap<TrackKey, Known>> {
             mtime_ns: row.get(5)?,
             match_key: row.get(6)?,
             sheet,
+            lost: Lost::from_sql(row.get(10)?),
         };
         Ok(((row.get::<_, Vec<u8>>(0)?, row.get(1)?), known))
     })?;
@@ -140,28 +164,62 @@ pub fn match_key(meta: &TrackMeta) -> Vec<u8> {
     key
 }
 
-/// Deletes `removed` tracks, then the roots, albums and artists nothing refers to any more.
-pub fn remove_and_prune(conn: &mut Connection, removed: &[i64]) -> Result<()> {
+/// Vanished tracks after relocation, by whether any new file could have been them.
+#[derive(Debug, Default)]
+pub struct Vanished {
+    pub unmatched: Vec<i64>,
+    pub ambiguous: Vec<i64>,
+}
+
+/// Deletes vanished tracks nothing references and keeps the others as lost, then prunes.
+///
+/// Returns how many rows were deleted and how many became lost.
+pub fn remove_and_prune(conn: &mut Connection, vanished: &Vanished) -> Result<(usize, usize)> {
     let tx = conn.transaction()?;
-    for id in removed {
-        tx.prepare_cached("DELETE FROM tracks WHERE id = ?1")?.execute([id])?;
+    // References are checked here, not when the sync chose these ids: one added since wins.
+    refs::drop_dangling(&tx)?;
+    let referenced = refs::local_referenced("id");
+    let (mut removed, mut lost) = (0, 0);
+    let cases = [(&vanished.unmatched, Lost::Missing), (&vanished.ambiguous, Lost::Broken)];
+    for (ids, state) in cases {
+        for id in ids {
+            let delete = format!("DELETE FROM tracks WHERE id = ?1 AND NOT {referenced}");
+            removed += tx.prepare_cached(&delete)?.execute([id])?;
+            // A broken track stays broken; a missing one turns broken when candidates appear.
+            let from = match state {
+                Lost::Missing => "lost IS NULL",
+                Lost::Broken => "lost IS NOT ?2",
+            };
+            let mark = format!("UPDATE tracks SET lost = ?2 WHERE id = ?1 AND ({from})");
+            lost += tx.prepare_cached(&mark)?.execute(params![id, state as i64])?;
+        }
     }
-    prune_unused(&tx)?;
+    prune(&tx)?;
     tx.commit()?;
-    Ok(())
+    Ok((removed, lost))
 }
 
 /// Deletes lost tracks nothing references any more, and what only they used.
 pub fn drop_unreferenced(tx: &Transaction<'_>) -> Result<()> {
-    let referenced = refs::local_referenced("id");
-    let sql = format!("DELETE FROM tracks WHERE lost IS NOT NULL AND NOT {referenced}");
-    if tx.execute(&sql, [])? > 0 {
+    if delete_unreferenced(tx)? > 0 {
         prune_unused(tx)?;
     }
     Ok(())
 }
 
-/// Deletes the roots, albums and artists no track refers to.
+/// Deletes lost tracks nothing references any more, then the roots, albums and artists
+/// no track refers to.
+fn prune(tx: &Transaction<'_>) -> Result<()> {
+    delete_unreferenced(tx)?;
+    prune_unused(tx)
+}
+
+fn delete_unreferenced(tx: &Transaction<'_>) -> Result<usize> {
+    let referenced = refs::local_referenced("id");
+    let sql = format!("DELETE FROM tracks WHERE lost IS NOT NULL AND NOT {referenced}");
+    Ok(tx.execute(&sql, [])?)
+}
+
 fn prune_unused(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "DELETE FROM roots WHERE id NOT IN (SELECT root_id FROM tracks);
@@ -232,14 +290,19 @@ fn upsert_one(tx: &Transaction<'_>, scanned: &Scanned, separators: &[String]) ->
         cue.map(|cue| to_i64(cue.start_ms)),
         cue.and_then(|cue| cue.end_ms).map(to_i64),
     ];
-    let track_id = match scanned.existing {
+    let updated = match scanned.existing {
         Some(id) => {
             let id_param: &dyn ToSql = &id;
             let all = values.iter().chain(std::iter::once(&id_param));
-            tx.prepare_cached(UPDATE_TRACK)?.execute(params_from_iter(all))?;
+            // A lost row may have lost its last reference, and been deleted, since the walk.
+            let updated = tx.prepare_cached(UPDATE_TRACK)?.execute(params_from_iter(all))? > 0;
             tx.execute("DELETE FROM track_artists WHERE track_id = ?1", [id])?;
-            id
+            updated.then_some(id)
         }
+        None => None,
+    };
+    let track_id = match updated {
+        Some(id) => id,
         None => {
             tx.prepare_cached(INSERT_TRACK)?.execute(values)?;
             tx.last_insert_rowid()
@@ -267,7 +330,7 @@ const UPDATE_TRACK: &str = "UPDATE tracks SET root_id = ?1, path = ?2, size = ?3
     codec = ?11, lossless = ?12, bitrate_kbps = ?13, bits = ?14, sample_rate = ?15, \
     rg_track_gain = ?16, rg_track_peak = ?17, rg_album_gain = ?18, rg_album_peak = ?19, \
     match_key = ?20, cue_track = ?21, cue_path = ?22, cue_size = ?23, cue_mtime_ns = ?24, \
-    start_ms = ?25, end_ms = ?26 WHERE id = ?27";
+    start_ms = ?25, end_ms = ?26, lost = NULL WHERE id = ?27";
 
 fn root_id(tx: &Transaction<'_>, path: &[u8]) -> Result<i64> {
     tx.execute("INSERT INTO roots (path) VALUES (?1) ON CONFLICT (path) DO NOTHING", [path])?;
@@ -391,13 +454,44 @@ mod tests {
 
     /// Album ids in input order.
     fn albums(batch: &[Scanned]) -> Vec<i64> {
+        let conn = library(batch);
+        let mut stmt = conn.prepare("SELECT album_id FROM tracks ORDER BY id").unwrap();
+        stmt.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
+    fn library(batch: &[Scanned]) -> Connection {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate(&mut conn, MIGRATIONS).unwrap();
         let separators: Vec<String> =
             DEFAULT_ARTIST_SEPARATORS.iter().map(|s| (*s).to_owned()).collect();
         upsert(&mut conn, batch, &separators).unwrap();
-        let mut stmt = conn.prepare("SELECT album_id FROM tracks ORDER BY id").unwrap();
-        stmt.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+        conn
+    }
+
+    #[test]
+    fn a_reference_added_after_removals_were_decided_wins() {
+        let mut conn = library(&[scanned("/r/1", "A", None), scanned("/r/2", "A", None)]);
+        crate::playlists::set_favorite(&mut conn, &refs::local(1), None, true).unwrap();
+        let vanished = Vanished { unmatched: vec![1, 2], ambiguous: Vec::new() };
+        assert_eq!(remove_and_prune(&mut conn, &vanished).unwrap(), (1, 1));
+        let rows: Vec<(i64, Option<i64>)> = conn
+            .prepare("SELECT id, lost FROM tracks")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows, [(1, Some(Lost::Missing as i64))]);
+    }
+
+    #[test]
+    fn a_row_deleted_since_the_walk_is_written_anew() {
+        let mut gone = scanned("/r/1", "A", None);
+        gone.existing = Some(7);
+        let conn = library(&[gone]);
+        let count: i64 =
+            conn.query_row("SELECT count(*) FROM tracks", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 1);
     }
 
     #[test]

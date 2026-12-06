@@ -214,7 +214,8 @@ mod tests {
     use super::*;
     use crate::consts::{DB_FILE_NAME, SYNC_BATCH};
     use crate::library::tests::{
-        SCENARIOS, SHEET, open_store, rows, scenario_root, separators, track_ids,
+        REFERENCED, SCENARIOS, SHEET, lost_ids, open_store, reference, rows, scenario_root,
+        separators, track_ids,
     };
     use crate::library::{fixture, sheet_fixture};
     use crate::store::Store;
@@ -274,21 +275,44 @@ mod tests {
 
     #[test]
     fn changes_while_running() {
-        for scenario in SCENARIOS {
+        for (scenario, referenced) in SCENARIOS.iter().flat_map(|s| [(s, false), (s, true)]) {
             let dir = tempfile::tempdir().unwrap();
             let root = scenario_root(dir.path());
             let store = open_store(dir.path());
             let handle = store.handle();
             let (library, _events) = spawn(&store, dir.path(), &root);
             wait_until("startup sync", STARTUP, || track_ids(&handle, &root).len() == 2);
+            if referenced {
+                reference(&handle, &root, REFERENCED);
+            }
             let before = track_ids(&handle, &root);
             (scenario.change)(&root);
             wait_until(scenario.name, WATCH_DEBOUNCE + Duration::from_secs(1), || {
-                scenario.holds(&before, &track_ids(&handle, &root))
+                scenario.holds(referenced, &before, &track_ids(&handle, &root), &lost_ids(&handle))
             });
             library.finish();
             store.close();
         }
+    }
+
+    #[test]
+    fn missing_track_returns_while_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = scenario_root(dir.path());
+        let store = open_store(dir.path());
+        let handle = store.handle();
+        let (library, _events) = spawn(&store, dir.path(), &root);
+        wait_until("startup sync", STARTUP, || track_ids(&handle, &root).len() == 2);
+        let id = reference(&handle, &root, REFERENCED);
+        let away = dir.path().join("away.flac");
+        let settle = WATCH_DEBOUNCE + Duration::from_secs(1);
+        fs::rename(root.join(REFERENCED), &away).unwrap();
+        wait_until("missing", settle, || lost_ids(&handle).contains_key(&id));
+        fs::rename(&away, root.join(REFERENCED)).unwrap();
+        wait_until("returned", settle, || lost_ids(&handle).is_empty());
+        assert_eq!(track_ids(&handle, &root)[Path::new(REFERENCED)], id);
+        library.finish();
+        store.close();
     }
 
     #[test]
