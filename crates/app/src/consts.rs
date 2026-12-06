@@ -14,6 +14,8 @@ pub const LOCK_FILE_NAME: &str = "lock";
 pub const DB_FILE_NAME: &str = "store.db";
 /// Only this process writes, so waiting on a lock means a stuck statement.
 pub const DB_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Joins the artist names of a stored track snapshot; never part of a name.
+pub const REF_ARTIST_SEPARATOR: char = '\u{1f}';
 
 // Library
 /// Extensions the decoder stack plays; lowercase.

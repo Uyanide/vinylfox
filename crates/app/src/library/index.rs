@@ -12,6 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_i
 use super::meta::TrackMeta;
 use super::names::{fold, split_artists};
 use super::scan::{FileClass, FoundFile, SheetFile};
+use crate::refs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -145,13 +146,29 @@ pub fn remove_and_prune(conn: &mut Connection, removed: &[i64]) -> Result<()> {
     for id in removed {
         tx.prepare_cached("DELETE FROM tracks WHERE id = ?1")?.execute([id])?;
     }
+    prune_unused(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Deletes lost tracks nothing references any more, and what only they used.
+pub fn drop_unreferenced(tx: &Transaction<'_>) -> Result<()> {
+    let referenced = refs::local_referenced("id");
+    let sql = format!("DELETE FROM tracks WHERE lost IS NOT NULL AND NOT {referenced}");
+    if tx.execute(&sql, [])? > 0 {
+        prune_unused(tx)?;
+    }
+    Ok(())
+}
+
+/// Deletes the roots, albums and artists no track refers to.
+fn prune_unused(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "DELETE FROM roots WHERE id NOT IN (SELECT root_id FROM tracks);
          DELETE FROM albums WHERE id NOT IN (SELECT album_id FROM tracks WHERE album_id IS NOT NULL);
          DELETE FROM artists WHERE id NOT IN (SELECT artist_id FROM track_artists)
              AND id NOT IN (SELECT artist_id FROM album_artists);",
     )?;
-    tx.commit()?;
     Ok(())
 }
 
