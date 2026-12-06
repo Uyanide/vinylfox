@@ -117,3 +117,25 @@ pub fn release(tx: &Transaction<'_>) -> Result<()> {
     drop_dangling(tx)?;
     index::drop_unreferenced(tx)
 }
+
+/// Points every reference to `from` at `to`, then releases what `from` kept.
+pub fn retarget(tx: &Transaction<'_>, from: &TrackRef, to: &TrackRef) -> Result<()> {
+    let Some(old) = find(tx, from)? else { return Ok(()) };
+    match find(tx, to)? {
+        Some(new) => {
+            for (table, column) in REFERENCING {
+                tx.execute(
+                    &format!("UPDATE {table} SET {column} = ?2 WHERE {column} = ?1"),
+                    [old, new],
+                )?;
+            }
+        }
+        None => {
+            tx.execute(
+                "UPDATE track_refs SET provider = ?2, track_id = ?3 WHERE id = ?1",
+                params![old, to.provider, to.id],
+            )?;
+        }
+    }
+    release(tx)
+}

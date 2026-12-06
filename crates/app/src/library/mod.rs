@@ -4,6 +4,7 @@ pub mod cue;
 pub mod filter;
 pub mod index;
 pub mod local;
+pub mod lost;
 pub mod meta;
 pub mod names;
 pub mod scan;
