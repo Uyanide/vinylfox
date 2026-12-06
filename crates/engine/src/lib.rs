@@ -3,6 +3,7 @@
 //!
 //! The engine plays one track at a time, followed without a gap by the next track if the
 //! caller set one; the queue beyond that is the caller's business.
+//!
 //! Commands take effect asynchronously, within milliseconds; events report what was heard.
 
 mod consts;

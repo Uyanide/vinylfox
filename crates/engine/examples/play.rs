@@ -2,8 +2,10 @@
 //! commands on stdin.
 //!
 //! The file list is the queue: each file is set as the next track once the one before starts,
-//! so they join without a gap. A file that cannot be opened is skipped at once; its failure is
-//! printed when the file before it ends, which is when it would have played.
+//! so they join without a gap.
+//!
+//! A file that cannot be opened is skipped at once; its failure is printed when the file
+//! before it ends, which is when it would have played.
 
 use std::io::BufRead;
 use std::path::PathBuf;
