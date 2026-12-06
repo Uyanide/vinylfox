@@ -1,6 +1,6 @@
 //! ReplayGain: the factor a track plays at, and the ramp between factors.
 
-use provider::ReplayGain;
+use provider::{Gain, ReplayGain};
 
 use crate::consts::{GAIN_RAMP, OUTPUT_CHANNELS};
 
@@ -23,16 +23,26 @@ pub struct ReplayGainSettings {
 }
 
 impl ReplayGainSettings {
-    /// Linear factor for a track tagged with `gain`.
+    /// Linear factor for a track tagged with `gain`; always finite and non-negative.
     pub fn factor(&self, gain: &ReplayGain) -> f32 {
+        // Providers are not trusted: a NaN would spread through the resampler into later
+        // tracks, a negative peak would invert the phase.
+        let usable = |gain: Option<Gain>| gain.filter(|gain| gain.db.is_finite());
         let tagged = match self.mode {
             ReplayGainMode::Off => return 1.0,
-            ReplayGainMode::Track => gain.track,
-            ReplayGainMode::Album => gain.album.or(gain.track),
+            ReplayGainMode::Track => usable(gain.track),
+            ReplayGainMode::Album => usable(gain.album).or(usable(gain.track)),
         };
-        let Some(tagged) = tagged else { return linear(self.untagged_db) };
-        let factor = linear(tagged.db + self.preamp_db);
-        tagged.peak.map_or(factor, |peak| factor.min(1.0 / peak))
+        let factor = match tagged {
+            None => linear(self.untagged_db),
+            Some(tagged) => {
+                let peak = tagged.peak.filter(|peak| peak.is_finite() && *peak > 0.0);
+                let factor = linear(tagged.db + self.preamp_db);
+                peak.map_or(factor, |peak| factor.min(1.0 / peak))
+            }
+        };
+        // Overflows only for gains beyond any real use (~+770 dB).
+        if factor.is_finite() { factor } else { 1.0 }
     }
 
     /// Non-finite values become 0 dB.
@@ -101,8 +111,6 @@ impl Level {
 
 #[cfg(test)]
 mod tests {
-    use provider::Gain;
-
     use super::*;
 
     #[test]
@@ -111,6 +119,9 @@ mod tests {
         let both = ReplayGain { track: gain(-6.0, None), album: gain(9.0, Some(0.5)) };
         let track_only = ReplayGain { track: gain(-6.0, Some(0.9)), album: None };
         let untagged = ReplayGain::default();
+        let nan_album = ReplayGain { album: gain(f32::NAN, None), ..track_only };
+        let negative_peak = ReplayGain { track: gain(-6.0, Some(-0.5)), album: None };
+        let overflowing = ReplayGain { track: gain(f32::MAX, None), album: None };
         let settings = |mode, preamp_db| ReplayGainSettings { mode, preamp_db, untagged_db: -3.0 };
         let cases = [
             (settings(ReplayGainMode::Track, 0.0), both, linear(-6.0)),
@@ -121,6 +132,10 @@ mod tests {
             (settings(ReplayGainMode::Track, 2.0), untagged, linear(-3.0)),
             (settings(ReplayGainMode::Off, 2.0), both, 1.0),
             (settings(ReplayGainMode::Off, 2.0), untagged, 1.0),
+            // Unusable values from a provider.
+            (settings(ReplayGainMode::Album, 0.0), nan_album, linear(-6.0)),
+            (settings(ReplayGainMode::Track, 0.0), negative_peak, linear(-6.0)),
+            (settings(ReplayGainMode::Track, 0.0), overflowing, 1.0),
         ];
         for (settings, gain, expected) in cases {
             let factor = settings.factor(&gain);
