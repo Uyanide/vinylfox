@@ -387,10 +387,13 @@ fn seeks_count_from_the_segment_start() {
 
 #[test]
 fn segment_past_the_end_of_its_file_fails() {
-    let (mut engine, mut output, events) = engine();
-    let token = engine.load(part("ramp-48000.flac", ms(800), None));
-    output.render(4800);
-    assert_eq!(kinds(&events), [('f', token)]);
+    // Past the end, though within the preroll of the codecs that have one.
+    for name in ["ramp-48000.flac", "sine.mp3", "sine.opus"] {
+        let (mut engine, mut output, events) = engine();
+        let token = engine.load(part(name, ms(620), None));
+        output.render(4800);
+        assert_eq!(kinds(&events), [('f', token)], "{name}");
+    }
 }
 
 #[test]

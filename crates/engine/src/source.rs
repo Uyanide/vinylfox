@@ -95,6 +95,10 @@ pub fn open(source: &Source) -> Result<Track, Error> {
         let end = segment.end.or(track.info.duration);
         track.info.duration = end.map(|end| end.saturating_sub(segment.start));
         if start > 0 {
+            // A preroll seek lands inside the stream even when the start lies past its end.
+            if preroll > 0 {
+                track.format.seek(SeekMode::Accurate, track.window.seek_point(start, id)?)?;
+            }
             track.seek(Duration::ZERO)?;
         }
     }
@@ -109,23 +113,7 @@ impl Track {
         if window.end.is_some_and(|end| target >= end) {
             return Err(Error::Decode("seek past the end".into()));
         }
-        let from = target.saturating_sub(window.preroll);
-        // A timestamp rounded down, so the frames from `from` on are all decoded.
-        let to = match window.time_base {
-            Some(base) => {
-                let ts = u128::from(from) * u128::from(base.denom.get())
-                    / (u128::from(base.numer.get()) * u128::from(window.rate))
-                    + u128::from(window.shift);
-                let ts = Timestamp::new(i64::try_from(ts).unwrap_or(i64::MAX));
-                SeekTo::Timestamp { ts, track_id: self.id }
-            }
-            None => {
-                let nanos = u128::from(from) * 1_000_000_000 / u128::from(window.rate);
-                let time = Time::try_from_nanos_u128(nanos)
-                    .ok_or_else(|| Error::Decode("seek target out of range".into()))?;
-                SeekTo::Time { time, track_id: Some(self.id) }
-            }
-        };
+        let to = window.seek_point(target.saturating_sub(window.preroll), self.id)?;
         self.format.seek(SeekMode::Accurate, to)?;
         self.decoder.reset();
         window.from = target;
@@ -134,6 +122,25 @@ impl Track {
 }
 
 impl Window {
+    /// Where to seek so that every frame from `frame` on is decoded: rounded down.
+    fn seek_point(&self, frame: u64, track_id: u32) -> Result<SeekTo, Error> {
+        Ok(match self.time_base {
+            Some(base) => {
+                let ts = u128::from(frame) * u128::from(base.denom.get())
+                    / (u128::from(base.numer.get()) * u128::from(self.rate))
+                    + u128::from(self.shift);
+                let ts = Timestamp::new(i64::try_from(ts).unwrap_or(i64::MAX));
+                SeekTo::Timestamp { ts, track_id }
+            }
+            None => {
+                let nanos = u128::from(frame) * 1_000_000_000 / u128::from(self.rate);
+                let time = Time::try_from_nanos_u128(nanos)
+                    .ok_or_else(|| Error::Decode("seek target out of range".into()))?;
+                SeekTo::Time { time, track_id: Some(track_id) }
+            }
+        })
+    }
+
     /// The frames to play of `frames` decoded from `packet`, and whether the track ends there.
     ///
     /// Decoded frames start at the packet's timestamp plus its trim; streams without a time
