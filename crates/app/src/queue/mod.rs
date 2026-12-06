@@ -84,6 +84,9 @@ impl Queue {
         self.entries = entries;
         self.cursor = None;
         self.detached = false;
+        if start.is_some_and(|id| self.entries.iter().all(|entry| entry.id != id)) {
+            return None;
+        }
         if self.deck.is_some() {
             self.deck = Some(Deck::new(self.ids(), start, false, &mut self.rng));
             return self.deck_pick(Deck::next);
@@ -151,7 +154,7 @@ impl Queue {
         let at = match at {
             _ if from_stack && self.detached => return Some(again),
             _ if from_stack => at,
-            0 if self.repeat == Repeat::Off => return Some(again),
+            0 if self.repeat == Repeat::Off || self.entries.is_empty() => return Some(again),
             0 => self.entries.len() - 1,
             _ => at - 1,
         };
@@ -258,8 +261,10 @@ impl Queue {
     }
 }
 
-/// Where a cursor into `old` lands in `new`, and whether its entry is gone; a cursor whose
-/// entry is gone points at the first entry that followed it.
+/// Where a cursor into `old` lands in `new`, and whether its entry is gone.
+///
+/// A cursor whose entry is gone points at the first entry that followed it, else right after
+/// the last one before it, so entries added there play next.
 fn relocate(
     old: &[EntryId],
     new: &[EntryId],
@@ -272,8 +277,9 @@ fn relocate(
         return (Some(found), false);
     }
     let from = if detached { at } else { at + 1 };
-    let resume = old[from..].iter().find_map(position);
-    (Some(resume.unwrap_or(new.len())), true)
+    let after = old[from..].iter().find_map(position);
+    let before = || old[..from].iter().rev().find_map(position).map(|found| found + 1);
+    (Some(after.or_else(before).unwrap_or(0)), true)
 }
 
 fn source_pick(entry: &SourceEntry) -> Pick {
@@ -600,5 +606,35 @@ mod tests {
         let following = queue.upcoming().map(|pick| pick.origin);
         queue.update_source(without(5, &[current]));
         assert_eq!(queue.upcoming().map(|pick| pick.origin), following);
+    }
+
+    #[test]
+    fn emptied_source_ends_without_panic() {
+        for repeat in [Repeat::Off, Repeat::All, Repeat::One] {
+            let mut queue = playing(2);
+            queue.set_repeat(repeat);
+            queue.update_source(Vec::new());
+            assert_eq!(queue.manual_next(), None);
+            assert_eq!(queue.prev().map(|pick| pick.origin), Some(Origin::Again));
+        }
+    }
+
+    #[test]
+    fn unknown_start_picks_nothing_in_both_orders() {
+        let mut queue = Queue::new(fastrand::Rng::with_seed(1));
+        assert_eq!(queue.replace(entries(3), Some(EntryId(9))), None);
+        queue.set_shuffle(true);
+        assert_eq!(queue.replace(entries(3), Some(EntryId(9))), None);
+    }
+
+    #[test]
+    fn entries_added_after_a_removed_last_entry_play_next() {
+        let mut queue = playing(2);
+        let next = queue.upcoming();
+        play(&mut queue, next);
+        queue.update_source(entries(1));
+        queue.update_source(vec![entries(1).remove(0), entries(3).remove(2)]);
+        assert_eq!(queue.upcoming().map(|pick| pick.origin), source(3));
+        assert_eq!(queue.prev().map(|pick| pick.origin), source(1));
     }
 }

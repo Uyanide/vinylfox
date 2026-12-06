@@ -110,9 +110,7 @@ impl Deck {
         self.generation += 1;
         Some(Slot { generation: self.generation, index: played })
     }
-}
 
-impl Deck {
     /// Follows the source's new entries: removed ones leave, added ones land at random in the
     /// unplayed part. A removed current entry leaves the cursor where the rest resumes.
     pub fn update(&mut self, ids: &[EntryId], rng: &mut fastrand::Rng) {
