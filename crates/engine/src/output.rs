@@ -334,8 +334,7 @@ impl Supervisor {
     }
 
     fn listed_ids(&self) -> Option<HashSet<String>> {
-        let listed = listed(&open_host(self.target.host.as_deref()).ok()?).ok()?;
-        Some(listed.into_iter().map(|(id, _)| id.to_string()).collect())
+        device_ids(&open_host(self.target.host.as_deref()).ok()?)
     }
 
     fn build(&mut self) -> Result<(), Error> {
@@ -375,9 +374,14 @@ impl Supervisor {
         tracing::info!("output on {name} at {} Hz", self.shared.rate);
         self.built = Instant::now();
         self.stream = Some(stream);
-        self.watch.reset(self.listed_ids().unwrap_or_default());
+        self.watch.reset(device_ids(&host).unwrap_or_default());
         Ok(())
     }
+}
+
+fn device_ids(host: &cpal::Host) -> Option<HashSet<String>> {
+    let listed = listed(host).ok()?;
+    Some(listed.into_iter().map(|(id, _)| id.to_string()).collect())
 }
 
 /// Tells a switch of the default device from its removal: cpal reports both as `DeviceChanged`.
