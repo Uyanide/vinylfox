@@ -12,8 +12,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, DeviceDirection, DeviceId, ErrorKind, OutputCallbackInfo, StreamConfig};
 
 use crate::consts::{
-    DEVICE_SETTLE, DEVICE_SETTLE_POLL, OUTPUT_CHANNELS, PERIOD_FRAMES, PIPEWIRE_DEFAULT_SINK,
-    REBUILD_DELAY, REBUILD_RETRY, WATCHDOG_POLL, WATCHDOG_STALL,
+    DEVICE_REFRESH, DEVICE_SETTLE, DEVICE_SETTLE_POLL, OUTPUT_CHANNELS, PERIOD_FRAMES,
+    PIPEWIRE_DEFAULT_SINK, REBUILD_DELAY, REBUILD_RETRY, WATCHDOG_POLL, WATCHDOG_STALL,
 };
 use crate::shared::{Renderer, Shared};
 use crate::{Error, Event};
@@ -204,6 +204,8 @@ struct Supervisor {
     epoch: Instant,
     /// When the current stream was built; the watchdog baseline until its first callback.
     built: Instant,
+    /// Next device list refresh while following the default.
+    refresh_at: Instant,
     /// Next rebuild attempt while no stream runs.
     retry_at: Instant,
     /// A rebuild failed since the loss; later failures log quietly.
@@ -223,6 +225,7 @@ impl Supervisor {
             beat: Arc::new(AtomicU64::new(0)),
             epoch: now,
             built: now,
+            refresh_at: now,
             retry_at: now,
             failing: false,
         }
@@ -241,6 +244,7 @@ impl Supervisor {
                 Err(RecvTimeoutError::Timeout) => {}
             }
             let now = Instant::now();
+            self.refresh(now);
             self.check_default(now);
             self.check_callbacks(now);
             self.retry(now);
@@ -256,6 +260,17 @@ impl Supervisor {
             | ErrorKind::StreamInvalidated
             | ErrorKind::HostUnavailable => self.lose(message, self.consumed()),
             _ => tracing::warn!("output stream error: {message}"),
+        }
+    }
+
+    fn refresh(&mut self, now: Instant) {
+        let idle = self.stream.is_some() && !self.watch.is_checking();
+        if !idle || self.target.device.is_some() || now < self.refresh_at {
+            return;
+        }
+        self.refresh_at = now + DEVICE_REFRESH;
+        if let Some(listed) = self.listed_ids() {
+            self.watch.refresh(listed, now);
         }
     }
 
@@ -375,6 +390,7 @@ impl Supervisor {
         self.built = Instant::now();
         self.stream = Some(stream);
         self.watch.reset(device_ids(&host).unwrap_or_default());
+        self.refresh_at = self.built + DEVICE_REFRESH;
         Ok(())
     }
 }
@@ -390,8 +406,12 @@ fn device_ids(host: &cpal::Host) -> Option<HashSet<String>> {
 /// list lags the change, so it is polled for that long.
 #[derive(Default)]
 struct DefaultWatch {
-    /// Device ids listed when last settled.
+    /// Device ids listed when last settled or refreshed.
     known: HashSet<String>,
+    /// Devices a refresh found gone, and when; a change soon after still counts them as removed.
+    ///
+    /// A refresh can see a removal before its change notice arrives.
+    departed: Vec<(String, Instant)>,
     /// When the change under check fired, and the frames consumed by then.
     pending: Option<(Instant, u64)>,
 }
@@ -406,7 +426,17 @@ enum Check {
 impl DefaultWatch {
     fn reset(&mut self, listed: HashSet<String>) {
         self.known = listed;
+        self.departed.clear();
         self.pending = None;
+    }
+
+    /// Adopts the current list while no change is under check.
+    fn refresh(&mut self, listed: HashSet<String>, now: Instant) {
+        let gone = self.known.difference(&listed).map(|id| (id.clone(), now));
+        self.departed.extend(gone);
+        self.departed
+            .retain(|(id, at)| !listed.contains(id) && now.duration_since(*at) < DEVICE_SETTLE);
+        self.known = listed;
     }
 
     fn cancel(&mut self) {
@@ -424,7 +454,10 @@ impl DefaultWatch {
 
     fn check(&mut self, listed: HashSet<String>, now: Instant) -> Check {
         let Some((since, consumed)) = self.pending else { return Check::Pending };
+        let recent =
+            self.departed.iter().filter(|(_, at)| since.duration_since(*at) < DEVICE_SETTLE);
         let mut ids: Vec<String> = self.known.difference(&listed).cloned().collect();
+        ids.extend(recent.map(|(id, _)| id.clone()));
         if ids.is_empty() && now.duration_since(since) < DEVICE_SETTLE {
             return Check::Pending;
         }
@@ -474,5 +507,19 @@ mod tests {
         watch.changed(later, 0);
         let vanished = Check::Vanished { ids: vec!["headphones".into()], consumed: 0 };
         assert_eq!(watch.check(ids(&["speakers"]), later), vanished);
+    }
+
+    #[test]
+    fn a_refresh_forgets_old_removals_but_not_ones_just_before_a_change() {
+        let start = Instant::now();
+        let mut watch = DefaultWatch::default();
+        watch.reset(ids(&["speakers", "headphones", "dock"]));
+        watch.refresh(ids(&["speakers", "headphones"]), start);
+
+        let late = start + DEVICE_SETTLE * 4;
+        watch.refresh(ids(&["speakers"]), late);
+        watch.changed(late + DEVICE_SETTLE / 10, 0);
+        let vanished = Check::Vanished { ids: vec!["headphones".into()], consumed: 0 };
+        assert_eq!(watch.check(ids(&["speakers"]), late + DEVICE_SETTLE / 5), vanished);
     }
 }

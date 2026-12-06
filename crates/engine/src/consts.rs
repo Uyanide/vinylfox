@@ -22,6 +22,8 @@ pub const WATCHDOG_POLL: Duration = Duration::from_millis(100);
 ///
 /// The device list lags the change notice by up to a few hundred ms.
 pub const DEVICE_SETTLE: Duration = Duration::from_millis(500);
+/// Device list refresh while following the default, so devices removed meanwhile age out.
+pub const DEVICE_REFRESH: Duration = Duration::from_secs(1);
 /// Device list polling while a default-device change is checked.
 pub const DEVICE_SETTLE_POLL: Duration = Duration::from_millis(10);
 /// Wait before rebuilding a lost stream on the default device.
