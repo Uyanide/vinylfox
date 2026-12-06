@@ -1,14 +1,16 @@
 //! Plays files on the output device chosen by flags (the default one without), driven by
 //! commands on stdin.
 //!
-//! The file list is the queue: the next file loads when one ends or fails.
+//! The file list is the queue: each file is set as the next track once the one before starts,
+//! so they join without a gap. A file that cannot be opened is skipped at once; its failure is
+//! printed when the file before it ends, which is when it would have played.
 
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use engine::{Engine, Event, OutputConfig};
+use engine::{Engine, Event, OutputConfig, Token};
 use provider::{Input, ReplayGain, Source};
 
 const USAGE: &str = "\
@@ -64,9 +66,15 @@ fn main() {
 
     let mut index = 0;
     let mut current = engine.load(source(&files[index]));
+    let mut started = false;
+    // The file set as next, and failures of skipped files, held until the current one ends.
+    let mut next: Option<(usize, Token)> = None;
+    let mut held = Vec::new();
     println!("loading {}", files[index].display());
     while let Ok(message) = rx.recv() {
-        let advance = match message {
+        // A file to load, for when no next track carries playback on.
+        let mut load = None;
+        match message {
             Message::Engine(event) => {
                 let token = match &event {
                     Event::Started { token, .. }
@@ -77,13 +85,37 @@ fn main() {
                         continue;
                     }
                 };
-                let is_current = token == current;
                 // Events carry only the token; this queue knows its file.
-                match is_current {
-                    true => println!("{event:?} ({})", files[index].display()),
-                    false => println!("{event:?}"),
+                if let Some((i, t)) = next
+                    && t == token
+                {
+                    if let Event::Failed { .. } = event {
+                        held.push(format!("{event:?} ({})", files[i].display()));
+                        next = set_next(&mut engine, &files, i + 1);
+                        continue;
+                    }
+                    (index, current, started, next) = (i, token, false, None);
                 }
-                is_current && matches!(event, Event::Ended { .. } | Event::Failed { .. })
+                if token != current {
+                    println!("{event:?}");
+                    continue;
+                }
+                println!("{event:?} ({})", files[index].display());
+                match event {
+                    Event::Started { .. } => {
+                        started = true;
+                        next = set_next(&mut engine, &files, index + 1);
+                    }
+                    _ => {
+                        held.drain(..).for_each(|line| println!("{line}"));
+                        match next {
+                            // Never started, so no next track was set.
+                            None if !started => load = Some(index + 1),
+                            None => println!("queue finished"),
+                            Some(_) => {}
+                        }
+                    }
+                }
             }
             Message::Line(line) => {
                 let mut words = line.split_whitespace();
@@ -104,22 +136,29 @@ fn main() {
                     (Some("i"), _) => println!("{:?}", engine.position()),
                     (Some("d"), _) => list_devices(config.host.as_deref()),
                     (Some("q"), _) => break,
-                    (Some("n"), _) => {}
+                    (Some("n"), _) => load = Some(index + 1),
                     _ => println!("{USAGE}"),
                 }
-                line.trim() == "n"
             }
-        };
-        if advance {
-            index += 1;
-            let Some(file) = files.get(index) else {
+        }
+        if let Some(i) = load {
+            held.drain(..).for_each(|line| println!("{line}"));
+            next = None;
+            let Some(file) = files.get(i) else {
                 println!("queue finished");
                 continue;
             };
             println!("loading {}", file.display());
-            current = engine.load(source(file));
+            (index, current, started) = (i, engine.load(source(file)), false);
         }
     }
+}
+
+/// Sets `files[from]` as the next track; `None` past the end.
+fn set_next(engine: &mut Engine, files: &[PathBuf], from: usize) -> Option<(usize, Token)> {
+    let file = files.get(from)?;
+    println!("next {}", file.display());
+    Some((from, engine.set_next(source(file))))
 }
 
 fn list_devices(host: Option<&str>) {

@@ -1,8 +1,12 @@
 //! Decode thread: source -> symphonia -> downmix -> resample -> ring.
+//!
+//! The decode chain holds, in play order: tracks whose decoding ended but whose end is not heard
+//! yet (kept so a seek can reach them), the track being decoded, and the next track, open.
 
-use std::sync::Arc;
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use provider::Source;
@@ -16,23 +20,28 @@ use crate::resample::Resampler;
 use crate::shared::Shared;
 use crate::source::{self, Track};
 use crate::timeline::Mark;
-use crate::{Error, Token};
+use crate::{Error, Event, Token};
 
 pub enum Command {
     Load(Token, Box<Source>),
+    SetNext(Token, Box<Source>),
+    ClearNext,
     Seek(Duration),
     Stop,
     Quit,
 }
 
-/// Why the packet loop of a track returned.
-enum TrackEnd {
-    Eof,
-    /// A seek past the end; the seek command is still to be marked handled.
-    SeekedPastEnd,
-    Failed(Error),
-    /// A command other than seek arrived; it waits in `pending`.
-    Interrupted,
+struct Loaded {
+    token: Token,
+    source: Box<Source>,
+    track: Track,
+}
+
+/// A track whose decoding ended, until its end is heard.
+struct Tail {
+    loaded: Loaded,
+    /// Output frame where its audio ends.
+    end: u64,
 }
 
 pub struct Decoder {
@@ -41,6 +50,11 @@ pub struct Decoder {
     commands: Receiver<Command>,
     /// A command taken from the channel but not handled yet.
     pending: Option<Command>,
+    tails: VecDeque<Tail>,
+    current: Option<Loaded>,
+    next: Option<Loaded>,
+    /// Set by stop and before the first load; a next track is then ignored.
+    stopped: bool,
     resampler: Option<Resampler>,
     /// Output frames pushed into the ring, counted like `Shared::consumed`.
     pushed: u64,
@@ -48,6 +62,7 @@ pub struct Decoder {
     skip_frames: usize,
     decoded: Vec<f32>,
     mixed: Vec<f32>,
+    /// Output not yet in the ring; it follows the pushed frames.
     out: Vec<f32>,
 }
 
@@ -62,6 +77,10 @@ impl Decoder {
             producer,
             commands,
             pending: None,
+            tails: VecDeque::new(),
+            current: None,
+            next: None,
+            stopped: true,
             resampler: None,
             pushed: 0,
             skip_frames: 0,
@@ -74,113 +93,113 @@ impl Decoder {
     pub fn run(mut self) {
         loop {
             let command = match self.pending.take() {
-                Some(command) => command,
-                None => match self.commands.recv() {
-                    Ok(command) => command,
-                    Err(_) => return,
+                Some(command) => Some(command),
+                None if self.busy() => match self.commands.try_recv() {
+                    Ok(command) => Some(command),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => return,
                 },
+                None => {
+                    self.shared.playing.store(false, Ordering::SeqCst);
+                    match self.commands.recv() {
+                        Ok(command) => Some(command),
+                        Err(_) => return,
+                    }
+                }
             };
             match command {
-                Command::Load(token, source) => self.play(token, &source),
-                Command::Stop => {
-                    self.flush();
-                    self.mark(Mark::Idle);
-                    self.shared.playing.store(false, Ordering::SeqCst);
-                    self.handled();
-                }
-                // Nothing is playing.
-                Command::Seek(_) => self.handled(),
-                Command::Quit => return,
+                Some(Command::Quit) => return,
+                Some(command) => self.handle(command),
+                None => self.step(),
             }
         }
     }
 
+    /// More audio is to come without a further command.
+    fn busy(&self) -> bool {
+        self.current.is_some() || !self.out.is_empty()
+    }
+
+    fn handle(&mut self, command: Command) {
+        match command {
+            Command::Load(token, source) => self.load(token, source),
+            Command::SetNext(token, source) => self.set_next(token, source),
+            Command::ClearNext => self.replace_next(None),
+            Command::Seek(to) => self.seek_heard(to),
+            Command::Stop => {
+                self.flush();
+                self.clear();
+                self.stopped = true;
+                self.mark(self.written(), Mark::Idle);
+            }
+            Command::Quit => unreachable!("handled by the loop"),
+        }
+        self.handled();
+    }
+
+    /// Marks the command taken last as handled, after the audio state it leads to is known.
     fn handled(&self) {
+        self.shared.playing.store(self.busy(), Ordering::SeqCst);
         self.shared.backlog.fetch_sub(1, Ordering::SeqCst);
     }
 
-    fn mark(&self, mark: Mark) {
-        self.shared.timeline().push(self.pushed, mark);
+    fn mark(&self, frame: u64, mark: Mark) {
+        self.shared.timeline().push(frame, mark);
     }
 
-    /// Reports a track that never started, in order with the events of earlier ones.
-    fn reject(&self, token: Token, error: Error) {
-        self.mark(Mark::Rejected { token, error });
-        self.shared.playing.store(false, Ordering::SeqCst);
-        self.handled();
+    /// Output frames produced so far, in the ring or still in `out`.
+    fn written(&self) -> u64 {
+        self.pushed + (self.out.len() / OUTPUT_CHANNELS) as u64
     }
 
-    fn play(&mut self, token: Token, source: &Source) {
-        self.flush();
-        let mut track = match source::open(source) {
-            Ok(track) => track,
+    fn clear(&mut self) {
+        self.tails.clear();
+        self.current = None;
+        self.next = None;
+    }
+
+    fn open(token: Token, source: Box<Source>) -> Result<Loaded, Error> {
+        match source::open(&source) {
+            Ok(track) => Ok(Loaded { token, source, track }),
             Err(error) => {
                 tracing::warn!("cannot play {:?}: {error}", source.input);
-                self.reject(token, error);
-                return;
-            }
-        };
-        if let Err(error) = self.prepare_resampler(track.rate) {
-            self.reject(token, error);
-            return;
-        }
-        self.mark(Mark::Start { token, info: track.info.clone() });
-        self.shared.playing.store(true, Ordering::SeqCst);
-        self.handled();
-        loop {
-            match self.decode(&mut track) {
-                TrackEnd::Interrupted => return,
-                TrackEnd::Failed(error) => {
-                    tracing::warn!("playback of {:?} failed: {error}", source.input);
-                    self.mark(Mark::Failed(error));
-                    self.shared.playing.store(false, Ordering::SeqCst);
-                    return;
-                }
-                end @ (TrackEnd::Eof | TrackEnd::SeekedPastEnd) => {
-                    self.mark(Mark::End);
-                    self.shared.playing.store(false, Ordering::SeqCst);
-                    if matches!(end, TrackEnd::SeekedPastEnd) {
-                        // After the end mark, so a test output never settles without it.
-                        self.handled();
-                    }
-                }
-            }
-            if !self.await_tail_seek(&mut track) {
-                return;
+                Err(error)
             }
         }
     }
 
-    /// Keeps a fully decoded track open while its tail plays, so a seek can still reach it.
+    /// Opens a track that is not current yet; a failure is reported with the next report.
     ///
-    /// Returns true when decoding resumes after a seek; any other command is left in `pending`.
-    fn await_tail_seek(&mut self, track: &mut Track) -> bool {
-        let end = self.pushed;
-        loop {
-            let command = match self.commands.recv() {
-                Ok(command) => command,
-                Err(_) => return false,
-            };
-            let Command::Seek(to) = command else {
-                self.pending = Some(command);
-                return false;
-            };
-            // Flushing also drops the end mark, unless the end was already heard.
-            if self.flush() >= end {
-                self.handled();
-                continue;
-            }
-            self.shared.playing.store(true, Ordering::SeqCst);
-            let landed = self.seek(track, to);
-            if !landed {
-                self.mark(Mark::End);
-                self.shared.playing.store(false, Ordering::SeqCst);
-            }
-            self.handled();
-            if landed {
-                return true;
+    /// Queued, not sent: a slow sink must not stall decoding.
+    fn open_next(&self, token: Token, source: Box<Source>) -> Option<Loaded> {
+        match Self::open(token, source) {
+            Ok(loaded) => Some(loaded),
+            Err(error) => {
+                self.shared.queue(Event::Failed { token, error });
+                None
             }
         }
+    }
+
+    fn load(&mut self, token: Token, source: Box<Source>) {
+        self.flush();
+        self.clear();
+        self.stopped = false;
+        match Self::open(token, source) {
+            Ok(loaded) => self.begin(loaded, self.written()),
+            Err(error) => self.mark(self.written(), Mark::Rejected { token, error }),
+        }
+    }
+
+    /// Makes `loaded` the decoded track, its audio starting at output `frame`.
+    fn begin(&mut self, loaded: Loaded, frame: u64) {
+        if let Err(error) = self.prepare_resampler(loaded.track.rate) {
+            self.mark(frame, Mark::Rejected { token: loaded.token, error });
+            return;
+        }
+        self.skip_frames = 0;
+        self.mark(frame, Mark::Start { token: loaded.token, info: loaded.track.info.clone() });
+        self.current = Some(loaded);
     }
 
     /// Keeps the resampler across tracks of the same rate.
@@ -193,76 +212,193 @@ impl Decoder {
         Ok(())
     }
 
-    fn decode(&mut self, track: &mut Track) -> TrackEnd {
-        loop {
-            match self.pending.take().or_else(|| self.commands.try_recv().ok()) {
-                Some(Command::Seek(to)) => {
-                    let landed = self.seek(track, to);
-                    if !landed {
-                        return TrackEnd::SeekedPastEnd;
-                    }
-                    self.handled();
-                    continue;
-                }
-                Some(command) => {
-                    self.pending = Some(command);
-                    return TrackEnd::Interrupted;
-                }
-                None => {}
+    fn set_next(&mut self, token: Token, source: Box<Source>) {
+        let Some(loaded) = self.open_next(token, source) else { return };
+        if !self.stopped {
+            self.replace_next(Some(loaded));
+        }
+    }
+
+    /// Sets what follows the heard track.
+    ///
+    /// When a later track is decoded already, the heard track is decoded again from where it
+    /// is heard, which leaves a short dropout.
+    fn replace_next(&mut self, next: Option<Loaded>) {
+        let shared = Arc::clone(&self.shared);
+        let consumer = shared.consumer.lock().unwrap_or_else(PoisonError::into_inner);
+        let heard = self.locate(shared.consumed.load(Ordering::Acquire));
+        match heard {
+            Some((index, at)) if index + 1 < self.chain_len() => {
+                self.rewind(consumer, index, at, Some(next));
             }
-            let packet = match track.format.next_packet() {
-                Ok(Some(packet)) => packet,
-                Ok(None) => {
-                    if let Some(resampler) = &mut self.resampler {
-                        resampler.flush(&mut self.out);
-                    }
-                    // Interrupted while emitting the tail: the command decides.
-                    if self.emit() {
-                        return TrackEnd::Eof;
-                    }
-                    continue;
+            _ => {
+                drop(consumer);
+                match next {
+                    Some(next) if self.current.is_none() => self.begin(next, self.written()),
+                    next => self.next = next,
                 }
-                Err(err) => return TrackEnd::Failed(err.into()),
-            };
-            if packet.track_id != track.id {
-                continue;
-            }
-            let buffer = match track.decoder.decode(&packet) {
-                Ok(buffer) => buffer,
-                Err(SymphoniaError::DecodeError(err)) => {
-                    tracing::debug!("skipping a corrupt packet: {err}");
-                    continue;
-                }
-                Err(err) => return TrackEnd::Failed(err.into()),
-            };
-            let layout = buffer.spec().channels();
-            if track.downmix.as_ref().is_none_or(|d| d.layout() != layout) {
-                match Downmix::new(layout) {
-                    Ok(downmix) => track.downmix = Some(downmix),
-                    Err(error) => return TrackEnd::Failed(error),
-                }
-            }
-            let channels = layout.count();
-            self.decoded.resize(buffer.samples_interleaved(), 0.0);
-            buffer.copy_to_slice_interleaved(&mut self.decoded);
-            let skip = self.skip_frames.min(self.decoded.len() / channels);
-            self.skip_frames -= skip;
-            let downmix = track.downmix.as_ref().expect("set above");
-            downmix.apply(&self.decoded[skip * channels..], &mut self.mixed);
-            match &mut self.resampler {
-                Some(resampler) => resampler.push(&self.mixed, &mut self.out),
-                None => self.out.extend_from_slice(&self.mixed),
-            }
-            if self.emit() {
-                let bytes = packet.data.len() as u64;
-                self.shared.timeline().push_bytes(self.pushed, bytes);
             }
         }
     }
 
-    /// Returns false when the seek failed, e.g. past the end.
-    fn seek(&mut self, track: &mut Track, to: Duration) -> bool {
-        self.flush();
+    fn seek_heard(&mut self, to: Duration) {
+        let shared = Arc::clone(&self.shared);
+        let consumer = shared.consumer.lock().unwrap_or_else(PoisonError::into_inner);
+        // A seek after the end was heard finds nothing.
+        if let Some((index, _)) = self.locate(shared.consumed.load(Ordering::Acquire)) {
+            self.rewind(consumer, index, to, None);
+        }
+    }
+
+    /// Tails, then the current track.
+    fn chain_len(&self) -> usize {
+        self.tails.len() + usize::from(self.current.is_some())
+    }
+
+    /// Finds the track heard at output frame `heard`: its index in the chain and its position.
+    ///
+    /// Call with the output locked, so `heard` stays the frame heard last.
+    fn locate(&mut self, heard: u64) -> Option<(usize, Duration)> {
+        while self.tails.front().is_some_and(|tail| tail.end <= heard) {
+            self.tails.pop_front();
+        }
+        let position = self.shared.position_at(heard)?;
+        let mut tokens =
+            self.tails.iter().map(|t| t.loaded.token).chain(self.current.as_ref().map(|c| c.token));
+        tokens.position(|token| token == position.token).map(|index| (index, position.at))
+    }
+
+    /// Drops all output after what was heard and decodes chain track `index` again from `to`.
+    ///
+    /// `next` replaces the next track; when `None`, the track that followed `index` is next.
+    fn rewind(
+        &mut self,
+        consumer: MutexGuard<'_, rtrb::Consumer<f32>>,
+        index: usize,
+        to: Duration,
+        next: Option<Option<Loaded>>,
+    ) {
+        self.flush_locked(consumer);
+        let mut chain: Vec<Loaded> =
+            self.tails.drain(..).map(|tail| tail.loaded).chain(self.current.take()).collect();
+        let later = chain.split_off(index + 1);
+        let heard = chain.pop().expect("index lies in the chain");
+        match next {
+            Some(next) => self.next = next,
+            // Decoding already moved past it: open it again from its start.
+            None => {
+                if let Some(following) = later.into_iter().next() {
+                    self.next = self.open_next(following.token, following.source);
+                }
+            }
+        }
+        if let Err(error) = self.prepare_resampler(heard.track.rate) {
+            self.current = Some(heard);
+            self.fail(error);
+            return;
+        }
+        self.current = Some(heard);
+        if !self.seek(to) {
+            self.finish();
+        }
+    }
+
+    /// Decodes one packet of the current track, or emits output left from the last one.
+    fn step(&mut self) {
+        if !self.out.is_empty() {
+            self.emit();
+            return;
+        }
+        match self.decode_packet() {
+            Ok(true) => {
+                self.emit();
+            }
+            Ok(false) => self.finish(),
+            Err(error) => self.fail(error),
+        }
+    }
+
+    /// Returns false at the end of the track.
+    fn decode_packet(&mut self) -> Result<bool, Error> {
+        let current = self.current.as_mut().expect("decoding");
+        let track = &mut current.track;
+        let packet = match track.format.next_packet()? {
+            Some(packet) => packet,
+            None => return Ok(false),
+        };
+        if packet.track_id != track.id {
+            return Ok(true);
+        }
+        let buffer = match track.decoder.decode(&packet) {
+            Ok(buffer) => buffer,
+            Err(SymphoniaError::DecodeError(err)) => {
+                tracing::debug!("skipping a corrupt packet: {err}");
+                return Ok(true);
+            }
+            Err(err) => return Err(err.into()),
+        };
+        let layout = buffer.spec().channels();
+        if track.downmix.as_ref().is_none_or(|d| d.layout() != layout) {
+            track.downmix = Some(Downmix::new(layout)?);
+        }
+        let channels = layout.count();
+        self.decoded.resize(buffer.samples_interleaved(), 0.0);
+        buffer.copy_to_slice_interleaved(&mut self.decoded);
+        let skip = self.skip_frames.min(self.decoded.len() / channels);
+        self.skip_frames -= skip;
+        let downmix = track.downmix.as_ref().expect("set above");
+        downmix.apply(&self.decoded[skip * channels..], &mut self.mixed);
+        match &mut self.resampler {
+            Some(resampler) => resampler.push(&self.mixed, &mut self.out),
+            None => self.out.extend_from_slice(&self.mixed),
+        }
+        let bytes = packet.data.len() as u64;
+        self.shared.timeline().push_bytes(self.written(), bytes);
+        Ok(true)
+    }
+
+    /// The current track was decoded to its end; the next one, if any, follows without a gap.
+    fn finish(&mut self) {
+        let ended = self.current.take().expect("decoding");
+        let rate = ended.track.rate;
+        // Same rate: the resampler runs on, so the join is as smooth as within a track.
+        let end = match (&self.next, &self.resampler) {
+            (Some(next), Some(resampler)) if next.track.rate == rate => {
+                self.written() + resampler.backlog()
+            }
+            _ => self.cut(),
+        };
+        self.mark(end, Mark::End);
+        self.tails.push_back(Tail { loaded: ended, end });
+        if let Some(next) = self.next.take() {
+            self.begin(next, end);
+        }
+    }
+
+    /// The current track stopped on an error; the next one, if any, follows.
+    fn fail(&mut self, error: Error) {
+        let failed = self.current.take().expect("decoding");
+        tracing::warn!("playback of {:?} failed: {error}", failed.source.input);
+        let end = self.cut();
+        self.mark(end, Mark::Failed(error));
+        // Kept like an ended track: a seek may still recover it.
+        self.tails.push_back(Tail { loaded: failed, end });
+        if let Some(next) = self.next.take() {
+            self.begin(next, end);
+        }
+    }
+
+    /// Ends the resampled stream here; returns the output frame where it ends.
+    fn cut(&mut self) -> u64 {
+        if let Some(resampler) = &mut self.resampler {
+            resampler.flush(&mut self.out);
+        }
+        self.written()
+    }
+
+    /// Seeks the current track; returns false when the seek failed, e.g. past the end.
+    fn seek(&mut self, to: Duration) -> bool {
+        let track = &mut self.current.as_mut().expect("seeking the current track").track;
         let Some(time) = Time::try_from_nanos_u128(to.as_nanos()) else { return false };
         let target = SeekTo::Time { time, track_id: Some(track.id) };
         match track.format.seek(SeekMode::Accurate, target) {
@@ -273,7 +409,7 @@ impl Decoder {
                 };
                 let early = secs(seeked.required_ts) - secs(seeked.actual_ts);
                 self.skip_frames = (early.max(0.0) * f64::from(track.rate)).round() as usize;
-                self.mark(Mark::Seek { at: to });
+                self.mark(self.written(), Mark::Seek { at: to });
                 true
             }
             Err(err) => {
@@ -284,11 +420,12 @@ impl Decoder {
     }
 
     /// Drops all queued audio, its timeline marks and resampler state.
-    ///
-    /// Returns the output frame heard last, i.e. where the flushed audio would have started.
-    fn flush(&mut self) -> u64 {
-        let mut consumer =
-            self.shared.consumer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    fn flush(&mut self) {
+        let shared = Arc::clone(&self.shared);
+        self.flush_locked(shared.consumer.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    fn flush_locked(&mut self, mut consumer: MutexGuard<'_, rtrb::Consumer<f32>>) {
         // The output cannot consume while the lock is held.
         let heard = self.shared.consumed.load(Ordering::Acquire);
         self.shared.timeline().discard_after(heard);
@@ -303,13 +440,12 @@ impl Decoder {
         }
         self.skip_frames = 0;
         self.out.clear();
-        heard
     }
 
-    /// Pushes `out` into the ring and drains it, waiting while the ring is full.
+    /// Pushes `out` into the ring, waiting while the ring is full.
     ///
-    /// Returns false when a command arrived meanwhile: it waits in `pending` and the rest
-    /// of `out` is dropped, since every command but seek replaces playback and seek flushes.
+    /// Returns false when a command arrived meanwhile: it waits in `pending` and the rest of
+    /// `out` stays for later, unless the command flushes it.
     fn emit(&mut self) -> bool {
         let mut written = 0;
         while written < self.out.len() {
@@ -318,7 +454,7 @@ impl Decoder {
             if n == 0 {
                 if let Ok(command) = self.commands.try_recv() {
                     self.pending = Some(command);
-                    self.out.clear();
+                    self.out.drain(..written);
                     return false;
                 }
                 std::thread::sleep(RING_FULL_BACKOFF);

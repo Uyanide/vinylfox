@@ -2,6 +2,9 @@
 //!
 //! Trims the startup delay and flushes the tail, so N input frames become exactly
 //! round(N * out / in) output frames; that keeps track joins gapless.
+//!
+//! Tracks of one rate run through one resampler without a flush between them, so the
+//! filter sees one continuous signal and the join cannot click.
 
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Indexing, Resampler as _};
@@ -60,12 +63,20 @@ impl Resampler {
         }
     }
 
+    /// Output frames still to come for the input pushed so far.
+    pub fn backlog(&self) -> u64 {
+        self.expected().saturating_sub(self.out_frames)
+    }
+
+    /// Output frames the input pushed so far maps to, rounded.
+    fn expected(&self) -> u64 {
+        let rates = (u128::from(self.out_rate), u128::from(self.in_rate));
+        ((u128::from(self.in_frames) * rates.0 + rates.1 / 2) / rates.1) as u64
+    }
+
     /// Emits the remaining tail and resets, ready for the next input.
     pub fn flush(&mut self, out: &mut Vec<f32>) {
-        let expected = (u128::from(self.in_frames) * u128::from(self.out_rate)
-            + u128::from(self.in_rate) / 2)
-            / u128::from(self.in_rate);
-        let expected = expected as u64;
+        let expected = self.expected();
         while self.out_frames < expected {
             let available = self.pending.len() / CHANNELS;
             self.run_chunk(Some(available), out);

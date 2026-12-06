@@ -10,6 +10,24 @@ for rate in 44100 48000 96000 192000; do
         -c:a flac -sample_fmt s16 "ramp-$rate.flac"
 done
 
+# One continuous sine cut into two tracks at a sample inside a codec frame, so a gapless join
+# reproduces the uncut sine exactly. 11964 samples is 0.2713 s.
+sine() {
+    name=$1
+    shift
+    ffmpeg -nostdin -hide_banner -loglevel error -y \
+        -f lavfi -i "sine=f=440:r=44100:d=0.6,volume=0.5,aformat=channel_layouts=stereo,$name" "$@"
+}
+sine anull -c:a flac -sample_fmt s16 sine.flac
+for codec in "flac -sample_fmt s16" "libmp3lame -b:a 320k"; do
+    ext=${codec%% *}
+    [ "$ext" = libmp3lame ] && ext=mp3
+    # shellcheck disable=SC2086
+    sine atrim=end_sample=11964 -c:a $codec "sine-a.$ext"
+    # shellcheck disable=SC2086
+    sine atrim=start_sample=11964,asetpts=N/SR/TB -c:a $codec "sine-b.$ext"
+done
+
 # Constant levels per speaker: FL, FR, FC, LFE, BL, BR (the FLAC default 5.1 order).
 ffmpeg -nostdin -hide_banner -loglevel error -y \
     -f lavfi -i "aevalsrc=exprs=0.1|0.2|0.3|0.05|0.15|0.25:s=48000:d=0.5:channel_layout=5.1" \

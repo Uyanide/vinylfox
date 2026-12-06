@@ -35,8 +35,13 @@ what to type; `i` prints the position.
 4. `play "$dir/speakers.flac"`: left, right, both (center), a low hum on both (LFE), left
    (quieter), right (quieter), in that order. Surround and LFE play quieter than the fronts by
    design: the downmix never clips.
-5. `play "$dir/beeps-48000.flac" /missing.flac "$dir/beeps-44100.flac"`: after the first file,
-   `Failed` names the missing file and the third file plays.
+5. `play "$dir/beeps-48000.flac" /missing.flac "$dir/beeps-44100.flac"`: the first file plays;
+   when it ends, `Failed` names the missing file and the third file follows without a pause.
+6. `play "$dir"/tone-*.flac`: one steady tone for 9 s; no gap or click where `Started` of the
+   next file prints. Again with `s 2.9` while the first file plays: the tone runs on into the
+   second file the same way.
+7. `play "$dir"/tone-*.mp3`: as step 6, without a gap; a faint tick at a cut may remain, since
+   each file was encoded on its own (ffmpeg decodes the same tick).
 
 ## Devices
 

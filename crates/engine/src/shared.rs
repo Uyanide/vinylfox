@@ -74,20 +74,36 @@ impl Shared {
         position
     }
 
+    /// The track and position heard at output `frame`, which the output has consumed.
+    ///
+    /// Events reached stay queued for the next report; this never runs the sink.
+    pub fn position_at(&self, frame: u64) -> Option<Position> {
+        self.settle_at(frame).position(frame)
+    }
+
     /// Sends an event that no timeline mark carries.
     pub fn emit(&self, event: Event) {
-        self.outbox.lock().unwrap_or_else(PoisonError::into_inner).push_back(event);
+        self.queue(event);
         self.deliver();
+    }
+
+    /// Queues an event for the next report, so the calling thread never runs the sink.
+    pub fn queue(&self, event: Event) {
+        self.outbox.lock().unwrap_or_else(PoisonError::into_inner).push_back(event);
     }
 
     /// Queues the events of the marks reached by `consumed`, which is returned with the lock.
     fn settle(&self) -> (MutexGuard<'_, Timeline>, u64) {
-        let mut timeline = self.timeline();
         let consumed = self.consumed.load(Ordering::Acquire);
+        (self.settle_at(consumed), consumed)
+    }
+
+    fn settle_at(&self, frame: u64) -> MutexGuard<'_, Timeline> {
+        let mut timeline = self.timeline();
         let mut events = Vec::new();
-        timeline.advance(consumed, &mut events);
+        timeline.advance(frame, &mut events);
         self.outbox.lock().unwrap_or_else(PoisonError::into_inner).extend(events);
-        (timeline, consumed)
+        timeline
     }
 
     /// Sends queued events outside the timeline lock, so the sink may call back into the engine.

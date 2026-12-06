@@ -62,6 +62,11 @@ impl Timeline {
         }
     }
 
+    #[cfg(test)]
+    pub fn pending_marks(&self) -> usize {
+        self.marks.len()
+    }
+
     /// Drops marks and bytes after `frame`: their audio was flushed unheard.
     pub fn discard_after(&mut self, frame: u64) {
         self.marks.retain(|(at, _)| *at <= frame);

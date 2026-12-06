@@ -24,8 +24,12 @@ fn source(name: &str) -> Source {
 }
 
 fn engine() -> (Engine, TestOutput, Receiver<Event>) {
+    engine_at(RATE)
+}
+
+fn engine_at(rate: u32) -> (Engine, TestOutput, Receiver<Event>) {
     let (tx, rx) = mpsc::channel();
-    let (engine, output) = Engine::with_test_output(RATE, move |event| {
+    let (engine, output) = Engine::with_test_output(rate, move |event| {
         let _ = tx.send(event);
     })
     .unwrap();
@@ -227,6 +231,113 @@ fn seeks_into_a_fully_decoded_tail() {
     assert!(output.render(2400).iter().all(|&s| s == 0.0), "seek after the end heard");
     let events: Vec<_> = events.try_iter().collect();
     assert!(matches!(events[..], [Event::Started { .. }, Event::Ended { token: t }] if t == token));
+}
+
+const SINE_RATE: u64 = 44_100;
+/// Where the sine fixture is cut, in source frames.
+const SINE_CUT: u64 = 11_964;
+
+/// The cut in output frames at `rate`, as the resampler rounds it.
+fn sine_cut(rate: u32) -> usize {
+    ((SINE_CUT * u64::from(rate) + SINE_RATE / 2) / SINE_RATE) as usize
+}
+
+/// Token order of `Started`, `Ended` and `Failed` events, tagged by kind.
+fn kinds(events: &Receiver<Event>) -> Vec<(char, Token)> {
+    events
+        .try_iter()
+        .filter_map(|event| match event {
+            Event::Started { token, .. } => Some(('s', token)),
+            Event::Ended { token } => Some(('e', token)),
+            Event::Failed { token, .. } => Some(('f', token)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn joins_next_track_without_a_gap() {
+    // MP3 parts are encoded on their own, so their join differs from the uncut sine a little.
+    for (ext, tolerance) in [("flac", 1e-6), ("mp3", 0.01)] {
+        for rate in [44_100, 48_000] {
+            let what = format!("{ext} at {rate} Hz");
+            let (mut engine, mut output, _) = engine_at(rate);
+            engine.load(source("sine.flac"));
+            let whole = output.render_to_end();
+
+            let (mut engine, mut output, events) = engine_at(rate);
+            let a = engine.load(source(&format!("sine-a.{ext}")));
+            let b = engine.set_next(source(&format!("sine-b.{ext}")));
+            let cut = sine_cut(rate);
+            let mut joined = output.render(cut - 1);
+            assert_eq!(engine.position().unwrap().token, a, "{what}");
+            joined.extend(output.render(1));
+            let position = engine.position().unwrap();
+            assert_eq!((position.token, position.at), (b, Duration::ZERO), "{what}");
+            joined.extend(output.render_to_end());
+
+            assert_eq!(joined.len(), whole.len(), "{what}: length");
+            let worst = joined.iter().zip(&whole).map(|(j, w)| (j - w).abs()).fold(0.0, f32::max);
+            assert!(worst < tolerance, "{what}: off the uncut sine by {worst}");
+            assert_eq!(kinds(&events), [('s', a), ('e', a), ('s', b), ('e', b)], "{what}");
+        }
+    }
+}
+
+#[test]
+fn next_track_failing_to_open_fails_at_once() {
+    let (mut engine, mut output, events) = engine();
+    let a = engine.load(source("sine-a.flac"));
+    let missing = engine.set_next(source("missing.flac"));
+    // Reported before any of the current track is heard.
+    output.render(0);
+    let failed = events.try_recv().unwrap();
+    assert!(matches!(failed, Event::Failed { token, error: Error::Open(_) } if token == missing));
+    // A rate change at the join: the resampler is flushed, still without a gap.
+    let b = engine.set_next(source("ramp-48000.flac"));
+    let frames = left(&output.render_to_end());
+    let cut = sine_cut(RATE);
+    assert_eq!(frames.len(), cut + RAMP_FRAMES);
+    assert_ramp(&frames[cut..], EDGE..RAMP_FRAMES - EDGE, Duration::ZERO, "after the join");
+    assert_eq!(kinds(&events), [('s', a), ('e', a), ('s', b), ('e', b)]);
+}
+
+#[test]
+fn changes_after_decoding_moved_on_replay_the_heard_track() {
+    for change in ["seek", "set next", "clear next"] {
+        let (mut engine, mut output, events) = engine();
+        // The 0.5 s track fills the ring whole, so decoding moves on to the next one.
+        let a = engine.load(source("ramp-48000.flac"));
+        let b = engine.set_next(source("ramp-44100.flac"));
+        output.render(4800);
+        let start = std::time::Instant::now();
+        while engine.shared.timeline().pending_marks() < 2 {
+            assert!(start.elapsed() < TIMEOUT, "{change}: decoding never moved on");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (resume, follower) = match change {
+            "seek" => {
+                engine.seek(Duration::from_millis(300));
+                (Duration::from_millis(300), Some(b))
+            }
+            "set next" => {
+                (Duration::from_millis(100), Some(engine.set_next(source("ramp-96000.flac"))))
+            }
+            _ => {
+                engine.clear_next();
+                (Duration::from_millis(100), None)
+            }
+        };
+        let frames = left(&output.render_to_end());
+        let rest = RAMP_FRAMES - (resume.as_secs_f64() * f64::from(RATE)) as usize;
+        let expected = rest + if follower.is_some() { RAMP_FRAMES } else { 0 };
+        assert_eq!(frames.len(), expected, "{change}: length");
+        let edge = if change == "seek" { EDGE } else { 0 };
+        assert_ramp(&frames, edge..rest - EDGE, resume, change);
+        let mut order = vec![('s', a), ('e', a)];
+        order.extend(follower.into_iter().flat_map(|t| [('s', t), ('e', t)]));
+        assert_eq!(kinds(&events), order, "{change}");
+    }
 }
 
 #[test]

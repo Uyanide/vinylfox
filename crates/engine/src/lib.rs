@@ -1,7 +1,8 @@
 //! Provider-agnostic playback: decode, resample, buffer, output, stream download.
 //! Also reads what a file's headers tell, for indexing.
 //!
-//! The engine plays one track at a time; which track comes next is the caller's business.
+//! The engine plays one track at a time, followed without a gap by the next track if the
+//! caller set one; the queue beyond that is the caller's business.
 //! Commands take effect asynchronously, within milliseconds; events report what was heard.
 
 mod consts;
@@ -60,8 +61,12 @@ pub enum Event {
     /// This also fires while paused; `position` is `Some` from here on.
     Started { token: Token, info: TrackInfo },
     /// The track played to its end.
+    ///
+    /// A next track's `Started` follows at the same output frame.
     Ended { token: Token },
     /// The track could not be opened, or stopped on an error.
+    ///
+    /// For a next track that cannot be opened, this fires at once, before the current one ends.
     Failed { token: Token, error: Error },
     /// The configured output device was missing at start; the default device plays instead.
     DeviceFallback { requested: String },
@@ -172,12 +177,36 @@ impl Engine {
         }
     }
 
-    /// Replaces whatever plays with `source`; the paused state is kept.
-    pub fn load(&mut self, source: Source) -> Token {
+    fn token(&mut self) -> Token {
         let token = Token(self.next_token);
         self.next_token += 1;
+        token
+    }
+
+    /// Replaces whatever plays and the next track with `source`; the paused state is kept.
+    pub fn load(&mut self, source: Source) -> Token {
+        let token = self.token();
         self.send(Command::Load(token, Box::new(source)));
         token
+    }
+
+    /// Plays `source` right after the track being heard, without a gap; replaces an earlier
+    /// next track.
+    ///
+    /// `source` is opened at once. When the heard track already ended, it plays at once;
+    /// after `stop` and before any `load`, it is ignored.
+    ///
+    /// Once the engine decoded into the old next track (over the heard track's last ring
+    /// buffer, about half a second), a change costs a short dropout; so does `clear_next`.
+    pub fn set_next(&mut self, source: Source) -> Token {
+        let token = self.token();
+        self.send(Command::SetNext(token, Box::new(source)));
+        token
+    }
+
+    /// Drops the next track; playback then stops after the track being heard.
+    pub fn clear_next(&self) {
+        self.send(Command::ClearNext);
     }
 
     pub fn play(&self) {
@@ -192,7 +221,7 @@ impl Engine {
         self.shared.paused.load(Ordering::Relaxed)
     }
 
-    /// Seeks within the current track; past its end, the track ends.
+    /// Seeks within the track being heard; past its end, the track ends.
     pub fn seek(&self, to: Duration) {
         self.send(Command::Seek(to));
     }
@@ -203,7 +232,7 @@ impl Engine {
         self.shared.volume.store(volume.to_bits(), Ordering::Relaxed);
     }
 
-    /// Stops playback; no `Ended` follows.
+    /// Stops playback and drops the next track; no `Ended` follows.
     pub fn stop(&self) {
         self.send(Command::Stop);
     }
