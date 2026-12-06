@@ -32,7 +32,6 @@ pub const UNSUPPORTED_EXTENSIONS: &[&str] =
 pub const CUE_EXTENSION: &str = "cue";
 
 /// Provider identity of library tracks, stored in track refs.
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller is the playback queue"))]
 pub const LOCAL_PROVIDER: &str = "local";
 
 /// Rows per write transaction while syncing; bounds how long other store jobs wait.

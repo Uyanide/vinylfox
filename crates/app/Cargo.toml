@@ -35,4 +35,5 @@ unicode-normalization.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
+engine = { workspace = true, features = ["test-output"] }
 tempfile.workspace = true

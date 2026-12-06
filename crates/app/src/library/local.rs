@@ -11,13 +11,11 @@ use rusqlite::{Connection, OptionalExtension};
 use super::index::{Status, blob_path};
 use crate::consts::LOCAL_PROVIDER;
 
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller is the playback queue"))]
 pub struct LocalProvider {
     /// A read-only connection, shared with lookups on the blocking pool.
     conn: Arc<Mutex<Connection>>,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "first caller is the playback queue"))]
 impl LocalProvider {
     pub fn new(conn: Connection) -> Self {
         Self { conn: Arc::new(Mutex::new(conn)) }

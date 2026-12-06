@@ -9,11 +9,16 @@ mod library;
 mod logging;
 mod panic;
 mod paths;
+pub mod player;
 pub mod queue;
-mod store;
+pub mod store;
 mod terminal;
 mod text;
 mod worker;
+
+pub use library::index::path_blob;
+pub use library::local::LocalProvider;
+pub use library::sync;
 
 use std::process::ExitCode;
 
