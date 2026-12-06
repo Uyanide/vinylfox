@@ -577,7 +577,10 @@ fn probes_containers_lofty_cannot_read() {
     let lossless = AudioQuality::Lossless { codec: Codec::Alac, bits: Some(16), sample_rate: RATE };
     assert_eq!((caf.quality, caf.channels), (Some(lossless), Some(2)));
     assert!(near(caf.duration), "{:?}", caf.duration);
-    let webm = probe(&fixture("opus.webm")).unwrap().info;
+    let webm = probe(&fixture("opus.webm")).unwrap();
+    let r128 = (webm.tags.r128_track_gain.as_deref(), webm.tags.r128_album_gain.as_deref());
+    assert_eq!(r128, (Some("-2560"), Some("512")));
+    let webm = webm.info;
     assert!(
         matches!(
             webm.quality,

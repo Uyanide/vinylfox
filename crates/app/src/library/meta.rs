@@ -53,8 +53,10 @@ fn from_probe(probe: engine::Probe) -> TrackMeta {
         duration: probe.info.duration.unwrap_or_default(),
         quality: probe.info.quality,
         gain: ReplayGain {
-            track: gain(tags.track_gain.as_deref(), tags.track_peak.as_deref()),
-            album: gain(tags.album_gain.as_deref(), tags.album_peak.as_deref()),
+            track: r128(tags.r128_track_gain.as_deref())
+                .or_else(|| gain(tags.track_gain.as_deref(), tags.track_peak.as_deref())),
+            album: r128(tags.r128_album_gain.as_deref())
+                .or_else(|| gain(tags.album_gain.as_deref(), tags.album_peak.as_deref())),
         },
     }
 }
@@ -154,17 +156,19 @@ fn fill_from_tag(meta: &mut TrackMeta, tag: &Tag) {
     meta.disc = tag.disk();
     meta.track = tag.track();
     let tag_gain = |gain_key, peak_key| gain(tag.get_string(gain_key), tag.get_string(peak_key));
-    // Opus states loudness as R128 gains (RFC 7845); they carry no peak.
-    let r128 = |key| {
-        let q78: i16 = tag.get_string(key)?.trim().parse().ok()?;
-        Some(Gain { db: f32::from(q78) / 256.0 + R128_TO_REPLAYGAIN_DB, peak: None })
-    };
     meta.gain = ReplayGain {
-        track: r128(ItemKey::R128TrackGain)
+        track: r128(tag.get_string(ItemKey::R128TrackGain))
             .or_else(|| tag_gain(ItemKey::ReplayGainTrackGain, ItemKey::ReplayGainTrackPeak)),
-        album: r128(ItemKey::R128AlbumGain)
+        album: r128(tag.get_string(ItemKey::R128AlbumGain))
             .or_else(|| tag_gain(ItemKey::ReplayGainAlbumGain, ItemKey::ReplayGainAlbumPeak)),
     };
+}
+
+/// Opus states loudness as R128 gains (RFC 7845); they win over ReplayGain tags.
+/// Q7.8 dB relative to -23 LUFS, without a peak.
+fn r128(value: Option<&str>) -> Option<Gain> {
+    let q78: i16 = value?.trim().parse().ok()?;
+    Some(Gain { db: f32::from(q78) / 256.0 + R128_TO_REPLAYGAIN_DB, peak: None })
 }
 
 /// R128 gains target -23 LUFS, ReplayGain 2.0 -18 LUFS.

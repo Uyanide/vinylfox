@@ -61,6 +61,8 @@ pub fn tags(path: &Path, tags: &[Tag]) -> Tags {
         track_peak: one(track, "REPLAYGAIN_PEAK").or_else(|| one(None, "REPLAYGAIN_TRACK_PEAK")),
         album_gain: one(album, "REPLAYGAIN_GAIN").or_else(|| one(None, "REPLAYGAIN_ALBUM_GAIN")),
         album_peak: one(album, "REPLAYGAIN_PEAK").or_else(|| one(None, "REPLAYGAIN_ALBUM_PEAK")),
+        r128_track_gain: one(None, "R128_TRACK_GAIN"),
+        r128_album_gain: one(None, "R128_ALBUM_GAIN"),
     }
 }
 

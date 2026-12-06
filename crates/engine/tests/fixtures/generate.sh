@@ -70,7 +70,9 @@ probe() {
         -f lavfi -i "anullsrc=r=48000:cl=stereo" -t 0.5 "$@"
 }
 probe -c:a alac -sample_fmt s16p alac.caf
-probe -c:a libopus -b:a 96k opus.webm
+# R128 gains on the stream, as an Ogg Opus file remuxed by ffmpeg carries them.
+probe -c:a libopus -b:a 96k -metadata:s:a:0 R128_TRACK_GAIN=-2560 \
+    -metadata:s:a:0 R128_ALBUM_GAIN=512 opus.webm
 # ffmpeg's own layout: title in the segment info, the rest at album level under its names.
 probe -c:a flac -sample_fmt s16 \
     -metadata title=Title -metadata artist=Artist -metadata album=Album \

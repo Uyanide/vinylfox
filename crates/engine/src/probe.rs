@@ -33,6 +33,9 @@ pub struct Tags {
     pub track_peak: Option<String>,
     pub album_gain: Option<String>,
     pub album_peak: Option<String>,
+    /// R128 gains unparsed: Q7.8 dB relative to -23 LUFS, such as `-2560`.
+    pub r128_track_gain: Option<String>,
+    pub r128_album_gain: Option<String>,
 }
 
 impl Tags {
@@ -50,6 +53,8 @@ impl Tags {
             track_peak: self.track_peak.or(other.track_peak),
             album_gain: self.album_gain.or(other.album_gain),
             album_peak: self.album_peak.or(other.album_peak),
+            r128_track_gain: self.r128_track_gain.or(other.r128_track_gain),
+            r128_album_gain: self.r128_album_gain.or(other.r128_album_gain),
         }
     }
 }
