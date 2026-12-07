@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use app::player::{Notice, Player, PlayerEvent, Providers};
 use app::queue::{EntryId, SourceEntry};
+use app::session::Session;
 use app::store::{Store, StoreHandle, open, open_reader};
 use app::{LocalProvider, path_blob, sync};
 use engine::{Engine, Event, TestOutput};
@@ -43,6 +44,16 @@ impl Drive for Player {
 
     fn resolving(&self) -> bool {
         Player::resolving(self)
+    }
+}
+
+impl Drive for Session {
+    fn handle(&mut self, event: PlayerEvent) -> Vec<Notice> {
+        Session::handle(self, event)
+    }
+
+    fn resolving(&self) -> bool {
+        self.player().resolving()
     }
 }
 

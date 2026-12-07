@@ -189,6 +189,16 @@ impl Player {
         self.queue.take_changes()
     }
 
+    pub fn peek_changes(&self) -> Changes {
+        self.queue.peek_changes()
+    }
+
+    /// Points every use of `from` in the queue at `to`, e.g. a relinked library track.
+    pub fn retarget(&mut self, from: &TrackRef, to: &TrackRef) {
+        self.queue.retarget(from, to);
+        self.line_up();
+    }
+
     pub fn pick(&mut self, id: EntryId) {
         if let Some(pick) = self.queue.pick(id) {
             self.navigate(pick, Direction::Stay);

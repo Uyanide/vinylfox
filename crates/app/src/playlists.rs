@@ -2,7 +2,6 @@
 //! playlists recomputed from a filter set.
 //!
 //! Changes run on the store's write connection; reads work on any connection.
-#![cfg_attr(not(test), expect(dead_code, reason = "first caller is the playlists view"))]
 
 use std::fmt;
 
@@ -287,7 +286,7 @@ fn kind(favorites: bool, filter: Option<String>) -> Result<Kind> {
     })
 }
 
-fn kind_of(conn: &Connection, id: PlaylistId) -> Result<Kind> {
+pub fn kind_of(conn: &Connection, id: PlaylistId) -> Result<Kind> {
     let row = conn
         .query_row("SELECT favorites, filter FROM playlists WHERE id = ?1", [id.0], |row| {
             Ok((row.get(0)?, row.get(1)?))

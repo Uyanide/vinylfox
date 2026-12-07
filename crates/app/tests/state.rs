@@ -1,0 +1,201 @@
+//! Playback state kept across a restart: saved, torn down and restored on the same store.
+
+mod common;
+
+use std::time::Duration;
+
+use app::FilterSet;
+use app::player::{Notice, Player};
+use app::playlists::{self, Entry, PlaylistId};
+use app::queue::{EntryId, Repeat};
+use app::session::Session;
+use app::state::{self, Binding};
+use common::*;
+use provider::TrackRef;
+
+fn library() -> Library {
+    Library::new(
+        &[
+            ("1.flac", engine_fixture("sine-a.flac")),
+            ("2.flac", engine_fixture("sine-b.flac")),
+            ("3.flac", engine_fixture("sine.flac")),
+            ("4.flac", app_fixture("flac16.flac")),
+            ("img.flac", engine_fixture("sine.flac")),
+        ],
+        &[],
+    )
+}
+
+fn tracks(library: &Library, names: &[&str]) -> Vec<TrackRef> {
+    let pairs: Vec<(&str, u32)> = names.iter().map(|name| (*name, 0)).collect();
+    library.entries(&pairs).into_iter().map(|entry| entry.track).collect()
+}
+
+fn snapshot(tracks: Vec<TrackRef>) -> Vec<Entry> {
+    (1..).zip(tracks).map(|(n, track)| Entry { id: EntryId(n), track, info: None }).collect()
+}
+
+fn playlist(library: &Library, names: &[&str]) -> PlaylistId {
+    let tracks: Vec<_> = tracks(library, names).into_iter().map(|track| (track, None)).collect();
+    library
+        .store()
+        .call(move |conn| {
+            let id = playlists::create(conn, "list", None)?;
+            playlists::add(conn, id, &tracks)?;
+            anyhow::Ok(id)
+        })
+        .unwrap()
+        .unwrap()
+}
+
+/// A session restored from the library's store, as at startup.
+fn session(library: &Library) -> Rig<Session> {
+    let store = library.store();
+    Rig::new(library).map(|player| Session::restore(player, store).unwrap())
+}
+
+/// Saves as at quit and stops the engine.
+fn quit(rig: Rig<Session>) {
+    drop(rig.map(Session::shutdown));
+}
+
+fn player(rig: &Rig<Session>) -> &Player {
+    rig.player.player()
+}
+
+fn assert_near(at: Option<Duration>, expected: Duration) {
+    let at = at.expect("a position");
+    assert!(at.abs_diff(expected) < Duration::from_millis(1), "at {at:?}, expected {expected:?}");
+}
+
+#[test]
+fn restart_restores_paused_with_everything_in_place() {
+    let library = library();
+    let id = playlist(&library, &["1.flac", "2.flac", "3.flac"]);
+    let pushed = tracks(&library, &["4.flac"]).remove(0);
+    let mut rig = session(&library);
+    rig.player.play_playlist(id, None).unwrap();
+    rig.player.set_shuffle(true);
+    rig.player.set_repeat(Repeat::All);
+    rig.player.set_volume(0.4);
+    rig.player.push_next(pushed.clone(), None);
+    rig.render(4410);
+    rig.player.pause();
+    let position = player(&rig).position().unwrap();
+    let saved = player(&rig).queue().state();
+    quit(rig);
+
+    let mut rig = session(&library);
+    rig.render(CHUNK);
+    assert!(player(&rig).engine().is_paused());
+    assert!(rig.audio.iter().all(|&sample| sample == 0.0), "nothing heard while paused");
+    assert_near(player(&rig).position(), position);
+    assert_eq!(player(&rig).queue().state(), saved);
+    assert_eq!(rig.player.volume(), 0.4);
+    assert_eq!(rig.player.binding(), Some(&Binding::Playlist(id)));
+
+    rig.player.edit_playlist(id, move |conn| playlists::add(conn, id, &[(pushed, None)])).unwrap();
+    assert_eq!(player(&rig).queue().state().entries.len(), 4, "edits reach the queue");
+}
+
+#[test]
+fn track_held_only_by_the_queue_survives_deletion_as_missing() {
+    let library = library();
+    let track = tracks(&library, &["3.flac"]).remove(0);
+    let mut rig = session(&library);
+    rig.player.play_snapshot(snapshot(vec![track.clone()]), None);
+    library.remove("3.flac");
+    let lost: Option<i64> = library
+        .store()
+        .call(move |conn| {
+            conn.query_row("SELECT lost FROM tracks WHERE id = ?1", [&track.id], |row| row.get(0))
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(lost, Some(1), "kept as missing");
+    quit(rig);
+}
+
+#[test]
+fn unplayable_saved_current_restores_stopped_with_one_notice() {
+    let library = library();
+    let played = tracks(&library, &["1.flac", "2.flac"]);
+    let mut rig = session(&library);
+    rig.player.play_snapshot(snapshot(played.clone()), None);
+    rig.render(CHUNK);
+    rig.player.pause();
+    let saved = player(&rig).queue().state();
+    quit(rig);
+    library.remove("1.flac");
+
+    let mut rig = session(&library);
+    rig.render(CHUNK);
+    let told = rig.notices();
+    assert!(
+        matches!(told[..], [Notice::Unplayable { track, .. }] if *track == played[0]),
+        "{told:?}"
+    );
+    assert_eq!(player(&rig).position(), None);
+    assert_eq!(player(&rig).queue().state(), saved);
+}
+
+#[test]
+fn deleting_the_bound_playlist_unbinds() {
+    let library = library();
+    let id = playlist(&library, &["1.flac", "2.flac"]);
+    let mut rig = session(&library);
+    rig.player.play_playlist(id, None).unwrap();
+    rig.render(CHUNK);
+    let entries = player(&rig).queue().state().entries;
+    rig.player.delete_playlist(id).unwrap();
+    assert_eq!(rig.player.binding(), None);
+    assert_eq!(player(&rig).queue().state().entries, entries, "plays on its snapshot");
+    quit(rig);
+    let rig = session(&library);
+    assert_eq!(rig.player.binding(), None);
+}
+
+#[test]
+fn smart_playlist_plays_as_a_snapshot() {
+    let library = library();
+    let id = library
+        .store()
+        .call(|conn| playlists::create(conn, "smart", Some(&FilterSet::default())))
+        .unwrap()
+        .unwrap();
+    let mut rig = session(&library);
+    rig.player.play_playlist(id, None).unwrap();
+    assert!(!player(&rig).queue().state().entries.is_empty());
+    assert_eq!(rig.player.binding(), None);
+}
+
+#[test]
+fn relinking_a_queued_track_moves_the_queue() {
+    let library = library();
+    let [gone, other] = tracks(&library, &["1.flac", "2.flac"]).try_into().unwrap();
+    let mut rig = session(&library);
+    rig.player.play_snapshot(snapshot(vec![gone.clone(), other.clone()]), None);
+    rig.player.stop();
+    library.remove("1.flac");
+    let (from, to) = (gone.id.parse().unwrap(), other.id.parse().unwrap());
+    assert!(rig.player.relink(from, to).unwrap());
+    let named = |rig: &Rig<Session>| -> Vec<TrackRef> {
+        player(rig).queue().state().entries.into_iter().map(|entry| entry.track).collect()
+    };
+    assert_eq!(named(&rig), [other.clone(), other.clone()]);
+    quit(rig);
+    assert_eq!(named(&session(&library)), [other.clone(), other]);
+}
+
+#[test]
+fn pause_writes_the_position_at_once() {
+    let library = library();
+    let mut rig = session(&library);
+    rig.player.play_snapshot(snapshot(tracks(&library, &["3.flac"])), None);
+    rig.render(4410);
+    rig.player.pause();
+    let position = player(&rig).position();
+    let saved = library.store().call(|conn| state::load(conn)).unwrap().unwrap();
+    assert_near(position, saved.position);
+    quit(rig);
+}

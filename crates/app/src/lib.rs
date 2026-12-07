@@ -10,18 +10,21 @@ mod logging;
 mod panic;
 mod paths;
 pub mod player;
-mod playlists;
+pub mod playlists;
 pub mod queue;
 mod refs;
+pub mod session;
 pub mod state;
 pub mod store;
 mod terminal;
 mod text;
 mod worker;
 
+pub use library::filter::FilterSet;
 pub use library::index::path_blob;
 pub use library::local::LocalProvider;
 pub use library::sync;
+pub use refs::TrackInfo;
 
 use std::process::ExitCode;
 

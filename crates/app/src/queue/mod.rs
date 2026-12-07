@@ -149,6 +149,10 @@ impl Queue {
         std::mem::take(&mut self.changes)
     }
 
+    pub fn peek_changes(&self) -> Changes {
+        self.changes
+    }
+
     /// The current track as a pick to load again.
     pub fn resume_pick(&self) -> Option<Pick> {
         self.current.as_ref().map(again)

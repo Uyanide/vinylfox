@@ -1,0 +1,293 @@
+//! The player with what lives beside its queue (the bound source, the volume), kept in the
+//! store so a restart finds it as it was.
+//!
+//! List changes are written at once; position and cursors at most every
+//! `STATE_FLUSH_INTERVAL`, and on pause, seek, stop and shutdown.
+
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use provider::TrackRef;
+use rusqlite::Connection;
+
+use crate::consts::STATE_FLUSH_INTERVAL;
+use crate::library::lost;
+use crate::player::{Notice, Player, PlayerEvent};
+use crate::playlists::{self, Entry, Kind, PlaylistId};
+use crate::queue::{EntryId, Queue, Repeat, SourceEntry, StackId};
+use crate::refs::{self, TrackInfo};
+use crate::state::{self, Binding, Write};
+use crate::store::StoreHandle;
+
+/// Snapshots of tracks of other providers, stored with their refs on first write.
+type Snapshots = HashMap<TrackRef, TrackInfo>;
+
+pub struct Session {
+    player: Player,
+    store: StoreHandle,
+    binding: Option<Binding>,
+    volume: f32,
+    /// When the state was last written.
+    flushed: Instant,
+    /// Something happened since then that a coalesced write should catch.
+    dirty: bool,
+}
+
+impl Session {
+    /// Restores the saved state into `player`, paused; a store that never saved has nothing
+    /// to restore.
+    pub fn restore(mut player: Player, store: StoreHandle) -> Result<Self> {
+        let saved = store.call(|conn| state::load(conn))??;
+        player.engine().set_volume(saved.volume);
+        player.restore(Queue::restore(saved.queue, fastrand::Rng::new()), saved.position);
+        Ok(Self {
+            player,
+            store,
+            binding: saved.binding,
+            volume: saved.volume,
+            flushed: Instant::now(),
+            dirty: false,
+        })
+    }
+
+    /// Plays a playlist: a list (Favorites included) binds the queue, so its edits reach it;
+    /// a smart playlist plays as a snapshot.
+    pub fn play_playlist(&mut self, id: PlaylistId, start: Option<EntryId>) -> Result<()> {
+        let (kind, entries) = self.store.call(move |conn| {
+            anyhow::Ok((playlists::kind_of(conn, id)?, playlists::entries(conn, id)?))
+        })??;
+        let binding = (!matches!(kind, Kind::Smart(_))).then_some(Binding::Playlist(id));
+        self.start(entries, start, binding);
+        Ok(())
+    }
+
+    /// Plays entries nothing keeps in step, e.g. filter results.
+    pub fn play_snapshot(&mut self, entries: Vec<Entry>, start: Option<EntryId>) {
+        self.start(entries, start, None);
+    }
+
+    fn start(&mut self, entries: Vec<Entry>, start: Option<EntryId>, binding: Option<Binding>) {
+        let (source, snapshots) = split(entries);
+        self.binding = binding;
+        self.player.play_source(source, start);
+        self.write(&snapshots, None);
+    }
+
+    /// Runs a playlist change; when it is the bound playlist, its new entries reach the queue.
+    pub fn edit_playlist<R: Send + 'static>(
+        &mut self,
+        id: PlaylistId,
+        edit: impl FnOnce(&mut Connection) -> Result<R> + Send + 'static,
+    ) -> Result<R> {
+        let bound = self.binding == Some(Binding::Playlist(id));
+        let (result, entries) = self.store.call(move |conn| {
+            let result = edit(conn)?;
+            let entries = bound.then(|| playlists::entries(conn, id)).transpose()?;
+            anyhow::Ok((result, entries))
+        })??;
+        if let Some(entries) = entries {
+            let (source, snapshots) = split(entries);
+            self.player.update_source(source);
+            self.save_changes(&snapshots);
+        }
+        Ok(result)
+    }
+
+    /// Deletes a playlist; when it is the bound one, the queue plays on unbound.
+    pub fn delete_playlist(&mut self, id: PlaylistId) -> Result<()> {
+        self.store.call(move |conn| playlists::delete(conn, id))??;
+        if self.binding == Some(Binding::Playlist(id)) {
+            self.binding = None;
+            self.write(&Snapshots::new(), None);
+        }
+        Ok(())
+    }
+
+    /// Moves every reference of lost library track `lost` to `to`, the queue's included.
+    pub fn relink(&mut self, lost: i64, to: i64) -> Result<bool> {
+        let moved = self.store.call(move |conn| lost::relink(conn, lost, to))??;
+        if moved {
+            self.player.retarget(&refs::local(lost), &refs::local(to));
+            self.write(&Snapshots::new(), None);
+        }
+        Ok(moved)
+    }
+
+    pub fn push_next(&mut self, track: TrackRef, info: Option<TrackInfo>) -> StackId {
+        let snapshots: Snapshots = info.map(|info| (track.clone(), info)).into_iter().collect();
+        let id = self.player.push_next(track);
+        self.save_changes(&snapshots);
+        id
+    }
+
+    pub fn remove_next(&mut self, id: StackId) {
+        self.player.remove_next(id);
+        self.save_changes(&Snapshots::new());
+    }
+
+    pub fn move_next(&mut self, id: StackId, to: usize) {
+        self.player.move_next(id, to);
+        self.save_changes(&Snapshots::new());
+    }
+
+    pub fn pick(&mut self, id: EntryId) {
+        self.player.pick(id);
+        self.save_changes(&Snapshots::new());
+    }
+
+    pub fn next(&mut self) {
+        self.player.next();
+        self.save_changes(&Snapshots::new());
+    }
+
+    pub fn prev(&mut self) {
+        self.player.prev();
+        self.save_changes(&Snapshots::new());
+    }
+
+    pub fn play(&mut self) {
+        self.player.play();
+        self.save_changes(&Snapshots::new());
+    }
+
+    pub fn pause(&mut self) {
+        self.player.engine().pause();
+        self.write(&Snapshots::new(), None);
+    }
+
+    /// The target is what gets saved: the engine reports the new position only once it got
+    /// there.
+    pub fn seek(&mut self, to: Duration) {
+        self.player.engine().seek(to);
+        self.write(&Snapshots::new(), Some(to));
+    }
+
+    pub fn stop(&mut self) {
+        self.player.stop();
+        self.write(&Snapshots::new(), None);
+    }
+
+    pub fn set_repeat(&mut self, repeat: Repeat) {
+        self.player.set_repeat(repeat);
+        self.write(&Snapshots::new(), None);
+    }
+
+    pub fn set_shuffle(&mut self, on: bool) {
+        self.player.set_shuffle(on);
+        self.write(&Snapshots::new(), None);
+    }
+
+    /// The user-facing level, `0.0..=1.0`; the engine takes it unchanged.
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = if volume.is_nan() { 0.0 } else { volume.clamp(0.0, 1.0) };
+        self.player.engine().set_volume(self.volume);
+        self.write(&Snapshots::new(), None);
+    }
+
+    pub fn handle(&mut self, event: PlayerEvent) -> Vec<Notice> {
+        let notices = self.player.handle(event);
+        self.dirty = true;
+        self.save_changes(&Snapshots::new());
+        notices
+    }
+
+    /// Writes coalesced state once `STATE_FLUSH_INTERVAL` passed while playing or since an
+    /// event.
+    pub fn tick(&mut self, now: Instant) {
+        let playing = !self.player.engine().is_paused() && self.player.position().is_some();
+        if (playing || self.dirty) && now.duration_since(self.flushed) >= STATE_FLUSH_INTERVAL {
+            self.write(&Snapshots::new(), None);
+        }
+    }
+
+    /// Writes the final state and waits for it; dropping the player stops the engine.
+    pub fn shutdown(mut self) -> Player {
+        let write = self.build(&Snapshots::new(), None);
+        match self.store.call(move |conn| state::save(conn, &write)) {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) | Err(err) => tracing::warn!("cannot save playback state: {err:#}"),
+        }
+        self.player
+    }
+
+    pub fn player(&self) -> &Player {
+        &self.player
+    }
+
+    pub fn binding(&self) -> Option<&Binding> {
+        self.binding.as_ref()
+    }
+
+    pub fn volume(&self) -> f32 {
+        self.volume
+    }
+
+    /// Writes at once when a list changed; the rest waits for the next coalesced write.
+    fn save_changes(&mut self, snapshots: &Snapshots) {
+        let changes = self.player.peek_changes();
+        if changes.entries || changes.stack || changes.deck {
+            self.write(snapshots, None);
+        }
+    }
+
+    fn write(&mut self, snapshots: &Snapshots, position: Option<Duration>) {
+        let write = self.build(snapshots, position);
+        let submitted = self.store.submit(move |conn| {
+            if let Err(err) = state::save(conn, &write) {
+                tracing::warn!("cannot save playback state: {err:#}");
+            }
+        });
+        if let Err(err) = submitted {
+            tracing::warn!("cannot save playback state: {err:#}");
+        }
+        self.flushed = Instant::now();
+        self.dirty = false;
+    }
+
+    /// The state to write, with the lists that changed since the last one.
+    fn build(&mut self, snapshots: &Snapshots, position: Option<Duration>) -> Write {
+        let changes = self.player.take_changes();
+        let state = self.player.queue().state();
+        let info = |track: &TrackRef| snapshots.get(track).cloned();
+        let (deck_cursor, deck_detached) =
+            state.deck.as_ref().map_or((None, false), |deck| (deck.cursor, deck.detached));
+        Write {
+            entries: changes.entries.then(|| {
+                state.entries.iter().map(|entry| (entry.clone(), info(&entry.track))).collect()
+            }),
+            stack: changes
+                .stack
+                .then(|| state.stack.iter().map(|track| (track.clone(), info(track))).collect()),
+            deck: changes.deck.then(|| state.deck.as_ref().map(|deck| deck.order.clone())),
+            cursor: state.cursor,
+            detached: state.detached,
+            deck_cursor,
+            deck_detached,
+            current: state.current.map(|current| {
+                let info = info(&current.track);
+                (current, info)
+            }),
+            position: position.or_else(|| self.player.position()).unwrap_or_default(),
+            volume: self.volume,
+            repeat: state.repeat,
+            shuffle: state.deck.is_some(),
+            binding: self.binding.clone(),
+        }
+    }
+}
+
+/// Source entries and the snapshots that came with them.
+fn split(entries: Vec<Entry>) -> (Vec<SourceEntry>, Snapshots) {
+    let mut snapshots = Snapshots::new();
+    let source = entries
+        .into_iter()
+        .map(|entry| {
+            if let Some(info) = entry.info {
+                snapshots.insert(entry.track.clone(), info);
+            }
+            SourceEntry { id: entry.id, track: entry.track }
+        })
+        .collect();
+    (source, snapshots)
+}

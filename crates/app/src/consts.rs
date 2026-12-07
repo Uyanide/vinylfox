@@ -61,6 +61,8 @@ pub const SHUFFLE_GUARD_MAX: usize = 50;
 // Playback state
 /// Volume before anything was saved: the user-facing level, `0.0..=1.0`.
 pub const DEFAULT_VOLUME: f32 = 1.0;
+/// Longest a change of position or cursor waits to be written; what `kill -9` can lose.
+pub const STATE_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 
 // Logging
 pub const LOG_DIR_NAME: &str = "log";
