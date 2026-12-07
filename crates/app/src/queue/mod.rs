@@ -82,15 +82,18 @@ impl Queue {
         }
     }
 
-    /// Takes a saved queue; an invalid part falls back to its default.
+    /// Takes a saved queue; an invalid part falls back to its default and counts as changed,
+    /// so the next save replaces it.
     ///
     /// Duplicate entry ids drop the source; a deck that is not a permutation of the entries
     /// is dealt anew, opening with the current entry.
     pub fn restore(state: QueueState, mut rng: fastrand::Rng) -> Self {
         let QueueState { mut entries, cursor, detached, current, stack, repeat, deck } = state;
+        let mut changes = Changes::default();
         if !state::ids_unique(&entries) {
             tracing::warn!("saved queue has duplicate entry ids; source dropped");
             entries.clear();
+            changes.entries = true;
         }
         let (cursor, detached) = state::valid_cursor(cursor, detached, entries.len());
         let mut stack = Stack::from_tracks(stack);
@@ -107,23 +110,19 @@ impl Queue {
                 return Deck::restore(deck);
             }
             tracing::warn!("saved shuffle deck does not match the source; dealt anew");
+            changes.deck = true;
             let first = current.as_ref().and_then(|pick| match pick.origin {
                 Origin::Source(id) => Some(id),
                 _ => None,
             });
             Deck::new(ids, first, current.is_some(), &mut rng)
         });
-        Self {
-            entries,
-            cursor,
-            detached,
-            current,
-            stack,
-            repeat,
-            deck,
-            rng,
-            changes: Changes::default(),
-        }
+        Self { entries, cursor, detached, current, stack, repeat, deck, rng, changes }
+    }
+
+    /// Counts every list as changed, so the next save writes them all.
+    pub fn mark_all_changed(&mut self) {
+        self.changes = Changes { entries: true, stack: true, deck: true };
     }
 
     pub fn state(&self) -> QueueState {
@@ -806,6 +805,8 @@ mod tests {
 
         let mut doubled = good.clone();
         doubled.entries[1].id = EntryId(1);
+        let repaired = Queue::restore(doubled.clone(), fastrand::Rng::with_seed(2)).take_changes();
+        assert_eq!(repaired, Changes { entries: true, stack: false, deck: true }, "saved anew");
         let state = restore(doubled);
         assert!(state.entries.is_empty());
         assert_eq!(state.cursor, None);

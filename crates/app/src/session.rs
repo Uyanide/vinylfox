@@ -38,12 +38,20 @@ impl Session {
     /// Restores the saved state into `player`, paused; a store that never saved has nothing
     /// to restore, and one that cannot be read restores the defaults.
     pub fn restore(mut player: Player, store: StoreHandle) -> Result<Self> {
-        let saved = store.call(|conn| state::load(conn))?.unwrap_or_else(|err| {
-            tracing::warn!("cannot read the saved playback state, starting afresh: {err:#}");
-            Saved::default()
-        });
+        let (saved, unreadable) = match store.call(|conn| state::load(conn))? {
+            Ok(saved) => (saved, false),
+            Err(err) => {
+                tracing::warn!("cannot read the saved playback state, starting afresh: {err:#}");
+                (Saved::default(), true)
+            }
+        };
         player.engine().set_volume(saved.volume);
-        player.restore(Queue::restore(saved.queue, fastrand::Rng::new()), saved.position);
+        let mut queue = Queue::restore(saved.queue, fastrand::Rng::new());
+        // The next save must replace the unread lists, or a later load brings them back.
+        if unreadable {
+            queue.mark_all_changed();
+        }
+        player.restore(queue, saved.position);
         Ok(Self {
             player,
             store,

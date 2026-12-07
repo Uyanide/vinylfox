@@ -205,10 +205,19 @@ fn unreadable_saved_state_restores_the_defaults() {
     let library = library();
     library
         .store()
-        .call(|conn| conn.execute("INSERT INTO playback_state (id, volume) VALUES (1, 'loud')", []))
+        .call(|conn| {
+            conn.execute_batch(
+                "INSERT INTO playback_state (id, volume) VALUES (1, 'loud');
+                 INSERT INTO track_refs (id, provider, track_id) VALUES (1, 'remote', 'x');
+                 INSERT INTO queue_stack (position, ref_id) VALUES (0, 1);",
+            )
+        })
         .unwrap()
         .unwrap();
     let rig = session(&library);
     assert_eq!(rig.player.volume(), 1.0);
     assert!(player(&rig).queue().is_empty());
+    quit(rig);
+    let rig = session(&library);
+    assert!(player(&rig).queue().is_empty(), "the unread lists are not brought back");
 }
