@@ -15,6 +15,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/002_match_key.sql"),
     include_str!("../migrations/003_cue.sql"),
     include_str!("../migrations/004_playlists.sql"),
+    include_str!("../migrations/005_playback_state.sql"),
 ];
 
 /// Opens the single write connection and brings the schema up to date.
@@ -110,6 +111,11 @@ impl Store {
 }
 
 impl StoreHandle {
+    /// Queues `job` without waiting for it; a failure inside is the job's to report.
+    pub fn submit(&self, job: impl FnOnce(&mut Connection) + Send + 'static) -> Result<()> {
+        self.tx.send(Message::Run(Box::new(job))).map_err(|_| anyhow!("store thread stopped"))
+    }
+
     /// Runs `job` on the store thread and waits for its result.
     pub fn call<R: Send + 'static>(
         &self,
@@ -148,6 +154,15 @@ mod tests {
         let leaked = store.handle();
         store.close();
         assert!(leaked.call(|_| ()).is_err());
+    }
+
+    #[test]
+    fn submitted_jobs_run_before_later_calls() {
+        let store = Store::spawn(Connection::open_in_memory().unwrap()).unwrap();
+        let handle = store.handle();
+        handle.submit(|conn| conn.execute_batch("CREATE TABLE a(x)").unwrap()).unwrap();
+        assert!(handle.call(|conn| has_table(conn, "a")).unwrap());
+        store.close();
     }
 
     #[test]

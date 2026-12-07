@@ -13,7 +13,12 @@ use crate::consts::{LOCAL_PROVIDER, REF_ARTIST_SEPARATOR};
 use crate::library::index;
 
 /// Every column pointing at `track_refs.id`, as `(table, column)`.
-const REFERENCING: &[(&str, &str)] = &[("playlist_entries", "ref_id")];
+const REFERENCING: &[(&str, &str)] = &[
+    ("playlist_entries", "ref_id"),
+    ("queue_entries", "ref_id"),
+    ("queue_stack", "ref_id"),
+    ("playback_state", "current_ref"),
+];
 
 /// What a track of another provider looked like when it was referenced.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -38,11 +43,8 @@ pub fn local_referenced(column: &str) -> String {
 
 pub fn find(conn: &Connection, track: &TrackRef) -> Result<Option<i64>> {
     let id = conn
-        .query_row(
-            "SELECT id FROM track_refs WHERE provider = ?1 AND track_id = ?2",
-            [&track.provider, &track.id],
-            |row| row.get(0),
-        )
+        .prepare_cached("SELECT id FROM track_refs WHERE provider = ?1 AND track_id = ?2")?
+        .query_row([&track.provider, &track.id], |row| row.get(0))
         .optional()?;
     Ok(id)
 }
@@ -58,8 +60,10 @@ pub fn ensure(
     let local = track.provider == LOCAL_PROVIDER;
     if local {
         let Ok(row) = track.id.parse::<i64>() else { return Ok(None) };
-        let exists =
-            tx.query_row("SELECT 1 FROM tracks WHERE id = ?1", [row], |_| Ok(())).optional()?;
+        let exists = tx
+            .prepare_cached("SELECT 1 FROM tracks WHERE id = ?1")?
+            .query_row([row], |_| Ok(()))
+            .optional()?;
         if exists.is_none() {
             return Ok(None);
         }
@@ -67,10 +71,8 @@ pub fn ensure(
     let id = match find(tx, track)? {
         Some(id) => id,
         None => {
-            tx.execute(
-                "INSERT INTO track_refs (provider, track_id) VALUES (?1, ?2)",
-                [&track.provider, &track.id],
-            )?;
+            tx.prepare_cached("INSERT INTO track_refs (provider, track_id) VALUES (?1, ?2)")?
+                .execute([&track.provider, &track.id])?;
             tx.last_insert_rowid()
         }
     };
@@ -103,8 +105,11 @@ pub fn info(
 
 /// Deletes refs nothing points at.
 pub fn drop_dangling(tx: &Transaction<'_>) -> Result<()> {
-    let pointed: Vec<String> =
-        REFERENCING.iter().map(|(table, column)| format!("SELECT {column} FROM {table}")).collect();
+    // A NULL in a `NOT IN` list makes it match nothing, so nullable columns skip theirs.
+    let pointed: Vec<String> = REFERENCING
+        .iter()
+        .map(|(table, column)| format!("SELECT {column} FROM {table} WHERE {column} IS NOT NULL"))
+        .collect();
     tx.execute(
         &format!("DELETE FROM track_refs WHERE id NOT IN ({})", pointed.join(" UNION ")),
         [],

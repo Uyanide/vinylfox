@@ -58,6 +58,10 @@ pub const REPLAYGAIN_DB_RANGE: std::ops::RangeInclusive<f32> = -20.0..=20.0;
 pub const SHUFFLE_GUARD_DIVISOR: usize = 4;
 pub const SHUFFLE_GUARD_MAX: usize = 50;
 
+// Playback state
+/// Volume before anything was saved: the user-facing level, `0.0..=1.0`.
+pub const DEFAULT_VOLUME: f32 = 1.0;
+
 // Logging
 pub const LOG_DIR_NAME: &str = "log";
 pub const LOG_FILE_NAME: &str = "latest.log";

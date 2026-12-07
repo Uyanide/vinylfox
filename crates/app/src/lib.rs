@@ -13,6 +13,7 @@ pub mod player;
 mod playlists;
 pub mod queue;
 mod refs;
+pub mod state;
 pub mod store;
 mod terminal;
 mod text;
