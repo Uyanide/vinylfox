@@ -816,6 +816,20 @@ mod tests {
     }
 
     #[test]
+    fn deck_dealt_on_restore_around_a_removed_current_entry_plays_every_entry() {
+        let mut queue = shuffled(4);
+        let current = run(&mut queue, 1)[0];
+        queue.update_source(without(4, &[current]));
+        let mut state = queue.state();
+        state.deck.as_mut().unwrap().order.clear();
+        let mut restored = Queue::restore(state, fastrand::Rng::with_seed(3));
+        let mut heard = run(&mut restored, 3);
+        heard.sort_unstable();
+        let expected: Vec<u64> = (1..=4).filter(|id| *id != current).collect();
+        assert_eq!(heard, expected);
+    }
+
+    #[test]
     fn changes_name_what_to_rewrite() {
         let none = Changes::default();
         let mut queue = Queue::new(fastrand::Rng::with_seed(1));

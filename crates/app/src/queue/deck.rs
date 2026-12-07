@@ -26,7 +26,8 @@ pub(super) struct Deck {
 }
 
 impl Deck {
-    /// Shuffles `ids` with `first` at the front, playing it when `playing`.
+    /// Shuffles `ids` with `first` at the front, playing it when `playing`; a `first` not in
+    /// `ids` leaves the whole deck unplayed.
     pub fn new(
         mut ids: Vec<EntryId>,
         first: Option<EntryId>,
@@ -34,10 +35,11 @@ impl Deck {
         rng: &mut fastrand::Rng,
     ) -> Self {
         rng.shuffle(&mut ids);
-        if let Some(at) = first.and_then(|first| ids.iter().position(|&id| id == first)) {
+        let at = first.and_then(|first| ids.iter().position(|&id| id == first));
+        if let Some(at) = at {
             ids.swap(0, at);
         }
-        let cursor = (playing && first.is_some() && !ids.is_empty()).then_some(0);
+        let cursor = (playing && at.is_some()).then_some(0);
         Self { order: ids, cursor, detached: false, pending: None, generation: 0 }
     }
 
