@@ -202,6 +202,9 @@ pub fn add(
 /// Removes entries, and the lost tracks only they kept.
 pub fn remove(conn: &mut Connection, id: PlaylistId, entries: &[EntryId]) -> Result<()> {
     let tx = conn.transaction()?;
+    if matches!(kind_of(&tx, id)?, Kind::Smart(_)) {
+        return Err(Refusal::WrongKind.into());
+    }
     for entry in entries {
         tx.execute(
             "DELETE FROM playlist_entries WHERE id = ?1 AND playlist_id = ?2",
@@ -221,6 +224,9 @@ pub fn move_entry(
     to: usize,
 ) -> Result<bool> {
     let tx = conn.transaction()?;
+    if matches!(kind_of(&tx, id)?, Kind::Smart(_)) {
+        return Err(Refusal::WrongKind.into());
+    }
     let mut order: Vec<i64> = {
         let mut stmt =
             tx.prepare("SELECT id FROM playlist_entries WHERE playlist_id = ?1 ORDER BY position")?;
@@ -332,6 +338,7 @@ mod tests {
 
     fn db() -> Connection {
         let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
         migrate(&mut conn, MIGRATIONS).unwrap();
         conn
     }
@@ -360,8 +367,17 @@ mod tests {
         rename(&mut conn, mix, "Mix").unwrap();
         assert_eq!(refusal(rename(&mut conn, favorites, "X")), Refusal::Builtin);
         assert_eq!(refusal(delete(&mut conn, favorites)), Refusal::Builtin);
+        add(&mut conn, mix, &[remote("1")]).unwrap();
         delete(&mut conn, mix).unwrap();
         assert_eq!(list(&conn).unwrap().len(), 1);
+        let refs: i64 =
+            conn.query_row("SELECT count(*) FROM track_refs", [], |row| row.get(0)).unwrap();
+        assert_eq!(refs, 0, "entries go with their playlist");
+
+        let smart = create(&mut conn, "S", Some(&FilterSet::default())).unwrap();
+        assert_eq!(refusal(remove(&mut conn, smart, &[EntryId(1)])), Refusal::WrongKind);
+        assert_eq!(refusal(move_entry(&mut conn, smart, EntryId(1), 0)), Refusal::WrongKind);
+        assert_eq!(refusal(remove(&mut conn, PlaylistId(99), &[])), Refusal::NoSuchPlaylist);
     }
 
     #[test]
