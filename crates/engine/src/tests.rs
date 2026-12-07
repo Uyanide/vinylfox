@@ -282,6 +282,25 @@ fn pause_holds_and_stop_silences() {
 }
 
 #[test]
+fn seek_right_after_a_paused_load_lands() {
+    let (mut engine, mut output, _) = engine();
+    engine.pause();
+    let token = engine.load(source("ramp-48000.flac"));
+    engine.seek(ms(300));
+    // Paused renders do not wait for decoding: poll until the track is current.
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while engine.position().is_none() {
+        assert!(std::time::Instant::now() < deadline, "never started");
+        output.render(480);
+    }
+    let position = engine.position().unwrap();
+    assert_eq!(position.token, token);
+    assert!(position.at.abs_diff(ms(300)) < ms(1), "at {:?}", position.at);
+    engine.play();
+    assert_ramp(&left(&output.render(4800)), 0..4800, ms(300), "after resume");
+}
+
+#[test]
 fn events_may_query_the_position() {
     let slot: Arc<std::sync::OnceLock<Arc<Shared>>> = Arc::default();
     let (tx, events) = mpsc::channel();
