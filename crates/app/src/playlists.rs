@@ -393,6 +393,14 @@ mod tests {
         assert_eq!(after, [before[2].clone(), before[0].clone(), before[1].clone()]);
         remove(&mut conn, id, &[before[0].id]).unwrap();
         assert_eq!(tracks(&conn, id), ["3", "2"]);
+
+        let newest = entries(&conn, id).unwrap()[0].id;
+        remove(&mut conn, id, &[newest]).unwrap();
+        add(&mut conn, id, &[remote("4")]).unwrap();
+        assert!(
+            entries(&conn, id).unwrap().iter().all(|entry| entry.id != newest),
+            "ids not reused"
+        );
     }
 
     #[test]

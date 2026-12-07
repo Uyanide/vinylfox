@@ -13,10 +13,13 @@ CREATE TABLE track_refs (
     UNIQUE (provider, track_id)
 );
 
+-- Playlist and entry ids are held outside the store (the queue's binding and entries), so
+-- they are AUTOINCREMENT: a deleted row's id never comes back naming another one.
+--
 -- `favorites` marks the one built-in playlist, whose name comes from the UI strings.
 -- `filter` is a smart playlist's filter set as TOML; NULL for a list of entries.
 CREATE TABLE playlists (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT UNIQUE,
     favorites INTEGER NOT NULL DEFAULT 0,
     filter TEXT
@@ -25,7 +28,7 @@ CREATE TABLE playlists (
 INSERT INTO playlists (favorites) VALUES (1);
 
 CREATE TABLE playlist_entries (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     playlist_id INTEGER NOT NULL REFERENCES playlists (id) ON DELETE CASCADE,
     position INTEGER NOT NULL,
     ref_id INTEGER NOT NULL REFERENCES track_refs (id)
