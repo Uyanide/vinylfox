@@ -10,6 +10,7 @@ use std::time::Instant;
 use anyhow::Result;
 use notify::event::ModifyKind;
 use notify::{EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
+use rusqlite::hooks::Action;
 
 use super::scan;
 use super::search::SearchIndex;
@@ -23,7 +24,16 @@ enum Request {
     Rescan,
     /// Something under a watched root changed.
     Changed,
+    /// A track row was deleted: by a sync, or a lost one with its last reference.
+    Deleted,
     Stop,
+}
+
+/// What a request makes due.
+#[derive(Debug, PartialEq, Eq)]
+enum Due {
+    Sync,
+    Index,
 }
 
 pub struct Library {
@@ -36,7 +46,8 @@ pub struct Library {
 impl Library {
     /// Starts the thread, which syncs right away and again after every change or rescan.
     ///
-    /// A fresh search index goes to `events` at start and after every sync that changed rows.
+    /// A fresh search index goes to `events` at start, after every sync that changed rows and
+    /// after track rows were deleted.
     pub fn spawn(
         store: StoreHandle,
         db: &Path,
@@ -45,6 +56,8 @@ impl Library {
     ) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
+        let deleted = Arc::new(AtomicBool::new(false));
+        watch_deletions(&store, Arc::clone(&deleted), tx.clone())?;
         let thread = LibraryThread {
             store,
             db: db.to_owned(),
@@ -52,6 +65,7 @@ impl Library {
             roots: config.roots.clone(),
             separators: config.artist_separators.clone(),
             stop: Arc::clone(&stop),
+            deleted,
         };
         let watcher_tx = tx.clone();
         let worker = Worker::spawn("library", move || thread.run(&rx, watcher_tx))?;
@@ -88,6 +102,8 @@ struct LibraryThread {
     roots: Vec<PathBuf>,
     separators: Vec<String>,
     stop: Arc<AtomicBool>,
+    /// A track row was deleted since the index was last read.
+    deleted: Arc<AtomicBool>,
 }
 
 impl LibraryThread {
@@ -98,23 +114,35 @@ impl LibraryThread {
             .ok();
         // The index serves searches while the first sync is still running.
         self.publish_index();
+        let mut due = Due::Sync;
         loop {
-            if let Some(watcher) = &mut watcher {
-                watch_roots(watcher, &self.roots);
-            }
-            let started = Instant::now();
-            match super::sync(&self.store, &self.roots, &self.separators, &self.stop) {
-                Ok(Some(stats)) => {
-                    tracing::info!(?stats, elapsed = ?started.elapsed(), "library synced");
-                    if stats.read + stats.removed > 0 {
-                        self.publish_index();
-                    }
+            let mut changed = false;
+            if due == Due::Sync {
+                if let Some(watcher) = &mut watcher {
+                    watch_roots(watcher, &self.roots);
                 }
-                Ok(None) => return,
-                Err(err) => tracing::error!("library sync failed: {err:#}"),
+                let started = Instant::now();
+                match super::sync(&self.store, &self.roots, &self.separators, &self.stop) {
+                    Ok(Some(stats)) => {
+                        tracing::info!(?stats, elapsed = ?started.elapsed(), "library synced");
+                        changed = stats.read + stats.removed > 0;
+                    }
+                    Ok(None) => return,
+                    Err(err) => tracing::error!("library sync failed: {err:#}"),
+                }
             }
-            if !wait(rx) {
-                return;
+            // Cleared before the index is read, so a deletion after that flags the next one.
+            if self.deleted.swap(false, Ordering::Relaxed) {
+                // The deleting transaction may still be open; a job queued now runs after it.
+                let _ = self.store.call(|_| ());
+                changed = true;
+            }
+            if changed {
+                self.publish_index();
+            }
+            match wait(rx) {
+                Some(next) => due = next,
+                None => return,
             }
         }
     }
@@ -180,10 +208,32 @@ fn watch_roots(watcher: &mut RecommendedWatcher, roots: &[PathBuf]) {
     }
 }
 
-/// Blocks until a sync is due: on request, or once changes settle; `false` on stop.
+/// Tells the library thread about track rows deleted on the store's write connection, whose
+/// one update hook this takes.
+fn watch_deletions(
+    store: &StoreHandle,
+    deleted: Arc<AtomicBool>,
+    tx: Sender<Request>,
+) -> Result<()> {
+    store.call(move |conn| {
+        conn.update_hook(Some(move |action, _: &str, table: &str, _| {
+            // One request until the thread clears the flag, however many rows go.
+            if action == Action::SQLITE_DELETE
+                && table == "tracks"
+                && !deleted.swap(true, Ordering::Relaxed)
+            {
+                let _ = tx.send(Request::Deleted);
+            }
+        }))
+    })??;
+    Ok(())
+}
+
+/// Blocks until a sync is due (on request, or once changes settle) or, on a deletion, an
+/// index rebuild; `None` on stop.
 ///
-/// Requests queued by then are covered by that sync and dropped, except a stop.
-fn wait(rx: &Receiver<Request>) -> bool {
+/// When a sync is due, requests queued by then are covered by it and dropped, except a stop.
+fn wait(rx: &Receiver<Request>) -> Option<Due> {
     let mut changed = false;
     loop {
         let request = if changed {
@@ -194,14 +244,17 @@ fn wait(rx: &Receiver<Request>) -> bool {
         match request {
             Ok(Request::Rescan) | Err(RecvTimeoutError::Timeout) => break,
             Ok(Request::Changed) => changed = true,
-            Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => return false,
+            // While changes settle, the sync they lead to rebuilds the index anyway.
+            Ok(Request::Deleted) if !changed => return Some(Due::Index),
+            Ok(Request::Deleted) => {}
+            Ok(Request::Stop) | Err(RecvTimeoutError::Disconnected) => return None,
         }
     }
     loop {
         match rx.try_recv() {
-            Ok(Request::Rescan | Request::Changed) => {}
-            Ok(Request::Stop) | Err(TryRecvError::Disconnected) => return false,
-            Err(TryRecvError::Empty) => return true,
+            Ok(Request::Rescan | Request::Changed | Request::Deleted) => {}
+            Ok(Request::Stop) | Err(TryRecvError::Disconnected) => return None,
+            Err(TryRecvError::Empty) => return Some(Due::Sync),
         }
     }
 }
@@ -219,6 +272,7 @@ mod tests {
     };
     use crate::library::{fixture, sheet_fixture};
     use crate::store::Store;
+    use crate::{playlists, refs};
 
     fn config(root: &Path) -> LibraryConfig {
         LibraryConfig { roots: vec![root.to_owned()], artist_separators: separators() }
@@ -266,11 +320,13 @@ mod tests {
         for request in [Request::Rescan, Request::Rescan, Request::Changed] {
             tx.send(request).unwrap();
         }
-        assert!(wait(&rx));
+        assert_eq!(wait(&rx), Some(Due::Sync));
         assert!(rx.try_recv().is_err(), "one sync covers every queued request");
+        tx.send(Request::Deleted).unwrap();
+        assert_eq!(wait(&rx), Some(Due::Index));
         tx.send(Request::Rescan).unwrap();
         tx.send(Request::Stop).unwrap();
-        assert!(!wait(&rx));
+        assert_eq!(wait(&rx), None);
     }
 
     #[test]
@@ -320,6 +376,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = scenario_root(dir.path());
         let store = open_store(dir.path());
+        let handle = store.handle();
         let (library, events) = spawn(&store, dir.path(), &root);
         let next_count = || match events.recv_timeout(STARTUP).unwrap() {
             AppEvent::LibraryChanged(index) => index.track_count(),
@@ -327,8 +384,17 @@ mod tests {
         };
         assert_eq!(next_count(), 0, "published before the first sync");
         assert_eq!(next_count(), 2);
-        fs::remove_file(root.join("a/x.flac")).unwrap();
-        assert_eq!(next_count(), 1);
+        let id = reference(&handle, &root, REFERENCED);
+        fs::remove_file(root.join(REFERENCED)).unwrap();
+        let settle = WATCH_DEBOUNCE + Duration::from_secs(1);
+        wait_until("missing", settle, || lost_ids(&handle).contains_key(&id));
+        handle
+            .call(move |conn| playlists::set_favorite(conn, &refs::local(id), None, false))
+            .unwrap()
+            .unwrap();
+        assert_eq!(next_count(), 1, "the lost track went with its last reference");
+        fs::remove_file(root.join("a/keep.mp3")).unwrap();
+        assert_eq!(next_count(), 0);
         library.finish();
         store.close();
     }
