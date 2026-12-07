@@ -17,7 +17,7 @@ use crate::player::{Notice, Player, PlayerEvent};
 use crate::playlists::{self, Entry, Kind, PlaylistId};
 use crate::queue::{EntryId, Queue, Repeat, SourceEntry, StackId};
 use crate::refs::{self, TrackInfo};
-use crate::state::{self, Binding, Write};
+use crate::state::{self, Binding, Saved, Write};
 use crate::store::StoreHandle;
 
 /// Snapshots of tracks of other providers, stored with their refs on first write.
@@ -36,9 +36,12 @@ pub struct Session {
 
 impl Session {
     /// Restores the saved state into `player`, paused; a store that never saved has nothing
-    /// to restore.
+    /// to restore, and one that cannot be read restores the defaults.
     pub fn restore(mut player: Player, store: StoreHandle) -> Result<Self> {
-        let saved = store.call(|conn| state::load(conn))??;
+        let saved = store.call(|conn| state::load(conn))?.unwrap_or_else(|err| {
+            tracing::warn!("cannot read the saved playback state, starting afresh: {err:#}");
+            Saved::default()
+        });
         player.engine().set_volume(saved.volume);
         player.restore(Queue::restore(saved.queue, fastrand::Rng::new()), saved.position);
         Ok(Self {

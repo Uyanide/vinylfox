@@ -101,6 +101,9 @@ pub struct Player {
     /// the run began, since failed stack entries leave the queue.
     failures: usize,
     failure_limit: usize,
+    /// Where a restored track that could not load would have started; kept for saving and
+    /// for the next play.
+    parked: Option<Duration>,
 }
 
 impl Player {
@@ -127,6 +130,7 @@ impl Player {
             held: Vec::new(),
             failures: 0,
             failure_limit: 0,
+            parked: None,
         }
     }
 
@@ -165,7 +169,15 @@ impl Player {
             return;
         }
         match self.queue.resume_pick() {
-            Some(pick) => self.navigate(pick, Direction::Stay),
+            Some(pick) => {
+                let parked = self.parked.take();
+                self.navigate(pick, Direction::Stay);
+                if let Some(at) = parked
+                    && let Some(loading) = &mut self.loading
+                {
+                    loading.resume = Some(at);
+                }
+            }
             None => match self.queue.manual_next() {
                 Some(pick) => self.navigate(pick, Direction::Forward),
                 None => self.engine.play(),
@@ -182,7 +194,7 @@ impl Player {
             return Some(position.at);
         }
         let loading = self.loading.as_ref().and_then(|loading| loading.resume);
-        loading.or_else(|| self.loaded.as_ref().and_then(|loaded| loaded.resume))
+        loading.or_else(|| self.loaded.as_ref().and_then(|loaded| loaded.resume)).or(self.parked)
     }
 
     pub fn take_changes(&mut self) -> Changes {
@@ -259,6 +271,7 @@ impl Player {
         self.heard = None;
         self.held.clear();
         self.failures = 0;
+        self.parked = None;
     }
 
     /// Transport controls that leave the queue alone: pause, play, seek, volume.
@@ -299,6 +312,7 @@ impl Player {
             self.engine.play();
         }
         self.held.clear();
+        self.parked = None;
         self.withdraw_lined();
         self.loaded = None;
         let request = self.resolve(&pick);
@@ -344,7 +358,7 @@ impl Player {
                     }
                     self.loaded = Some(Loaded { token, pick, direction, resume });
                 }
-                Err(reason) => self.load_failed(pick, direction, reason, notices),
+                Err(reason) => self.load_failed(pick, direction, resume, reason, notices),
             }
         } else if let Some(lined) = self.lined.as_mut().filter(|lined| lined.request == request) {
             match source {
@@ -372,7 +386,7 @@ impl Player {
                     let lined = self.lined.take().expect("checked");
                     self.next_failed(lined.pick, reason, notices);
                 } else if let Some(loaded) = self.loaded.take_if(|loaded| loaded.token == token) {
-                    self.load_failed(loaded.pick, loaded.direction, reason, notices);
+                    self.load_failed(loaded.pick, loaded.direction, loaded.resume, reason, notices);
                 } else if let Some(heard) = self.heard.take_if(|heard| heard.token == token) {
                     // The engine goes on into the next track, if one is lined up.
                     notices.append(&mut self.held);
@@ -467,6 +481,7 @@ impl Player {
         &mut self,
         pick: Pick,
         direction: Direction,
+        resume: Option<Duration>,
         reason: String,
         notices: &mut Vec<Notice>,
     ) {
@@ -474,6 +489,7 @@ impl Player {
         self.queue.advance_to(&pick);
         if direction == Direction::Stay {
             self.stop();
+            self.parked = resume;
             return;
         }
         if !self.count_failure() {

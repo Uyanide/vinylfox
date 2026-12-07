@@ -135,7 +135,7 @@ fn unplayable_saved_current_restores_stopped_with_one_notice() {
         matches!(told[..], [Notice::Unplayable { track, .. }] if *track == played[0]),
         "{told:?}"
     );
-    assert_eq!(player(&rig).position(), None);
+    assert_eq!(player(&rig).engine().position(), None, "nothing loaded");
     assert_eq!(player(&rig).queue().state(), saved);
 }
 
@@ -198,4 +198,17 @@ fn pause_writes_the_position_at_once() {
     let saved = library.store().call(|conn| state::load(conn)).unwrap().unwrap();
     assert_near(position, saved.position);
     quit(rig);
+}
+
+#[test]
+fn unreadable_saved_state_restores_the_defaults() {
+    let library = library();
+    library
+        .store()
+        .call(|conn| conn.execute("INSERT INTO playback_state (id, volume) VALUES (1, 'loud')", []))
+        .unwrap()
+        .unwrap();
+    let rig = session(&library);
+    assert_eq!(rig.player.volume(), 1.0);
+    assert!(player(&rig).queue().is_empty());
 }

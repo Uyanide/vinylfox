@@ -81,7 +81,8 @@ pub const QUIT_KEY: char = 'q';
 // Shutdown
 /// Wait for worker threads, counted from the stop request; one `INPUT_POLL` plus slack.
 pub const THREAD_JOIN_TIMEOUT: Duration = Duration::from_millis(150);
-/// Grace period for tokio tasks; with `THREAD_JOIN_TIMEOUT` keeps quitting under 300 ms.
+/// Grace period for tokio tasks; with `THREAD_JOIN_TIMEOUT`, leaves about 50 ms of the 300 ms
+/// quit bar for the final playback save and the engine's threads.
 pub const RUNTIME_SHUTDOWN: Duration = Duration::from_millis(100);
 
 // Process

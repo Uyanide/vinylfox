@@ -249,7 +249,7 @@ fn unplayable_restored_track_stops_with_one_notice() {
         matches!(told[..], [Notice::Unplayable { track, .. }] if *track == script_track("a")),
         "{told:?}"
     );
-    assert_eq!(rig.player.position(), None);
+    assert_eq!(rig.player.engine().position(), None, "nothing loaded");
     assert_eq!(rig.player.queue().state(), state);
 }
 
@@ -267,4 +267,21 @@ fn play_after_a_sequential_end_replays_the_current_pick() {
     assert_eq!(rig.started(), 3, "{:?}", rig.log);
     let current = rig.player.queue().current().map(|pick| pick.track.clone());
     assert_eq!(current, Some(script_track("b")));
+}
+
+#[test]
+fn failed_restore_keeps_the_position_for_play() {
+    let dir = tempfile::tempdir().unwrap();
+    let late = dir.path().join("late.flac");
+    let mut rig = Rig::with(Scripted::provider(&[("a", ok(late.clone()))]));
+    rig.player.restore(restored(&["a"]), Duration::from_millis(200));
+    rig.render(CHUNK);
+    assert_eq!(rig.notices().len(), 1, "{:?}", rig.log);
+    assert_eq!(rig.player.position(), Some(Duration::from_millis(200)), "kept to be saved");
+    fs::copy(engine_fixture("sine.flac"), &late).unwrap();
+    rig.player.play();
+    rig.render(4 * CHUNK);
+    let from = 2 * SEGMENT;
+    let heard = &rig.audio[2 * CHUNK..];
+    assert_matches(heard, &reference()[from..from + 6 * CHUNK], "plays from the saved position");
 }
