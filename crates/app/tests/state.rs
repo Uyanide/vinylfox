@@ -137,6 +137,10 @@ fn unplayable_saved_current_restores_stopped_with_one_notice() {
     );
     assert_eq!(player(&rig).engine().position(), None, "nothing loaded");
     assert_eq!(player(&rig).queue().state(), saved);
+    let to = Duration::from_millis(250);
+    rig.player.seek(to);
+    rig.player.pause();
+    assert_eq!(player(&rig).position(), Some(to), "the next play starts there");
 }
 
 #[test]

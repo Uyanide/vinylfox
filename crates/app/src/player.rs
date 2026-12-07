@@ -274,7 +274,15 @@ impl Player {
         self.parked = None;
     }
 
-    /// Transport controls that leave the queue alone: pause, play, seek, volume.
+    /// While parked, moves where the next play starts.
+    pub fn seek(&mut self, to: Duration) {
+        match &mut self.parked {
+            Some(at) => *at = to,
+            None => self.engine.seek(to),
+        }
+    }
+
+    /// Transport controls that leave the queue alone: pause, play, volume.
     pub fn engine(&self) -> &Engine {
         &self.engine
     }

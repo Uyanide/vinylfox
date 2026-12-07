@@ -185,7 +185,7 @@ impl Session {
     /// The target is what gets saved: the engine reports the new position only once it got
     /// there.
     pub fn seek(&mut self, to: Duration) {
-        self.player.engine().seek(to);
+        self.player.seek(to);
         self.write(&Snapshots::new(), Some(to));
     }
 
