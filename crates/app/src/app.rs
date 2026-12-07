@@ -16,7 +16,7 @@ use ratatui::layout::{Constraint, Flex, Layout};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
-use crate::config::LibraryConfig;
+use crate::config::{Config, PlaybackConfig};
 use crate::consts::{
     APP_NAME, LOOP_TICK, QUIT_KEY, RUNTIME_SHUTDOWN, RUNTIME_WORKERS, THREAD_JOIN_TIMEOUT,
 };
@@ -31,15 +31,15 @@ use crate::terminal::{self, Tui};
 
 /// Runs until quit, then shuts down: input and library threads, the final playback save,
 /// engine, tokio runtime, terminal, database.
-pub fn run(store: Store, db: &Path, library: &LibraryConfig) -> Result<()> {
+pub fn run(store: Store, db: &Path, config: &Config) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(RUNTIME_WORKERS)
         .thread_name("tokio")
         .enable_all()
         .build()?;
-    let library = Library::spawn(store.handle(), db, library, tx.clone())?;
-    let mut session = start_playback(&store, db, &runtime, &tx);
+    let library = Library::spawn(store.handle(), db, &config.library, tx.clone())?;
+    let mut session = start_playback(&store, db, &config.playback, &runtime, &tx);
     let stop = Arc::new(AtomicBool::new(false));
     let result = event::spawn_signals(&runtime, tx.clone())
         .and_then(|()| terminal::enter())
@@ -77,6 +77,7 @@ pub fn run(store: Store, db: &Path, library: &LibraryConfig) -> Result<()> {
 fn start_playback(
     store: &Store,
     db: &Path,
+    config: &PlaybackConfig,
     runtime: &Runtime,
     tx: &mpsc::Sender<AppEvent>,
 ) -> Option<Session> {
@@ -85,6 +86,7 @@ fn start_playback(
         let engine = Engine::start(&OutputConfig::default(), move |event| {
             let _ = engine_tx.send(AppEvent::Player(PlayerEvent::Engine(event)));
         })?;
+        engine.set_replaygain((&config.replaygain).into());
         let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
         let providers = Providers::from([(local.name(), local)]);
         let feed_tx = tx.clone();

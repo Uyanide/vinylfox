@@ -67,7 +67,7 @@ fn run(cli: Cli) -> Result<()> {
     if cli.debug_panic {
         spawn_debug_panic();
     }
-    app::run(store, &db, &loaded.config.library)
+    app::run(store, &db, &loaded.config)
 }
 
 #[cfg(debug_assertions)]
