@@ -16,11 +16,12 @@ CREATE TABLE queue_stack (
 
 CREATE INDEX queue_stack_ref ON queue_stack (ref_id);
 
--- One row (id 1).
--- `deck`: the shuffled entry ids as little-endian u64s, one value so a reshuffle rewrites
--- no rows; NULL with shuffle off.
--- `current_entry`: NULL for a track that came from the stack.
--- `repeat`: off, all or one. `binding`: the source the queue follows, as TOML.
+-- One row (id 1):
+-- - `deck`: the shuffled entry ids as little-endian u64s, one value so a reshuffle
+--   rewrites no rows; NULL with shuffle off.
+-- - `current_entry`: NULL for a track that came from the stack.
+-- - `repeat`: off, all or one.
+-- - `binding`: the source the queue follows, as TOML.
 CREATE TABLE playback_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     cursor INTEGER,

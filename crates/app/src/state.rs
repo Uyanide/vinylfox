@@ -180,7 +180,8 @@ pub fn save(conn: &mut Connection, write: &Write) -> Result<()> {
     }
     let (current_ref, current_entry) = match &write.current {
         Some((current, info)) => {
-            (refs::ensure(&tx, &current.track, info.as_ref())?, current.entry.map(entry_bits))
+            let current_ref = refs::ensure(&tx, &current.track, info.as_ref())?;
+            (current_ref, current_ref.and(current.entry.map(entry_bits)))
         }
         None => (None, None),
     };
@@ -216,14 +217,12 @@ pub fn save(conn: &mut Connection, write: &Write) -> Result<()> {
 }
 
 /// Entry ids are unsigned; SQLite keeps their bits in a signed integer.
-#[expect(clippy::cast_possible_wrap, reason = "the bits round-trip")]
 fn entry_bits(id: EntryId) -> i64 {
-    id.0 as i64
+    id.0.cast_signed()
 }
 
-#[expect(clippy::cast_sign_loss, reason = "the bits round-trip")]
 fn entry_id(bits: i64) -> EntryId {
-    EntryId(bits as u64)
+    EntryId(bits.cast_unsigned())
 }
 
 fn encode_deck(order: &[EntryId]) -> Vec<u8> {

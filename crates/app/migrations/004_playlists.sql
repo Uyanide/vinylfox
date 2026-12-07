@@ -1,4 +1,5 @@
 -- Tracks of any provider that something points at; a row lives only while referenced.
+--
 -- A local `track_id` is the decimal `tracks.id`. The snapshot columns describe tracks of
 -- other providers as they were when referenced; `artists` joins names with U+001F.
 CREATE TABLE track_refs (
