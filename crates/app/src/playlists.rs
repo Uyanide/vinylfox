@@ -194,7 +194,6 @@ pub fn add(
         )?;
         added += 1;
     }
-    refs::release(&tx)?;
     tx.commit()?;
     Ok(added)
 }

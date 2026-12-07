@@ -181,19 +181,24 @@ pub fn remove_and_prune(conn: &mut Connection, vanished: &Vanished) -> Result<(u
     let referenced = refs::local_referenced("id");
     let (mut removed, mut lost) = (0, 0);
     let cases = [(&vanished.unmatched, Lost::Missing), (&vanished.ambiguous, Lost::Broken)];
+    let mut delete =
+        tx.prepare(&format!("DELETE FROM tracks WHERE id = ?1 AND NOT {referenced}"))?;
     for (ids, state) in cases {
+        // A broken track stays broken; a missing one turns broken when candidates appear.
+        let from = match state {
+            Lost::Missing => "lost IS NULL",
+            Lost::Broken => "lost IS NOT ?2",
+        };
+        let mut mark =
+            tx.prepare(&format!("UPDATE tracks SET lost = ?2 WHERE id = ?1 AND ({from})"))?;
         for id in ids {
-            let delete = format!("DELETE FROM tracks WHERE id = ?1 AND NOT {referenced}");
-            removed += tx.prepare_cached(&delete)?.execute([id])?;
-            // A broken track stays broken; a missing one turns broken when candidates appear.
-            let from = match state {
-                Lost::Missing => "lost IS NULL",
-                Lost::Broken => "lost IS NOT ?2",
-            };
-            let mark = format!("UPDATE tracks SET lost = ?2 WHERE id = ?1 AND ({from})");
-            lost += tx.prepare_cached(&mark)?.execute(params![id, state as i64])?;
+            match delete.execute([id])? {
+                0 => lost += mark.execute(params![id, state as i64])?,
+                deleted => removed += deleted,
+            }
         }
     }
+    drop(delete);
     prune(&tx)?;
     tx.commit()?;
     Ok((removed, lost))

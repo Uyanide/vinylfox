@@ -2,6 +2,8 @@
 
 use provider::TrackRef;
 
+use super::retarget;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StackId(u64);
 
@@ -62,10 +64,9 @@ impl Stack {
         &self.entries
     }
 
-    pub fn retarget(&mut self, from: &TrackRef, to: &TrackRef) {
-        for entry in self.entries.iter_mut().filter(|entry| entry.track == *from) {
-            entry.track = to.clone();
-        }
+    /// Whether any entry named `from`.
+    pub fn retarget(&mut self, from: &TrackRef, to: &TrackRef) -> bool {
+        retarget(self.entries.iter_mut().map(|entry| &mut entry.track), from, to)
     }
 
     pub fn len(&self) -> usize {

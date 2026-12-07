@@ -167,15 +167,10 @@ impl Queue {
 
     /// Points every entry, stack entry and the current track naming `from` at `to`.
     pub fn retarget(&mut self, from: &TrackRef, to: &TrackRef) {
-        for entry in self.entries.iter_mut().filter(|entry| entry.track == *from) {
-            entry.track = to.clone();
-        }
-        self.stack.retarget(from, to);
-        if let Some(current) = self.current.as_mut().filter(|current| current.track == *from) {
-            current.track = to.clone();
-        }
-        self.changes.entries = true;
-        self.changes.stack = true;
+        let tracks = self.entries.iter_mut().map(|entry| &mut entry.track);
+        self.changes.entries |= retarget(tracks, from, to);
+        self.changes.stack |= self.stack.retarget(from, to);
+        retarget(self.current.as_mut().map(|current| &mut current.track), from, to);
     }
 
     /// Binds to a new source; the stack is kept. Returns the pick to play: `start`, else the
@@ -398,6 +393,20 @@ fn relocate(
     let after = old[from..].iter().find_map(position);
     let before = || old[..from].iter().rev().find_map(position).map(|found| found + 1);
     (Some(after.or_else(before).unwrap_or(0)), true)
+}
+
+/// Points the tracks naming `from` at `to`; whether there were any.
+fn retarget<'a>(
+    tracks: impl IntoIterator<Item = &'a mut TrackRef>,
+    from: &TrackRef,
+    to: &TrackRef,
+) -> bool {
+    let mut found = false;
+    for track in tracks.into_iter().filter(|track| **track == *from) {
+        *track = to.clone();
+        found = true;
+    }
+    found
 }
 
 fn source_pick(entry: &SourceEntry) -> Pick {
@@ -893,7 +902,11 @@ mod tests {
         let mut queue = playing(2);
         queue.push_next(track(1));
         let (from, to) = (track(1), track(7));
+        queue.take_changes();
+        queue.retarget(&track(9), &to);
+        assert_eq!(queue.take_changes(), Changes::default(), "nothing named it");
         queue.retarget(&from, &to);
+        assert_eq!(queue.take_changes(), Changes { entries: true, stack: true, deck: false });
         let state = queue.state();
         assert_eq!(state.entries[0].track, to);
         assert_eq!(state.stack, vec![to.clone()]);
