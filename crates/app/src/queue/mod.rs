@@ -4,12 +4,14 @@
 
 mod deck;
 mod stack;
+mod state;
 
 use provider::TrackRef;
 
 use deck::{Deck, Slot};
 use stack::Stack;
 pub use stack::{StackEntry, StackId};
+pub use state::{Changes, Current, DeckState, QueueState};
 
 /// Names an entry within its source; given by the source's owner, so duplicates of a track
 /// stay apart.
@@ -62,6 +64,7 @@ pub struct Queue {
     /// `Some` while shuffle is on.
     deck: Option<Deck>,
     rng: fastrand::Rng,
+    changes: Changes,
 }
 
 impl Queue {
@@ -75,7 +78,101 @@ impl Queue {
             repeat: Repeat::default(),
             deck: None,
             rng,
+            changes: Changes::default(),
         }
+    }
+
+    /// Takes a saved queue; an invalid part falls back to its default.
+    ///
+    /// Duplicate entry ids drop the source; a deck that is not a permutation of the entries
+    /// is dealt anew, opening with the current entry.
+    pub fn restore(state: QueueState, mut rng: fastrand::Rng) -> Self {
+        let QueueState { mut entries, cursor, detached, current, stack, repeat, deck } = state;
+        if !state::ids_unique(&entries) {
+            tracing::warn!("saved queue has duplicate entry ids; source dropped");
+            entries.clear();
+        }
+        let (cursor, detached) = state::valid_cursor(cursor, detached, entries.len());
+        let mut stack = Stack::from_tracks(stack);
+        let current = current.map(|current| {
+            let origin = match current.entry {
+                Some(id) => Origin::Source(id),
+                None => Origin::Stack(stack.fresh_id()),
+            };
+            Pick { origin, track: current.track, slot: None }
+        });
+        let ids: Vec<EntryId> = entries.iter().map(|entry| entry.id).collect();
+        let deck = deck.map(|deck| {
+            if state::is_permutation(&deck.order, &ids) {
+                return Deck::restore(deck);
+            }
+            tracing::warn!("saved shuffle deck does not match the source; dealt anew");
+            let first = current.as_ref().and_then(|pick| match pick.origin {
+                Origin::Source(id) => Some(id),
+                _ => None,
+            });
+            Deck::new(ids, first, current.is_some(), &mut rng)
+        });
+        Self {
+            entries,
+            cursor,
+            detached,
+            current,
+            stack,
+            repeat,
+            deck,
+            rng,
+            changes: Changes::default(),
+        }
+    }
+
+    pub fn state(&self) -> QueueState {
+        let current = self.current.as_ref().map(|pick| Current {
+            track: pick.track.clone(),
+            entry: match pick.origin {
+                Origin::Source(id) => Some(id),
+                Origin::Stack(_) | Origin::Again => None,
+            },
+        });
+        QueueState {
+            entries: self.entries.clone(),
+            cursor: self.cursor,
+            detached: self.detached,
+            current,
+            stack: self.stack.entries().iter().map(|entry| entry.track.clone()).collect(),
+            repeat: self.repeat,
+            deck: self.deck.as_ref().map(Deck::state),
+        }
+    }
+
+    pub fn take_changes(&mut self) -> Changes {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// The current track as a pick to load again.
+    pub fn resume_pick(&self) -> Option<Pick> {
+        self.current.as_ref().map(again)
+    }
+
+    pub fn repeat(&self) -> Repeat {
+        self.repeat
+    }
+
+    pub fn shuffle(&self) -> bool {
+        self.deck.is_some()
+    }
+
+    /// Points every entry, stack entry and the current track naming `from` at `to`.
+    pub fn retarget(&mut self, from: &TrackRef, to: &TrackRef) {
+        for entry in self.entries.iter_mut().filter(|entry| entry.track == *from) {
+            entry.track = to.clone();
+        }
+        self.stack.retarget(from, to);
+        if let Some(current) = self.current.as_mut().filter(|current| current.track == *from) {
+            current.track = to.clone();
+        }
+        self.changes.entries = true;
+        self.changes.stack = true;
     }
 
     /// Binds to a new source; the stack is kept. Returns the pick to play: `start`, else the
@@ -84,6 +181,8 @@ impl Queue {
         self.entries = entries;
         self.cursor = None;
         self.detached = false;
+        self.changes.entries = true;
+        self.changes.deck |= self.deck.is_some();
         if start.is_some_and(|id| self.entries.iter().all(|entry| entry.id != id)) {
             return None;
         }
@@ -104,6 +203,7 @@ impl Queue {
         let mut pick = source_pick(entry);
         if let Some(deck) = &mut self.deck {
             pick.slot = deck.pick(id, &mut self.rng);
+            self.changes.deck = true;
         }
         Some(pick)
     }
@@ -168,10 +268,12 @@ impl Queue {
                 let Some(at) = self.entries.iter().position(|entry| entry.id == id) else {
                     return false;
                 };
-                if let Some(deck) = &mut self.deck
-                    && !deck.commit(pick.slot, id)
-                {
-                    return false;
+                if let Some(deck) = &mut self.deck {
+                    let generation = deck.generation();
+                    if !deck.commit(pick.slot, id) {
+                        return false;
+                    }
+                    self.changes.deck |= deck.generation() != generation;
                 }
                 self.cursor = Some(at);
                 self.detached = false;
@@ -180,6 +282,7 @@ impl Queue {
                 if self.stack.remove(id).is_none() {
                     return false;
                 }
+                self.changes.stack = true;
             }
             Origin::Again => return self.current.is_some(),
         }
@@ -192,16 +295,21 @@ impl Queue {
     }
 
     pub fn push_next(&mut self, track: TrackRef) -> StackId {
+        self.changes.stack = true;
         self.stack.push(track)
     }
 
     pub fn remove_next(&mut self, id: StackId) -> bool {
-        self.stack.remove(id).is_some()
+        let removed = self.stack.remove(id).is_some();
+        self.changes.stack |= removed;
+        removed
     }
 
     /// Moves a stack entry to play order index `to` (0 plays first).
     pub fn move_next(&mut self, id: StackId, to: usize) -> bool {
-        self.stack.move_to(id, to)
+        let moved = self.stack.move_to(id, to);
+        self.changes.stack |= moved;
+        moved
     }
 
     /// The stack in play order, top first.
@@ -219,6 +327,7 @@ impl Queue {
         if on == self.deck.is_some() {
             return;
         }
+        self.changes.deck = true;
         self.deck = on.then(|| {
             let current = self.cursor.filter(|_| !self.detached).map(|at| self.entries[at].id);
             Deck::new(self.ids(), current, true, &mut self.rng)
@@ -246,8 +355,10 @@ impl Queue {
         self.entries = entries;
         let ids = self.ids();
         (self.cursor, self.detached) = relocate(&old, &ids, self.cursor, self.detached);
+        self.changes.entries = true;
         if let Some(deck) = &mut self.deck {
             deck.update(&ids, &mut self.rng);
+            self.changes.deck = true;
         }
     }
 
@@ -636,5 +747,121 @@ mod tests {
         queue.update_source(vec![entries(1).remove(0), entries(3).remove(2)]);
         assert_eq!(queue.upcoming().map(|pick| pick.origin), source(3));
         assert_eq!(queue.prev().map(|pick| pick.origin), source(1));
+    }
+
+    fn tracks_of(queue: &mut Queue, n: usize) -> Vec<TrackRef> {
+        (0..n)
+            .map(|_| {
+                let pick = queue.manual_next().unwrap();
+                assert!(queue.advance_to(&pick));
+                pick.track
+            })
+            .collect()
+    }
+
+    #[test]
+    fn state_round_trips_through_restore() {
+        let mut queue = playing(6);
+        queue.set_shuffle(true);
+        tracks_of(&mut queue, 2);
+        queue.push_next(track(20));
+        queue.push_next(track(21));
+        queue.set_repeat(Repeat::All);
+        // The current track comes from the stack.
+        tracks_of(&mut queue, 1);
+        let state = queue.state();
+        assert_eq!(state.current.as_ref().unwrap().entry, None);
+        let mut restored = Queue::restore(state.clone(), fastrand::Rng::with_seed(9));
+        assert_eq!(restored.state(), state);
+        assert_eq!(restored.repeat(), Repeat::All);
+        assert!(restored.shuffle());
+        assert_eq!(restored.prev().unwrap().track, queue.prev().unwrap().track);
+        assert_eq!(tracks_of(&mut restored, 3), tracks_of(&mut queue, 3));
+    }
+
+    #[test]
+    fn restore_resets_invalid_parts() {
+        let mut queue = playing(5);
+        queue.set_shuffle(true);
+        queue.push_next(track(20));
+        let good = queue.state();
+        let ids: Vec<EntryId> = (1..=5).map(EntryId).collect();
+        let restore =
+            |state: QueueState| Queue::restore(state, fastrand::Rng::with_seed(2)).state();
+
+        let state = restore(QueueState { cursor: Some(9), ..good.clone() });
+        assert_eq!((state.cursor, state.detached), (None, false));
+
+        let mut broken = good.clone();
+        broken.deck.as_mut().unwrap().order.pop();
+        let deck = restore(broken).deck.unwrap();
+        let mut order = deck.order.clone();
+        order.sort_by_key(|id| id.0);
+        assert_eq!(order, ids);
+        assert_eq!(deck.order[0], EntryId(1));
+
+        let mut doubled = good.clone();
+        doubled.entries[1].id = EntryId(1);
+        let state = restore(doubled);
+        assert!(state.entries.is_empty());
+        assert_eq!(state.cursor, None);
+        assert!(state.deck.unwrap().order.is_empty());
+        assert_eq!(state.current, good.current);
+        assert_eq!(state.stack, good.stack);
+    }
+
+    #[test]
+    fn changes_name_what_to_rewrite() {
+        let none = Changes::default();
+        let mut queue = Queue::new(fastrand::Rng::with_seed(1));
+        queue.replace(entries(2), None);
+        assert_eq!(queue.take_changes(), Changes { entries: true, ..none });
+        assert_eq!(queue.take_changes(), none);
+
+        let first = queue.manual_next().unwrap();
+        queue.advance_to(&first);
+        assert_eq!(queue.take_changes(), none, "a sequential commit");
+
+        let id = queue.push_next(track(9));
+        assert_eq!(queue.take_changes(), Changes { stack: true, ..none });
+        queue.move_next(id, 0);
+        assert_eq!(queue.take_changes(), Changes { stack: true, ..none });
+        let top = queue.manual_next().unwrap();
+        queue.advance_to(&top);
+        assert_eq!(queue.take_changes(), Changes { stack: true, ..none });
+        let id = queue.push_next(track(9));
+        queue.remove_next(id);
+        assert_eq!(queue.take_changes(), Changes { stack: true, ..none });
+
+        queue.set_shuffle(true);
+        assert_eq!(queue.take_changes(), Changes { deck: true, ..none });
+        queue.pick(EntryId(2));
+        assert_eq!(queue.take_changes(), Changes { deck: true, ..none });
+        queue.update_source(entries(3));
+        assert_eq!(queue.take_changes(), Changes { entries: true, deck: true, ..none });
+        queue.replace(entries(2), None);
+        assert_eq!(queue.take_changes(), Changes { entries: true, deck: true, ..none });
+
+        // Playing through the deck wraps into a new one.
+        let mut wrapped = false;
+        for _ in 0..3 {
+            let next = queue.manual_next().unwrap();
+            queue.advance_to(&next);
+            wrapped |= queue.take_changes().deck;
+        }
+        assert!(wrapped, "a deck wrap");
+    }
+
+    #[test]
+    fn retarget_replaces_a_track_everywhere() {
+        let mut queue = playing(2);
+        queue.push_next(track(1));
+        let (from, to) = (track(1), track(7));
+        queue.retarget(&from, &to);
+        let state = queue.state();
+        assert_eq!(state.entries[0].track, to);
+        assert_eq!(state.stack, vec![to.clone()]);
+        assert_eq!(state.current.unwrap().track, to);
+        assert_eq!(queue.current().unwrap().track, to);
     }
 }

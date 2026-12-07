@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use super::state::{DeckState, valid_cursor};
 use super::{EntryId, relocate};
 use crate::consts::{SHUFFLE_GUARD_DIVISOR, SHUFFLE_GUARD_MAX};
 
@@ -38,6 +39,20 @@ impl Deck {
         }
         let cursor = (playing && first.is_some() && !ids.is_empty()).then_some(0);
         Self { order: ids, cursor, detached: false, pending: None, generation: 0 }
+    }
+
+    /// A saved deck; one whose order is not the source's ids must not get here.
+    pub fn restore(state: DeckState) -> Self {
+        let (cursor, detached) = valid_cursor(state.cursor, state.detached, state.order.len());
+        Self { order: state.order, cursor, detached, pending: None, generation: 0 }
+    }
+
+    pub fn state(&self) -> DeckState {
+        DeckState { order: self.order.clone(), cursor: self.cursor, detached: self.detached }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     fn slot(&self, index: usize) -> (Slot, EntryId) {

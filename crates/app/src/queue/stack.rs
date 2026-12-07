@@ -19,9 +19,24 @@ pub(super) struct Stack {
 }
 
 impl Stack {
-    pub fn push(&mut self, track: TrackRef) -> StackId {
+    /// A stack holding `tracks` in play order, top first.
+    pub fn from_tracks(tracks: Vec<TrackRef>) -> Self {
+        let mut stack = Self::default();
+        for track in tracks.into_iter().rev() {
+            stack.push(track);
+        }
+        stack
+    }
+
+    /// An id no entry has, for a track that left the stack.
+    pub fn fresh_id(&mut self) -> StackId {
         let id = StackId(self.next_id);
         self.next_id += 1;
+        id
+    }
+
+    pub fn push(&mut self, track: TrackRef) -> StackId {
+        let id = self.fresh_id();
         self.entries.insert(0, StackEntry { id, track });
         id
     }
@@ -45,6 +60,12 @@ impl Stack {
 
     pub fn entries(&self) -> &[StackEntry] {
         &self.entries
+    }
+
+    pub fn retarget(&mut self, from: &TrackRef, to: &TrackRef) {
+        for entry in self.entries.iter_mut().filter(|entry| entry.track == *from) {
+            entry.track = to.clone();
+        }
     }
 
     pub fn len(&self) -> usize {
