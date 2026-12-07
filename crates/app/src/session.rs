@@ -115,14 +115,29 @@ impl Session {
         Ok(())
     }
 
-    /// Moves every reference of lost library track `lost` to `to`, the queue's included.
+    /// Moves every reference of lost library track `lost` to `to`, the queue's included; the
+    /// bound playlist's entries reach the queue, as it may have lost one.
     pub fn relink(&mut self, lost: i64, to: i64) -> Result<bool> {
-        let moved = self.store.call(move |conn| lost::relink(conn, lost, to))??;
-        if moved {
-            self.player.retarget(&refs::local(lost), &refs::local(to));
-            self.write(&Snapshots::new(), None);
+        let bound = match self.binding {
+            Some(Binding::Playlist(id)) => Some(id),
+            _ => None,
+        };
+        let (moved, entries) = self.store.call(move |conn| {
+            let moved = lost::relink(conn, lost, to)?;
+            let entries =
+                bound.filter(|_| moved).map(|id| playlists::entries(conn, id)).transpose()?;
+            anyhow::Ok((moved, entries))
+        })??;
+        if !moved {
+            return Ok(false);
         }
-        Ok(moved)
+        self.player.retarget(&refs::local(lost), &refs::local(to));
+        let (source, snapshots) = entries.map(split).unzip();
+        if let Some(source) = source {
+            self.player.update_source(source);
+        }
+        self.write(&snapshots.unwrap_or_default(), None);
+        Ok(true)
     }
 
     pub fn push_next(&mut self, track: TrackRef, info: Option<TrackInfo>) -> StackId {

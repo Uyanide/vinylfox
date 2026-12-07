@@ -128,6 +128,12 @@ pub fn retarget(tx: &Transaction<'_>, from: &TrackRef, to: &TrackRef) -> Result<
     let Some(old) = find(tx, from)? else { return Ok(()) };
     match find(tx, to)? {
         Some(new) => {
+            // A playlist holds a track once: where `to` is already in, `from`'s entry goes.
+            tx.execute(
+                "DELETE FROM playlist_entries WHERE ref_id = ?1 AND playlist_id IN \
+                 (SELECT playlist_id FROM playlist_entries WHERE ref_id = ?2)",
+                [old, new],
+            )?;
             for (table, column) in REFERENCING {
                 tx.execute(
                     &format!("UPDATE {table} SET {column} = ?2 WHERE {column} = ?1"),
@@ -136,8 +142,10 @@ pub fn retarget(tx: &Transaction<'_>, from: &TrackRef, to: &TrackRef) -> Result<
             }
         }
         None => {
+            // `from`'s snapshot does not describe `to`.
             tx.execute(
-                "UPDATE track_refs SET provider = ?2, track_id = ?3 WHERE id = ?1",
+                "UPDATE track_refs SET provider = ?2, track_id = ?3, title = NULL, \
+                 artists = NULL, album = NULL, duration_ms = NULL WHERE id = ?1",
                 params![old, to.provider, to.id],
             )?;
         }

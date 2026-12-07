@@ -188,6 +188,24 @@ fn relinking_a_queued_track_moves_the_queue() {
 }
 
 #[test]
+fn relinking_into_a_track_the_bound_playlist_holds_keeps_it_once() {
+    let library = library();
+    let [gone, other] = tracks(&library, &["1.flac", "2.flac"]).try_into().unwrap();
+    let id = playlist(&library, &["1.flac", "2.flac"]);
+    let mut rig = session(&library);
+    rig.player.play_playlist(id, None).unwrap();
+    rig.player.stop();
+    library.remove("1.flac");
+    assert!(rig.player.relink(gone.id.parse().unwrap(), other.id.parse().unwrap()).unwrap());
+    let in_queue: Vec<_> =
+        player(&rig).queue().state().entries.into_iter().map(|entry| entry.track).collect();
+    let in_playlist = library.store().call(move |conn| playlists::entries(conn, id));
+    let in_playlist: Vec<_> =
+        in_playlist.unwrap().unwrap().into_iter().map(|entry| entry.track).collect();
+    assert_eq!((in_queue, in_playlist), (vec![other.clone()], vec![other]));
+}
+
+#[test]
 fn pause_writes_the_position_at_once() {
     let library = library();
     let mut rig = session(&library);

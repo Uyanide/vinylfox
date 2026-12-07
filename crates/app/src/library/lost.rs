@@ -64,6 +64,8 @@ mod tests {
         assert_eq!(handle.call(move |conn| candidates(conn, broken)).unwrap().unwrap(), [b, c]);
 
         assert!(!handle.call(move |conn| relink(conn, b, c)).unwrap().unwrap(), "b is not lost");
+        // Favorites holds both: relinking leaves `b` there once.
+        reference(&handle, &root, "b/x.flac");
         assert!(handle.call(move |conn| relink(conn, broken, b)).unwrap().unwrap());
         let favorites = handle
             .call(|conn| {
