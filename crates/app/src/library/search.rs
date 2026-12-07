@@ -70,7 +70,8 @@ enum Rank {
 }
 
 impl SearchIndex {
-    /// Reads every artist, album and track, the latter in library order.
+    /// Reads every artist, album and track, the latter in library order; missing and broken
+    /// tracks stay searchable.
     pub fn load(conn: &Connection) -> Result<Self> {
         let pairs = |sql: &str| -> Result<Vec<(i64, String)>> {
             let mut stmt = conn.prepare(sql)?;
