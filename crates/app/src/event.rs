@@ -1,4 +1,4 @@
-//! Events merged into the main loop: terminal input and OS signals.
+//! Events merged into the main loop: terminal input, OS signals, library and playback.
 
 use std::fmt;
 use std::sync::Arc;
@@ -11,6 +11,7 @@ use tokio::runtime::Runtime;
 
 use crate::consts::INPUT_POLL;
 use crate::library::search::SearchIndex;
+use crate::player::PlayerEvent;
 use crate::worker::Worker;
 
 #[derive(Debug)]
@@ -21,6 +22,7 @@ pub enum AppEvent {
     Quit(QuitReason),
     /// The library changed; carries its new search index.
     LibraryChanged(Arc<SearchIndex>),
+    Player(PlayerEvent),
 }
 
 #[derive(Debug, Clone, Copy)]
