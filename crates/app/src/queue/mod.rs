@@ -180,23 +180,27 @@ impl Queue {
 
     /// Binds to a new source; the stack is kept. Returns the pick to play: `start`, else the
     /// first entry of the source or, under shuffle, of the deck.
+    ///
+    /// Without a pick (no entries, or `start` is not among them), nothing is current.
     pub fn replace(&mut self, entries: Vec<SourceEntry>, start: Option<EntryId>) -> Option<Pick> {
         self.entries = entries;
         self.cursor = None;
         self.detached = false;
         self.changes.entries = true;
-        self.changes.deck |= self.deck.is_some();
-        if start.is_some_and(|id| self.entries.iter().all(|entry| entry.id != id)) {
-            return None;
-        }
         if self.deck.is_some() {
             self.deck = Some(Deck::new(self.ids(), start, false, &mut self.rng));
-            return self.deck_pick(Deck::next);
+            self.changes.deck = true;
         }
-        match start {
+        let pick = match start {
+            Some(id) if self.entries.iter().all(|entry| entry.id != id) => None,
+            _ if self.deck.is_some() => self.deck_pick(Deck::next),
             Some(id) => self.pick(id),
             None => self.entries.first().map(source_pick),
+        };
+        if pick.is_none() {
+            self.current = None;
         }
+        pick
     }
 
     /// The pick for an entry of the current source chosen directly; under shuffle, it moves
@@ -739,6 +743,19 @@ mod tests {
         assert_eq!(queue.replace(entries(3), Some(EntryId(9))), None);
         queue.set_shuffle(true);
         assert_eq!(queue.replace(entries(3), Some(EntryId(9))), None);
+        let order = queue.state().deck.unwrap().order;
+        assert!(state::is_permutation(&order, &queue.ids()), "the deck follows the source");
+    }
+
+    #[test]
+    fn a_source_without_a_pick_leaves_nothing_current() {
+        for shuffle in [false, true] {
+            let mut queue = playing(2);
+            queue.set_shuffle(shuffle);
+            assert_eq!(queue.replace(Vec::new(), None), None);
+            assert_eq!(queue.current(), None);
+            assert_eq!(queue.resume_pick(), None);
+        }
     }
 
     #[test]
