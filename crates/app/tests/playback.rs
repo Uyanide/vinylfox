@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app::player::{Notice, Player, PlayerEvent, Providers};
-use app::queue::{EntryId, Repeat, SourceEntry};
+use app::queue::{Current, EntryId, Queue, QueueState, Repeat, SourceEntry};
 use app::store::{Store, open, open_reader};
 use app::{LocalProvider, path_blob, sync};
 use engine::{Engine, Event, TestOutput};
@@ -500,4 +500,76 @@ fn stack_change_during_a_load_lines_up_after_it() {
     rig.player.push_next(script_track("x"));
     rig.render(2 * SINE);
     assert_eq!(rig.started(), 3, "{:?}", rig.log);
+}
+
+/// A queue over scripted ids whose current track is the first, as a restart finds it.
+fn restored(ids: &[&str]) -> Queue {
+    let current = Current { track: script_track(ids[0]), entry: Some(EntryId(1)) };
+    let state = QueueState {
+        entries: scripted(ids),
+        cursor: Some(0),
+        current: Some(current),
+        ..QueueState::default()
+    };
+    Queue::restore(state, fastrand::Rng::with_seed(1))
+}
+
+#[test]
+fn restore_loads_paused_at_the_saved_position() {
+    let mut rig = Rig::with(Scripted::provider(&[
+        ("a", ok(engine_fixture("sine.flac"))),
+        ("b", ok(engine_fixture("sine-b.flac"))),
+    ]));
+    rig.player.restore(restored(&["a", "b"]), Duration::from_millis(200));
+    rig.render(CHUNK);
+    assert!(rig.player.engine().is_paused());
+    assert!(rig.audio.iter().all(|&sample| sample == 0.0), "nothing heard while paused");
+    let at = rig.player.position().unwrap();
+    assert!(at.abs_diff(Duration::from_millis(200)) < Duration::from_millis(1), "at {at:?}");
+    rig.player.play();
+    rig.render(4 * CHUNK);
+    let from = 2 * SEGMENT;
+    assert_matches(&rig.audio[2 * CHUNK..], &reference()[from..from + 6 * CHUNK], "resumes there");
+}
+
+#[test]
+fn position_before_started_is_the_resume_target() {
+    let mut rig = Rig::with(Scripted::provider(&[(
+        "a",
+        Script { slow: true, ..ok(engine_fixture("sine.flac")) },
+    )]));
+    rig.player.restore(restored(&["a"]), Duration::from_millis(300));
+    assert_eq!(rig.player.position(), Some(Duration::from_millis(300)));
+}
+
+#[test]
+fn unplayable_restored_track_stops_with_one_notice() {
+    let mut rig = Rig::with(Scripted::provider(&[("a", broken()), ("b", broken())]));
+    let queue = restored(&["a", "b"]);
+    let state = queue.state();
+    rig.player.restore(queue, Duration::from_millis(300));
+    rig.render(CHUNK);
+    let told = rig.notices();
+    assert!(
+        matches!(told[..], [Notice::Unplayable { track, .. }] if *track == script_track("a")),
+        "{told:?}"
+    );
+    assert_eq!(rig.player.position(), None);
+    assert_eq!(rig.player.queue().state(), state);
+}
+
+#[test]
+fn play_after_a_sequential_end_replays_the_current_pick() {
+    let mut rig = Rig::with(Scripted::provider(&[
+        ("a", ok(engine_fixture("sine-a.flac"))),
+        ("b", ok(engine_fixture("sine-b.flac"))),
+    ]));
+    rig.player.play_source(scripted(&["a", "b"]), None);
+    rig.render(SINE + 4 * CHUNK);
+    assert_eq!(rig.started(), 2, "{:?}", rig.log);
+    rig.player.play();
+    rig.render(4 * CHUNK);
+    assert_eq!(rig.started(), 3, "{:?}", rig.log);
+    let current = rig.player.queue().current().map(|pick| pick.track.clone());
+    assert_eq!(current, Some(script_track("b")));
 }

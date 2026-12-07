@@ -3,12 +3,13 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use engine::{Engine, Event, Token};
 use provider::{Playback, Provider, TrackRef};
 use tokio::runtime::Handle;
 
-use crate::queue::{EntryId, Origin, Pick, Queue, Repeat, SourceEntry, StackId};
+use crate::queue::{Changes, EntryId, Origin, Pick, Queue, Repeat, SourceEntry, StackId};
 
 pub type Providers = HashMap<&'static str, Arc<dyn Provider>>;
 
@@ -46,11 +47,21 @@ enum Direction {
     Stay,
 }
 
+/// A pick being resolved to load.
+struct Loading {
+    request: RequestId,
+    pick: Pick,
+    direction: Direction,
+    /// Where a restored track starts; it loads paused.
+    resume: Option<Duration>,
+}
+
 /// A pick the engine was told to load.
 struct Loaded {
     token: Token,
     pick: Pick,
     direction: Direction,
+    resume: Option<Duration>,
 }
 
 /// The track lined up to follow the one heard.
@@ -76,7 +87,7 @@ pub struct Player {
     /// Resolves sent and not handled yet.
     in_flight: usize,
     /// The latest load being resolved; older results are dropped.
-    loading: Option<(RequestId, Pick, Direction)>,
+    loading: Option<Loading>,
     loaded: Option<Loaded>,
     lined: Option<Lined>,
     /// Next tracks taken back from the engine, which may have started before it got the word.
@@ -128,6 +139,54 @@ impl Player {
             Some(pick) => self.navigate(pick, direction),
             None => self.stop(),
         }
+    }
+
+    /// Takes a saved queue and loads its current track paused at `at`; one that cannot play
+    /// is told and stops, keeping the queue.
+    pub fn restore(&mut self, queue: Queue, at: Duration) {
+        self.stop();
+        self.queue = queue;
+        self.engine.pause();
+        if let Some(pick) = self.queue.resume_pick() {
+            self.failures = 0;
+            self.load(pick, Direction::Stay, Some(at));
+        }
+    }
+
+    /// Resumes; with nothing loaded (stopped, or past a sequential end), loads the current
+    /// pick, else the first.
+    pub fn play(&mut self) {
+        let idle = self.heard.is_none()
+            && self.loading.is_none()
+            && self.loaded.is_none()
+            && self.lined.is_none();
+        if !idle {
+            self.engine.play();
+            return;
+        }
+        match self.queue.resume_pick() {
+            Some(pick) => self.navigate(pick, Direction::Stay),
+            None => match self.queue.manual_next() {
+                Some(pick) => self.navigate(pick, Direction::Forward),
+                None => self.engine.play(),
+            },
+        }
+    }
+
+    /// Position in the current track; before a restored track starts, where it will.
+    pub fn position(&self) -> Option<Duration> {
+        let heard = self.heard.as_ref().and_then(|heard| {
+            self.engine.position().filter(|position| position.token == heard.token)
+        });
+        if let Some(position) = heard {
+            return Some(position.at);
+        }
+        let loading = self.loading.as_ref().and_then(|loading| loading.resume);
+        loading.or_else(|| self.loaded.as_ref().and_then(|loaded| loaded.resume))
+    }
+
+    pub fn take_changes(&mut self) -> Changes {
+        self.queue.take_changes()
     }
 
     pub fn pick(&mut self, id: EntryId) {
@@ -221,17 +280,19 @@ impl Player {
     /// A user's choice: a fresh run of failures.
     fn navigate(&mut self, pick: Pick, direction: Direction) {
         self.failures = 0;
-        self.load(pick, direction);
+        self.load(pick, direction, None);
     }
 
-    /// Navigation starts playback, also when paused.
-    fn load(&mut self, pick: Pick, direction: Direction) {
-        self.engine.play();
+    /// Navigation starts playback, also when paused; a restore (`resume`) keeps it paused.
+    fn load(&mut self, pick: Pick, direction: Direction, resume: Option<Duration>) {
+        if resume.is_none() {
+            self.engine.play();
+        }
         self.held.clear();
         self.withdraw_lined();
         self.loaded = None;
         let request = self.resolve(&pick);
-        self.loading = Some((request, pick, direction));
+        self.loading = Some(Loading { request, pick, direction, resume });
     }
 
     fn resolve(&mut self, pick: &Pick) -> RequestId {
@@ -262,13 +323,16 @@ impl Player {
             Ok(Playback::Remote) => Err("remote playback is not supported".to_owned()),
             Err(error) => Err(error.to_string()),
         };
-        if let Some((_, pick, direction)) =
-            self.loading.take_if(|(loading, ..)| *loading == request)
+        if let Some(Loading { pick, direction, resume, .. }) =
+            self.loading.take_if(|loading| loading.request == request)
         {
             match source {
                 Ok(source) => {
                     let token = self.engine.load(source);
-                    self.loaded = Some(Loaded { token, pick, direction });
+                    if let Some(at) = resume {
+                        self.engine.seek(at);
+                    }
+                    self.loaded = Some(Loaded { token, pick, direction, resume });
                 }
                 Err(reason) => self.load_failed(pick, direction, reason, notices),
             }
@@ -412,7 +476,7 @@ impl Player {
             Direction::Backward | Direction::Stay => self.queue.prev(),
         };
         match skip {
-            Some(next) if next.origin != Origin::Again => self.load(next, direction),
+            Some(next) if next.origin != Origin::Again => self.load(next, direction, None),
             _ => self.stop(),
         }
     }
