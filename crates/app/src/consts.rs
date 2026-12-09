@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use crate::ui::layout::{Column, ColumnSpec, Part};
+
 // Identity: the only place the project name appears in code.
 pub const APP_NAME: &str = "vinylfox";
 pub const LOG_ENV_VAR: &str = "VINYLFOX_LOG";
@@ -77,6 +79,43 @@ pub const LOOP_TICK: Duration = Duration::from_millis(50);
 pub const INPUT_POLL: Duration = Duration::from_millis(100);
 pub const RUNTIME_WORKERS: usize = 2;
 pub const QUIT_KEY: char = 'q';
+
+// UI
+/// Below this the app draws only a "terminal too small" message.
+pub const MIN_TERMINAL_WIDTH: u16 = 60;
+pub const MIN_TERMINAL_HEIGHT: u16 = 16;
+/// Keys of the pages, in tab order: Play, Queue, Search, Playlists, Local.
+pub const PAGE_KEYS: [char; 5] = ['1', '2', '3', '4', '5'];
+/// Fallback accent, a terminal palette index: 4 is ANSI blue.
+pub const DEFAULT_ACCENT: u8 = 4;
+/// Now-playing card beside every page but Play, borders included.
+pub const CARD_WIDTH: u16 = 28;
+/// Cells a page box takes beside its columns: two borders and a 2-cell inset on each side.
+pub const PAGE_BOX_CHROME: u16 = 6;
+/// Distance of border labels (tabs, hints, counts) from the box corners.
+pub const BOX_TITLE_INSET: u16 = 2;
+pub const COLUMN_GAP: u16 = 2;
+/// Track table columns in display order; spare width goes 3:2:2 to title, artist, album.
+pub const COLUMNS: &[ColumnSpec] = &[
+    ColumnSpec { column: Column::Title, min: 18, flex: 3 },
+    ColumnSpec { column: Column::Artist, min: 10, flex: 2 },
+    ColumnSpec { column: Column::Album, min: 14, flex: 2 },
+    ColumnSpec { column: Column::Duration, min: 5, flex: 0 },
+    ColumnSpec { column: Column::Quality, min: 12, flex: 0 },
+];
+/// Hidden first to last until a page fits; the title always stays.
+/// One order over card and columns keeps a wider terminal from ever showing less.
+pub const HIDE_ORDER: &[Part] = &[
+    Part::Column(Column::Quality),
+    Part::Column(Column::Album),
+    Part::Card,
+    Part::Column(Column::Duration),
+    Part::Column(Column::Artist),
+];
+pub const NOTICE_LIFETIME: Duration = Duration::from_secs(4);
+/// The oldest notice gives way to a new one beyond this.
+pub const NOTICE_MAX_SHOWN: usize = 3;
+pub const NOTICE_MAX_WIDTH: u16 = 48;
 
 // Shutdown
 /// Wait for worker threads, counted from the stop request; one `INPUT_POLL` plus slack.

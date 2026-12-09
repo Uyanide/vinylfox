@@ -18,6 +18,7 @@ pub mod state;
 pub mod store;
 mod terminal;
 mod text;
+mod ui;
 mod worker;
 
 pub use library::filter::FilterSet;

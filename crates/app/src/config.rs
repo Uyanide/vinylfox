@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Deserializer, de};
 
-use crate::consts::{DEFAULT_ARTIST_SEPARATORS, REPLAYGAIN_DB_RANGE};
+use crate::consts::{DEFAULT_ACCENT, DEFAULT_ARTIST_SEPARATORS, REPLAYGAIN_DB_RANGE};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -15,6 +15,20 @@ pub struct Config {
     pub log: LogConfig,
     pub library: LibraryConfig,
     pub playback: PlaybackConfig,
+    pub ui: UiConfig,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    /// Terminal palette index of the accent color.
+    pub accent: u8,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self { accent: DEFAULT_ACCENT }
+    }
 }
 
 #[derive(Debug, Deserialize)]

@@ -11,15 +11,9 @@ use provider::Provider;
 use tokio::runtime::Runtime;
 
 use anyhow::{Result, bail};
-use crossterm::event::{KeyCode, KeyEventKind};
-use ratatui::layout::{Constraint, Flex, Layout};
-use ratatui::text::Line;
-use ratatui::widgets::Paragraph;
 
 use crate::config::{Config, PlaybackConfig};
-use crate::consts::{
-    APP_NAME, LOOP_TICK, QUIT_KEY, RUNTIME_SHUTDOWN, RUNTIME_WORKERS, THREAD_JOIN_TIMEOUT,
-};
+use crate::consts::{LOOP_TICK, RUNTIME_SHUTDOWN, RUNTIME_WORKERS, THREAD_JOIN_TIMEOUT};
 use crate::event::{self, AppEvent, QuitReason};
 use crate::library::Library;
 use crate::library::local::LocalProvider;
@@ -28,6 +22,7 @@ use crate::player::{Player, PlayerEvent, Providers};
 use crate::session::Session;
 use crate::store::{self, Store};
 use crate::terminal::{self, Tui};
+use crate::ui::{self, Outcome, Ui, View};
 
 /// Runs until quit, then shuts down: input and library threads, the final playback save,
 /// engine, tokio runtime, terminal, database.
@@ -46,7 +41,8 @@ pub fn run(store: Store, db: &Path, config: &Config) -> Result<()> {
         .and_then(|mut tui| {
             // Input starts only once raw mode is on.
             let result = event::spawn_input(tx, Arc::clone(&stop)).and_then(|input| {
-                let result = event_loop(&mut tui, &rx, session.as_mut());
+                let mut ui = Ui::new(&config.ui);
+                let result = event_loop(&mut tui, &mut ui, &rx, session.as_mut());
                 // Both threads stop concurrently and share one join deadline.
                 let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
                 stop.store(true, Ordering::SeqCst);
@@ -102,53 +98,49 @@ fn start_playback(
 
 fn event_loop(
     tui: &mut Tui,
+    ui: &mut Ui,
     rx: &Receiver<AppEvent>,
     mut session: Option<&mut Session>,
 ) -> Result<QuitReason> {
     let mut search: Option<Arc<SearchIndex>> = None;
-    draw(tui, search.as_deref())?;
+    let mut dirty = true;
     loop {
-        let event = rx.recv_timeout(LOOP_TICK);
-        if let Some(session) = session.as_deref_mut() {
-            session.tick(Instant::now());
+        if dirty {
+            let view = View { tracks: search.as_deref().map(SearchIndex::track_count) };
+            tui.draw(|frame| ui.draw(frame, &view))?;
+            dirty = false;
         }
+        let event = rx.recv_timeout(LOOP_TICK);
+        let now = Instant::now();
+        if let Some(session) = session.as_deref_mut() {
+            session.tick(now);
+        }
+        dirty |= ui.tick(now);
         match event {
-            Ok(AppEvent::Resize) => draw(tui, search.as_deref())?,
+            Ok(AppEvent::Resize) => dirty = true,
             Ok(AppEvent::LibraryChanged(index)) => {
-                draw(tui, Some(&index))?;
                 search = Some(index);
+                dirty = true;
             }
-            Ok(AppEvent::Key(key))
-                if key.kind == KeyEventKind::Press && key.code == KeyCode::Char(QUIT_KEY) =>
-            {
-                return Ok(QuitReason::Key);
-            }
+            Ok(AppEvent::Key(key)) => match ui.key(key) {
+                Outcome::Quit => return Ok(QuitReason::Key),
+                Outcome::Redraw => dirty = true,
+                Outcome::Ignored => {}
+            },
             Ok(AppEvent::Player(event)) => {
                 if let Some(session) = session.as_deref_mut() {
                     for notice in session.handle(event) {
                         tracing::info!(?notice, "playback");
+                        ui.notify(ui::strings::notice(&notice), now);
+                        dirty = true;
                     }
                 }
             }
-            Ok(AppEvent::Key(_)) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {}
             Ok(AppEvent::Quit(reason)) => return Ok(reason),
             Err(RecvTimeoutError::Disconnected) => bail!("all event sources stopped"),
         }
     }
-}
-
-/// Placeholder frame until the views exist.
-fn draw(tui: &mut Tui, search: Option<&SearchIndex>) -> Result<()> {
-    tui.draw(|frame| {
-        let area = frame.area();
-        let size = format!("{}x{}", area.width, area.height);
-        let tracks =
-            search.map_or_else(String::new, |index| format!("{} tracks", index.track_count()));
-        let [middle] = Layout::vertical([Constraint::Length(3)]).flex(Flex::Center).areas(area);
-        let text = Paragraph::new(vec![Line::from(APP_NAME), Line::from(size), Line::from(tracks)]);
-        frame.render_widget(text.centered(), middle);
-    })?;
-    Ok(())
 }
 
 /// Debug aid for "no thread outlives shutdown": expect 1 (main).
