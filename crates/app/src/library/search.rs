@@ -1,18 +1,16 @@
 //! In-memory search over track titles, artists and albums.
 //!
-//! Text is folded by [`text::words`]; a Han character also matches any non-empty prefix of
-//! any of its readings, which covers full pinyin, initials, mixes and polyphones.
+//! Matching is [`text::contains`]: folded text, pinyin included.
 #![cfg_attr(not(test), expect(dead_code, reason = "first caller of queries is the search view"))]
 
 use std::collections::HashMap;
 
 use anyhow::Result;
-use pinyin::ToPinyinMulti;
 use rusqlite::Connection;
 
 use super::filter::{ORDERED_TRACKS, TRACK_ORDER};
 use super::index::blob_path;
-use crate::text;
+use crate::text::{self, MAX_TERM};
 
 /// Rows to index, each list in library order.
 #[derive(Debug, Default)]
@@ -114,7 +112,7 @@ impl SearchIndex {
     }
 
     pub fn build(rows: Rows) -> Self {
-        let entry = |(id, name): &(i64, String)| Entry { id: *id, text: fold(name) };
+        let entry = |(id, name): &(i64, String)| Entry { id: *id, text: text::joined(name) };
         let artists: Vec<Entry> = rows.artists.iter().map(entry).collect();
         let albums: Vec<Entry> = rows.albums.iter().map(entry).collect();
         let positions = |entries: &[Entry]| -> HashMap<i64, u32> {
@@ -125,7 +123,7 @@ impl SearchIndex {
             .tracks
             .into_iter()
             .map(|track| TrackEntry {
-                entry: Entry { id: track.id, text: fold(&track.title) },
+                entry: Entry { id: track.id, text: text::joined(&track.title) },
                 artists: track.artists.iter().filter_map(|id| artist_at.get(id).copied()).collect(),
                 album: track.album.and_then(|id| album_at.get(&id).copied()),
             })
@@ -140,12 +138,7 @@ impl SearchIndex {
     /// Every whitespace-separated term must match; a track term may match its title, one
     /// of its artists or its album.
     pub fn search(&self, query: &str) -> Hits {
-        // Past `MAX_TERM` a term is cut short, which only widens what it matches.
-        let terms: Vec<Box<[char]>> = query
-            .split_whitespace()
-            .map(|term| -> Box<[char]> { fold(term).iter().copied().take(MAX_TERM).collect() })
-            .filter(|term| !term.is_empty())
-            .collect();
+        let terms = text::terms(query);
         if terms.is_empty() {
             return Hits::default();
         }
@@ -154,7 +147,7 @@ impl SearchIndex {
         let named = |entries: &[Entry]| -> Vec<Vec<bool>> {
             terms
                 .iter()
-                .map(|term| entries.iter().map(|entry| contains(&entry.text, term)).collect())
+                .map(|term| entries.iter().map(|entry| text::contains(&entry.text, term)).collect())
                 .collect()
         };
         let (artist_hits, album_hits) = (named(&self.artists), named(&self.albums));
@@ -175,7 +168,7 @@ impl SearchIndex {
                 terms.iter().zip(&artist_hits).zip(&album_hits).all(|((term, artists), albums)| {
                     track.artists.iter().any(|&at| artists[at as usize])
                         || track.album.is_some_and(|at| albums[at as usize])
-                        || contains(&track.entry.text, term)
+                        || text::contains(&track.entry.text, term)
                 })
             })
             .map(|track| (rank(&track.entry.text, &whole), track.entry.id))
@@ -189,84 +182,19 @@ impl SearchIndex {
     }
 }
 
-/// Longest term the matcher's bitset holds: one bit per position, plus the end.
-const MAX_TERM: usize = u128::BITS as usize - 1;
-
-fn fold(text: &str) -> Box<[char]> {
-    text::words(text).iter().flat_map(|word| word.chars()).collect()
-}
-
 fn file_stem(path: Vec<u8>) -> String {
     let path = blob_path(path);
     path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 fn rank(text: &[char], query: &[char]) -> Rank {
-    if matches(text, query, true, true) {
+    if text::matches(text, query, true, true) {
         Rank::Exact
-    } else if matches(text, query, true, false) {
+    } else if text::matches(text, query, true, false) {
         Rank::Prefix
     } else {
         Rank::Inside
     }
-}
-
-fn contains(text: &[char], term: &[char]) -> bool {
-    matches(text, term, false, false)
-}
-
-/// Whether `term` matches `text` from its start (`anchored`) or anywhere, through to its
-/// end if `to_end`.
-///
-/// Tracks the set of term positions reached so far as a bitset, so polyphones sharing
-/// prefixes cost O(text x term) instead of backtracking. `term` holds at most `MAX_TERM`.
-fn matches(text: &[char], term: &[char], anchored: bool, to_end: bool) -> bool {
-    let len = term.len();
-    let done = 1u128 << len;
-    let mut reached = 1u128;
-    for &c in text {
-        if !anchored {
-            reached |= 1;
-        }
-        if reached & done != 0 && !to_end {
-            return true;
-        }
-        let mut next = 0u128;
-        let mut readings = None;
-        let mut pending = reached & (done - 1);
-        while pending != 0 {
-            let j = pending.trailing_zeros() as usize;
-            pending &= pending - 1;
-            let query = term[j];
-            if c == query {
-                next |= 1 << (j + 1);
-            }
-            if !query.is_ascii_lowercase() {
-                continue;
-            }
-            let Some(multi) = *readings.get_or_insert_with(|| c.to_pinyin_multi()) else {
-                continue;
-            };
-            for reading in multi {
-                for (k, letter) in (j..len).zip(reading.plain().chars()) {
-                    if !same_letter(letter, term[k]) {
-                        break;
-                    }
-                    next |= 1 << (k + 1);
-                }
-            }
-        }
-        reached = next;
-        if anchored && reached == 0 {
-            return false;
-        }
-    }
-    reached & done != 0
-}
-
-/// `ü` is typed as `v` by convention, or as `u`.
-fn same_letter(reading: char, query: char) -> bool {
-    reading == query || (reading == 'ü' && matches!(query, 'v' | 'u'))
 }
 
 #[cfg(test)]
