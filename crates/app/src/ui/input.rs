@@ -92,7 +92,12 @@ impl Input {
             }
             Edit::DeleteWord => {
                 let head = &self.text[..self.cursor];
-                let start = head.trim_end().rfind(char::is_whitespace).map_or(0, |at| at + 1);
+                // Whitespace may be wider than a byte, e.g. the ideographic space.
+                let word = head.trim_end();
+                let start = word
+                    .char_indices()
+                    .rfind(|(_, c)| c.is_whitespace())
+                    .map_or(0, |(at, c)| at + c.len_utf8());
                 self.text.replace_range(start..self.cursor, "");
                 self.cursor = start;
             }
@@ -152,6 +157,14 @@ mod tests {
         press(&mut input, "ctrl+u");
         assert_eq!(input.text(), "");
         assert_eq!(press(&mut input, "esc"), Outcome::Leave);
+    }
+
+    #[test]
+    fn deletes_a_word_after_a_wide_space() {
+        let mut input = Input::default();
+        input.paste("周杰伦\u{3000}晴天");
+        press(&mut input, "ctrl+w");
+        assert_eq!(input.text(), "周杰伦\u{3000}");
     }
 
     #[test]
