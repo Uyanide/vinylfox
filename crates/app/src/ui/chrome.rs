@@ -25,7 +25,7 @@ fn hinted(page: Page) -> &'static [Action] {
 pub fn too_small(frame: &mut Frame, area: Rect, theme: Theme) {
     let text = strings::too_small(area.width, area.height, MIN_TERMINAL_WIDTH, MIN_TERMINAL_HEIGHT);
     let [middle] = Layout::vertical([Constraint::Length(1)]).flex(Flex::Center).areas(area);
-    frame.render_widget(Paragraph::new(text).style(theme.dim()).centered(), middle);
+    frame.render_widget(Paragraph::new(text).style(theme.text()).centered(), middle);
 }
 
 /// Width the tab labels take in a page box's top border, insets included.
@@ -52,7 +52,7 @@ pub fn page_box(
     tabs(frame, area, page, keymap, theme);
     box_hints(frame, area, page, keymap, theme);
     if let Some(counts) = counts {
-        let line = padded(vec![Span::raw(counts)]).style(theme.dim());
+        let line = padded(vec![Span::raw(counts)]).style(theme.text());
         let x = area.right().saturating_sub(LABEL_INSET + width(&line));
         put(frame, line, x, area.bottom() - 1, area.right());
     }
@@ -81,9 +81,9 @@ fn tabs(frame: &mut Frame, area: Rect, page: Page, keymap: &Keymap, theme: Theme
     for each in Page::ALL {
         let key = tab_key(keymap, each);
         let label = if each == page {
-            tab(key, each).style(theme.highlight())
+            tab(key, each).style(theme.selected())
         } else {
-            tab(key.map(|key| key.style(theme.dim())), each)
+            tab(key.map(|key| key.style(theme.key())), each).style(theme.text())
         };
         x = put(frame, label, x, area.y, area.right()) + LABEL_GAP;
     }
@@ -94,7 +94,7 @@ fn box_hints(frame: &mut Frame, area: Rect, page: Page, keymap: &Keymap, theme: 
     let items = hinted(page).iter().filter_map(|&action| {
         keymap.keys(action).first().map(|key| (key.to_string(), strings::action(action)))
     });
-    let hints = padded(hints(items, theme));
+    let hints = padded(hints(items, theme)).style(theme.text());
     put(frame, hints, area.x + LABEL_INSET, area.bottom() - 1, area.right());
 }
 
@@ -111,15 +111,15 @@ fn tab(key: Option<Span<'static>>, page: Page) -> Line<'static> {
     padded(spans)
 }
 
-/// Each key in the accent, then its label; items `GAP` apart.
+/// Each key, then its label; items `GAP` apart.
 fn hints(items: impl Iterator<Item = (String, &'static str)>, theme: Theme) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     for (key, label) in items {
         if !spans.is_empty() {
             spans.push(Span::raw(" ".repeat(GAP.into())));
         }
-        spans.push(Span::styled(key, theme.accent()));
-        spans.push(Span::styled(format!(" {label}"), theme.dim()));
+        spans.push(Span::styled(key, theme.key()));
+        spans.push(Span::raw(format!(" {label}")));
     }
     spans
 }

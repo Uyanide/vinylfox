@@ -15,7 +15,16 @@ pub const GAP: u16 = 2;
 /// Cells between a popup's border and its text, on each side.
 pub const POPUP_PADDING: u16 = 1;
 
-/// Colors come from the terminal palette, so the terminal's theme decides how they look.
+/// Terminal foreground: the one color of text, whatever its identity.
+const TEXT: Color = Color::Reset;
+/// Non-text structure only: terminal themes may make it too dim to read text in.
+const STRUCTURE: Color = Color::DarkGray;
+
+/// One style per identity of what is drawn; every element takes one, so none inherits the
+/// cell under it.
+///
+/// Text differs by hue, weight and reversal, never by brightness: how bright a palette gray
+/// is depends on the terminal's theme.
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     accent: Color,
@@ -27,27 +36,40 @@ impl Theme {
         Self { accent: Color::Indexed(accent) }
     }
 
-    pub fn accent(self) -> Style {
+    /// Anything read: content, details, labels, messages.
+    pub fn text(self) -> Style {
+        Style::new().fg(TEXT)
+    }
+
+    /// A key spelling, wherever it is shown.
+    pub fn key(self) -> Style {
         Style::new().fg(self.accent)
     }
 
-    /// The active tab and other selected labels: the accent as background.
+    /// Titles of overlays and of sections within them.
+    pub fn heading(self) -> Style {
+        Style::new().fg(self.accent).add_modifier(Modifier::BOLD)
+    }
+
+    /// Borders of the page box and the card.
+    pub fn border(self) -> Style {
+        Style::new().fg(STRUCTURE)
+    }
+
+    /// Borders of a window drawn over the page: overlays, notices.
+    pub fn popup_border(self) -> Style {
+        Style::new().fg(self.accent)
+    }
+
+    /// Where the user is: the active tab, the current page's help section.
     ///
     /// Reversed rather than a fixed foreground, so the text takes the terminal's background.
-    pub fn highlight(self) -> Style {
+    pub fn selected(self) -> Style {
         Style::new().fg(self.accent).add_modifier(Modifier::BOLD | Modifier::REVERSED)
     }
 
     /// The cell under a text input's cursor; the terminal's own cursor stays hidden.
     pub fn cursor(self) -> Style {
-        Style::new().add_modifier(Modifier::REVERSED)
-    }
-
-    pub fn border(self) -> Style {
-        Style::new().fg(Color::DarkGray)
-    }
-
-    pub fn dim(self) -> Style {
-        Style::new().fg(Color::DarkGray)
+        Style::new().fg(TEXT).add_modifier(Modifier::REVERSED)
     }
 }

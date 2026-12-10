@@ -47,7 +47,7 @@ impl Notices {
             if y + HEIGHT > inside.bottom() {
                 break;
             }
-            let line = Line::from(text.as_str());
+            let line = Line::from(text.as_str()).style(theme.text());
             let text_width = u16::try_from(line.width()).unwrap_or(u16::MAX);
             let width = text_width
                 .saturating_add(2 * POPUP_PADDING + 2)
@@ -55,7 +55,7 @@ impl Notices {
                 .min(inside.width);
             let rect = Rect::new(inside.right() - width, y, width, HEIGHT);
             let block = Block::bordered()
-                .border_style(theme.accent())
+                .border_style(theme.popup_border())
                 .padding(Padding::horizontal(POPUP_PADDING));
             frame.render_widget(Clear, rect);
             frame.render_widget(Paragraph::new(line).block(block), rect);

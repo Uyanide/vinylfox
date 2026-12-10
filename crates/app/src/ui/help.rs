@@ -113,14 +113,14 @@ impl Help {
     /// Draws the overlay inside `area`, the page area.
     pub fn draw(&self, frame: &mut Frame, area: Rect, page: Page, keymap: &Keymap, theme: Theme) {
         let window = area.inner(OVERLAY_MARGIN);
-        let block = Block::bordered().border_style(theme.accent());
+        let block = Block::bordered().border_style(theme.popup_border());
         let inner = block.inner(window).inner(Margin::new(CONTENT_INSET, 0));
         frame.render_widget(Clear, window);
         frame.render_widget(block, window);
-        let title = chrome::padded(vec![Span::raw(strings::HELP_TITLE)]).style(theme.accent());
+        let title = chrome::padded(vec![Span::raw(strings::HELP_TITLE)]).style(theme.heading());
         chrome::put(frame, title, window.x + LABEL_INSET, window.y, window.right());
         let path = strings::config_file(&self.config_file.display().to_string());
-        let path = chrome::padded(vec![Span::raw(path)]).style(theme.dim());
+        let path = chrome::padded(vec![Span::raw(path)]).style(theme.text());
         let right = window.right().saturating_sub(LABEL_INSET);
         chrome::put(frame, path, window.x + LABEL_INSET, window.bottom() - 1, right);
 
@@ -128,16 +128,16 @@ impl Help {
         if self.focused || !self.query.text().is_empty() {
             let (before, after) = self.query.split();
             let mut spans = vec![
-                Span::styled(strings::QUERY_PROMPT, theme.accent()),
-                Span::raw(before.to_owned()),
+                Span::styled(strings::QUERY_PROMPT, theme.key()),
+                Span::styled(before.to_owned(), theme.text()),
             ];
             if self.focused {
                 let mut rest = after.chars();
                 let under = rest.next().map_or_else(|| " ".to_owned(), String::from);
                 spans.push(Span::styled(under, theme.cursor()));
-                spans.push(Span::raw(rest.as_str().to_owned()));
+                spans.push(Span::styled(rest.as_str().to_owned(), theme.text()));
             } else {
-                spans.push(Span::raw(after.to_owned()));
+                spans.push(Span::styled(after.to_owned(), theme.text()));
             }
             frame.render_widget(Line::from(spans), Rect { height: 1, ..inner });
             table.y += 2;
@@ -147,7 +147,7 @@ impl Help {
         let rows = rows(page, keymap, self.query.text());
         self.viewport.set(usize::from(table.height));
         if rows.is_empty() {
-            frame.render_widget(Line::from(strings::NO_MATCHING_KEYS).style(theme.dim()), table);
+            frame.render_widget(Line::from(strings::NO_MATCHING_KEYS).style(theme.text()), table);
             return;
         }
         // Widths from every row, so columns stay put while the query changes.
@@ -175,16 +175,17 @@ impl Help {
             match row {
                 Row::Blank => {}
                 Row::Section { title, current } => {
-                    let style = if *current { theme.highlight() } else { theme.accent() };
+                    let style = if *current { theme.selected() } else { theme.heading() };
                     let line = Line::from(Span::styled(*title, style));
                     chrome::put(frame, line, table.x, y, table.right());
                 }
                 Row::Binding { keys, description, config_key } => {
-                    let keys = Line::from(Span::styled(keys.as_str(), theme.accent()));
+                    let keys = Line::from(Span::styled(keys.as_str(), theme.key()));
                     chrome::put(frame, keys, table.x, y, description_x.min(table.right()));
-                    chrome::put(frame, Line::from(*description), description_x, y, table.right());
+                    let description = Line::from(*description).style(theme.text());
+                    chrome::put(frame, description, description_x, y, table.right());
                     if show_config && !config_key.is_empty() {
-                        let line = Line::from(config_key.as_str()).style(theme.dim());
+                        let line = Line::from(config_key.as_str()).style(theme.text());
                         chrome::put(frame, line, config_x, y, table.right());
                     }
                 }
