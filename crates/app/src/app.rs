@@ -172,7 +172,8 @@ fn event_loop(
                 let outcome = match event {
                     Ok(AppEvent::Key(key)) => ui.key(key, now),
                     Ok(AppEvent::Mouse(mouse)) => {
-                        let view = view(&search, session.as_deref(), current.as_ref(), None);
+                        let view =
+                            view(&search, session.as_deref(), current.as_ref(), details.as_ref());
                         ui.mouse(mouse, &view, now)
                     }
                     _ => unreachable!("matched above"),

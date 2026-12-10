@@ -152,7 +152,8 @@ impl Block<'_> {
         };
         let bar = Rect { y, height: 1, ..area };
         row(frame, self.bar(played, area.width), y);
-        if duration.is_some() && y < area.bottom() {
+        // Without a position, as when stopped, there is nothing to seek.
+        if position.is_some() && duration.is_some() && y < area.bottom() {
             targets.add(bar, Target::Seek);
         }
         row(frame, self.times(position, duration, area.width), y + 1);

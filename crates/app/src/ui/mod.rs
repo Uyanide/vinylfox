@@ -141,7 +141,7 @@ impl Ui {
                 match target {
                     Target::Action(action) => self.act(action, now),
                     Target::Seek => {
-                        let Some(duration) = Now::of(view.session, None).duration() else {
+                        let Some(duration) = Now::of(view.session, view.details).duration() else {
                             return Outcome::Ignored;
                         };
                         let to = Duration::from_secs_f64(duration.as_secs_f64() * share);
