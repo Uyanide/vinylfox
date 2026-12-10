@@ -82,7 +82,7 @@ impl Theme {
     }
 
     /// Where the user is, or what is on: the active tab, the current page's help section, a
-    /// control whose mode is on (shuffle, repeat, favorite).
+    /// control that is on (play, shuffle, repeat, favorite).
     ///
     /// Reversed rather than a fixed foreground, so the text takes the terminal's background.
     pub fn selected(self) -> Style {

@@ -50,7 +50,7 @@ pub struct Now {
     pub playback: bool,
     /// `None` with nothing current.
     pub track: Option<Track>,
-    /// A click on play/pause pauses.
+    /// Playback goes on or is starting, so a click on play/pause pauses.
     pub running: bool,
     pub shuffle: bool,
     pub repeat: Repeat,
@@ -247,12 +247,11 @@ impl Block<'_> {
         targets.add(Rect { x, width: bar_width, ..area }, Target::Volume);
     }
 
-    /// What a control says; play/pause names what a click does.
+    /// What a control says; one text in every state, which selection shows.
     fn label(&self, action: Action) -> &'static str {
         match action {
             Action::Previous => strings::PREVIOUS,
             Action::Next => strings::NEXT,
-            Action::PlayPause if self.now.running => strings::PAUSE,
             Action::PlayPause => strings::PLAY,
             Action::Shuffle => strings::SHUFFLE,
             Action::Repeat => strings::repeat(self.now.repeat),
@@ -269,6 +268,8 @@ impl Block<'_> {
 
     fn active(&self, action: Action) -> bool {
         match action {
+            // On while a click would pause, so what is shown and what a click does agree.
+            Action::PlayPause => self.now.running,
             Action::Shuffle => self.now.shuffle,
             Action::Repeat => self.now.repeat != Repeat::Off,
             Action::Like => self.now.favorite(),
@@ -356,10 +357,10 @@ mod tests {
     }
 
     #[test]
-    fn play_pause_names_what_a_click_does() {
+    fn play_is_on_while_a_click_would_pause() {
         let running = Now { running: true, ..Now::default() };
-        assert_eq!(block(&running).label(Action::PlayPause), strings::PAUSE);
-        assert_eq!(block(&Now::default()).label(Action::PlayPause), strings::PLAY);
+        assert!(block(&running).active(Action::PlayPause));
+        assert!(!block(&Now::default()).active(Action::PlayPause));
     }
 
     #[test]

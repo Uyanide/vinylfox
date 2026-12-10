@@ -114,11 +114,10 @@ pub const VOLUME: &str = "音量";
 /// Something the user asked for failed; the reason went to the log.
 pub const COMMAND_FAILED: &str = "操作失败, 原因见日志";
 
-/// Labels of the playback controls; the play control names what a click does.
+/// Labels of the playback controls; each names its control, whatever state it is in.
 pub const PREVIOUS: &str = "上一首";
 pub const NEXT: &str = "下一首";
 pub const PLAY: &str = "播放";
-pub const PAUSE: &str = "暂停";
 pub const SHUFFLE: &str = "随机";
 pub const FAVORITE: &str = "收藏";
 
