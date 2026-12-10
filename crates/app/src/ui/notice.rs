@@ -8,6 +8,7 @@ use ratatui::layout::{Margin, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Clear, Padding, Paragraph};
 
+use crate::ui::mouse::Targets;
 use crate::ui::theme::{POPUP_PADDING, Theme};
 
 const NOTICE_LIFETIME: Duration = Duration::from_secs(4);
@@ -38,7 +39,7 @@ impl Notices {
     }
 
     /// Newest on top, inside `area`'s border; a long text is cut at the box edge.
-    pub fn draw(&self, frame: &mut Frame, area: Rect, theme: Theme) {
+    pub fn draw(&self, frame: &mut Frame, area: Rect, theme: Theme, targets: &mut Targets) {
         // One text line between two borders.
         const HEIGHT: u16 = 3;
         let inside = area.inner(Margin::new(1, 1));
@@ -58,6 +59,7 @@ impl Notices {
                 .border_style(theme.popup_border())
                 .padding(Padding::horizontal(POPUP_PADDING));
             frame.render_widget(Clear, rect);
+            targets.cover(rect);
             frame.render_widget(Paragraph::new(line).block(block), rect);
             y += HEIGHT;
         }

@@ -93,9 +93,12 @@ fn tabs(
     targets: &mut Targets,
 ) {
     let mut x = area.x + LABEL_INSET;
+    // Long keys may push the labels past the inset on the right, which keeps the corner.
+    let right = area.right().saturating_sub(LABEL_INSET);
     for each in Page::ALL {
         let key = tab_key(keymap, each);
-        let shown = Rect::new(x, area.y, width(&tab(key.clone(), each)), 1);
+        let full = width(&tab(key.clone(), each));
+        let shown = Rect::new(x, area.y, full.min(right.saturating_sub(x)), 1);
         let label = if each == page {
             tab(key, each).style(theme.selected())
         } else if targets.hovered(shown) {
@@ -103,9 +106,9 @@ fn tabs(
         } else {
             tab(key.map(|key| key.style(theme.key())), each).style(theme.text())
         };
-        let end = put(frame, label, x, area.y, area.right());
-        targets.add(Rect { width: end - x, ..shown }, Target::Action(Action::page(each)));
-        x = end + LABEL_GAP;
+        put(frame, label, x, area.y, right);
+        targets.add(shown, Target::Action(Action::page(each)));
+        x = shown.right() + LABEL_GAP;
     }
 }
 

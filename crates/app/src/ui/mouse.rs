@@ -17,8 +17,8 @@ pub enum Target {
 
 #[derive(Debug, Default)]
 pub struct Targets {
-    /// In drawing order; a later one lies on top.
-    drawn: Vec<(Rect, Target)>,
+    /// In drawing order; a later one lies on top, and `None` hides what lies under it.
+    drawn: Vec<(Rect, Option<Target>)>,
     /// Where the pointer was last seen, if over the terminal.
     pointer: Option<Position>,
 }
@@ -29,12 +29,19 @@ impl Targets {
     }
 
     pub fn add(&mut self, area: Rect, target: Target) {
-        self.drawn.push((area, target));
+        self.drawn.push((area, Some(target)));
+    }
+
+    /// Hides what was drawn under `area`, as a window over it does: the pointer there acts on
+    /// nothing.
+    pub fn cover(&mut self, area: Rect) {
+        self.drawn.push((area, None));
     }
 
     /// The topmost target at `at`, with the area it was drawn in.
     pub fn at(&self, at: Position) -> Option<(Rect, Target)> {
-        self.drawn.iter().rev().find(|(area, _)| area.contains(at)).copied()
+        let &(area, target) = self.drawn.iter().rev().find(|(area, _)| area.contains(at))?;
+        Some((area, target?))
     }
 
     /// Whether the pointer rests on `area`; elements drawn there look pressable.

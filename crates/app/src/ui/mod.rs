@@ -134,14 +134,9 @@ impl Ui {
             return Outcome::Ignored;
         }
         let at = Position::new(event.column, event.row);
+        // Every report says where the pointer is, a drag's and a release's included.
+        let moved = self.targets.point(Some(at));
         match event.kind {
-            MouseEventKind::Moved => {
-                if self.targets.point(Some(at)) {
-                    Outcome::Redraw
-                } else {
-                    Outcome::Ignored
-                }
-            }
             MouseEventKind::Down(MouseButton::Left) => {
                 let Some((area, target)) = self.targets.at(at) else { return Outcome::Ignored };
                 let share = mouse::share(area, at.x);
@@ -160,6 +155,7 @@ impl Ui {
                     }
                 }
             }
+            _ if moved => Outcome::Redraw,
             _ => Outcome::Ignored,
         }
     }
@@ -175,6 +171,8 @@ impl Ui {
             Action::Quit => Outcome::Quit,
             Action::Help => {
                 self.help = Some(Help::new(&self.config_file));
+                // The mouse is ignored while it is open; what was hovered no longer is.
+                self.targets.point(None);
                 Outcome::Redraw
             }
             Action::PlayPause => playback(Playback::PlayPause),
@@ -298,7 +296,7 @@ impl Ui {
         if let Some(help) = &self.help {
             help.draw(frame, page_area, self.page, &self.keymap, self.theme);
         }
-        self.notices.draw(frame, page_area, self.theme);
+        self.notices.draw(frame, page_area, self.theme, &mut self.targets);
     }
 }
 
