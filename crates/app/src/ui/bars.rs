@@ -2,7 +2,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 
 use crate::ui::theme::Theme;
 
@@ -11,13 +11,16 @@ const BAR_WIDTH: u16 = 2;
 const BAR_GAP: u16 = 1;
 /// A bar's top cell by eighths filled, from one to seven.
 const PARTIAL: [char; 7] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇'];
+/// The bottom cell of a band with nothing to show.
+const FLOOR: char = '▁';
 
 /// Bars that fit `width`.
 pub fn count(width: u16) -> usize {
     usize::from((width + BAR_GAP) / (BAR_WIDTH + BAR_GAP))
 }
 
-/// Draws `levels` (`0.0..=1.0`) as bars standing on `area`'s bottom, centered across it.
+/// Draws `levels` (`0.0..=1.0`) as bars standing on `area`'s bottom, centered across it;
+/// a band with nothing to show keeps a floor cell, so the bars always span their width.
 pub fn draw(frame: &mut Frame, area: Rect, levels: &[f32], theme: Theme) {
     let bars = u16::try_from(levels.len()).unwrap_or(u16::MAX);
     let used = (bars * (BAR_WIDTH + BAR_GAP)).saturating_sub(BAR_GAP);
@@ -26,22 +29,24 @@ pub fn draw(frame: &mut Frame, area: Rect, levels: &[f32], theme: Theme) {
         .iter()
         .map(|level| (level.clamp(0.0, 1.0) * f32::from(area.height) * 8.0).round() as u32)
         .collect();
+    let gap = " ".repeat(usize::from(BAR_GAP));
     for row in 0..area.height {
         // Eighths below this row, counted from the bottom.
         let below = u32::from(area.height - 1 - row) * 8;
-        let mut text = String::new();
+        let mut spans = Vec::with_capacity(eighths.len() * 2);
         for (i, &filled) in eighths.iter().enumerate() {
             if i > 0 {
-                text.extend(std::iter::repeat_n(' ', usize::from(BAR_GAP)));
+                spans.push(Span::raw(gap.clone()));
             }
-            let cell = match filled.saturating_sub(below) {
-                0 => ' ',
-                part @ 1..8 => PARTIAL[part as usize - 1],
-                _ => '█',
+            let (cell, style) = match filled.saturating_sub(below) {
+                0 if below == 0 => (FLOOR, theme.meter_track()),
+                0 => (' ', theme.meter()),
+                part @ 1..8 => (PARTIAL[part as usize - 1], theme.meter()),
+                _ => ('█', theme.meter()),
             };
-            text.extend(std::iter::repeat_n(cell, usize::from(BAR_WIDTH)));
+            spans.push(Span::styled(cell.to_string().repeat(usize::from(BAR_WIDTH)), style));
         }
         let cells = Rect::new(left, area.y + row, used.min(area.width), 1);
-        frame.render_widget(Line::styled(text, theme.meter()), cells);
+        frame.render_widget(Line::from(spans), cells);
     }
 }

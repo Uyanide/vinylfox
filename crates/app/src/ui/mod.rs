@@ -2,12 +2,12 @@
 
 mod bars;
 mod chrome;
-mod cover;
 mod help;
 mod input;
 mod key;
 pub mod keys;
 pub mod layout;
+mod mouse;
 mod notice;
 mod nowplaying;
 mod page;
@@ -17,11 +17,11 @@ mod text;
 mod theme;
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crossterm::event::{KeyEvent, KeyEventKind};
+use crossterm::event::{KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Margin, Rect};
+use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 
 use crate::action::{Command, Playback};
 use crate::config::UiConfig;
@@ -33,8 +33,9 @@ use crate::ui::key::Key;
 use crate::ui::keys::{Action, Keymap, Scope};
 use crate::ui::layout::TRACK_TABLE;
 use crate::ui::layout::{CARD_WIDTH, MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
+use crate::ui::mouse::{Target, Targets};
 use crate::ui::notice::Notices;
-use crate::ui::nowplaying::{Now, State};
+use crate::ui::nowplaying::{Block, Now, State};
 use crate::ui::page::Page;
 use crate::ui::theme::{CONTENT_INSET, Theme};
 
@@ -68,6 +69,8 @@ pub struct Ui {
     config_file: PathBuf,
     /// `None` while the spectrum is off in the config.
     spectrum: Option<Bars>,
+    /// What the last frame drew that a click acts on.
+    targets: Targets,
 }
 
 /// The spectrum's analysis and the buffer the engine fills for it.
@@ -87,6 +90,7 @@ impl Ui {
             help: None,
             config_file: config_file.to_owned(),
             spectrum: config.spectrum.then(|| Bars { analysis: None, heard: Vec::new() }),
+            targets: Targets::default(),
         }
     }
 
@@ -110,7 +114,50 @@ impl Ui {
             .keymap
             .action(Scope::Global, key)
             .or_else(|| page_scope.and_then(|scope| self.keymap.action(scope, key)));
-        let Some(action) = action else { return Outcome::Ignored };
+        match action {
+            Some(action) => self.act(action, now),
+            None => Outcome::Ignored,
+        }
+    }
+
+    /// Hovering marks what a click would act on; a left click acts on it. Ignored while an
+    /// overlay is open, as keys other than its own are.
+    pub fn mouse(&mut self, event: MouseEvent, view: &View, now: Instant) -> Outcome {
+        if self.help.is_some() {
+            return Outcome::Ignored;
+        }
+        let at = Position::new(event.column, event.row);
+        match event.kind {
+            MouseEventKind::Moved => {
+                if self.targets.point(Some(at)) {
+                    Outcome::Redraw
+                } else {
+                    Outcome::Ignored
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                let Some((area, target)) = self.targets.at(at) else { return Outcome::Ignored };
+                let share = mouse::share(area, at.x);
+                match target {
+                    Target::Action(action) => self.act(action, now),
+                    Target::Seek => {
+                        let Some(duration) = Now::of(view.session, None).duration() else {
+                            return Outcome::Ignored;
+                        };
+                        let to = Duration::from_secs_f64(duration.as_secs_f64() * share);
+                        Outcome::Run(Command::Playback(Playback::SeekTo(to)))
+                    }
+                    Target::Volume => {
+                        let percent = (share * 100.0).round() as u8;
+                        Outcome::Run(Command::Playback(Playback::SetVolume { percent }))
+                    }
+                }
+            }
+            _ => Outcome::Ignored,
+        }
+    }
+
+    fn act(&mut self, action: Action, now: Instant) -> Outcome {
         let playback = |playback| Outcome::Run(Command::Playback(playback));
         match action {
             Action::PagePlay => self.show(Page::Play),
@@ -183,6 +230,7 @@ impl Ui {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, view: &View, now: Instant) {
+        self.targets.clear();
         let area = frame.area();
         if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
             chrome::too_small(frame, area, self.theme);
@@ -190,9 +238,10 @@ impl Ui {
         }
         let playing = Now::of(view.session, view.details);
         let page_area = if self.page == Page::Play {
-            let page_area = chrome::play(frame, area, &self.keymap, self.theme);
-            let areas = play::layout(page_area, self.spectrum.is_some());
-            nowplaying::draw(frame, areas.track, &playing, self.theme);
+            let page_area = chrome::play(frame, area, &self.keymap, self.theme, &mut self.targets);
+            let block = Block { now: &playing, keys: Some(&self.keymap), theme: self.theme };
+            let areas = play::layout(page_area, self.spectrum.is_some(), |w| block.rows(w));
+            block.draw(frame, areas.block, &mut self.targets);
             if let (Some(bars), Some(rect)) = (&mut self.spectrum, areas.spectrum) {
                 let heard = (playing.state() == State::Playing)
                     .then(|| view.session.map(|session| session.player().engine()))
@@ -207,12 +256,10 @@ impl Ui {
                     Layout::horizontal([Constraint::Length(CARD_WIDTH), Constraint::Fill(1)])
                         .areas(area);
                 let inner = chrome::card(frame, card, self.theme);
-                nowplaying::draw(
-                    frame,
-                    inner.inner(Margin::new(CONTENT_INSET, 0)),
-                    &playing,
-                    self.theme,
-                );
+                let block = Block { now: &playing, keys: None, theme: self.theme };
+                let inner = inner.inner(Margin::new(CONTENT_INSET, 0));
+                let areas = play::card(inner, |w| block.rows(w));
+                block.draw(frame, areas.block, &mut self.targets);
                 rest
             } else {
                 area
@@ -221,7 +268,15 @@ impl Ui {
                 Page::Local => view.tracks.map(strings::track_count),
                 _ => None,
             };
-            chrome::page_box(frame, page_area, self.page, &self.keymap, self.theme, counts);
+            chrome::page_box(
+                frame,
+                page_area,
+                self.page,
+                &self.keymap,
+                self.theme,
+                counts,
+                &mut self.targets,
+            );
             page_area
         };
         if let Some(help) = &self.help {

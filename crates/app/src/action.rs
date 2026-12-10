@@ -31,8 +31,12 @@ pub enum Playback {
     Previous,
     SeekBackward,
     SeekForward,
+    SeekTo(Duration),
     VolumeDown,
     VolumeUp,
+    SetVolume {
+        percent: u8,
+    },
     ToggleShuffle,
     /// Off, all, one, then off again.
     CycleRepeat,
@@ -84,8 +88,10 @@ pub fn run_playback(playback: Playback, session: &mut Session) {
             };
             session.seek(to);
         }
+        Playback::SeekTo(to) => session.seek(to),
         Playback::VolumeDown => session.set_volume(volume_step(session.volume(), -1.0)),
         Playback::VolumeUp => session.set_volume(volume_step(session.volume(), 1.0)),
+        Playback::SetVolume { percent } => session.set_volume(f32::from(percent) / 100.0),
         Playback::ToggleShuffle => {
             let on = !player.queue().shuffle();
             session.set_shuffle(on);

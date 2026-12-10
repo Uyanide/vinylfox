@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyEvent};
+use crossterm::event::{self, Event, KeyEvent, MouseEvent};
 use provider::TrackRef;
 use tokio::runtime::Runtime;
 
@@ -19,6 +19,8 @@ use crate::worker::Worker;
 #[derive(Debug)]
 pub enum AppEvent {
     Key(KeyEvent),
+    /// Pointer moves and clicks; motion arrives without a button held too.
+    Mouse(MouseEvent),
     /// Text pasted at once (bracketed paste), apart from keys.
     Paste(String),
     /// Size is read at draw time.
@@ -67,6 +69,7 @@ pub fn spawn_input(tx: Sender<AppEvent>, stop: Arc<AtomicBool>) -> Result<Worker
             let app_event = match event {
                 Ok(Event::Key(key)) => AppEvent::Key(key),
                 Ok(Event::Paste(text)) => AppEvent::Paste(text),
+                Ok(Event::Mouse(mouse)) => AppEvent::Mouse(mouse),
                 Ok(Event::Resize(..)) => AppEvent::Resize,
                 Ok(_) => continue,
                 Err(err) => {

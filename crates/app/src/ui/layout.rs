@@ -5,8 +5,9 @@ use crate::ui::theme::{CONTENT_INSET, GAP};
 /// Below this the app draws only a "terminal too small" message.
 pub const MIN_TERMINAL_WIDTH: u16 = 60;
 pub const MIN_TERMINAL_HEIGHT: u16 = 16;
-/// Now-playing card beside every page but Play, borders included.
-pub const CARD_WIDTH: u16 = 28;
+/// Now-playing card beside every page but Play, borders included; inside its inset it
+/// holds the playback controls in two rows.
+pub const CARD_WIDTH: u16 = 30;
 /// Cells a page box takes beside its columns: two borders and the content inset.
 const PAGE_BOX_CHROME: u16 = 2 + 2 * CONTENT_INSET;
 /// Track table columns in display order; spare width goes 3:2:2 to title, artist, album.

@@ -56,13 +56,8 @@ impl Theme {
         Style::new().fg(self.accent)
     }
 
-    /// The rest of a meter, which a progress bar fills as it plays.
+    /// The rest of a meter: what a bar has yet to fill, the floor of a silent band.
     pub fn meter_track(self) -> Style {
-        Style::new().fg(STRUCTURE)
-    }
-
-    /// The picture standing in for a missing cover.
-    pub fn placeholder(self) -> Style {
         Style::new().fg(STRUCTURE)
     }
 
@@ -86,6 +81,11 @@ impl Theme {
     /// Reversed rather than a fixed foreground, so the text takes the terminal's background.
     pub fn selected(self) -> Style {
         Style::new().fg(self.accent).add_modifier(Modifier::BOLD | Modifier::REVERSED)
+    }
+
+    /// A clickable element under the pointer.
+    pub fn hover(self) -> Style {
+        Style::new().fg(TEXT).add_modifier(Modifier::REVERSED)
     }
 
     /// The cell under a text input's cursor; the terminal's own cursor stays hidden.

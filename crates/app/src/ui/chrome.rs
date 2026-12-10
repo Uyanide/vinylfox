@@ -7,6 +7,7 @@ use ratatui::widgets::{Block, Paragraph};
 
 use crate::ui::keys::{Action, Keymap};
 use crate::ui::layout::{MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
+use crate::ui::mouse::{Target, Targets};
 use crate::ui::page::Page;
 use crate::ui::strings;
 use crate::ui::theme::{GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, Theme};
@@ -14,9 +15,8 @@ use crate::ui::theme::{GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, Theme};
 /// Actions a page hints at its bottom, each by its first key; unbound ones are left out.
 fn hinted(page: Page) -> &'static [Action] {
     match page {
-        Page::Play => {
-            &[Action::PlayPause, Action::Next, Action::Previous, Action::Quit, Action::Help]
-        }
+        // Play's controls are on the page itself.
+        Page::Play => &[Action::Quit, Action::Help],
         Page::Local => &[Action::Rescan, Action::Quit, Action::Help],
         Page::Queue | Page::Search | Page::Playlists => &[Action::Quit, Action::Help],
     }
@@ -44,12 +44,13 @@ pub fn page_box(
     keymap: &Keymap,
     theme: Theme,
     counts: Option<String>,
+    targets: &mut Targets,
 ) -> Rect {
     let block = Block::bordered().border_style(theme.border());
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    tabs(frame, area, page, keymap, theme);
+    tabs(frame, area, page, keymap, theme, targets);
     box_hints(frame, area, page, keymap, theme);
     if let Some(counts) = counts {
         let line = padded(vec![Span::raw(counts)]).style(theme.text());
@@ -69,23 +70,42 @@ pub fn card(frame: &mut Frame, area: Rect, theme: Theme) -> Rect {
 
 /// Draws Play's tabs on the top line and its key hints on the bottom line, where the page
 /// box has them; returns the rows between.
-pub fn play(frame: &mut Frame, area: Rect, keymap: &Keymap, theme: Theme) -> Rect {
-    tabs(frame, area, Page::Play, keymap, theme);
+pub fn play(
+    frame: &mut Frame,
+    area: Rect,
+    keymap: &Keymap,
+    theme: Theme,
+    targets: &mut Targets,
+) -> Rect {
+    tabs(frame, area, Page::Play, keymap, theme, targets);
     box_hints(frame, area, Page::Play, keymap, theme);
     Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area }
 }
 
-/// The tab labels on `area`'s top row, `page` highlighted.
-fn tabs(frame: &mut Frame, area: Rect, page: Page, keymap: &Keymap, theme: Theme) {
+/// The tab labels on `area`'s top row, `page` highlighted, the one under the pointer
+/// reversed; each switches to its page on a click.
+fn tabs(
+    frame: &mut Frame,
+    area: Rect,
+    page: Page,
+    keymap: &Keymap,
+    theme: Theme,
+    targets: &mut Targets,
+) {
     let mut x = area.x + LABEL_INSET;
     for each in Page::ALL {
         let key = tab_key(keymap, each);
+        let shown = Rect::new(x, area.y, width(&tab(key.clone(), each)), 1);
         let label = if each == page {
             tab(key, each).style(theme.selected())
+        } else if targets.hovered(shown) {
+            tab(key, each).style(theme.hover())
         } else {
             tab(key.map(|key| key.style(theme.key())), each).style(theme.text())
         };
-        x = put(frame, label, x, area.y, area.right()) + LABEL_GAP;
+        let end = put(frame, label, x, area.y, area.right());
+        targets.add(Rect { width: end - x, ..shown }, Target::Action(Action::page(each)));
+        x = end + LABEL_GAP;
     }
 }
 

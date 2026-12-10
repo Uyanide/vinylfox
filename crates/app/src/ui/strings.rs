@@ -9,7 +9,6 @@ use crate::player::Notice;
 use crate::queue::Repeat;
 use crate::ui::input::Edit;
 use crate::ui::keys::{Action, Scope};
-use crate::ui::nowplaying::State;
 use crate::ui::page::Page;
 
 pub fn page_label(page: Page) -> &'static str {
@@ -109,31 +108,27 @@ pub const ELLIPSIS: &str = "…";
 pub const NOT_PLAYING: &str = "未在播放";
 /// A current track the store no longer knows.
 pub const UNKNOWN_TRACK: &str = "未知曲目";
-pub const FAVORITE: &str = "已收藏";
-pub const SHUFFLE: &str = "随机";
+/// Stands where quality is shown, until the chosen track is heard.
+pub const LOADING: &str = "加载中";
+pub const VOLUME: &str = "音量";
 /// Something the user asked for failed; the reason went to the log.
 pub const COMMAND_FAILED: &str = "操作失败, 原因见日志";
 
-pub fn state(state: State) -> &'static str {
-    match state {
-        State::Stopped => "已停止",
-        State::Loading => "加载中",
-        State::Playing => "播放中",
-        State::Paused => "已暂停",
-    }
-}
+/// Labels of the playback controls; the play control names what a click does.
+pub const PREVIOUS: &str = "上一首";
+pub const NEXT: &str = "下一首";
+pub const PLAY: &str = "播放";
+pub const PAUSE: &str = "暂停";
+pub const SHUFFLE: &str = "随机";
+pub const FAVORITE: &str = "收藏";
 
+/// The repeat control's label; all of one width, so the controls never shift.
 pub fn repeat(repeat: Repeat) -> &'static str {
     match repeat {
-        Repeat::Off => "顺序播放",
-        Repeat::All => "列表循环",
-        Repeat::One => "单曲循环",
+        Repeat::Off => "顺序",
+        Repeat::All => "循环",
+        Repeat::One => "单曲",
     }
-}
-
-/// `volume` on the `0.0..=1.0` scale, shown in percent.
-pub fn volume(volume: f32) -> String {
-    format!("音量 {}", (volume * 100.0).round() as u32)
 }
 
 /// Where the current track comes from, by its provider's name.

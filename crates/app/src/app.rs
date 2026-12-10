@@ -168,21 +168,31 @@ fn event_loop(
                     dirty = true;
                 }
             }
-            Ok(AppEvent::Key(key)) => match ui.key(key, now) {
-                Outcome::Quit => return Ok(QuitReason::Key),
-                Outcome::Redraw => dirty = true,
-                Outcome::Run(command) => {
-                    if let Err(err) = action::run(command, session.as_deref_mut(), library) {
-                        tracing::warn!("{command:?} failed: {err:#}");
-                        ui.notify(ui::strings::COMMAND_FAILED.to_owned(), now);
+            Ok(AppEvent::Key(_) | AppEvent::Mouse(_)) => {
+                let outcome = match event {
+                    Ok(AppEvent::Key(key)) => ui.key(key, now),
+                    Ok(AppEvent::Mouse(mouse)) => {
+                        let view = view(&search, session.as_deref(), current.as_ref(), None);
+                        ui.mouse(mouse, &view, now)
                     }
-                    if command == Command::ToggleFavorite {
-                        asked = None;
+                    _ => unreachable!("matched above"),
+                };
+                match outcome {
+                    Outcome::Quit => return Ok(QuitReason::Key),
+                    Outcome::Redraw => dirty = true,
+                    Outcome::Run(command) => {
+                        if let Err(err) = action::run(command, session.as_deref_mut(), library) {
+                            tracing::warn!("{command:?} failed: {err:#}");
+                            ui.notify(ui::strings::COMMAND_FAILED.to_owned(), now);
+                        }
+                        if command == Command::ToggleFavorite {
+                            asked = None;
+                        }
+                        dirty = true;
                     }
-                    dirty = true;
+                    Outcome::Ignored => {}
                 }
-                Outcome::Ignored => {}
-            },
+            }
             Ok(AppEvent::Paste(text)) => dirty |= ui.paste(&text) == Outcome::Redraw,
             Ok(AppEvent::Player(event)) => {
                 if let Some(session) = session.as_deref_mut() {
