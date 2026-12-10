@@ -121,9 +121,12 @@ impl Ui {
             .keymap
             .action(Scope::Global, key)
             .or_else(|| page_scope.and_then(|scope| self.keymap.action(scope, key)));
-        match action {
-            Some(action) => self.act(action, now),
-            None => Outcome::Ignored,
+        let Some(action) = action else { return Outcome::Ignored };
+        // The keyboard is in use: a hover left from the mouse would mark a stale target.
+        let unhovered = self.targets.point(None);
+        match self.act(action, now) {
+            Outcome::Ignored if unhovered => Outcome::Redraw,
+            outcome => outcome,
         }
     }
 
