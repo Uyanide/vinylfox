@@ -210,6 +210,11 @@ impl Player {
         }
     }
 
+    /// Playback goes on, or a track is on its way in and will play: play/pause pauses.
+    pub fn is_running(&self) -> bool {
+        self.phase() != Phase::Idle && !self.engine.is_paused()
+    }
+
     /// Position in the current track; before it is heard, where it will start.
     pub fn position(&self) -> Option<Duration> {
         match &self.current {

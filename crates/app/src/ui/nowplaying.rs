@@ -52,6 +52,8 @@ pub enum State {
 pub struct Now {
     /// `None` with nothing current.
     pub track: Option<Track>,
+    /// A click on play/pause pauses.
+    pub running: bool,
     pub shuffle: bool,
     pub repeat: Repeat,
     pub volume: f32,
@@ -100,7 +102,13 @@ impl Now {
                 provider: strings::provider(&pick.track.provider),
             }
         });
-        Self { track, shuffle: queue.shuffle(), repeat: queue.repeat(), volume: session.volume() }
+        Self {
+            track,
+            running: player.is_running(),
+            shuffle: queue.shuffle(),
+            repeat: queue.repeat(),
+            volume: session.volume(),
+        }
     }
 
     pub fn state(&self) -> State {
@@ -242,7 +250,7 @@ impl Block<'_> {
         let label = match action {
             Action::Previous => strings::PREVIOUS,
             Action::Next => strings::NEXT,
-            Action::PlayPause if self.now.state() == State::Playing => strings::PAUSE,
+            Action::PlayPause if self.now.running => strings::PAUSE,
             Action::PlayPause => strings::PLAY,
             Action::Shuffle => strings::SHUFFLE,
             Action::Repeat => strings::repeat(self.now.repeat),

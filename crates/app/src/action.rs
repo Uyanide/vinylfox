@@ -5,7 +5,6 @@ use std::time::Duration;
 use anyhow::Result;
 
 use crate::library::Library;
-use crate::player::Phase;
 use crate::queue::Repeat;
 use crate::session::Session;
 
@@ -68,10 +67,10 @@ pub fn run_playback(playback: Playback, session: &mut Session) {
     let player = session.player();
     match playback {
         Playback::PlayPause => {
-            if player.phase() == Phase::Idle || player.engine().is_paused() {
-                session.play();
-            } else {
+            if player.is_running() {
                 session.pause();
+            } else {
+                session.play();
             }
         }
         Playback::Next => session.next(),
