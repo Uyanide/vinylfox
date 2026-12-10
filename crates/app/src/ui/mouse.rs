@@ -63,3 +63,19 @@ pub fn share(area: Rect, x: u16) -> f64 {
     let along = f64::from(x.saturating_sub(area.x));
     (along / f64::from(area.width.saturating_sub(1).max(1))).clamp(0.0, 1.0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_topmost_drawn_wins_and_a_cover_hides_what_is_under_it() {
+        let mut targets = Targets::default();
+        targets.add(Rect::new(0, 0, 10, 1), Target::Seek);
+        targets.add(Rect::new(2, 0, 2, 1), Target::Volume);
+        targets.cover(Rect::new(6, 0, 4, 1));
+        assert_eq!(targets.at(Position::new(0, 0)).map(|(_, t)| t), Some(Target::Seek));
+        assert_eq!(targets.at(Position::new(3, 0)).map(|(_, t)| t), Some(Target::Volume));
+        assert_eq!(targets.at(Position::new(7, 0)), None);
+    }
+}

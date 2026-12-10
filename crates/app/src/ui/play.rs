@@ -63,3 +63,18 @@ pub fn card(area: Rect, block_rows: impl Fn(u16) -> u16) -> Areas {
     let block = Rect::new(area.x, y, area.width, block.min(area.bottom().saturating_sub(y)));
     Areas { cover, block, spectrum: None }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_cut_short_keeps_a_blank_row_under_its_block() {
+        let area = Rect::new(0, 0, 26, 24);
+        let areas = card(area, |_| 12);
+        // A cover sits above the block.
+        assert!(areas.block.y >= SPACING + MIN_COVER_ROWS, "{:?}", areas.block);
+        assert!(areas.block.bottom() + SPACING <= area.bottom(), "{:?}", areas.block);
+        assert_eq!(areas.block.height, 12);
+    }
+}

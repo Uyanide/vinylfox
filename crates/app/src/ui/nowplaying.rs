@@ -346,3 +346,30 @@ fn group_width(cells: &[u16; 3]) -> u16 {
     let gaps = u16::try_from(cells.len() - 1).unwrap_or(0);
     cells.iter().sum::<u16>() + gaps * LABEL_GAP
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn block(now: &Now) -> Block<'_> {
+        Block { now, keys: None, theme: Theme::new(4) }
+    }
+
+    #[test]
+    fn play_pause_names_what_a_click_does() {
+        let running = Now { running: true, ..Now::default() };
+        assert_eq!(block(&running).label(Action::PlayPause), strings::PAUSE);
+        assert_eq!(block(&Now::default()).label(Action::PlayPause), strings::PLAY);
+    }
+
+    #[test]
+    fn stacked_controls_line_up_in_columns() {
+        let now = Now::default();
+        let block = block(&now);
+        let (_, side_by_side) = block.cells(u16::MAX);
+        assert!(!side_by_side);
+        let (cells, stacked) = block.cells(20);
+        assert!(stacked);
+        assert_eq!(cells[0], cells[1]);
+    }
+}
