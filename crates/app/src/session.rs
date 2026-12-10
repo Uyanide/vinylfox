@@ -195,7 +195,13 @@ impl Session {
 
     /// The target is what gets saved: the engine reports the new position only once it got
     /// there.
+    ///
+    /// Without a position there is nothing to seek, and saving the target would make a
+    /// restart resume there.
     pub fn seek(&mut self, to: Duration) {
+        if self.player.position().is_none() {
+            return;
+        }
         self.player.seek(to);
         self.write(&Snapshots::new(), Some(to));
     }
