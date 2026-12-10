@@ -17,6 +17,7 @@ mod probe;
 mod resample;
 mod shared;
 mod source;
+mod tap;
 #[cfg(any(test, feature = "test-output"))]
 mod test_output;
 #[cfg(test)]
@@ -35,6 +36,7 @@ pub use error::Error;
 pub use gain::{ReplayGainMode, ReplayGainSettings};
 pub use output::{OutputConfig, OutputDevice, devices, hosts};
 pub use probe::{Probe, Tags, probe};
+pub use tap::HEARD_MAX;
 #[cfg(any(test, feature = "test-output"))]
 pub use test_output::TestOutput;
 
@@ -254,6 +256,15 @@ impl Engine {
     /// The track being heard and the position within it.
     pub fn position(&self) -> Option<Position> {
         self.shared.position()
+    }
+
+    /// Fills `into` with the mono mix of the output frames heard last, before volume; at most
+    /// `HEARD_MAX` of them, silence before that or before anything played.
+    ///
+    /// While paused nothing more is heard, so the same frames come back.
+    pub fn heard(&self, into: &mut [f32]) {
+        let end = self.shared.consumed.load(Ordering::Acquire);
+        self.shared.tap().read(end, into);
     }
 
     /// Sample rate every track is resampled to.

@@ -486,6 +486,7 @@ impl Decoder {
             a.copy_from_slice(&self.out[written..written + la]);
             b.copy_from_slice(&self.out[written + la..written + la + lb]);
             chunk.commit_all();
+            self.shared.tap().write(self.pushed, &self.out[written..written + n]);
             written += n;
             self.pushed += (n / OUTPUT_CHANNELS) as u64;
         }

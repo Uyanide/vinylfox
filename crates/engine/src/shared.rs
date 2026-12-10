@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 use crate::consts::OUTPUT_CHANNELS;
+use crate::tap::Tap;
 use crate::timeline::Timeline;
 use crate::{Event, Position};
 
@@ -30,6 +31,8 @@ pub struct Shared {
     pub backlog: AtomicU64,
     pub underrun_frames: AtomicU64,
     pub timeline: Mutex<Timeline>,
+    /// Written by the decode thread as it fills the ring; never touched by the output.
+    pub tap: Mutex<Tap>,
     /// Events taken from the timeline, in order, not yet sent.
     outbox: Mutex<VecDeque<Event>>,
     /// Held while the sink runs, so events go out one at a time.
@@ -39,6 +42,7 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(consumer: rtrb::Consumer<f32>, rate: u32, events: EventSink) -> Self {
+        let ring_frames = consumer.buffer().capacity() / OUTPUT_CHANNELS;
         Self {
             consumer: Mutex::new(consumer),
             rate,
@@ -49,6 +53,7 @@ impl Shared {
             backlog: AtomicU64::new(0),
             underrun_frames: AtomicU64::new(0),
             timeline: Mutex::new(Timeline::new(rate)),
+            tap: Mutex::new(Tap::new(rate, ring_frames)),
             outbox: Mutex::new(VecDeque::new()),
             delivery: Mutex::new(()),
             events,
@@ -61,6 +66,10 @@ impl Shared {
 
     pub fn timeline(&self) -> MutexGuard<'_, Timeline> {
         self.timeline.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn tap(&self) -> MutexGuard<'_, Tap> {
+        self.tap.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Applies reached timeline marks and sends their events.

@@ -648,3 +648,22 @@ fn older_tag_blocks_fill_gaps() {
         Tags { title: Some("Title".into()), album: Some("Album".into()), ..Tags::default() };
     assert_eq!(tags, expected);
 }
+
+#[test]
+fn heard_returns_what_the_output_took() {
+    let (mut engine, mut output, _events) = engine();
+    let mut heard = vec![1.0; 2400];
+    engine.heard(&mut heard);
+    assert!(heard.iter().all(|&sample| sample == 0.0), "nothing played yet");
+
+    engine.load(source("ramp-48000.flac"));
+    let first = left(&output.render(4800));
+    engine.heard(&mut heard);
+    assert_eq!(heard, first[2400..], "the last frames heard, not those decoded ahead");
+
+    // A seek flushes the ring and numbers the frames after it again.
+    engine.seek(ms(300));
+    let after = left(&output.render(4800));
+    engine.heard(&mut heard);
+    assert_eq!(heard, after[2400..]);
+}
