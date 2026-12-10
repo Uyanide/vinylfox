@@ -184,7 +184,7 @@ impl Block<'_> {
             None => (String::new(), String::new(), String::new()),
             Some(None) => (strings::UNKNOWN_TRACK.to_owned(), String::new(), String::new()),
             Some(Some(info)) => (
-                info.title.clone().unwrap_or_default(),
+                info.title.clone().unwrap_or_else(|| strings::UNKNOWN_TRACK.to_owned()),
                 info.artists.join(strings::ARTIST_JOINER),
                 info.album.clone().unwrap_or_default(),
             ),
