@@ -26,6 +26,9 @@ pub enum PlayerEvent {
 }
 
 /// What the user should be told.
+///
+/// A `reason` is a lower layer's error text, kept for the log; the UI tells what happened
+/// in its own words and never shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
     Unplayable {
@@ -34,8 +37,14 @@ pub enum Notice {
     },
     /// Every entry failed in a row; playback stopped.
     NothingPlayable,
-    /// The output device changed under playback.
-    Device(String),
+    /// The configured output device was missing at start; the default device plays instead.
+    DeviceMissing {
+        requested: String,
+    },
+    /// The output device went away: playback paused and moved to the default device.
+    DeviceLost {
+        reason: String,
+    },
 }
 
 /// Where to look when a loaded pick fails.
@@ -417,9 +426,9 @@ impl Player {
                 }
             }
             Event::DeviceFallback { requested } => {
-                notices.push(Notice::Device(format!("{requested} not found, using the default")));
+                notices.push(Notice::DeviceMissing { requested })
             }
-            Event::DeviceLost { reason } => notices.push(Notice::Device(reason)),
+            Event::DeviceLost { reason } => notices.push(Notice::DeviceLost { reason }),
         }
     }
 

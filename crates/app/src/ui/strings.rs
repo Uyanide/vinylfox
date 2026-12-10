@@ -25,12 +25,13 @@ pub fn track_count(count: usize) -> String {
     format!("{count} 首")
 }
 
-/// What a player notice tells the user; the reasons come from below the UI, untranslated.
+/// What a player notice tells the user; a lower layer's reason goes only to the log.
 pub fn notice(notice: &Notice) -> String {
     match notice {
-        Notice::Unplayable { reason, .. } => format!("无法播放: {reason}"),
+        Notice::Unplayable { .. } => "有曲目无法播放, 原因见日志".to_owned(),
         Notice::NothingPlayable => "没有可播放的曲目, 已停止".to_owned(),
-        Notice::Device(reason) => format!("输出设备: {reason}"),
+        Notice::DeviceMissing { requested } => format!("找不到输出设备 {requested}, 改用默认设备"),
+        Notice::DeviceLost { .. } => "输出设备已断开, 播放暂停".to_owned(),
     }
 }
 
@@ -92,6 +93,8 @@ pub fn edit(edit: Edit) -> &'static str {
 }
 
 pub const HELP_TITLE: &str = "按键";
+/// Leads the help's query line.
+pub const QUERY_PROMPT: &str = "/ ";
 pub const INPUT_SECTION: &str = "输入框";
 pub const CLOSE: &str = "关闭";
 pub const NO_MATCHING_KEYS: &str = "没有匹配的按键";

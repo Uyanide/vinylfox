@@ -127,7 +127,10 @@ impl Help {
         let mut table = inner;
         if self.focused || !self.query.text().is_empty() {
             let (before, after) = self.query.split();
-            let mut spans = vec![Span::styled("/ ", theme.accent()), Span::raw(before.to_owned())];
+            let mut spans = vec![
+                Span::styled(strings::QUERY_PROMPT, theme.accent()),
+                Span::raw(before.to_owned()),
+            ];
             if self.focused {
                 let mut rest = after.chars();
                 let under = rest.next().map_or_else(|| " ".to_owned(), String::from);
