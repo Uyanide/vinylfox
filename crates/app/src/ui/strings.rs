@@ -1,6 +1,8 @@
 //! Every string the UI shows; Simplified Chinese.
 
 use crate::player::Notice;
+use crate::ui::input::Edit;
+use crate::ui::keys::{Action, Scope};
 use crate::ui::page::Page;
 
 pub fn page_label(page: Page) -> &'static str {
@@ -30,4 +32,71 @@ pub fn notice(notice: &Notice) -> String {
         Notice::NothingPlayable => "没有可播放的曲目, 已停止".to_owned(),
         Notice::Device(reason) => format!("输出设备: {reason}"),
     }
+}
+
+/// What an action does, in the help and in key hints.
+pub fn action(action: Action) -> &'static str {
+    match action {
+        Action::PagePlay => "播放页",
+        Action::PageQueue => "队列页",
+        Action::PageSearch => "搜索页",
+        Action::PagePlaylists => "歌单页",
+        Action::PageLocal => "本地页",
+        Action::Quit => QUIT,
+        Action::Help => "帮助",
+        Action::PlayPause => "播放/暂停",
+        Action::Next => "下一首",
+        Action::Previous => "上一首",
+        Action::SeekBackward => "快退",
+        Action::SeekForward => "快进",
+        Action::VolumeDown => "音量减小",
+        Action::VolumeUp => "音量增大",
+        Action::Shuffle => "随机播放开关",
+        Action::Repeat => "切换循环模式",
+        Action::Up => "上移",
+        Action::Down => "下移",
+        Action::First => "第一项",
+        Action::Last => "最后一项",
+        Action::PageUp => "上翻页",
+        Action::PageDown => "下翻页",
+        Action::Confirm => "确认",
+        Action::Rescan => "重新扫描曲库",
+        Action::HelpSearch => "搜索按键",
+        Action::HelpClose => "关闭帮助",
+    }
+}
+
+/// Section titles in the help.
+pub fn scope(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Global => "全局",
+        Scope::List => "列表",
+        Scope::Local => page_label(Page::Local),
+        Scope::HelpOverlay => "帮助窗口",
+    }
+}
+
+pub fn edit(edit: Edit) -> &'static str {
+    match edit {
+        Edit::Left => "光标左移",
+        Edit::Right => "光标右移",
+        Edit::Home => "光标移到开头",
+        Edit::End => "光标移到末尾",
+        Edit::Backspace => "删除前一个字",
+        Edit::Delete => "删除后一个字",
+        Edit::DeleteWord => "删除前一个词",
+        Edit::DeleteToStart => "删除光标前全部",
+        Edit::Submit => "确认并离开输入框",
+        Edit::Leave => "离开输入框",
+    }
+}
+
+pub const HELP_TITLE: &str = "按键";
+pub const INPUT_SECTION: &str = "输入框";
+pub const CLOSE: &str = "关闭";
+pub const NO_MATCHING_KEYS: &str = "没有匹配的按键";
+pub const RESCAN_STARTED: &str = "开始重新扫描曲库";
+
+pub fn config_file(path: &str) -> String {
+    format!("配置文件: {path}")
 }

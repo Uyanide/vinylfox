@@ -1,5 +1,6 @@
 //! Terminal music player for local files and streaming providers.
 
+pub mod action;
 mod app;
 mod cli;
 mod config;
@@ -71,7 +72,7 @@ fn run(cli: Cli) -> Result<()> {
     if cli.debug_panic {
         spawn_debug_panic();
     }
-    app::run(store, &db, &loaded.config)
+    app::run(store, &db, &loaded.config, &paths.config_file)
 }
 
 #[cfg(debug_assertions)]

@@ -160,11 +160,7 @@ impl Player {
     /// Resumes; with nothing loaded (stopped, or past a sequential end), loads the current
     /// pick, else the first.
     pub fn play(&mut self) {
-        let idle = self.heard.is_none()
-            && self.loading.is_none()
-            && self.loaded.is_none()
-            && self.lined.is_none();
-        if !idle {
+        if !self.is_idle() {
             self.engine.play();
             return;
         }
@@ -183,6 +179,14 @@ impl Player {
                 None => self.engine.play(),
             },
         }
+    }
+
+    /// Nothing loaded: stopped, past a sequential end, or a restored track not yet started.
+    pub fn is_idle(&self) -> bool {
+        self.heard.is_none()
+            && self.loading.is_none()
+            && self.loaded.is_none()
+            && self.lined.is_none()
     }
 
     /// Position in the current track; before a restored track starts, where it will.

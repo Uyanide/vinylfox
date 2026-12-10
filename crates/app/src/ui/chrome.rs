@@ -5,14 +5,22 @@ use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
-use crate::ui::keys;
+use crate::ui::keys::{Action, Keymap};
 use crate::ui::layout::{MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
 use crate::ui::page::Page;
 use crate::ui::strings;
 use crate::ui::theme::{GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, Theme};
 
-/// Keys every page box hints; quitting is the only one until bindings exist.
-const BOX_HINTS: &[(char, &str)] = &[(keys::QUIT, strings::QUIT)];
+/// Actions a page hints at its bottom, each by its first key; unbound ones are left out.
+fn hinted(page: Page) -> &'static [Action] {
+    match page {
+        Page::Play => {
+            &[Action::PlayPause, Action::Next, Action::Previous, Action::Quit, Action::Help]
+        }
+        Page::Local => &[Action::Rescan, Action::Quit, Action::Help],
+        Page::Queue | Page::Search | Page::Playlists => &[Action::Quit, Action::Help],
+    }
+}
 
 pub fn too_small(frame: &mut Frame, area: Rect, theme: Theme) {
     let text = strings::too_small(area.width, area.height, MIN_TERMINAL_WIDTH, MIN_TERMINAL_HEIGHT);
@@ -21,9 +29,9 @@ pub fn too_small(frame: &mut Frame, area: Rect, theme: Theme) {
 }
 
 /// Width the tab labels take in a page box's top border, insets included.
-pub fn tabs_width() -> u16 {
+pub fn tabs_width(keymap: &Keymap) -> u16 {
     let labels: u16 =
-        Page::ALL.into_iter().map(|page| width(&tab(page.key().to_string().into(), page))).sum();
+        Page::ALL.into_iter().map(|page| width(&tab(tab_key(keymap, page), page))).sum();
     let gaps = LABEL_GAP * u16::try_from(Page::ALL.len() - 1).unwrap_or(0);
     labels + gaps + 2 * LABEL_INSET
 }
@@ -33,6 +41,7 @@ pub fn page_box(
     frame: &mut Frame,
     area: Rect,
     page: Page,
+    keymap: &Keymap,
     theme: Theme,
     counts: Option<String>,
 ) -> Rect {
@@ -40,8 +49,8 @@ pub fn page_box(
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    tabs(frame, area, page, theme);
-    box_hints(frame, area, theme);
+    tabs(frame, area, page, keymap, theme);
+    box_hints(frame, area, page, keymap, theme);
     if let Some(counts) = counts {
         let line = padded(vec![Span::raw(counts)]).style(theme.dim());
         let x = area.right().saturating_sub(LABEL_INSET + width(&line));
@@ -60,52 +69,63 @@ pub fn card(frame: &mut Frame, area: Rect, theme: Theme) -> Rect {
 
 /// Draws Play's tabs on the top line and its key hints on the bottom line, where the page
 /// box has them; returns the rows between.
-pub fn play(frame: &mut Frame, area: Rect, page: Page, theme: Theme) -> Rect {
-    tabs(frame, area, page, theme);
-    box_hints(frame, area, theme);
+pub fn play(frame: &mut Frame, area: Rect, keymap: &Keymap, theme: Theme) -> Rect {
+    tabs(frame, area, Page::Play, keymap, theme);
+    box_hints(frame, area, Page::Play, keymap, theme);
     Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area }
 }
 
 /// The tab labels on `area`'s top row, `page` highlighted.
-fn tabs(frame: &mut Frame, area: Rect, page: Page, theme: Theme) {
+fn tabs(frame: &mut Frame, area: Rect, page: Page, keymap: &Keymap, theme: Theme) {
     let mut x = area.x + LABEL_INSET;
     for each in Page::ALL {
-        let key = Span::raw(each.key().to_string());
+        let key = tab_key(keymap, each);
         let label = if each == page {
             tab(key, each).style(theme.highlight())
         } else {
-            tab(key.style(theme.dim()), each)
+            tab(key.map(|key| key.style(theme.dim())), each)
         };
         x = put(frame, label, x, area.y, area.right()) + LABEL_GAP;
     }
 }
 
-/// The key hints on `area`'s bottom row.
-fn box_hints(frame: &mut Frame, area: Rect, theme: Theme) {
-    let hints = padded(hints(BOX_HINTS.iter().copied(), theme));
+/// The key hints of `page` on `area`'s bottom row.
+fn box_hints(frame: &mut Frame, area: Rect, page: Page, keymap: &Keymap, theme: Theme) {
+    let items = hinted(page).iter().filter_map(|&action| {
+        keymap.keys(action).first().map(|key| (key.to_string(), strings::action(action)))
+    });
+    let hints = padded(hints(items, theme));
     put(frame, hints, area.x + LABEL_INSET, area.bottom() - 1, area.right());
 }
 
+/// The first key switching to `page`; none when unbound.
+fn tab_key(keymap: &Keymap, page: Page) -> Option<Span<'static>> {
+    keymap.keys(Action::page(page)).first().map(|key| Span::raw(key.to_string()))
+}
+
 /// "1 播放" inside its label padding.
-fn tab(key: Span<'static>, page: Page) -> Line<'static> {
-    padded(vec![key, Span::raw(" "), Span::raw(page.label())])
+fn tab(key: Option<Span<'static>>, page: Page) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> =
+        key.into_iter().flat_map(|key| [key, Span::raw(" ")]).collect();
+    spans.push(Span::raw(page.label()));
+    padded(spans)
 }
 
 /// Each key in the accent, then its label; items `GAP` apart.
-fn hints(items: impl Iterator<Item = (char, &'static str)>, theme: Theme) -> Vec<Span<'static>> {
+fn hints(items: impl Iterator<Item = (String, &'static str)>, theme: Theme) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     for (key, label) in items {
         if !spans.is_empty() {
             spans.push(Span::raw(" ".repeat(GAP.into())));
         }
-        spans.push(Span::styled(key.to_string(), theme.accent()));
+        spans.push(Span::styled(key, theme.accent()));
         spans.push(Span::styled(format!(" {label}"), theme.dim()));
     }
     spans
 }
 
 /// A border label: `LABEL_PADDING` blanks on each side keep it off the border line.
-fn padded(mut spans: Vec<Span<'static>>) -> Line<'static> {
+pub fn padded(mut spans: Vec<Span<'static>>) -> Line<'static> {
     let pad = " ".repeat(LABEL_PADDING.into());
     spans.insert(0, Span::raw(pad.clone()));
     spans.push(Span::raw(pad));
@@ -113,7 +133,7 @@ fn padded(mut spans: Vec<Span<'static>>) -> Line<'static> {
 }
 
 /// Renders `line` at `x` on row `y`, cut at `right`; returns where it ends.
-fn put(frame: &mut Frame, line: Line<'_>, x: u16, y: u16, right: u16) -> u16 {
+pub fn put(frame: &mut Frame, line: Line<'_>, x: u16, y: u16, right: u16) -> u16 {
     let shown = width(&line).min(right.saturating_sub(x));
     frame.render_widget(line, Rect::new(x, y, shown, 1));
     x + shown

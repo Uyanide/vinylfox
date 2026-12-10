@@ -263,3 +263,34 @@ fn unreadable_saved_state_restores_the_defaults() {
     let rig = session(&library);
     assert!(player(&rig).queue().is_empty(), "the unread lists are not brought back");
 }
+
+/// "Previous" restarts a track played past a few seconds, else goes back; a restored track
+/// counts from its saved position.
+#[test]
+fn previous_restarts_a_track_well_under_way() {
+    use app::action::{Playback, run_playback};
+
+    let library = library();
+    let played = tracks(&library, &["1.flac", "2.flac"]);
+    let mut rig = session(&library);
+    rig.player.play_snapshot(snapshot(played.clone()), Some(EntryId(2)));
+    rig.render(CHUNK);
+    rig.player.pause();
+    quit(rig);
+    // Fixtures last under a second; a saved position stands in for a long listen.
+    library
+        .store()
+        .call(|conn| conn.execute("UPDATE playback_state SET position_ms = 10000", []))
+        .unwrap()
+        .unwrap();
+
+    let mut rig = session(&library);
+    run_playback(Playback::Previous, &mut rig.player);
+    let current = |rig: &Rig<Session>| player(rig).queue().current().map(|pick| pick.track.clone());
+    assert_eq!(current(&rig), Some(played[1].clone()), "same track");
+    assert_near(player(&rig).position(), Duration::ZERO);
+    run_playback(Playback::Previous, &mut rig.player);
+    rig.render(CHUNK);
+    assert_eq!(current(&rig), Some(played[0].clone()), "the one before");
+    quit(rig);
+}

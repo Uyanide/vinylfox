@@ -17,6 +17,8 @@ use crate::worker::Worker;
 #[derive(Debug)]
 pub enum AppEvent {
     Key(KeyEvent),
+    /// Text pasted at once (bracketed paste), apart from keys.
+    Paste(String),
     /// Size is read at draw time.
     Resize,
     Quit(QuitReason),
@@ -57,6 +59,7 @@ pub fn spawn_input(tx: Sender<AppEvent>, stop: Arc<AtomicBool>) -> Result<Worker
             };
             let app_event = match event {
                 Ok(Event::Key(key)) => AppEvent::Key(key),
+                Ok(Event::Paste(text)) => AppEvent::Paste(text),
                 Ok(Event::Resize(..)) => AppEvent::Resize,
                 Ok(_) => continue,
                 Err(err) => {

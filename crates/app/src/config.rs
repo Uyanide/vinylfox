@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Deserializer, de};
 
+use crate::ui::keys::{KeybindingsConfig, Keymap};
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -14,6 +16,10 @@ pub struct Config {
     pub library: LibraryConfig,
     pub playback: PlaybackConfig,
     pub ui: UiConfig,
+    keybindings: KeybindingsConfig,
+    /// Built from `keybindings` while parsing, where conflicts can name their line.
+    #[serde(skip)]
+    pub keymap: Keymap,
 }
 
 /// Fallback accent, a terminal palette index: 4 is ANSI blue.
@@ -199,13 +205,18 @@ pub fn parse(src: &str, file: &Path) -> Result<Loaded> {
         warnings.push(format!("{shown}: unknown key `{path}`"));
     };
     let ignoring = serde_ignored::Deserializer::new(document, &mut on_ignored);
-    let config = serde_path_to_error::deserialize(ignoring).map_err(|err| {
+    let mut config: Config = serde_path_to_error::deserialize(ignoring).map_err(|err| {
         let (path, inner) = (err.path().to_string(), err.inner());
         let line = line_of(inner);
         match path.as_str() {
             "." | "" => anyhow!("{shown}:{line}: {}", inner.message()),
             _ => anyhow!("{shown}:{line}: key `{path}`: {}", inner.message()),
         }
+    })?;
+    config.keymap = Keymap::build(&config.keybindings).map_err(|conflict| {
+        let line = src[..conflict.span.start].matches('\n').count() + 1;
+        let [first, second] = conflict.actions.map(|action| action.config_key());
+        anyhow!("{shown}:{line}: key `{}` is bound to both `{first}` and `{second}`", conflict.key)
     })?;
     Ok(Loaded { config, warnings })
 }
@@ -286,6 +297,23 @@ mod tests {
         let err = parse("[playback.replaygain]\npreamp_db = 40\n", &file()).unwrap_err();
         let msg = format!("{err:#}");
         assert!(msg.contains("playback.replaygain.preamp_db"), "{msg}");
+    }
+
+    #[test]
+    fn keybinding_errors_name_their_line() {
+        let err =
+            parse("[keybindings.global]\n\nnext = [\"n\", \"ctrl+i\"]\n", &file()).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.starts_with("/cfg/config.toml:3:"), "{msg}");
+        assert!(msg.contains("ctrl+i"), "{msg}");
+        let err = parse("[keybindings.local]\nrescan = \"q\"\n", &file()).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.starts_with("/cfg/config.toml:2:"), "{msg}");
+        assert!(
+            msg.contains("keybindings.global.quit") && msg.contains("keybindings.local.rescan")
+        );
+        let loaded = parse("[keybindings.global]\nnxet = \"x\"\n", &file()).unwrap();
+        assert!(loaded.warnings[0].contains("keybindings.global.nxet"), "{:?}", loaded.warnings);
     }
 
     #[test]

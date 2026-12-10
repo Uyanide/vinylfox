@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
 use crossterm::cursor::{Hide, Show};
+use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -24,7 +25,7 @@ pub static ACTIVE: AtomicBool = AtomicBool::new(false);
 pub fn restore() {
     if ACTIVE.swap(false, Ordering::SeqCst) {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+        let _ = execute!(io::stdout(), DisableBracketedPaste, LeaveAlternateScreen, Show);
     }
 }
 
@@ -33,7 +34,8 @@ pub fn restore() {
 pub fn enter() -> Result<Tui> {
     enable_raw_mode().context("cannot set up the terminal")?;
     ACTIVE.store(true, Ordering::SeqCst);
-    execute!(io::stdout(), EnterAlternateScreen, Hide)?;
+    // Without bracketed paste, pasted text arrives as keys and fires their actions.
+    execute!(io::stdout(), EnterAlternateScreen, Hide, EnableBracketedPaste)?;
     Ok(Terminal::new(CrosstermBackend::new(io::stdout()))?)
 }
 

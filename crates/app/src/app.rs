@@ -12,6 +12,7 @@ use tokio::runtime::Runtime;
 
 use anyhow::{Result, bail};
 
+use crate::action;
 use crate::config::{Config, PlaybackConfig};
 use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
 use crate::event::{self, AppEvent, QuitReason};
@@ -30,7 +31,7 @@ const RUNTIME_WORKERS: usize = 2;
 
 /// Runs until quit, then shuts down: input and library threads, the final playback save,
 /// engine, tokio runtime, terminal, database.
-pub fn run(store: Store, db: &Path, config: &Config) -> Result<()> {
+pub fn run(store: Store, db: &Path, config: &Config, config_file: &Path) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(RUNTIME_WORKERS)
@@ -45,8 +46,8 @@ pub fn run(store: Store, db: &Path, config: &Config) -> Result<()> {
         .and_then(|mut tui| {
             // Input starts only once raw mode is on.
             let result = event::spawn_input(tx, Arc::clone(&stop)).and_then(|input| {
-                let mut ui = Ui::new(&config.ui);
-                let result = event_loop(&mut tui, &mut ui, &rx, session.as_mut());
+                let mut ui = Ui::new(&config.ui, config.keymap.clone(), config_file);
+                let result = event_loop(&mut tui, &mut ui, &rx, session.as_mut(), &library);
                 // Both threads stop concurrently and share one join deadline.
                 let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
                 stop.store(true, Ordering::SeqCst);
@@ -105,6 +106,7 @@ fn event_loop(
     ui: &mut Ui,
     rx: &Receiver<AppEvent>,
     mut session: Option<&mut Session>,
+    library: &Library,
 ) -> Result<QuitReason> {
     let mut search: Option<Arc<SearchIndex>> = None;
     let mut dirty = true;
@@ -127,11 +129,16 @@ fn event_loop(
                 search = Some(index);
                 dirty = true;
             }
-            Ok(AppEvent::Key(key)) => match ui.key(key) {
+            Ok(AppEvent::Key(key)) => match ui.key(key, now) {
                 Outcome::Quit => return Ok(QuitReason::Key),
                 Outcome::Redraw => dirty = true,
+                Outcome::Run(command) => {
+                    action::run(command, session.as_deref_mut(), library);
+                    dirty = true;
+                }
                 Outcome::Ignored => {}
             },
+            Ok(AppEvent::Paste(text)) => dirty |= ui.paste(&text) == Outcome::Redraw,
             Ok(AppEvent::Player(event)) => {
                 if let Some(session) = session.as_deref_mut() {
                     for notice in session.handle(event) {

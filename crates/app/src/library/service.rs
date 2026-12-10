@@ -76,7 +76,6 @@ impl Library {
     }
 
     /// Queues a full sync; requests arriving during one coalesce into the next.
-    #[cfg_attr(not(test), expect(dead_code, reason = "first caller is the rescan key"))]
     pub fn rescan(&self) {
         let _ = self.tx.send(Request::Rescan);
     }

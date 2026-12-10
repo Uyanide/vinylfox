@@ -38,6 +38,11 @@ impl Theme {
         Style::new().fg(self.accent).add_modifier(Modifier::BOLD | Modifier::REVERSED)
     }
 
+    /// The cell under a text input's cursor; the terminal's own cursor stays hidden.
+    pub fn cursor(self) -> Style {
+        Style::new().add_modifier(Modifier::REVERSED)
+    }
+
     pub fn border(self) -> Style {
         Style::new().fg(Color::DarkGray)
     }
