@@ -99,6 +99,26 @@ fn restart_restores_paused_with_everything_in_place() {
 }
 
 #[test]
+fn seek_before_a_restored_track_starts_moves_its_start() {
+    let library = library();
+    let mut rig = session(&library);
+    rig.player.play_snapshot(snapshot(tracks(&library, &["3.flac"])), None);
+    rig.render(8820);
+    rig.player.pause();
+    let saved = player(&rig).position().unwrap();
+    quit(rig);
+
+    let mut rig = session(&library);
+    let to = Duration::from_millis(50);
+    rig.player.seek(to);
+    rig.render(CHUNK);
+    assert_near(player(&rig).position(), to);
+    rig.player.play();
+    rig.render(CHUNK);
+    assert!(player(&rig).position().unwrap() < saved, "the engine went to the seek target");
+}
+
+#[test]
 fn track_held_only_by_the_queue_survives_deletion_as_missing() {
     let library = library();
     let track = tracks(&library, &["3.flac"]).remove(0);

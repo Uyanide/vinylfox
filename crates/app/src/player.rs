@@ -274,12 +274,22 @@ impl Player {
         self.parked = None;
     }
 
-    /// While parked, moves where the next play starts.
+    /// Seeks the current track; one not started yet starts there, a parked one plays from
+    /// there next.
     pub fn seek(&mut self, to: Duration) {
-        match &mut self.parked {
-            Some(at) => *at = to,
-            None => self.engine.seek(to),
+        if let Some(at) = &mut self.parked {
+            *at = to;
+            return;
         }
+        // The resolve seeks to `resume` once the engine has the track.
+        if let Some(loading) = &mut self.loading {
+            loading.resume = Some(to);
+            return;
+        }
+        if let Some(loaded) = &mut self.loaded {
+            loaded.resume = Some(to);
+        }
+        self.engine.seek(to);
     }
 
     /// Transport controls that leave the queue alone: pause, play, volume.
