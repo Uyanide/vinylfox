@@ -50,6 +50,8 @@ pub enum State {
 /// What is shown of the current track and the playback settings.
 #[derive(Debug, Default)]
 pub struct Now {
+    /// False when playback could not start: the controls then act on nothing.
+    pub playback: bool,
     /// `None` with nothing current.
     pub track: Option<Track>,
     /// A click on play/pause pauses.
@@ -100,6 +102,7 @@ impl Now {
             }
         });
         Self {
+            playback: true,
             track,
             running: player.is_running(),
             shuffle: queue.shuffle(),
@@ -165,7 +168,7 @@ impl Block<'_> {
         y += PROGRESS_ROWS + 1;
         self.controls(frame, Rect { y, height: area.bottom().saturating_sub(y), ..area }, targets);
         y += self.control_rows(area.width) + 1;
-        if y < area.bottom() {
+        if self.now.playback && y < area.bottom() {
             self.volume(frame, Rect { y, height: 1, ..area }, targets);
         }
     }
@@ -310,8 +313,11 @@ impl Block<'_> {
                     x += if i == 3 { GROUP_GAP } else { CONTROL_GAP };
                 }
                 let cell = Rect::new(x, y, width.min(area.right().saturating_sub(x)), 1);
-                frame.render_widget(self.control(action, width, targets.hovered(cell)), cell);
-                targets.add(cell, Target::Action(action));
+                let hovered = self.now.playback && targets.hovered(cell);
+                frame.render_widget(self.control(action, width, hovered), cell);
+                if self.now.playback {
+                    targets.add(cell, Target::Action(action));
+                }
                 x += width;
             }
         }
