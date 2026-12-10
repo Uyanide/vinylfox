@@ -118,6 +118,7 @@ fn codec_of(file_type: FileType) -> Option<Codec> {
         FileType::Aac => Some(Codec::Aac),
         FileType::Aiff | FileType::Wav => Some(Codec::Pcm),
         FileType::Ape => Some(Codec::Ape),
+        FileType::Dff | FileType::Dsf => Some(Codec::Dsd),
         FileType::Flac => Some(Codec::Flac),
         FileType::Mpc => Some(Codec::Musepack),
         FileType::Opus => Some(Codec::Opus),
