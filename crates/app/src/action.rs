@@ -41,7 +41,7 @@ pub enum Playback {
     CycleRepeat,
 }
 
-/// Runs `command`; playback commands do nothing without a session.
+/// Runs `command`; those on playback or the current track do nothing without a session.
 pub(crate) fn run(
     command: Command,
     session: Option<&mut Session>,

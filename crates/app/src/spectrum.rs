@@ -1,8 +1,9 @@
 //! Levels of what is heard, banded evenly in pitch, for the spectrum bars.
 //!
 //! Each update transforms the engine's last heard window; nothing runs while no bars are
-//! shown. Reference for the bands and the level scale: mygo-music
-//! `internal/player/stream.go:660-760`.
+//! shown.
+//!
+//! Reference for the bands and the level scale: mygo-music `internal/player/stream.go:660-760`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

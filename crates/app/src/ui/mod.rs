@@ -40,7 +40,7 @@ use crate::ui::nowplaying::{Block, Now, State};
 use crate::ui::page::Page;
 use crate::ui::theme::{CONTENT_INSET, Theme};
 
-/// What a key did.
+/// What an input did: a key, a click, a paste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Ignored,

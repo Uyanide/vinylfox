@@ -51,7 +51,8 @@ impl Theme {
         Style::new().fg(TEXT).add_modifier(Modifier::BOLD)
     }
 
-    /// The measured part of a meter: the played part of the progress bar, spectrum bars.
+    /// The measured part of a meter: the played part of the progress bar, the volume bar's
+    /// level, spectrum bars.
     pub fn meter(self) -> Style {
         Style::new().fg(self.accent)
     }
@@ -76,7 +77,8 @@ impl Theme {
         Style::new().fg(self.accent)
     }
 
-    /// Where the user is: the active tab, the current page's help section.
+    /// Where the user is, or what is on: the active tab, the current page's help section, a
+    /// control whose mode is on (shuffle, repeat, favorite).
     ///
     /// Reversed rather than a fixed foreground, so the text takes the terminal's background.
     pub fn selected(self) -> Style {
