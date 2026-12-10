@@ -8,8 +8,10 @@ pub const CONTENT_INSET: u16 = 2;
 pub const LABEL_INSET: u16 = 2;
 /// Blanks on each side of a border label, between its text and the border line.
 pub const LABEL_PADDING: u16 = 1;
-/// Cells of border line between neighboring labels.
+/// Cells between neighboring labels: tabs in a border, controls in a row.
 pub const LABEL_GAP: u16 = 1;
+/// Cells between groups of labels in one row, such as the transport and mode controls.
+pub const GROUP_GAP: u16 = 3;
 /// Cells between side-by-side items: table columns, key hints.
 pub const GAP: u16 = 2;
 /// Cells between a popup's border and its text, on each side.

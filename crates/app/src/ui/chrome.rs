@@ -128,9 +128,14 @@ fn tab_key(keymap: &Keymap, page: Page) -> Option<Span<'static>> {
 
 /// "1 播放" inside its label padding.
 fn tab(key: Option<Span<'static>>, page: Page) -> Line<'static> {
+    label(key, page.label())
+}
+
+/// `key`, when given, then `text`, inside the label padding: how tabs and controls read.
+pub fn label(key: Option<Span<'static>>, text: &'static str) -> Line<'static> {
     let mut spans: Vec<Span<'static>> =
         key.into_iter().flat_map(|key| [key, Span::raw(" ")]).collect();
-    spans.push(Span::raw(page.label()));
+    spans.push(Span::raw(text));
     padded(spans)
 }
 

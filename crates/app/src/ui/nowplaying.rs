@@ -12,9 +12,10 @@ use crate::nowplaying::Details;
 use crate::player::Phase;
 use crate::queue::Repeat;
 use crate::session::Session;
+use crate::ui::chrome;
 use crate::ui::keys::{Action, Keymap};
 use crate::ui::mouse::{Target, Targets};
-use crate::ui::theme::Theme;
+use crate::ui::theme::{GROUP_GAP, LABEL_GAP, Theme};
 use crate::ui::{strings, text};
 
 /// Title, artists, album, quality with source.
@@ -24,17 +25,11 @@ const PROGRESS_ROWS: u16 = 2;
 /// Played part and the rest of a bar.
 const FILLED: &str = "━";
 const EMPTY: &str = "─";
-/// Cells between two controls, and between the transport and the mode groups.
-const CONTROL_GAP: u16 = 1;
-const GROUP_GAP: u16 = 3;
-/// Controls in their two groups: transport, then modes.
-const CONTROLS: [Action; 6] = [
-    Action::Previous,
-    Action::PlayPause,
-    Action::Next,
-    Action::Shuffle,
-    Action::Repeat,
-    Action::Like,
+/// The controls by group: transport, then modes. Side by side when they fit, else stacked
+/// with their columns lined up.
+const GROUPS: [[Action; 3]; 2] = [
+    [Action::Previous, Action::PlayPause, Action::Next],
+    [Action::Shuffle, Action::Repeat, Action::Like],
 ];
 
 /// How far playback is with the current track.
@@ -245,9 +240,9 @@ impl Block<'_> {
         targets.add(Rect { x, width: bar_width, ..area }, Target::Volume);
     }
 
-    /// Text of a control, padded like a tab label.
-    fn chip(&self, action: Action) -> String {
-        let label = match action {
+    /// What a control says; play/pause names what a click does.
+    fn label(&self, action: Action) -> &'static str {
+        match action {
             Action::Previous => strings::PREVIOUS,
             Action::Next => strings::NEXT,
             Action::PlayPause if self.now.running => strings::PAUSE,
@@ -255,15 +250,14 @@ impl Block<'_> {
             Action::Shuffle => strings::SHUFFLE,
             Action::Repeat => strings::repeat(self.now.repeat),
             _ => strings::FAVORITE,
-        };
-        match self.key(action) {
-            Some(key) => format!(" {key} {label} "),
-            None => format!(" {label} "),
         }
     }
 
-    fn key(&self, action: Action) -> Option<String> {
-        self.keys?.keys(action).first().map(ToString::to_string)
+    /// A control written as a tab label is, its key spelled by `key`.
+    fn chip(&self, action: Action, key: impl FnOnce(String) -> Span<'static>) -> Line<'static> {
+        let spelling =
+            self.keys.and_then(|keys| keys.keys(action).first().map(ToString::to_string));
+        chrome::label(spelling.map(key), self.label(action))
     }
 
     fn active(&self, action: Action) -> bool {
@@ -275,50 +269,47 @@ impl Block<'_> {
         }
     }
 
-    /// Width of each control's cell: its own on one row; on two rows, the wider of the
-    /// two in its column, so the columns line up.
-    fn cells(&self, width: u16) -> (Vec<u16>, u16) {
-        let own: Vec<u16> = CONTROLS
-            .iter()
-            .map(|&action| u16::try_from(text::width(&self.chip(action))).unwrap_or(u16::MAX))
-            .collect();
-        let one_row = own.iter().sum::<u16>() + 4 * CONTROL_GAP + GROUP_GAP;
-        if one_row <= width {
-            return (own, 1);
+    /// Width of each control's cell, by group: its own when the groups sit side by side;
+    /// stacked, the wider of the two in its column, so the columns line up.
+    fn cells(&self, width: u16) -> ([[u16; 3]; 2], bool) {
+        let own = GROUPS.map(|group| {
+            group.map(|action| u16::try_from(self.chip(action, Span::raw).width()).unwrap_or(0))
+        });
+        if own.iter().map(group_width).sum::<u16>() + GROUP_GAP <= width {
+            return (own, false);
         }
-        let columns: Vec<u16> = (0..3).map(|i| own[i].max(own[i + 3])).collect();
-        (columns.iter().chain(&columns).copied().collect(), 2)
+        let columns: [u16; 3] = std::array::from_fn(|i| own[0][i].max(own[1][i]));
+        ([columns; 2], true)
     }
 
     fn control_rows(&self, width: u16) -> u16 {
-        self.cells(width).1
+        if self.cells(width).1 { 2 } else { 1 }
     }
 
     /// The controls, centered: one row when it fits, else transport over modes.
     fn controls(&self, frame: &mut Frame, area: Rect, targets: &mut Targets) {
-        let (cells, rows) = self.cells(area.width);
-        let per_row = CONTROLS.len() / usize::from(rows);
-        for (row, actions) in CONTROLS.chunks(per_row).enumerate() {
-            let y = area.y + u16::try_from(row).unwrap_or(0);
-            if y >= area.bottom() {
-                return;
-            }
-            let widths = &cells[row * per_row..(row + 1) * per_row];
-            let gaps: u16 =
-                (1..per_row).map(|i| if i == 3 { GROUP_GAP } else { CONTROL_GAP }).sum();
-            let total = widths.iter().sum::<u16>() + gaps;
+        let (cells, stacked) = self.cells(area.width);
+        let rows: &[&[usize]] = if stacked { &[&[0], &[1]] } else { &[&[0, 1]] };
+        for (y, groups) in (area.y..area.bottom()).zip(rows) {
+            let gaps = GROUP_GAP * u16::try_from(groups.len() - 1).unwrap_or(0);
+            let total = groups.iter().map(|&g| group_width(&cells[g])).sum::<u16>() + gaps;
             let mut x = area.x + area.width.saturating_sub(total) / 2;
-            for (i, (&action, &width)) in actions.iter().zip(widths).enumerate() {
-                if i > 0 {
-                    x += if i == 3 { GROUP_GAP } else { CONTROL_GAP };
+            for (n, &g) in groups.iter().enumerate() {
+                if n > 0 {
+                    x += GROUP_GAP;
                 }
-                let cell = Rect::new(x, y, width.min(area.right().saturating_sub(x)), 1);
-                let hovered = self.now.playback && targets.hovered(cell);
-                frame.render_widget(self.control(action, width, hovered), cell);
-                if self.now.playback {
-                    targets.add(cell, Target::Action(action));
+                for (i, (&action, &width)) in GROUPS[g].iter().zip(&cells[g]).enumerate() {
+                    if i > 0 {
+                        x += LABEL_GAP;
+                    }
+                    let cell = Rect::new(x, y, width.min(area.right().saturating_sub(x)), 1);
+                    let hovered = self.now.playback && targets.hovered(cell);
+                    frame.render_widget(self.control(action, width, hovered), cell);
+                    if self.now.playback {
+                        targets.add(cell, Target::Action(action));
+                    }
+                    x += width;
                 }
-                x += width;
             }
         }
     }
@@ -326,24 +317,25 @@ impl Block<'_> {
     /// One control centered in `width` cells: selected when its mode is on, reversed under
     /// the pointer, else its key in the key color.
     fn control(&self, action: Action, width: u16, hovered: bool) -> Line<'static> {
-        let chip = self.chip(action);
-        let spare = usize::from(width).saturating_sub(text::width(&chip));
-        let (left, right) = (" ".repeat(spare / 2), " ".repeat(spare - spare / 2));
         let theme = self.theme;
-        if self.active(action) || hovered {
-            let style = if self.active(action) { theme.selected() } else { theme.hover() };
-            return Line::styled(format!("{left}{chip}{right}"), style);
-        }
-        let mut spans = vec![Span::raw(format!("{left} "))];
-        let label = match self.key(action) {
-            Some(key) => {
-                let rest = chip[key.len() + 1..].to_owned();
-                spans.push(Span::styled(key, theme.key()));
-                rest
-            }
-            None => chip[1..].to_owned(),
+        let style = if self.active(action) {
+            Some(theme.selected())
+        } else {
+            hovered.then(|| theme.hover())
         };
-        spans.push(Span::raw(format!("{label}{right}")));
-        Line::from(spans).style(theme.text())
+        let mut line = match style {
+            Some(_) => self.chip(action, Span::raw),
+            None => self.chip(action, |key| Span::styled(key, theme.key())),
+        };
+        let spare = usize::from(width).saturating_sub(line.width());
+        line.spans.insert(0, Span::raw(" ".repeat(spare / 2)));
+        line.spans.push(Span::raw(" ".repeat(spare - spare / 2)));
+        line.style(style.unwrap_or_else(|| theme.text()))
     }
+}
+
+/// Cells one group of controls takes on a row.
+fn group_width(cells: &[u16; 3]) -> u16 {
+    let gaps = u16::try_from(cells.len() - 1).unwrap_or(0);
+    cells.iter().sum::<u16>() + gaps * LABEL_GAP
 }
