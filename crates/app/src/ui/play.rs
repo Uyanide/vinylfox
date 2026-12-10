@@ -48,10 +48,11 @@ pub fn layout(area: Rect, spectrum: bool, block_rows: impl Fn(u16) -> u16) -> Ar
     Areas { cover, block, spectrum }
 }
 
-/// Lays out the card's inside from the top: the cover square over the block.
+/// Lays out the card's inside from the top: the cover square over the block, a blank row
+/// above, between and below them.
 pub fn card(area: Rect, block_rows: impl Fn(u16) -> u16) -> Areas {
     let block = block_rows(area.width);
-    let cover = (area.width / 2).min(area.height.saturating_sub(block + 2 * SPACING));
+    let cover = (area.width / 2).min(area.height.saturating_sub(block + 3 * SPACING));
     let cover = (cover >= MIN_COVER_ROWS).then_some(cover);
     let mut y = area.y + SPACING;
     let cover = cover.map(|rows| {
