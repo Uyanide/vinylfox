@@ -26,6 +26,7 @@ use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 use crate::action::{Command, Playback};
 use crate::config::UiConfig;
 use crate::nowplaying::Details;
+use crate::player::Phase;
 use crate::session::Session;
 use crate::spectrum::Spectrum;
 use crate::ui::help::Help;
@@ -78,6 +79,8 @@ struct Bars {
     /// Made for the engine's rate on first use.
     analysis: Option<Spectrum>,
     heard: Vec<f32>,
+    /// Whether the last frame drew the bars; only drawn bars need animating.
+    shown: bool,
 }
 
 impl Ui {
@@ -89,7 +92,11 @@ impl Ui {
             notices: Notices::default(),
             help: None,
             config_file: config_file.to_owned(),
-            spectrum: config.spectrum.then(|| Bars { analysis: None, heard: Vec::new() }),
+            spectrum: config.spectrum.then(|| Bars {
+                analysis: None,
+                heard: Vec::new(),
+                shown: false,
+            }),
             targets: Targets::default(),
         }
     }
@@ -222,15 +229,21 @@ impl Ui {
     }
 
     /// Whether the page moves on its own and needs frames at the animation rate: the
-    /// spectrum while playing, and until its bars are down.
+    /// spectrum, while it is drawn, while playing and until its bars are down.
     pub fn animating(&self, view: &View) -> bool {
-        let Some(bars) = &self.spectrum else { return false };
-        let still = bars.analysis.as_ref().is_none_or(Spectrum::is_still);
-        self.page == Page::Play && (!still || Now::of(view.session, None).state() == State::Playing)
+        let Some(bars) = self.spectrum.as_ref().filter(|bars| bars.shown) else { return false };
+        let playing = view.session.is_some_and(|session| {
+            let player = session.player();
+            player.phase() == Phase::Loaded && !player.engine().is_paused()
+        });
+        playing || !bars.analysis.as_ref().is_none_or(Spectrum::is_still)
     }
 
     pub fn draw(&mut self, frame: &mut Frame, view: &View, now: Instant) {
         self.targets.clear();
+        if let Some(bars) = &mut self.spectrum {
+            bars.shown = false;
+        }
         let area = frame.area();
         if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
             chrome::too_small(frame, area, self.theme);
@@ -240,9 +253,12 @@ impl Ui {
         let page_area = if self.page == Page::Play {
             let page_area = chrome::play(frame, area, &self.keymap, self.theme, &mut self.targets);
             let block = Block { now: &playing, keys: Some(&self.keymap), theme: self.theme };
-            let areas = play::layout(page_area, self.spectrum.is_some(), |w| block.rows(w));
+            let spectrum = self.spectrum.is_some() && view.session.is_some();
+            let areas = play::layout(page_area, spectrum, |w| block.rows(w));
             block.draw(frame, areas.block, &mut self.targets);
-            if let (Some(bars), Some(rect)) = (&mut self.spectrum, areas.spectrum) {
+            // The help covers the whole column, bars included.
+            let bars_area = areas.spectrum.filter(|_| self.help.is_none());
+            if let (Some(bars), Some(rect)) = (&mut self.spectrum, bars_area) {
                 let heard = (playing.state() == State::Playing)
                     .then(|| view.session.map(|session| session.player().engine()))
                     .flatten();
@@ -302,7 +318,11 @@ impl Bars {
         {
             self.analysis = Some(Spectrum::new(engine.output_rate()));
         }
-        let Some(analysis) = &mut self.analysis else { return };
+        self.shown = true;
+        let Some(analysis) = &mut self.analysis else {
+            bars::draw(frame, area, &vec![0.0; bars::count(area.width)], theme);
+            return;
+        };
         let heard = engine.map(|engine| {
             self.heard.resize(analysis.window_len(), 0.0);
             engine.heard(&mut self.heard);
