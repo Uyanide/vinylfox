@@ -1,6 +1,7 @@
 //! Display width of text and cutting it to fit, measured as ratatui measures it.
 
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::ui::strings::ELLIPSIS;
 
@@ -10,6 +11,9 @@ pub fn width(text: &str) -> usize {
 }
 
 /// `text` within `cells`; cut text ends in the ellipsis.
+///
+/// Cuts between graphemes, which ratatui draws as one: an emoji sequence or a letter with
+/// its marks is kept whole or dropped.
 pub fn fit(text: &str, cells: u16) -> String {
     let cells = usize::from(cells);
     if text.width() <= cells {
@@ -18,9 +22,9 @@ pub fn fit(text: &str, cells: u16) -> String {
     let room = cells.saturating_sub(ELLIPSIS.width());
     let mut used = 0;
     let mut cut: String = text
-        .chars()
-        .take_while(|ch| {
-            used += ch.width().unwrap_or(0);
+        .graphemes(true)
+        .take_while(|grapheme| {
+            used += grapheme.width();
             used <= room
         })
         .collect();
@@ -40,5 +44,7 @@ mod tests {
         assert_eq!(fit("可惜没如果", 6), "可惜…");
         assert_eq!(fit("可惜没如果", 5), "可惜…");
         assert_eq!(fit("abc", 0), "");
+        // Two cells as a sequence, one per character.
+        assert_eq!(fit("a❤\u{fe0f}bc", 3), "a…");
     }
 }
