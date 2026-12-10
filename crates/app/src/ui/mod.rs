@@ -36,7 +36,7 @@ use crate::ui::layout::TRACK_TABLE;
 use crate::ui::layout::{CARD_WIDTH, MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
 use crate::ui::mouse::{Target, Targets};
 use crate::ui::notice::Notices;
-use crate::ui::nowplaying::{Block, Now, State};
+use crate::ui::nowplaying::{Block, LiveBitrate, Now, State};
 use crate::ui::page::Page;
 use crate::ui::theme::{CONTENT_INSET, Theme};
 
@@ -72,6 +72,7 @@ pub struct Ui {
     spectrum: Option<Bars>,
     /// What the last frame drew that a click acts on.
     targets: Targets,
+    live_bitrate: LiveBitrate,
 }
 
 /// The spectrum's analysis and the buffer the engine fills for it.
@@ -98,6 +99,7 @@ impl Ui {
                 shown: false,
             }),
             targets: Targets::default(),
+            live_bitrate: LiveBitrate::default(),
         }
     }
 
@@ -250,7 +252,8 @@ impl Ui {
             chrome::too_small(frame, area, self.theme);
             return;
         }
-        let playing = Now::of(view.session, view.details);
+        let mut playing = Now::of(view.session, view.details);
+        self.live_bitrate.apply(&mut playing);
         let page_area = if self.page == Page::Play {
             let page_area = chrome::play(frame, area, &self.keymap, self.theme, &mut self.targets);
             let block = Block { now: &playing, keys: Some(&self.keymap), theme: self.theme };

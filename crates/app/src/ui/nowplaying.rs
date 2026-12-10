@@ -6,6 +6,7 @@ use std::time::Duration;
 use provider::AudioQuality;
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::nowplaying::Details;
@@ -68,8 +69,31 @@ pub struct Track {
     pub duration: Option<Duration>,
     /// Measured once heard.
     pub quality: Option<AudioQuality>,
+    /// Live, of what was just heard.
     pub bitrate: Option<u32>,
     pub provider: String,
+}
+
+/// The live bitrate as the time row shows it: taken again whenever the shown second
+/// changes, so the two refresh together.
+#[derive(Debug, Default)]
+pub struct LiveBitrate {
+    second: Option<u64>,
+    shown: Option<u32>,
+}
+
+impl LiveBitrate {
+    /// Puts the bitrate sampled for `now`'s shown second in place of the live one.
+    pub fn apply(&mut self, now: &mut Now) {
+        let Some(track) = &mut now.track else { return };
+        let second = track.position.map(|at| at.as_secs());
+        // None means nothing of this track measured yet: a new track must not keep the last.
+        if track.bitrate.is_none() || self.shown.is_none() || second != self.second {
+            self.second = second;
+            self.shown = track.bitrate;
+        }
+        track.bitrate = self.shown;
+    }
 }
 
 impl Now {
@@ -171,7 +195,12 @@ impl Block<'_> {
             targets.add(bar, Target::Seek);
         }
         let preview = mark.zip(duration).map(|(x, of)| mouse::seek_to(of, mouse::share(bar, x)));
-        row(frame, self.times(position, duration, preview, area.width), y + 1);
+        let middle = match (preview, track.and_then(|t| t.bitrate)) {
+            (Some(to), _) => Some(self.middle(strings::clock(to), self.theme.hover())),
+            (None, Some(kbps)) => Some(self.middle(strings::live_bitrate(kbps), self.theme.text())),
+            (None, None) => None,
+        };
+        row(frame, self.times(position, duration, middle, area.width), y + 1);
         y += PROGRESS_ROWS + SPACING;
         self.controls(frame, Rect { y, height: area.bottom().saturating_sub(y), ..area }, targets);
         y += self.control_rows(area.width) + SPACING;
@@ -198,7 +227,7 @@ impl Block<'_> {
         };
         let quality = match (track.state, &track.quality) {
             (State::Loading, _) => Some(strings::LOADING.to_owned()),
-            (_, Some(quality)) => Some(strings::quality(quality, track.bitrate)),
+            (_, Some(quality)) => Some(strings::quality(quality)),
             (_, None) => None,
         };
         let caption: Vec<String> = quality.into_iter().chain([track.provider.clone()]).collect();
@@ -221,13 +250,19 @@ impl Block<'_> {
         Line::from((0..width).map(cell).collect::<Vec<_>>())
     }
 
-    /// Position at the left, duration at the right; between them, centered, the `preview`
-    /// a click would seek to, when it fits with a blank on each side.
+    /// `text` as the time row's middle item, padded like a label.
+    fn middle(&self, text: String, style: Style) -> Line<'static> {
+        let label = chrome::padded(vec![Span::raw(text)]);
+        Line::from(label.spans.into_iter().map(|span| span.style(style)).collect::<Vec<_>>())
+    }
+
+    /// Position at the left, duration at the right; between them, centered, `middle` (the
+    /// seek a click would make, else the live bitrate), when it fits with a blank each side.
     fn times(
         &self,
         position: Option<Duration>,
         duration: Option<Duration>,
-        preview: Option<Duration>,
+        middle: Option<Line<'static>>,
         width: u16,
     ) -> Line<'static> {
         if self.now.track.is_none() {
@@ -237,8 +272,7 @@ impl Block<'_> {
         let right = duration.map(strings::clock).unwrap_or_default();
         let width = usize::from(width);
         let (left_width, right_width) = (text::width(&left), text::width(&right));
-        if let Some(preview) = preview {
-            let label = chrome::padded(vec![Span::raw(strings::clock(preview))]);
+        if let Some(label) = middle {
             let start = width.saturating_sub(label.width()) / 2;
             let end = start + label.width();
             if start > left_width && end < width.saturating_sub(right_width) {
@@ -246,7 +280,7 @@ impl Block<'_> {
                     Span::styled(left, self.theme.text()),
                     Span::raw(" ".repeat(start - left_width)),
                 ];
-                spans.extend(label.spans.into_iter().map(|span| span.style(self.theme.hover())));
+                spans.extend(label.spans);
                 spans.push(Span::raw(" ".repeat(width - right_width - end)));
                 spans.push(Span::styled(right, self.theme.text()));
                 return Line::from(spans);
@@ -411,11 +445,26 @@ mod tests {
     fn the_seek_preview_sits_centered_between_the_times_while_it_fits() {
         let now = Now { track: Some(track()), ..Now::default() };
         let block = block(&now);
-        let (at, of, to) = (secs(5), secs(200), Some(secs(135)));
-        let line = block.times(Some(at), Some(of), to, 20).to_string();
+        let (at, of) = (secs(5), secs(200));
+        let to = || Some(block.middle(strings::clock(secs(135)), Style::new()));
+        let line = block.times(Some(at), Some(of), to(), 20).to_string();
         assert_eq!(line, "0:05    2:15    3:20");
-        let line = block.times(Some(at), Some(of), to, 14).to_string();
+        let line = block.times(Some(at), Some(of), to(), 14).to_string();
         assert_eq!(line, "0:05      3:20");
+    }
+
+    #[test]
+    fn the_live_bitrate_changes_with_the_shown_second_only() {
+        let mut live = LiveBitrate::default();
+        let mut shown = |at: u64, kbps: u32| {
+            let track = Track { position: Some(secs(at)), bitrate: Some(kbps), ..track() };
+            let mut now = Now { track: Some(track), ..Now::default() };
+            live.apply(&mut now);
+            now.track.unwrap().bitrate
+        };
+        assert_eq!(shown(1, 900), Some(900));
+        assert_eq!(shown(1, 950), Some(900));
+        assert_eq!(shown(2, 950), Some(950));
     }
 
     fn secs(secs: u64) -> Duration {

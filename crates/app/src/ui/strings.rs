@@ -152,10 +152,10 @@ pub fn clock(time: Duration) -> String {
     }
 }
 
-/// `FLAC 16/44.1`, `MP3 320k`; `bitrate` (live) replaces a lossy stream's measured one.
-pub fn quality(quality: &AudioQuality, bitrate: Option<u32>) -> String {
+/// `FLAC 16/44.1`, `MP3 320k`: what the stream is, whatever part of it plays.
+pub fn quality(quality: &AudioQuality) -> String {
     match *quality {
-        AudioQuality::Lossy { codec, bitrate_kbps } => match bitrate.or(bitrate_kbps) {
+        AudioQuality::Lossy { codec, bitrate_kbps } => match bitrate_kbps {
             Some(kbps) => format!("{} {kbps}k", codec_name(codec)),
             None => codec_name(codec).to_owned(),
         },
@@ -167,6 +167,11 @@ pub fn quality(quality: &AudioQuality, bitrate: Option<u32>) -> String {
             }
         }
     }
+}
+
+/// The bitrate of what was just heard, spelled apart from a lossy stream's `320k`.
+pub fn live_bitrate(kbps: u32) -> String {
+    format!("{kbps} kbps")
 }
 
 fn codec_name(codec: Codec) -> &'static str {
@@ -210,12 +215,12 @@ mod tests {
     fn quality_and_clock() {
         let flac =
             AudioQuality::Lossless { codec: Codec::Flac, bits: Some(16), sample_rate: 44_100 };
-        assert_eq!(quality(&flac, None), "FLAC 16/44.1");
+        assert_eq!(quality(&flac), "FLAC 16/44.1");
         let hires =
             AudioQuality::Lossless { codec: Codec::Flac, bits: Some(24), sample_rate: 96_000 };
-        assert_eq!(quality(&hires, None), "FLAC 24/96");
+        assert_eq!(quality(&hires), "FLAC 24/96");
         let mp3 = AudioQuality::Lossy { codec: Codec::Mp3, bitrate_kbps: Some(320) };
-        assert_eq!(quality(&mp3, Some(247)), "MP3 247k", "the live bitrate wins");
+        assert_eq!(quality(&mp3), "MP3 320k");
         assert_eq!(clock(Duration::from_secs(187)), "3:07");
         assert_eq!(clock(Duration::from_secs(3723)), "1:02:03");
     }
