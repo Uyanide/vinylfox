@@ -485,8 +485,10 @@ impl Decoder {
             let (la, lb) = (a.len(), b.len());
             a.copy_from_slice(&self.out[written..written + la]);
             b.copy_from_slice(&self.out[written + la..written + la + lb]);
-            chunk.commit_all();
+            // Before the commit: once committed, the output may hear these frames and a
+            // reader asks the tap for them. The ring's free slots keep them off the heard window.
             self.shared.tap().write(self.pushed, &self.out[written..written + n]);
+            chunk.commit_all();
             written += n;
             self.pushed += (n / OUTPUT_CHANNELS) as u64;
         }
