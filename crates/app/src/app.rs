@@ -108,10 +108,11 @@ fn event_loop(
 ) -> Result<QuitReason> {
     let mut search: Option<Arc<SearchIndex>> = None;
     let mut dirty = true;
+    let mut last_frame = None;
     loop {
         if dirty {
             let view = View { tracks: search.as_deref().map(SearchIndex::track_count) };
-            tui.draw(|frame| ui.draw(frame, &view))?;
+            terminal::draw(tui, &mut last_frame, |frame| ui.draw(frame, &view))?;
             dirty = false;
         }
         let event = rx.recv_timeout(LOOP_TICK);

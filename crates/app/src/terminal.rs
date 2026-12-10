@@ -7,8 +7,9 @@ use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
+use ratatui::buffer::{Buffer, CellDiffOption, CellWidth};
+use ratatui::{Frame, Terminal};
 
 use crate::consts::APP_NAME;
 
@@ -36,6 +37,50 @@ pub fn enter() -> Result<Tui> {
     Ok(Terminal::new(CrosstermBackend::new(io::stdout()))?)
 }
 
+/// Draws a frame, then keeps it to compare the next one against.
+///
+/// A wide character drawn over the left half of another makes the terminal blank that one's
+/// right half, which both buffers hold alike, so ratatui never repaints it.
+///
+/// [issue: ratatui/ratatui#2933, open; drop this once a release fixes it]
+pub fn draw(
+    tui: &mut Tui,
+    last: &mut Option<Buffer>,
+    render: impl FnOnce(&mut Frame),
+) -> Result<()> {
+    let completed = tui.draw(|frame| {
+        render(frame);
+        if let Some(last) = last.as_ref() {
+            rewrite_orphans(last, frame.buffer_mut());
+        }
+    })?;
+    *last = Some(completed.buffer.clone());
+    Ok(())
+}
+
+/// Marks for rewriting every cell where `prev` had the right half of a wide character whose
+/// left half `next` covers with another wide character.
+fn rewrite_orphans(prev: &Buffer, next: &mut Buffer) {
+    if prev.area != next.area {
+        return;
+    }
+    let row = usize::from(next.area.width);
+    for start in (0..next.content.len()).step_by(row.max(1)) {
+        let end = start + row;
+        let mut i = start;
+        while i < end {
+            let width = usize::from(next.content[i].cell_width()).max(1);
+            for j in i + 1..(i + width).min(end) {
+                let old_end = (j + usize::from(prev.content[j].cell_width())).min(end);
+                for orphan in i + width..old_end {
+                    next.content[orphan].diff_option = CellDiffOption::AlwaysUpdate;
+                }
+            }
+            i += width;
+        }
+    }
+}
+
 /// Drops the TUI without letting ratatui print to a possibly closed stderr.
 ///
 /// `Terminal::drop` retries showing the cursor and `eprintln!`s on failure, which panics
@@ -49,4 +94,26 @@ pub fn release(mut tui: Tui) {
 /// Writes a line to stderr; never panics when the terminal is gone.
 pub fn report(message: &str) {
     let _ = writeln!(io::stderr(), "{APP_NAME}: {message}");
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::layout::Rect;
+    use ratatui::style::Style;
+
+    use super::*;
+
+    #[test]
+    fn rewrites_the_half_a_shifted_wide_character_leaves() {
+        let area = Rect::new(0, 0, 4, 1);
+        let mut prev = Buffer::empty(area);
+        prev.set_string(1, 0, "队", Style::new().reversed());
+        let mut next = Buffer::empty(area);
+        next.set_string(0, 0, "地", Style::new());
+        rewrite_orphans(&prev, &mut next);
+        let marked: Vec<_> = next.content.iter().map(|cell| cell.diff_option).collect();
+        let always = CellDiffOption::AlwaysUpdate;
+        let none = CellDiffOption::None;
+        assert_eq!(marked, [none, none, always, none]);
+    }
 }
