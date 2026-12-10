@@ -19,10 +19,10 @@ use crate::ui::mouse::{self, Target, Targets};
 use crate::ui::theme::{GROUP_GAP, LABEL_GAP, SPACING, Theme};
 use crate::ui::{strings, text};
 
-/// Title; artists with album; a blank; quality with source.
-const DETAIL_ROWS: u16 = 4;
-/// The bar and the times under it.
-const PROGRESS_ROWS: u16 = 2;
+/// Title; artists with album.
+const DETAIL_ROWS: u16 = 2;
+/// Quality with source, the bar, and the times under it.
+const PROGRESS_ROWS: u16 = 3;
 const VOLUME_ROWS: u16 = 1;
 /// Played part and the rest of a bar.
 const FILLED: &str = "━";
@@ -180,17 +180,19 @@ impl Block<'_> {
             y += 1;
         }
         y += SPACING;
+        row(frame, self.caption(area.width).centered(), y);
+        let (bar_y, times_y) = (y + 1, y + 2);
         let track = self.now.track.as_ref();
         let (position, duration) = (track.and_then(|t| t.position), self.now.duration());
         let played = match (position, duration) {
             (Some(at), Some(of)) if !of.is_zero() => at.as_secs_f64() / of.as_secs_f64(),
             _ => 0.0,
         };
-        let bar = Rect { y, height: 1, ..area };
+        let bar = Rect { y: bar_y, height: 1, ..area };
         // Without a position, as when stopped, there is nothing to seek.
-        let seekable = position.is_some() && duration.is_some() && y < area.bottom();
+        let seekable = position.is_some() && duration.is_some() && bar_y < area.bottom();
         let mark = targets.pointer_x(bar).filter(|_| seekable);
-        row(frame, self.bar(played, area.width, mark.map(|x| x - bar.x)), y);
+        row(frame, self.bar(played, area.width, mark.map(|x| x - bar.x)), bar_y);
         if seekable {
             targets.add(bar, Target::Seek);
         }
@@ -200,7 +202,7 @@ impl Block<'_> {
             (None, Some(kbps)) => Some(self.middle(strings::live_bitrate(kbps), self.theme.text())),
             (None, None) => None,
         };
-        row(frame, self.times(position, duration, middle, area.width), y + 1);
+        row(frame, self.times(position, duration, middle, area.width), times_y);
         y += PROGRESS_ROWS + SPACING;
         self.controls(frame, Rect { y, height: area.bottom().saturating_sub(y), ..area }, targets);
         y += self.control_rows(area.width) + SPACING;
@@ -209,12 +211,12 @@ impl Block<'_> {
         }
     }
 
-    fn details(&self, width: u16) -> [Line<'static>; 4] {
+    fn details(&self, width: u16) -> [Line<'static>; 2] {
         let fit = |text: &str| text::fit(text, width);
         let theme = self.theme;
         let Some(track) = &self.now.track else {
             let title = Line::styled(fit(strings::NOT_PLAYING), theme.title());
-            return [title, Line::default(), Line::default(), Line::default()];
+            return [title, Line::default()];
         };
         let (title, artists, album) = match track.details.as_ref().map(|d| d.info.as_ref()) {
             None => (String::new(), String::new(), String::new()),
@@ -225,18 +227,24 @@ impl Block<'_> {
                 info.album.clone().unwrap_or_default(),
             ),
         };
+        [
+            Line::styled(fit(&title), theme.title()),
+            Line::styled(credits(&artists, &album, width), theme.text()),
+        ]
+    }
+
+    /// The heard track's quality with its source, above the bar.
+    fn caption(&self, width: u16) -> Line<'static> {
+        let Some(track) = &self.now.track else {
+            return Line::default();
+        };
         let quality = match (track.state, &track.quality) {
             (State::Loading, _) => Some(strings::LOADING.to_owned()),
             (_, Some(quality)) => Some(strings::quality(quality)),
             (_, None) => None,
         };
         let caption: Vec<String> = quality.into_iter().chain([track.provider.clone()]).collect();
-        [
-            Line::styled(fit(&title), theme.title()),
-            Line::styled(credits(&artists, &album, width), theme.text()),
-            Line::default(),
-            Line::styled(fit(&caption.join(strings::SEPARATOR)), theme.text()),
-        ]
+        Line::styled(text::fit(&caption.join(strings::SEPARATOR), width), self.theme.text())
     }
 
     /// A bar `share` (`0.0..=1.0`) filled, its cell `mark` (counted from 0) under the pointer.
