@@ -132,6 +132,10 @@ fn event_loop(
             lookup.request(current.clone().expect("checked"));
         }
         asked.clone_from(&current);
+        // Kept for a track no longer current, they would show again, stale, when it returns.
+        if details.as_ref().is_some_and(|(track, _)| Some(track) != current.as_ref()) {
+            details = None;
+        }
         let second = session.as_deref().and_then(|s| s.player().position()).map(|at| at.as_secs());
         dirty |= second != shown_second;
         let animating = {
