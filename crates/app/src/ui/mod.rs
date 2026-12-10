@@ -334,6 +334,7 @@ impl Bars {
         });
         analysis.update(heard, bars::count(area.width), now);
         let peaks: Vec<f32> = analysis.peaks().collect();
-        bars::draw(frame, area, analysis.levels(), &peaks, theme);
+        let levels: Vec<f32> = analysis.levels().collect();
+        bars::draw(frame, area, &levels, &peaks, theme);
     }
 }
