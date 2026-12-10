@@ -1,6 +1,7 @@
 //! What plays next: a play source in order, repeat modes and the Next-Up stack.
 //!
-//! Pure state: a `Pick` says what would play, `advance_to` commits it once it starts.
+//! Pure state: a `Pick` says what would play, `advance_to` makes it current: a choice as it
+//! is made, a track playback moved on to by itself once it starts.
 
 mod deck;
 mod stack;

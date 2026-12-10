@@ -5,7 +5,7 @@ mod common;
 use std::fs;
 use std::time::Duration;
 
-use app::player::Notice;
+use app::player::{Notice, Phase};
 use app::queue::{Current, EntryId, Queue, QueueState, Repeat};
 use common::*;
 
@@ -87,6 +87,35 @@ fn pick_during_pending_resolve_wins() {
     rig.render(SINE);
     assert_eq!(rig.frames_of(|logged| matches!(logged, Logged::Started)).len(), 1, "{:?}", rig.log);
     assert_matches(&rig.audio, &reference()[2 * CUT..], "only the picked track plays");
+}
+
+/// A choice is current at once: the queue moves and the old track falls silent while the
+/// new one resolves, so further navigation counts from the choice.
+#[test]
+fn a_choice_is_current_before_it_is_heard() {
+    let mut rig = Rig::with(Scripted::provider(&[
+        ("a", ok(engine_fixture("sine.flac"))),
+        ("b", Script { slow: true, ..ok(engine_fixture("sine-a.flac")) }),
+        ("c", Script { slow: true, ..ok(engine_fixture("sine-b.flac")) }),
+    ]));
+    rig.player.play_source(scripted(&["a", "b", "c"]), None);
+    rig.render(SEGMENT);
+    let current = |rig: &Rig| rig.player.queue().current().map(|pick| pick.track.id.clone());
+
+    rig.player.next();
+    assert_eq!(current(&rig).as_deref(), Some("b"));
+    assert_eq!(rig.player.phase(), Phase::Loading);
+    assert_eq!(rig.player.position(), Some(Duration::ZERO));
+    rig.render_raw(4 * CHUNK);
+    let tail = &rig.audio[rig.audio.len() - 2 * CHUNK..];
+    assert!(tail.iter().all(|&sample| sample == 0.0), "the old track stopped");
+
+    rig.player.next();
+    assert_eq!(current(&rig).as_deref(), Some("c"), "counted from the choice");
+    rig.player.prev();
+    rig.render(CHUNK);
+    assert_eq!(current(&rig).as_deref(), Some("b"));
+    assert_eq!(rig.player.phase(), Phase::Loaded);
 }
 
 fn nothing_playable(rig: &Rig) -> usize {
