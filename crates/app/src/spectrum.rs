@@ -3,8 +3,8 @@
 //! Each update transforms the engine's last heard window; nothing runs while no bars are
 //! shown.
 //!
-//! Bands follow mygo-music `internal/player/stream.go:660-760`. Level scale and motion follow
-//! cava `cavacore.c`: linear amplitude, automatic sensitivity, gravity, then an integral.
+//! Bands follow mygo-music `internal/player/stream.go:660-760`. Gravity and smoothing follow
+//! cava `cavacore.c:447-469`; levels use a fixed power-law curve with a subtracted floor.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,25 +18,23 @@ const WINDOW: Duration = Duration::from_millis(85);
 /// Lowest and highest band edge.
 const LOW_HZ: f32 = 40.0;
 const HIGH_HZ: f32 = 14_000.0;
-/// A band's amplitude is weighted by its top frequency to this power (cava `cavacore.c:300`):
-/// higher bands carry less energy than the ear credits them with.
-const EQ_EXPONENT: f32 = 0.85;
+/// A band's amplitude is weighted by its top frequency to this power: higher bands carry
+/// less energy than the ear credits them with.
+const EQ_EXPONENT: f32 = 0.70;
+/// Weighted amplitude subtracted before the power curve, so quiet bands drop to the floor
+/// despite the steep slope near zero.
+const NOISE_FLOOR: f32 = 0.015;
+/// Fixed gain and power exponent mapping weighted amplitude to bar height.
+const GAIN: f32 = 1.65;
+const POWER: f32 = 0.55;
 /// A falling band drops from where it last rose along a parabola, reaching 0 after this
 /// long: cava's gravity at its default noise reduction, `cavacore.c:447-466`.
 const FALL: Duration = Duration::from_millis(336);
 /// Time constant the shown level follows the fallen one with: cava's integral, 0.77 a frame
 /// at 66 frames a second (`cavacore.c:469`).
 const SMOOTHING: Duration = Duration::from_millis(58);
-/// Sensitivity drift per second, as natural logarithms (cava `cavacore.c:482-493`): down
-/// while any band overshoots the top, slowly up while sound plays.
-const SENS_DOWN: f32 = -1.33;
-const SENS_UP: f32 = 0.066;
-/// Extra rise until the first overshoot, so a fresh analysis finds its scale within a second.
-const SENS_START: f32 = 6.29;
-/// How long a band's peak marker stays after the band last reached it.
-const PEAK_HOLD: Duration = Duration::from_millis(500);
-/// Bar heights per second squared a peak marker falls with once released.
-const PEAK_GRAVITY: f32 = 1.0;
+/// Bar heights per second squared a peak marker accelerates down with from rest.
+const PEAK_GRAVITY: f32 = 2.5;
 /// Levels below this are silent: easing alone never reaches 0, and the bars must come to rest.
 const SILENT: f32 = 1e-3;
 
@@ -50,10 +48,6 @@ pub struct Spectrum {
     /// Bin where each band starts, then where the last one ends.
     edges: Vec<usize>,
     bands: Vec<Band>,
-    /// What a band's weighted amplitude is multiplied by to reach the bar scale.
-    sens: f32,
-    /// No band has overshot yet: the sensitivity is still looking for its scale.
-    starting: bool,
     rate: u32,
     updated: Option<Instant>,
 }
@@ -91,8 +85,6 @@ impl Spectrum {
             hann,
             edges: Vec::new(),
             bands: Vec::new(),
-            sens: 1.0,
-            starting: true,
             rate,
             updated: None,
         }
@@ -119,27 +111,16 @@ impl Spectrum {
         let sounding = heard.filter(|heard| heard.iter().any(|&sample| sample != 0.0));
         let measured = sounding.map(|heard| self.measure(heard));
         let ease = 1.0 - (-elapsed.as_secs_f32() / SMOOTHING.as_secs_f32()).exp();
-        let mut overshoot = false;
         for (i, band) in self.bands.iter_mut().enumerate() {
-            let raw = measured.as_ref().map_or(0.0, |measured| measured[i] * self.sens);
+            let raw = measured.as_ref().map_or(0.0, |measured| measured[i]);
             band.fall(raw, elapsed);
             band.level += (band.fallen - band.level) * ease;
             if band.level > 1.0 {
-                overshoot = true;
                 band.level = 1.0;
             } else if band.level < SILENT {
                 band.level = 0.0;
             }
             band.peak.follow(band.level, elapsed);
-        }
-        if measured.is_some() {
-            let rate = match (overshoot, self.starting) {
-                (true, _) => SENS_DOWN,
-                (false, true) => SENS_UP + SENS_START,
-                (false, false) => SENS_UP,
-            };
-            self.sens *= (rate * elapsed.as_secs_f32()).exp();
-            self.starting &= !overshoot;
         }
     }
 
@@ -157,7 +138,7 @@ impl Spectrum {
         self.bands.iter().all(|band| band.level <= 0.0 && band.peak.level <= 0.0)
     }
 
-    /// Each band's mean amplitude, weighted; a full-scale sine reads 1 before weighting.
+    /// Each band's fixed power-law level in `0.0..=1.0`.
     fn measure(&mut self, heard: &[f32]) -> Vec<f32> {
         for ((slot, sample), weight) in self.input.iter_mut().zip(heard).zip(&self.hann) {
             *slot = sample * weight;
@@ -169,9 +150,10 @@ impl Spectrum {
         {
             return vec![0.0; self.bands.len()];
         }
+        let len = self.window_len() as f32;
         // A full-scale sine peaks at a quarter of the length once Hann-windowed.
-        let scale = 4.0 / self.window_len() as f32;
-        let bin_hz = self.rate as f32 / self.window_len() as f32;
+        let scale = 4.0 / len;
+        let bin_hz = self.rate as f32 / len;
         self.edges
             .windows(2)
             .map(|edge| {
@@ -179,7 +161,8 @@ impl Spectrum {
                 let mean =
                     bins.iter().map(|bin| bin.norm()).sum::<f32>() / bins.len().max(1) as f32;
                 let top = edge[1] as f32 * bin_hz;
-                mean * scale * (top / LOW_HZ).powf(EQ_EXPONENT)
+                let amp = mean * scale * (top / LOW_HZ).powf(EQ_EXPONENT);
+                ((amp - NOISE_FLOOR).max(0.0) * GAIN).powf(POWER).min(1.0)
             })
             .collect()
     }
@@ -200,29 +183,25 @@ impl Band {
     }
 }
 
-/// The highest level a band reached lately, held, then falling under gravity.
+/// The highest level a band reached lately, falling under gravity from rest.
 #[derive(Debug, Clone, Copy, Default)]
 struct Peak {
     level: f32,
-    /// Since the band last reached it.
-    held: Duration,
-    /// Bar heights per second it falls at.
-    speed: f32,
+    /// Where the marker started falling from.
+    top: f32,
+    /// Time elapsed since the band last reached `top`.
+    falling: Duration,
 }
 
 impl Peak {
     fn follow(&mut self, level: f32, elapsed: Duration) {
         if level >= self.level {
-            *self = Self { level, ..Self::default() };
+            *self = Self { level, top: level, falling: Duration::ZERO };
             return;
         }
-        self.held += elapsed;
-        if self.held > PEAK_HOLD {
-            let dt = elapsed.as_secs_f32();
-            self.speed += PEAK_GRAVITY * dt;
-            self.level -= self.speed * dt;
-        }
-        self.level = self.level.max(level);
+        self.falling += elapsed;
+        let t = self.falling.as_secs_f32();
+        self.level = (self.top - 0.5 * PEAK_GRAVITY * t * t).max(level);
         if self.level < SILENT {
             self.level = 0.0;
         }
@@ -283,8 +262,8 @@ mod tests {
         let edges = edges(16, RATE, spectrum.window_len());
         let bin = 1000.0 / (RATE as f32 / spectrum.window_len() as f32);
         assert!((edges[band] as f32..edges[band + 1] as f32).contains(&bin.round()));
-        assert!(levels[band] > 0.9, "the scale finds the loudest band: {levels:?}");
-        assert!(levels[0] < 0.1, "{levels:?}");
+        assert!(levels[band] > 0.9, "the tone fills its own band: {levels:?}");
+        assert_eq!(levels[0], 0.0, "silent bands stay at the floor: {levels:?}");
     }
 
     #[test]
@@ -296,12 +275,12 @@ mod tests {
         let full = spectrum.levels().nth(band).unwrap();
         let at = run(&mut spectrum, None, at, 3);
         let level = spectrum.levels().nth(band).unwrap();
+        let peak = spectrum.peaks().nth(band).unwrap();
         assert!(level < full && level > 0.0, "it falls, not at once: {level}");
-        assert!(spectrum.peaks().nth(band).unwrap() >= full, "its marker holds");
-        // Gravity, then the smoothing's tail.
-        let at = run(&mut spectrum, None, at, 25);
-        assert_eq!(spectrum.levels().nth(band), Some(0.0), "down within a second");
-        assert!(!spectrum.is_still(), "the marker is still up");
+        assert!(
+            peak > level,
+            "its marker lingers above the falling bar: peak={peak} level={level}"
+        );
         run(&mut spectrum, None, at, 120);
         assert!(spectrum.is_still());
     }
