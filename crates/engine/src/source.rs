@@ -77,7 +77,9 @@ pub fn open(source: &Source) -> Result<Track, Error> {
         return Err(Error::Unsupported("streamed input".into()));
     };
     let format = open_format(path)?;
-    let audio = AudioTrack::of(format.as_ref())?;
+    let mut audio = AudioTrack::of(format.as_ref())?;
+    // The whole file's, before a segment narrows the duration.
+    estimate_bitrate(&mut audio.info, path);
     let mut params = audio.params.clone();
     let mut shift = 0;
     let mut header_gain = 1.0;
@@ -199,6 +201,22 @@ fn preroll(codec: AudioCodecId, rate: u32) -> u64 {
     }
 }
 
+/// Gives a lossy track without a bitrate the file's average: its size over its duration.
+pub fn estimate_bitrate(info: &mut TrackInfo, path: &Path) {
+    if let (Some(AudioQuality::Lossy { bitrate_kbps: bitrate @ None, .. }), Some(duration)) =
+        (&mut info.quality, info.duration)
+        && let Ok(metadata) = std::fs::metadata(path)
+    {
+        *bitrate = estimate_kbps(metadata.len(), duration);
+    }
+}
+
+/// `None` when degenerate headers give no plausible rate (0, or beyond `u32`).
+fn estimate_kbps(size: u64, duration: Duration) -> Option<u32> {
+    let kbps = (size as f64 * 8.0 / 1000.0 / duration.as_secs_f64()).round();
+    (1.0..=f64::from(u32::MAX)).contains(&kbps).then_some(kbps as u32)
+}
+
 /// Reads the container headers; no decoder is created.
 pub fn open_format(path: &Path) -> Result<Box<dyn FormatReader>, Error> {
     let mut hint = Hint::new();
@@ -294,7 +312,7 @@ const PCM: &[AudioCodecId] = &[
 
 /// Measured quality; `None` for codecs outside `Codec`.
 ///
-/// A lossy bitrate is not measured yet.
+/// A lossy bitrate is left to `estimate_bitrate`: the headers do not state it.
 fn quality(params: &AudioCodecParameters, rate: u32) -> Option<AudioQuality> {
     let id = params.codec;
     // Containers report 0 bits for compressed audio; ALAC states its depth in the cookie.

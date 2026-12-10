@@ -1,9 +1,7 @@
 //! Reads what a file's container headers tell, without decoding any audio.
 
 use std::path::Path;
-use std::time::Duration;
 
-use provider::AudioQuality;
 use symphonia::core::formats::well_known::FORMAT_ID_MKV;
 use symphonia::core::meta::{Metadata, MetadataRevision, StandardTag, Tag};
 
@@ -62,12 +60,7 @@ impl Tags {
 pub fn probe(path: &Path) -> Result<Probe, Error> {
     let mut format = source::open_format(path)?;
     let mut info = AudioTrack::of(format.as_ref())?.info;
-    if let (Some(AudioQuality::Lossy { bitrate_kbps: bitrate @ None, .. }), Some(duration)) =
-        (&mut info.quality, info.duration)
-    {
-        let size = std::fs::metadata(path).map_err(Error::Open)?.len();
-        *bitrate = estimate_kbps(size, duration);
-    }
+    source::estimate_bitrate(&mut info, path);
     let matroska = format.format_info().format == FORMAT_ID_MKV;
     // Tags aimed at a track name it by an id the reader does not map to its tracks.
     let single = format.tracks().len() == 1;
@@ -97,12 +90,6 @@ fn newest_first(mut log: Metadata<'_>) -> Vec<MetadataRevision> {
     revisions.extend(log.current().cloned());
     revisions.reverse();
     revisions
-}
-
-/// `None` when degenerate headers give no plausible rate (0, or beyond `u32`).
-fn estimate_kbps(size: u64, duration: Duration) -> Option<u32> {
-    let kbps = (size as f64 * 8.0 / 1000.0 / duration.as_secs_f64()).round();
-    (1.0..=f64::from(u32::MAX)).contains(&kbps).then_some(kbps as u32)
 }
 
 /// Tags the format reader mapped to standard ones.

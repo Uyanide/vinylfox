@@ -134,6 +134,22 @@ fn seeks_land_on_the_exact_sample() {
 }
 
 #[test]
+fn a_lossy_track_opens_with_its_average_bitrate() {
+    let (mut engine, mut output, events) = engine();
+    engine.load(source("sine.mp3"));
+    output.render(RATE as usize / 20);
+    let Ok(Event::Started { info, .. }) = events.recv_timeout(TIMEOUT) else {
+        panic!("expected a start");
+    };
+    let Some(AudioQuality::Lossy { bitrate_kbps: Some(kbps), .. }) = info.quality else {
+        panic!("{:?}", info.quality);
+    };
+    let size = std::fs::metadata(fixture("sine.mp3")).unwrap().len();
+    let secs = info.duration.unwrap().as_secs_f64();
+    assert_eq!(f64::from(kbps), (size as f64 * 8.0 / 1000.0 / secs).round());
+}
+
+#[test]
 fn live_bitrate_follows_what_is_heard() {
     let (mut engine, mut output, _events) = engine();
     engine.load(source("pcm768k.wav"));
