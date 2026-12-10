@@ -11,6 +11,8 @@ const BAR_WIDTH: u16 = 2;
 const BAR_GAP: u16 = 1;
 /// A bar's top cell by eighths filled, from one to seven.
 const PARTIAL: [char; 7] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇'];
+/// A cell filled to the top.
+const FULL: char = '█';
 /// The bottom cell of a band with nothing to show.
 const FLOOR: char = '▁';
 
@@ -42,7 +44,7 @@ pub fn draw(frame: &mut Frame, area: Rect, levels: &[f32], theme: Theme) {
                 0 if below == 0 => (FLOOR, theme.meter_track()),
                 0 => (' ', theme.meter()),
                 part @ 1..8 => (PARTIAL[part as usize - 1], theme.meter()),
-                _ => ('█', theme.meter()),
+                _ => (FULL, theme.meter()),
             };
             spans.push(Span::styled(cell.to_string().repeat(usize::from(BAR_WIDTH)), style));
         }

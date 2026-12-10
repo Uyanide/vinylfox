@@ -136,6 +136,12 @@ pub fn provider(name: &str) -> String {
     if name == LOCAL_PROVIDER { "本地".to_owned() } else { name.to_owned() }
 }
 
+/// A volume (`0.0..=1.0`) as a percent, right-aligned in three cells so the bar keeps its
+/// width.
+pub fn volume_level(volume: f32) -> String {
+    format!("{:>3}", (volume * 100.0).round() as u32)
+}
+
 /// `3:07`, or `1:02:03` from an hour on.
 pub fn clock(time: Duration) -> String {
     let secs = time.as_secs();

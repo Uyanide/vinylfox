@@ -15,13 +15,14 @@ use crate::session::Session;
 use crate::ui::chrome;
 use crate::ui::keys::{Action, Keymap};
 use crate::ui::mouse::{Target, Targets};
-use crate::ui::theme::{GROUP_GAP, LABEL_GAP, Theme};
+use crate::ui::theme::{GROUP_GAP, LABEL_GAP, SPACING, Theme};
 use crate::ui::{strings, text};
 
 /// Title, artists, album, quality with source.
 const DETAIL_ROWS: u16 = 4;
 /// The bar and the times under it.
 const PROGRESS_ROWS: u16 = 2;
+const VOLUME_ROWS: u16 = 1;
 /// Played part and the rest of a bar.
 const FILLED: &str = "━";
 const EMPTY: &str = "─";
@@ -131,7 +132,13 @@ pub struct Block<'a> {
 impl Block<'_> {
     /// Rows the block takes at `width`.
     pub fn rows(&self, width: u16) -> u16 {
-        DETAIL_ROWS + 1 + PROGRESS_ROWS + 1 + self.control_rows(width) + 1 + 1
+        DETAIL_ROWS
+            + SPACING
+            + PROGRESS_ROWS
+            + SPACING
+            + self.control_rows(width)
+            + SPACING
+            + VOLUME_ROWS
     }
 
     /// Draws from `area`'s top; elements that act on a click go to `targets`.
@@ -146,7 +153,7 @@ impl Block<'_> {
             row(frame, line.centered(), y);
             y += 1;
         }
-        y += 1;
+        y += SPACING;
         let track = self.now.track.as_ref();
         let (position, duration) = (track.and_then(|t| t.position), self.now.duration());
         let played = match (position, duration) {
@@ -160,9 +167,9 @@ impl Block<'_> {
             targets.add(bar, Target::Seek);
         }
         row(frame, self.times(position, duration, area.width), y + 1);
-        y += PROGRESS_ROWS + 1;
+        y += PROGRESS_ROWS + SPACING;
         self.controls(frame, Rect { y, height: area.bottom().saturating_sub(y), ..area }, targets);
-        y += self.control_rows(area.width) + 1;
+        y += self.control_rows(area.width) + SPACING;
         if self.now.playback && y < area.bottom() {
             self.volume(frame, Rect { y, height: 1, ..area }, targets);
         }
@@ -228,7 +235,7 @@ impl Block<'_> {
     /// `音量` and its bar, the level at the right.
     fn volume(&self, frame: &mut Frame, area: Rect, targets: &mut Targets) {
         let label = format!("{} ", strings::VOLUME);
-        let level = format!(" {:>3}", (self.now.volume * 100.0).round() as u32);
+        let level = format!(" {}", strings::volume_level(self.now.volume));
         let used = text::width(&label) + text::width(&level);
         let bar_width = u16::try_from(usize::from(area.width).saturating_sub(used)).unwrap_or(0);
         let bar = self.bar(f64::from(self.now.volume), bar_width);

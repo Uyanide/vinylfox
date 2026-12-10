@@ -4,16 +4,16 @@ use std::ops::RangeInclusive;
 
 use ratatui::layout::Rect;
 
-use crate::ui::theme::CONTENT_INSET;
+use crate::ui::theme::{CONTENT_INSET, SPACING};
 
 /// Widest the column grows; wider, the lines get too long to read at a glance.
 const COLUMN_MAX: u16 = 64;
 /// A cover shorter than this reads as a stamp, not a picture, and is left out.
 const MIN_COVER_ROWS: u16 = 6;
-/// Spectrum rows: a fifth of the page, within these bounds; left out when it does not fit.
+/// Spectrum rows: one per `SPECTRUM_SHARE` rows of the page, within `SPECTRUM_ROWS`; left
+/// out when it does not fit.
+const SPECTRUM_SHARE: u16 = 5;
 const SPECTRUM_ROWS: RangeInclusive<u16> = 3..=8;
-/// Blank rows between the parts, and around the whole.
-const SPACING: u16 = 1;
 
 pub struct Areas {
     /// Kept blank for the cover image.
@@ -30,7 +30,7 @@ pub fn layout(area: Rect, spectrum: bool, block_rows: impl Fn(u16) -> u16) -> Ar
     let x = area.x + (area.width - width) / 2;
     let height = area.height.saturating_sub(2 * SPACING);
     let block = block_rows(width);
-    let bars = (area.height / 5).clamp(*SPECTRUM_ROWS.start(), *SPECTRUM_ROWS.end());
+    let bars = (area.height / SPECTRUM_SHARE).clamp(*SPECTRUM_ROWS.start(), *SPECTRUM_ROWS.end());
     let bars = (spectrum && block + SPACING + bars <= height).then_some(bars);
     let below = bars.map_or(0, |bars| bars + SPACING);
     let cover = (width / 2).min(height.saturating_sub(block + below + SPACING));

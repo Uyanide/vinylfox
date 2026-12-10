@@ -14,6 +14,8 @@ pub const LABEL_GAP: u16 = 1;
 pub const GROUP_GAP: u16 = 3;
 /// Cells between side-by-side items: table columns, key hints.
 pub const GAP: u16 = 2;
+/// Blank rows between the stacked parts of a view, and around them where it keeps a margin.
+pub const SPACING: u16 = 1;
 /// Cells between a popup's border and its text, on each side.
 pub const POPUP_PADDING: u16 = 1;
 
