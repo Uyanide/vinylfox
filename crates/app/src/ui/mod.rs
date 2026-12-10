@@ -201,6 +201,7 @@ impl Ui {
             | Action::Last
             | Action::PageUp
             | Action::PageDown
+            | Action::Select
             | Action::Confirm
             | Action::HelpSearch
             | Action::HelpClose => Outcome::Ignored,

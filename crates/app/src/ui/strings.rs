@@ -67,6 +67,7 @@ pub fn action(action: Action) -> &'static str {
         Action::Last => "最后一项",
         Action::PageUp => "上翻页",
         Action::PageDown => "下翻页",
+        Action::Select => "选中/取消选中",
         Action::Confirm => "确认",
         Action::Rescan => "重新扫描曲库",
         Action::HelpSearch => "搜索按键",

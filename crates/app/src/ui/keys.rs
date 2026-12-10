@@ -79,9 +79,9 @@ table! {
         page_local: PageLocal ["5"],
         quit: Quit ["q"],
         help: Help ["?"],
-        play_pause: PlayPause ["space"],
-        next: Next ["n"],
-        previous: Previous ["p"],
+        play_pause: PlayPause ["p"],
+        next: Next [">"],
+        previous: Previous ["<"],
         seek_backward: SeekBackward ["left"],
         seek_forward: SeekForward ["right"],
         volume_down: VolumeDown ["-"],
@@ -97,6 +97,7 @@ table! {
         last: Last ["end", "G"],
         page_up: PageUp ["pageup", "ctrl+u"],
         page_down: PageDown ["pagedown", "ctrl+d"],
+        select: Select ["space"],
         confirm: Confirm ["enter"],
     }
     local: Local, LocalOverrides {
@@ -284,7 +285,10 @@ mod tests {
     #[test]
     fn defaults_parse_and_do_not_conflict() {
         let keymap = Keymap::default();
-        assert_eq!(keymap.action(Scope::Global, default_key("space")), Some(Action::PlayPause));
+        assert_eq!(keymap.action(Scope::Global, default_key("p")), Some(Action::PlayPause));
+        assert_eq!(keymap.action(Scope::Global, default_key("<")), Some(Action::Previous));
+        assert_eq!(keymap.action(Scope::Global, default_key(">")), Some(Action::Next));
+        assert_eq!(keymap.action(Scope::List, default_key("space")), Some(Action::Select));
         assert_eq!(keymap.action(Scope::HelpOverlay, default_key("?")), Some(Action::HelpClose));
     }
 
@@ -293,19 +297,19 @@ mod tests {
         let keymap =
             keymap("[keybindings.global]\nnext = [\"N\", \"N\"]\nquit = []\n").ok().unwrap();
         assert_eq!(keymap.keys(Action::Next), [default_key("N")]);
-        assert_eq!(keymap.action(Scope::Global, default_key("n")), None);
+        assert_eq!(keymap.action(Scope::Global, default_key(">")), None);
         assert!(keymap.keys(Action::Quit).is_empty());
     }
 
     #[test]
     fn overlapping_scopes_conflict() {
-        let conflict = keymap("[keybindings.local]\nrescan = \"n\"\n").unwrap_err();
+        let conflict = keymap("[keybindings.local]\nrescan = \">\"\n").unwrap_err();
         assert_eq!(conflict.actions, [Action::Next, Action::Rescan]);
         assert_eq!(conflict.span.len(), 3);
         assert!(
             keymap("[keybindings.help]\nsearch = \"j\"\n").is_err(),
             "list keys act in overlays"
         );
-        assert!(keymap("[keybindings.help]\nsearch = \"n\"\n").is_ok(), "global keys do not");
+        assert!(keymap("[keybindings.help]\nsearch = \">\"\n").is_ok(), "global keys do not");
     }
 }
