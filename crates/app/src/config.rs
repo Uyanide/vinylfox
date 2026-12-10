@@ -30,11 +30,13 @@ const DEFAULT_ACCENT: u8 = 4;
 pub struct UiConfig {
     /// Terminal palette index of the accent color.
     pub accent: u8,
+    /// Spectrum on the Play page; off spares slow terminals and remote links its redraws.
+    pub spectrum: bool,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
-        Self { accent: DEFAULT_ACCENT }
+        Self { accent: DEFAULT_ACCENT, spectrum: true }
     }
 }
 

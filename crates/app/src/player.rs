@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use engine::{Engine, Event, Token};
+use engine::{Engine, Event, Token, TrackInfo};
 use provider::{Playback, Provider, TrackRef};
 use tokio::runtime::Handle;
 
@@ -88,6 +88,8 @@ enum Stage {
 struct Running {
     /// Token of the heard track.
     heard: Option<Token>,
+    /// What the engine measured when it opened the heard track.
+    info: Option<TrackInfo>,
     lined: Option<Lined>,
     /// Next tracks taken back from the engine, which may have started before it got the word.
     ///
@@ -219,6 +221,14 @@ impl Player {
                 let position = self.engine.position()?;
                 (position.token == heard).then_some(position.at)
             }
+        }
+    }
+
+    /// What the engine measured on opening the current track, once it is heard.
+    pub fn heard_info(&self) -> Option<&TrackInfo> {
+        match &self.current {
+            Current::Running(Running { heard: Some(_), info, .. }) => info.as_ref(),
+            _ => None,
         }
     }
 
@@ -416,7 +426,7 @@ impl Player {
 
     fn engine_event(&mut self, event: Event, notices: &mut Vec<Notice>) {
         match event {
-            Event::Started { token, .. } => self.started(token),
+            Event::Started { token, info } => self.started(token, info),
             Event::Ended { token } => {
                 if let Current::Running(running) = &mut self.current
                     && running.heard == Some(token)
@@ -459,12 +469,12 @@ impl Player {
     /// else starting is stale and ignored.
     ///
     /// Only a track the engine moved on to commits here: a choice was committed when made.
-    fn started(&mut self, token: Token) {
+    fn started(&mut self, token: Token, info: TrackInfo) {
         match &mut self.current {
             Current::Loading(loading) if matches!(loading.stage, Stage::Opening(t) if t == token) =>
             {
-                let heard = Some(token);
-                self.current = Current::Running(Running { heard, ..Running::default() });
+                let (heard, info) = (Some(token), Some(info));
+                self.current = Current::Running(Running { heard, info, ..Running::default() });
             }
             Current::Running(running) => {
                 let pick = if let Some(lined) =
@@ -479,6 +489,7 @@ impl Player {
                 running.withdrawn.clear();
                 let Some(pick) = pick else { return };
                 running.heard = Some(token);
+                running.info = Some(info);
                 self.queue.advance_to(&pick);
             }
             Current::Stopped | Current::Parked(_) | Current::Loading(_) => return,

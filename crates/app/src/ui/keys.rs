@@ -88,6 +88,7 @@ table! {
         volume_up: VolumeUp ["=", "+"],
         shuffle: Shuffle ["s"],
         repeat: Repeat ["r"],
+        like: Like ["l"],
     }
     list: List, ListOverrides {
         up: Up ["up", "k"],

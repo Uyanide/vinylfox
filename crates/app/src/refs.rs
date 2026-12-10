@@ -91,6 +91,51 @@ pub fn ensure(
     Ok(Some(id))
 }
 
+/// What is known of `track`: a library track's tags, else the snapshot stored with its ref.
+///
+/// `None` for a library track no longer in the library or a ref that no longer exists.
+pub fn describe(conn: &Connection, track: &TrackRef) -> Result<Option<TrackInfo>> {
+    if track.provider != LOCAL_PROVIDER {
+        let info = conn
+            .prepare_cached(
+                "SELECT title, artists, album, duration_ms FROM track_refs \
+                 WHERE provider = ?1 AND track_id = ?2",
+            )?
+            .query_row([&track.provider, &track.id], |row| {
+                Ok(info(row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .optional()?;
+        return Ok(info);
+    }
+    let Ok(id) = track.id.parse::<i64>() else { return Ok(None) };
+    let row = conn
+        .prepare_cached(
+            "SELECT t.title, t.path, al.title, t.duration_ms FROM tracks t \
+             LEFT JOIN albums al ON al.id = t.album_id WHERE t.id = ?1",
+        )?
+        .query_row([id], |row| {
+            let title: Option<String> = row.get(0)?;
+            // An untagged track goes by its file name, as in listings and search.
+            let title = match title {
+                Some(title) => title,
+                None => index::file_stem(row.get(1)?),
+            };
+            let duration: Option<i64> = row.get(3)?;
+            Ok((title, row.get::<_, Option<String>>(2)?, duration))
+        })
+        .optional()?;
+    let Some((title, album, duration_ms)) = row else { return Ok(None) };
+    let artists = conn
+        .prepare_cached(
+            "SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id \
+             WHERE ta.track_id = ?1 ORDER BY ta.position",
+        )?
+        .query_map([id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    let duration = duration_ms.map(|ms| Duration::from_millis(u64::try_from(ms).unwrap_or(0)));
+    Ok(Some(TrackInfo { title: Some(title), artists, album, duration }))
+}
+
 /// A snapshot from its `track_refs` columns: title, artists, album, duration.
 pub fn info(
     title: Option<String>,

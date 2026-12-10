@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use anyhow::Result;
+
 use crate::library::Library;
 use crate::player::Phase;
 use crate::queue::Repeat;
@@ -18,6 +20,8 @@ const RESTART_AFTER: Duration = Duration::from_secs(3);
 pub enum Command {
     Playback(Playback),
     Rescan,
+    /// Likes the current track, or unlikes it when it is in Favorites.
+    ToggleFavorite,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +39,11 @@ pub enum Playback {
 }
 
 /// Runs `command`; playback commands do nothing without a session.
-pub(crate) fn run(command: Command, session: Option<&mut Session>, library: &Library) {
+pub(crate) fn run(
+    command: Command,
+    session: Option<&mut Session>,
+    library: &Library,
+) -> Result<()> {
     match command {
         Command::Playback(playback) => {
             if let Some(session) = session {
@@ -43,7 +51,13 @@ pub(crate) fn run(command: Command, session: Option<&mut Session>, library: &Lib
             }
         }
         Command::Rescan => library.rescan(),
+        Command::ToggleFavorite => {
+            let Some(session) = session else { return Ok(()) };
+            let Some(pick) = session.player().queue().current() else { return Ok(()) };
+            session.toggle_favorite(pick.track.clone())?;
+        }
     }
+    Ok(())
 }
 
 pub fn run_playback(playback: Playback, session: &mut Session) {

@@ -7,18 +7,19 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use engine::{Engine, OutputConfig};
-use provider::Provider;
+use provider::{Provider, TrackRef};
 use tokio::runtime::Runtime;
 
 use anyhow::{Result, bail};
 
-use crate::action;
+use crate::action::{self, Command};
 use crate::config::{Config, PlaybackConfig};
 use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
 use crate::event::{self, AppEvent, QuitReason};
 use crate::library::Library;
 use crate::library::local::LocalProvider;
 use crate::library::search::SearchIndex;
+use crate::nowplaying::{Details, Lookup};
 use crate::player::{Player, PlayerEvent, Providers};
 use crate::session::Session;
 use crate::store::{self, Store};
@@ -27,6 +28,8 @@ use crate::ui::{self, Outcome, Ui, View};
 
 /// Upper bound on main loop sleep; macOS media controls need regular run loop ticks.
 const LOOP_TICK: Duration = Duration::from_millis(50);
+/// Time between frames while the page animates (about 30 per second).
+const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const RUNTIME_WORKERS: usize = 2;
 
 /// Runs until quit, then shuts down: input and library threads, the final playback save,
@@ -41,13 +44,18 @@ pub fn run(store: Store, db: &Path, config: &Config, config_file: &Path) -> Resu
     let library = Library::spawn(store.handle(), db, &config.library, tx.clone())?;
     let mut session = start_playback(&store, db, &config.playback, &runtime, &tx);
     let stop = Arc::new(AtomicBool::new(false));
+    let lookup_tx = tx.clone();
     let result = event::spawn_signals(&runtime, tx.clone())
         .and_then(|()| terminal::enter())
         .and_then(|mut tui| {
             // Input starts only once raw mode is on.
             let result = event::spawn_input(tx, Arc::clone(&stop)).and_then(|input| {
                 let mut ui = Ui::new(&config.ui, config.keymap.clone(), config_file);
-                let result = event_loop(&mut tui, &mut ui, &rx, session.as_mut(), &library);
+                let lookup = store::open_reader(db)
+                    .map(|conn| Lookup::new(conn, runtime.handle().clone(), lookup_tx));
+                let result = lookup.and_then(|lookup| {
+                    event_loop(&mut tui, &mut ui, &rx, session.as_mut(), &library, &lookup)
+                });
                 // Both threads stop concurrently and share one join deadline.
                 let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
                 stop.store(true, Ordering::SeqCst);
@@ -107,17 +115,40 @@ fn event_loop(
     rx: &Receiver<AppEvent>,
     mut session: Option<&mut Session>,
     library: &Library,
+    lookup: &Lookup,
 ) -> Result<QuitReason> {
     let mut search: Option<Arc<SearchIndex>> = None;
     let mut dirty = true;
     let mut last_frame = None;
+    let mut next_frame = Instant::now();
+    // The track whose details were asked for, and those of the current one once known.
+    let mut asked: Option<TrackRef> = None;
+    let mut details: Option<(TrackRef, Details)> = None;
+    let mut shown_second = None;
     loop {
-        if dirty {
-            let view = View { tracks: search.as_deref().map(SearchIndex::track_count) };
-            terminal::draw(tui, &mut last_frame, |frame| ui.draw(frame, &view))?;
-            dirty = false;
+        let current = session.as_deref().and_then(|s| s.player().queue().current());
+        let current = current.map(|pick| pick.track.clone());
+        if current.is_some() && current != asked {
+            lookup.request(current.clone().expect("checked"));
         }
-        let event = rx.recv_timeout(LOOP_TICK);
+        asked.clone_from(&current);
+        let second = session.as_deref().and_then(|s| s.player().position()).map(|at| at.as_secs());
+        dirty |= second != shown_second;
+        let animating = {
+            let view = view(&search, session.as_deref(), current.as_ref(), details.as_ref());
+            ui.animating(&view)
+        };
+        let now = Instant::now();
+        dirty |= animating && now >= next_frame;
+        if dirty {
+            let view = view(&search, session.as_deref(), current.as_ref(), details.as_ref());
+            terminal::draw(tui, &mut last_frame, |frame| ui.draw(frame, &view, now))?;
+            dirty = false;
+            shown_second = second;
+            next_frame = now + FRAME_INTERVAL;
+        }
+        let wait = if animating { next_frame.saturating_duration_since(now) } else { LOOP_TICK };
+        let event = rx.recv_timeout(wait.min(LOOP_TICK));
         let now = Instant::now();
         if let Some(session) = session.as_deref_mut() {
             session.tick(now);
@@ -127,13 +158,27 @@ fn event_loop(
             Ok(AppEvent::Resize) => dirty = true,
             Ok(AppEvent::LibraryChanged(index)) => {
                 search = Some(index);
+                // Tags of the current track may have changed with it.
+                asked = None;
                 dirty = true;
+            }
+            Ok(AppEvent::Details { track, details: found }) => {
+                if current.as_ref() == Some(&track) {
+                    details = Some((track, found));
+                    dirty = true;
+                }
             }
             Ok(AppEvent::Key(key)) => match ui.key(key, now) {
                 Outcome::Quit => return Ok(QuitReason::Key),
                 Outcome::Redraw => dirty = true,
                 Outcome::Run(command) => {
-                    action::run(command, session.as_deref_mut(), library);
+                    if let Err(err) = action::run(command, session.as_deref_mut(), library) {
+                        tracing::warn!("{command:?} failed: {err:#}");
+                        ui.notify(ui::strings::COMMAND_FAILED.to_owned(), now);
+                    }
+                    if command == Command::ToggleFavorite {
+                        asked = None;
+                    }
                     dirty = true;
                 }
                 Outcome::Ignored => {}
@@ -144,8 +189,8 @@ fn event_loop(
                     for notice in session.handle(event) {
                         tracing::info!(?notice, "playback");
                         ui.notify(ui::strings::notice(&notice), now);
-                        dirty = true;
                     }
+                    dirty = true;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -153,6 +198,17 @@ fn event_loop(
             Err(RecvTimeoutError::Disconnected) => bail!("all event sources stopped"),
         }
     }
+}
+
+/// What the pages show; details only while they are the current track's.
+fn view<'a>(
+    search: &Option<Arc<SearchIndex>>,
+    session: Option<&'a Session>,
+    current: Option<&TrackRef>,
+    details: Option<&'a (TrackRef, Details)>,
+) -> View<'a> {
+    let details = details.filter(|(track, _)| Some(track) == current).map(|(_, details)| details);
+    View { tracks: search.as_deref().map(SearchIndex::track_count), session, details }
 }
 
 /// Debug aid for "no thread outlives shutdown": expect 1 (main).

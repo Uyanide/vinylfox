@@ -412,6 +412,12 @@ pub fn blob_path(blob: Vec<u8>) -> std::path::PathBuf {
     String::from_utf8_lossy(&blob).into_owned().into()
 }
 
+/// The file name of a stored path without its extension; stands in for a missing title.
+pub fn file_stem(path: Vec<u8>) -> String {
+    let path = blob_path(path);
+    path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 fn codec_name(codec: Codec) -> &'static str {
     match codec {
         Codec::Mp1 => "mp1",

@@ -106,6 +106,16 @@ impl Session {
         Ok(result)
     }
 
+    /// Likes `track` if it is not in Favorites, else unlikes it; returns whether it is in now.
+    pub fn toggle_favorite(&mut self, track: TrackRef) -> Result<bool> {
+        let favorites = self.store.call(|conn| playlists::favorites(conn))??;
+        self.edit_playlist(favorites, move |conn| {
+            let on = !playlists::is_favorite(conn, &track)?;
+            playlists::set_favorite(conn, &track, None, on)?;
+            Ok(on)
+        })
+    }
+
     /// Deletes a playlist; when it is the bound one, the queue plays on unbound.
     pub fn delete_playlist(&mut self, id: PlaylistId) -> Result<()> {
         self.store.call(move |conn| playlists::delete(conn, id))??;

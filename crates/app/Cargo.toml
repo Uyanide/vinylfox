@@ -23,6 +23,7 @@ lofty.workspace = true
 notify.workspace = true
 pinyin.workspace = true
 ratatui.workspace = true
+realfft.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_ignored.workspace = true
@@ -32,6 +33,7 @@ toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 unicode-normalization.workspace = true
+unicode-width.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]

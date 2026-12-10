@@ -9,7 +9,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 use super::filter::{ORDERED_TRACKS, TRACK_ORDER};
-use super::index::blob_path;
+use super::index::file_stem;
 use crate::text::{self, MAX_TERM};
 
 /// Rows to index, each list in library order.
@@ -180,11 +180,6 @@ impl SearchIndex {
             artists: ranked(&self.artists, &artist_hits),
         }
     }
-}
-
-fn file_stem(path: Vec<u8>) -> String {
-    let path = blob_path(path);
-    path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 fn rank(text: &[char], query: &[char]) -> Rank {

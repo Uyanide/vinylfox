@@ -1,8 +1,15 @@
 //! Every string the UI shows; Simplified Chinese.
 
+use std::time::Duration;
+
+use provider::{AudioQuality, Codec};
+
+use crate::consts::LOCAL_PROVIDER;
 use crate::player::Notice;
+use crate::queue::Repeat;
 use crate::ui::input::Edit;
 use crate::ui::keys::{Action, Scope};
+use crate::ui::nowplaying::State;
 use crate::ui::page::Page;
 
 pub fn page_label(page: Page) -> &'static str {
@@ -54,6 +61,7 @@ pub fn action(action: Action) -> &'static str {
         Action::VolumeUp => "音量增大",
         Action::Shuffle => "随机播放开关",
         Action::Repeat => "切换循环模式",
+        Action::Like => "收藏/取消收藏",
         Action::Up => "上移",
         Action::Down => "下移",
         Action::First => "第一项",
@@ -92,6 +100,96 @@ pub fn edit(edit: Edit) -> &'static str {
     }
 }
 
+/// Between status items on one line.
+pub const SEPARATOR: &str = " · ";
+/// Between the artists of one track.
+pub const ARTIST_JOINER: &str = " / ";
+/// Ends text cut to fit.
+pub const ELLIPSIS: &str = "…";
+pub const NOT_PLAYING: &str = "未在播放";
+/// A current track the store no longer knows.
+pub const UNKNOWN_TRACK: &str = "未知曲目";
+pub const FAVORITE: &str = "已收藏";
+pub const SHUFFLE: &str = "随机";
+/// Something the user asked for failed; the reason went to the log.
+pub const COMMAND_FAILED: &str = "操作失败, 原因见日志";
+
+pub fn state(state: State) -> &'static str {
+    match state {
+        State::Stopped => "已停止",
+        State::Loading => "加载中",
+        State::Playing => "播放中",
+        State::Paused => "已暂停",
+    }
+}
+
+pub fn repeat(repeat: Repeat) -> &'static str {
+    match repeat {
+        Repeat::Off => "顺序播放",
+        Repeat::All => "列表循环",
+        Repeat::One => "单曲循环",
+    }
+}
+
+/// `volume` on the `0.0..=1.0` scale, shown in percent.
+pub fn volume(volume: f32) -> String {
+    format!("音量 {}", (volume * 100.0).round() as u32)
+}
+
+/// Where the current track comes from, by its provider's name.
+pub fn provider(name: &str) -> String {
+    if name == LOCAL_PROVIDER { "本地".to_owned() } else { name.to_owned() }
+}
+
+/// `3:07`, or `1:02:03` from an hour on.
+pub fn clock(time: Duration) -> String {
+    let secs = time.as_secs();
+    let (hours, minutes, seconds) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// `FLAC 16/44.1`, `MP3 320k`; `bitrate` (live) replaces a lossy stream's measured one.
+pub fn quality(quality: &AudioQuality, bitrate: Option<u32>) -> String {
+    match *quality {
+        AudioQuality::Lossy { codec, bitrate_kbps } => match bitrate.or(bitrate_kbps) {
+            Some(kbps) => format!("{} {kbps}k", codec_name(codec)),
+            None => codec_name(codec).to_owned(),
+        },
+        AudioQuality::Lossless { codec, bits, sample_rate } => {
+            let khz = f64::from(sample_rate) / 1000.0;
+            match bits {
+                Some(bits) => format!("{} {bits}/{khz}", codec_name(codec)),
+                None => format!("{} {khz}kHz", codec_name(codec)),
+            }
+        }
+    }
+}
+
+fn codec_name(codec: Codec) -> &'static str {
+    match codec {
+        Codec::Mp1 => "MP1",
+        Codec::Mp2 => "MP2",
+        Codec::Mp3 => "MP3",
+        Codec::Aac => "AAC",
+        Codec::Vorbis => "Vorbis",
+        Codec::Opus => "Opus",
+        Codec::Flac => "FLAC",
+        Codec::Alac => "ALAC",
+        Codec::Pcm => "PCM",
+        Codec::Ape => "APE",
+        Codec::WavPack => "WavPack",
+        Codec::Tta => "TTA",
+        Codec::Dsd => "DSD",
+        Codec::Wma => "WMA",
+        Codec::Musepack => "Musepack",
+        _ => "?",
+    }
+}
+
 pub const HELP_TITLE: &str = "按键";
 /// Leads the help's query line.
 pub const QUERY_PROMPT: &str = "/ ";
@@ -102,4 +200,23 @@ pub const RESCAN_STARTED: &str = "开始重新扫描曲库";
 
 pub fn config_file(path: &str) -> String {
     format!("配置文件: {path}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quality_and_clock() {
+        let flac =
+            AudioQuality::Lossless { codec: Codec::Flac, bits: Some(16), sample_rate: 44_100 };
+        assert_eq!(quality(&flac, None), "FLAC 16/44.1");
+        let hires =
+            AudioQuality::Lossless { codec: Codec::Flac, bits: Some(24), sample_rate: 96_000 };
+        assert_eq!(quality(&hires, None), "FLAC 24/96");
+        let mp3 = AudioQuality::Lossy { codec: Codec::Mp3, bitrate_kbps: Some(320) };
+        assert_eq!(quality(&mp3, Some(247)), "MP3 247k", "the live bitrate wins");
+        assert_eq!(clock(Duration::from_secs(187)), "3:07");
+        assert_eq!(clock(Duration::from_secs(3723)), "1:02:03");
+    }
 }

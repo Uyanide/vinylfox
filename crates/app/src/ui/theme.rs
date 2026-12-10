@@ -46,6 +46,26 @@ impl Theme {
         Style::new().fg(self.accent)
     }
 
+    /// The title of the current track.
+    pub fn title(self) -> Style {
+        Style::new().fg(TEXT).add_modifier(Modifier::BOLD)
+    }
+
+    /// The measured part of a meter: the played part of the progress bar, spectrum bars.
+    pub fn meter(self) -> Style {
+        Style::new().fg(self.accent)
+    }
+
+    /// The rest of a meter, which a progress bar fills as it plays.
+    pub fn meter_track(self) -> Style {
+        Style::new().fg(STRUCTURE)
+    }
+
+    /// The picture standing in for a missing cover.
+    pub fn placeholder(self) -> Style {
+        Style::new().fg(STRUCTURE)
+    }
+
     /// Titles of overlays and of sections within them.
     pub fn heading(self) -> Style {
         Style::new().fg(self.accent).add_modifier(Modifier::BOLD)

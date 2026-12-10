@@ -7,10 +7,12 @@ use std::sync::mpsc::Sender;
 
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyEvent};
+use provider::TrackRef;
 use tokio::runtime::Runtime;
 
 use crate::consts::INPUT_POLL;
 use crate::library::search::SearchIndex;
+use crate::nowplaying::Details;
 use crate::player::PlayerEvent;
 use crate::worker::Worker;
 
@@ -25,6 +27,11 @@ pub enum AppEvent {
     /// The library changed; carries its new search index.
     LibraryChanged(Arc<SearchIndex>),
     Player(PlayerEvent),
+    /// What the store holds about `track`, looked up for the UI.
+    Details {
+        track: TrackRef,
+        details: Details,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]

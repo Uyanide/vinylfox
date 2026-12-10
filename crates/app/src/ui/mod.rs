@@ -1,14 +1,19 @@
 //! Terminal UI: pages, the card beside them, notices.
 
+mod bars;
 mod chrome;
+mod cover;
 mod help;
 mod input;
 mod key;
 pub mod keys;
 pub mod layout;
 mod notice;
+mod nowplaying;
 mod page;
+mod play;
 pub mod strings;
+mod text;
 mod theme;
 
 use std::path::{Path, PathBuf};
@@ -16,18 +21,22 @@ use std::time::Instant;
 
 use crossterm::event::{KeyEvent, KeyEventKind};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
 
 use crate::action::{Command, Playback};
 use crate::config::UiConfig;
+use crate::nowplaying::Details;
+use crate::session::Session;
+use crate::spectrum::Spectrum;
 use crate::ui::help::Help;
 use crate::ui::key::Key;
 use crate::ui::keys::{Action, Keymap, Scope};
 use crate::ui::layout::TRACK_TABLE;
 use crate::ui::layout::{CARD_WIDTH, MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
 use crate::ui::notice::Notices;
+use crate::ui::nowplaying::{Now, State};
 use crate::ui::page::Page;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{CONTENT_INSET, Theme};
 
 /// What a key did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,10 +48,14 @@ pub enum Outcome {
 }
 
 /// What the pages show, owned elsewhere.
-#[derive(Debug, Default)]
-pub struct View {
+#[derive(Default)]
+pub struct View<'a> {
     /// Library size, once the first index arrived.
     pub tracks: Option<usize>,
+    /// `None` when playback could not start.
+    pub session: Option<&'a Session>,
+    /// What the store holds about the current track, once looked up.
+    pub details: Option<&'a Details>,
 }
 
 pub struct Ui {
@@ -53,6 +66,15 @@ pub struct Ui {
     /// The open overlay; while it is, only its keys and `Esc` act.
     help: Option<Help>,
     config_file: PathBuf,
+    /// `None` while the spectrum is off in the config.
+    spectrum: Option<Bars>,
+}
+
+/// The spectrum's analysis and the buffer the engine fills for it.
+struct Bars {
+    /// Made for the engine's rate on first use.
+    analysis: Option<Spectrum>,
+    heard: Vec<f32>,
 }
 
 impl Ui {
@@ -64,6 +86,7 @@ impl Ui {
             notices: Notices::default(),
             help: None,
             config_file: config_file.to_owned(),
+            spectrum: config.spectrum.then(|| Bars { analysis: None, heard: Vec::new() }),
         }
     }
 
@@ -109,6 +132,7 @@ impl Ui {
             Action::VolumeUp => playback(Playback::VolumeUp),
             Action::Shuffle => playback(Playback::ToggleShuffle),
             Action::Repeat => playback(Playback::CycleRepeat),
+            Action::Like => Outcome::Run(Command::ToggleFavorite),
             Action::Rescan => {
                 self.notify(strings::RESCAN_STARTED.to_owned(), now);
                 Outcome::Run(Command::Rescan)
@@ -150,21 +174,45 @@ impl Ui {
         self.notices.expire(now)
     }
 
-    pub fn draw(&self, frame: &mut Frame, view: &View) {
+    /// Whether the page moves on its own and needs frames at the animation rate: the
+    /// spectrum while playing, and until its bars are down.
+    pub fn animating(&self, view: &View) -> bool {
+        let Some(bars) = &self.spectrum else { return false };
+        let still = bars.analysis.as_ref().is_none_or(Spectrum::is_still);
+        self.page == Page::Play && (!still || Now::of(view.session, None).state() == State::Playing)
+    }
+
+    pub fn draw(&mut self, frame: &mut Frame, view: &View, now: Instant) {
         let area = frame.area();
         if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
             chrome::too_small(frame, area, self.theme);
             return;
         }
+        let playing = Now::of(view.session, view.details);
         let page_area = if self.page == Page::Play {
-            chrome::play(frame, area, &self.keymap, self.theme)
+            let page_area = chrome::play(frame, area, &self.keymap, self.theme);
+            let areas = play::layout(page_area, self.spectrum.is_some());
+            nowplaying::draw(frame, areas.track, &playing, self.theme);
+            if let (Some(bars), Some(rect)) = (&mut self.spectrum, areas.spectrum) {
+                let heard = (playing.state() == State::Playing)
+                    .then(|| view.session.map(|session| session.player().engine()))
+                    .flatten();
+                bars.draw(frame, rect, heard, now, self.theme);
+            }
+            page_area
         } else {
             let plan = layout::plan(area.width, &TRACK_TABLE, chrome::tabs_width(&self.keymap));
             let page_area = if plan.card {
                 let [card, rest] =
                     Layout::horizontal([Constraint::Length(CARD_WIDTH), Constraint::Fill(1)])
                         .areas(area);
-                chrome::card(frame, card, self.theme);
+                let inner = chrome::card(frame, card, self.theme);
+                nowplaying::draw(
+                    frame,
+                    inner.inner(Margin::new(CONTENT_INSET, 0)),
+                    &playing,
+                    self.theme,
+                );
                 rest
             } else {
                 area
@@ -180,5 +228,32 @@ impl Ui {
             help.draw(frame, page_area, self.page, &self.keymap, self.theme);
         }
         self.notices.draw(frame, page_area, self.theme);
+    }
+}
+
+impl Bars {
+    /// Updates the levels from what `engine` heard, or lets them fall when it is `None`,
+    /// then draws them.
+    fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        engine: Option<&engine::Engine>,
+        now: Instant,
+        theme: Theme,
+    ) {
+        if let Some(engine) = engine
+            && self.analysis.as_ref().is_none_or(|analysis| analysis.rate() != engine.output_rate())
+        {
+            self.analysis = Some(Spectrum::new(engine.output_rate()));
+        }
+        let Some(analysis) = &mut self.analysis else { return };
+        let heard = engine.map(|engine| {
+            self.heard.resize(analysis.window_len(), 0.0);
+            engine.heard(&mut self.heard);
+            self.heard.as_slice()
+        });
+        analysis.update(heard, bars::count(area.width), now);
+        bars::draw(frame, area, analysis.levels(), theme);
     }
 }

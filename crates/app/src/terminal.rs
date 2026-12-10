@@ -39,7 +39,8 @@ pub fn enter() -> Result<Tui> {
     Ok(Terminal::new(CrosstermBackend::new(io::stdout()))?)
 }
 
-/// Draws a frame, then keeps it to compare the next one against.
+/// Draws a frame, then keeps it to compare the next one against; draws nothing once the
+/// terminal was handed back (a panic on another thread restores it before the process ends).
 ///
 /// A wide character drawn over the left half of another makes the terminal blank that one's
 /// right half, which both buffers hold alike, so ratatui never repaints it.
@@ -50,6 +51,9 @@ pub fn draw(
     last: &mut Option<Buffer>,
     render: impl FnOnce(&mut Frame),
 ) -> Result<()> {
+    if !ACTIVE.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     let completed = tui.draw(|frame| {
         render(frame);
         if let Some(last) = last.as_ref() {
