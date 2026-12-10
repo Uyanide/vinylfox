@@ -18,8 +18,8 @@ const HIGH_HZ: f32 = 14_000.0;
 /// Band levels from `FLOOR_DB` to `CEILING_DB` span the bar height.
 const FLOOR_DB: f32 = -60.0;
 const CEILING_DB: f32 = -8.0;
-/// The highest band is lifted this many times more than the lowest, rising linearly:
-/// higher bands carry less energy than the ear credits them with.
+/// A band's level is lifted 1 + `TILT` times where its low edge sits in the pitch range (0 to
+/// 1): higher bands carry less energy than the ear credits them with.
 const TILT: f32 = 4.0;
 /// Bar heights per second a bar falls; it rises at once.
 const FALL_PER_SECOND: f32 = 2.0;
@@ -119,7 +119,8 @@ impl Spectrum {
             .enumerate()
             .map(|(band, edge)| {
                 let bins = &self.output[edge[0]..edge[1]];
-                let mean = bins.iter().map(|bin| bin.norm()).sum::<f32>() / bins.len() as f32;
+                let mean =
+                    bins.iter().map(|bin| bin.norm()).sum::<f32>() / bins.len().max(1) as f32;
                 let tilt = 1.0 + TILT * band as f32 / bands.max(1) as f32;
                 let db = 20.0 * (mean * scale * tilt + 1e-9).log10();
                 ((db - FLOOR_DB) / (CEILING_DB - FLOOR_DB)).clamp(0.0, 1.0)
@@ -129,7 +130,7 @@ impl Spectrum {
 }
 
 /// Bins splitting `LOW_HZ..HIGH_HZ` into `bands` equal pitch steps, each band at least one
-/// bin wide.
+/// bin wide while the bins last; bands past them are empty.
 fn edges(bands: usize, rate: u32, len: usize) -> Vec<usize> {
     let last = len / 2;
     let bin_hz = rate as f32 / len as f32;
@@ -141,7 +142,7 @@ fn edges(bands: usize, rate: u32, len: usize) -> Vec<usize> {
         })
         .collect();
     for i in 1..edges.len() {
-        edges[i] = edges[i].max(edges[i - 1] + 1);
+        edges[i] = edges[i].max(edges[i - 1] + 1).min(last + 1);
     }
     edges
 }
@@ -168,6 +169,14 @@ mod tests {
         assert!((edges[loudest] as f32..edges[loudest + 1] as f32).contains(&bin.round()));
         assert!(levels[loudest] > 0.9, "{levels:?}");
         assert!(levels[0] < 0.1, "{levels:?}");
+    }
+
+    #[test]
+    fn more_bands_than_bins_stay_within_the_transform() {
+        let mut spectrum = Spectrum::new(1_000);
+        let heard = sine(100.0, spectrum.window_len());
+        spectrum.update(Some(&heard), 64, Instant::now());
+        assert_eq!(spectrum.levels().len(), 64);
     }
 
     #[test]
