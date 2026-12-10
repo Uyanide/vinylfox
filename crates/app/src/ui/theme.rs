@@ -50,9 +50,9 @@ impl Theme {
         Style::new().fg(self.accent)
     }
 
-    /// The title of the current track.
+    /// The title of the current track: the one line in its details the eye lands on first.
     pub fn title(self) -> Style {
-        Style::new().fg(TEXT).add_modifier(Modifier::BOLD)
+        Style::new().fg(self.accent).add_modifier(Modifier::BOLD)
     }
 
     /// The measured part of a meter: the played part of the progress bar, the volume bar's

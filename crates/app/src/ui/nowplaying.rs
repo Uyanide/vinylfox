@@ -19,7 +19,7 @@ use crate::ui::mouse::{self, Target, Targets};
 use crate::ui::theme::{GROUP_GAP, LABEL_GAP, SPACING, Theme};
 use crate::ui::{strings, text};
 
-/// Title, artists, album, quality with source.
+/// Title; artists with album; a blank; quality with source.
 const DETAIL_ROWS: u16 = 4;
 /// The bar and the times under it.
 const PROGRESS_ROWS: u16 = 2;
@@ -233,8 +233,8 @@ impl Block<'_> {
         let caption: Vec<String> = quality.into_iter().chain([track.provider.clone()]).collect();
         [
             Line::styled(fit(&title), theme.title()),
-            Line::styled(fit(&artists), theme.text()),
-            Line::styled(fit(&album), theme.text()),
+            Line::styled(credits(&artists, &album, width), theme.text()),
+            Line::default(),
             Line::styled(fit(&caption.join(strings::SEPARATOR)), theme.text()),
         ]
     }
@@ -409,6 +409,23 @@ impl Block<'_> {
     }
 }
 
+/// Artists, then the album, on one row; when too long the artists give way first, the
+/// album keeping up to half the row.
+fn credits(artists: &str, album: &str, width: u16) -> String {
+    if artists.is_empty() || album.is_empty() {
+        return text::fit(if album.is_empty() { artists } else { album }, width);
+    }
+    let whole = format!("{artists}{}{album}", strings::SEPARATOR);
+    if text::width(&whole) <= usize::from(width) {
+        return whole;
+    }
+    let album_room = u16::try_from(text::width(album)).unwrap_or(u16::MAX).min(width / 2);
+    let separator = u16::try_from(text::width(strings::SEPARATOR)).unwrap_or(0);
+    let artists_room = width.saturating_sub(album_room + separator);
+    let (artists, album) = (text::fit(artists, artists_room), text::fit(album, album_room));
+    format!("{artists}{}{album}", strings::SEPARATOR)
+}
+
 /// Cells one group of controls takes on a row.
 fn group_width(cells: &[u16; 3]) -> u16 {
     let gaps = u16::try_from(cells.len() - 1).unwrap_or(0);
@@ -428,6 +445,13 @@ mod tests {
         let running = Now { running: true, ..Now::default() };
         assert!(block(&running).active(Action::PlayPause));
         assert!(!block(&Now::default()).active(Action::PlayPause));
+    }
+
+    #[test]
+    fn credits_cut_the_artists_before_the_album() {
+        assert_eq!(credits("A / B", "Album", 40), "A / B · Album");
+        assert_eq!(credits("Artist One / Artist Two", "Album", 20), "Artist One … · Album");
+        assert_eq!(credits("", "Album", 20), "Album");
     }
 
     #[test]
