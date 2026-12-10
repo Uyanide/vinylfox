@@ -52,7 +52,8 @@ struct Loading {
     request: RequestId,
     pick: Pick,
     direction: Direction,
-    /// Where a restored track starts; it loads paused.
+    /// Where the track starts, past its beginning: a restored or parked position, or a seek
+    /// made before it started. Whether it loads paused is up to `load`.
     resume: Option<Duration>,
 }
 
@@ -101,8 +102,8 @@ pub struct Player {
     /// the run began, since failed stack entries leave the queue.
     failures: usize,
     failure_limit: usize,
-    /// Where a restored track that could not load would have started; kept for saving and
-    /// for the next play.
+    /// Where a track that could not load would have started, if past its beginning; kept for
+    /// saving and for the next play.
     parked: Option<Duration>,
 }
 
@@ -181,7 +182,7 @@ impl Player {
         }
     }
 
-    /// Nothing loaded: stopped, past a sequential end, or a restored track not yet started.
+    /// Nothing loaded: stopped, past a sequential end, or after a chosen track failed to load.
     pub fn is_idle(&self) -> bool {
         self.heard.is_none()
             && self.loading.is_none()
