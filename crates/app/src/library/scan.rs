@@ -13,6 +13,11 @@ const DECODABLE_EXTENSIONS: &[&str] = &[
     "flac", "mp3", "mp2", "mp1", "m4a", "m4b", "mp4", "aac", "ogg", "oga", "opus", "wav", "wave",
     "aif", "aiff", "aifc", "caf", "mka", "webm", "weba",
 ];
+/// The decodable extensions `lofty` has no reader for, so the engine probe reads their
+/// headers; a subset of `DECODABLE_EXTENSIONS`.
+///
+/// Not left to `lofty`'s content sniffing, which takes Matroska for AAC (measured).
+pub(super) const PROBED_EXTENSIONS: &[&str] = &["caf", "mka", "webm", "weba"];
 /// Known audio formats the decoder stack cannot play; indexed and marked unsupported.
 const UNSUPPORTED_EXTENSIONS: &[&str] =
     &["ape", "wv", "tta", "dsf", "dff", "wma", "mpc", "mp+", "mpp"];
