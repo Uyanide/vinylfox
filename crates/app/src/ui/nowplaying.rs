@@ -87,9 +87,6 @@ impl Now {
             };
             let heard = player.heard_info();
             let stored = details.and_then(|details| details.info.as_ref());
-            let bitrate = matches!(state, State::Playing | State::Paused)
-                .then(|| engine.position().and_then(|position| position.bitrate_kbps))
-                .flatten();
             Track {
                 details: details.cloned(),
                 state,
@@ -98,7 +95,7 @@ impl Now {
                     .and_then(|info| info.duration)
                     .or_else(|| stored.and_then(|info| info.duration)),
                 quality: heard.and_then(|info| info.quality),
-                bitrate,
+                bitrate: player.bitrate(),
                 provider: strings::provider(&pick.track.provider),
             }
         });

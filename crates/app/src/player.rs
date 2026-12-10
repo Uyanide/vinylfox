@@ -221,12 +221,22 @@ impl Player {
             Current::Stopped => None,
             Current::Parked(at) => Some(*at),
             Current::Loading(loading) => Some(loading.start_at.unwrap_or_default()),
-            Current::Running(running) => {
-                let heard = running.heard?;
-                let position = self.engine.position()?;
-                (position.token == heard).then_some(position.at)
-            }
+            Current::Running(_) => self.heard_position().map(|position| position.at),
         }
+    }
+
+    /// Compressed bitrate of the last second of the current track heard.
+    pub fn bitrate(&self) -> Option<u32> {
+        self.heard_position()?.bitrate_kbps
+    }
+
+    /// The engine's position while it is in the heard track; just past a gapless change it is
+    /// in the next one before its `Started` arrives.
+    fn heard_position(&self) -> Option<engine::Position> {
+        let Current::Running(Running { heard: Some(heard), .. }) = &self.current else {
+            return None;
+        };
+        self.engine.position().filter(|position| position.token == *heard)
     }
 
     /// What the engine measured on opening the current track, once it is heard.
