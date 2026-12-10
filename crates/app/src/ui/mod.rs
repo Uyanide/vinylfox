@@ -17,7 +17,7 @@ mod text;
 mod theme;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crossterm::event::{KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
@@ -146,11 +146,11 @@ impl Ui {
                         let Some(duration) = Now::of(view.session, view.details).duration() else {
                             return Outcome::Ignored;
                         };
-                        let to = Duration::from_secs_f64(duration.as_secs_f64() * share);
+                        let to = mouse::seek_to(duration, share);
                         Outcome::Run(Command::Playback(Playback::SeekTo(to)))
                     }
                     Target::Volume => {
-                        let percent = (share * 100.0).round() as u8;
+                        let percent = mouse::volume_percent(share);
                         Outcome::Run(Command::Playback(Playback::SetVolume { percent }))
                     }
                 }

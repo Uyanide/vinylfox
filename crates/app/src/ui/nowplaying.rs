@@ -14,7 +14,7 @@ use crate::queue::Repeat;
 use crate::session::Session;
 use crate::ui::chrome;
 use crate::ui::keys::{Action, Keymap};
-use crate::ui::mouse::{Target, Targets};
+use crate::ui::mouse::{self, Target, Targets};
 use crate::ui::theme::{GROUP_GAP, LABEL_GAP, SPACING, Theme};
 use crate::ui::{strings, text};
 
@@ -26,6 +26,8 @@ const VOLUME_ROWS: u16 = 1;
 /// Played part and the rest of a bar.
 const FILLED: &str = "━";
 const EMPTY: &str = "─";
+/// A bar's cell under the pointer: blank, so the hover style's reversal fills it whole.
+const MARK: &str = " ";
 /// The controls by group: transport, then modes. Side by side when they fit, else stacked
 /// with their columns lined up.
 const GROUPS: [[Action; 3]; 2] = [
@@ -161,12 +163,15 @@ impl Block<'_> {
             _ => 0.0,
         };
         let bar = Rect { y, height: 1, ..area };
-        row(frame, self.bar(played, area.width), y);
         // Without a position, as when stopped, there is nothing to seek.
-        if position.is_some() && duration.is_some() && y < area.bottom() {
+        let seekable = position.is_some() && duration.is_some() && y < area.bottom();
+        let mark = targets.pointer_x(bar).filter(|_| seekable);
+        row(frame, self.bar(played, area.width, mark.map(|x| x - bar.x)), y);
+        if seekable {
             targets.add(bar, Target::Seek);
         }
-        row(frame, self.times(position, duration, area.width), y + 1);
+        let preview = mark.zip(duration).map(|(x, of)| mouse::seek_to(of, mouse::share(bar, x)));
+        row(frame, self.times(position, duration, preview, area.width), y + 1);
         y += PROGRESS_ROWS + SPACING;
         self.controls(frame, Rect { y, height: area.bottom().saturating_sub(y), ..area }, targets);
         y += self.control_rows(area.width) + SPACING;
@@ -205,21 +210,24 @@ impl Block<'_> {
         ]
     }
 
-    /// A bar `share` (`0.0..=1.0`) filled.
-    fn bar(&self, share: f64, width: u16) -> Line<'static> {
-        let filled = (share.clamp(0.0, 1.0) * f64::from(width)).round() as usize;
-        let rest = usize::from(width) - filled;
-        Line::from(vec![
-            Span::styled(FILLED.repeat(filled), self.theme.meter()),
-            Span::styled(EMPTY.repeat(rest), self.theme.meter_track()),
-        ])
+    /// A bar `share` (`0.0..=1.0`) filled, its cell `mark` (counted from 0) under the pointer.
+    fn bar(&self, share: f64, width: u16, mark: Option<u16>) -> Line<'static> {
+        let filled = (share.clamp(0.0, 1.0) * f64::from(width)).round() as u16;
+        let cell = |i: u16| match i {
+            _ if Some(i) == mark => Span::styled(MARK, self.theme.hover()),
+            _ if i < filled => Span::styled(FILLED, self.theme.meter()),
+            _ => Span::styled(EMPTY, self.theme.meter_track()),
+        };
+        Line::from((0..width).map(cell).collect::<Vec<_>>())
     }
 
-    /// Position at the left, duration at the right.
+    /// Position at the left, duration at the right; between them, centered, the `preview`
+    /// a click would seek to, when it fits with a blank on each side.
     fn times(
         &self,
         position: Option<Duration>,
         duration: Option<Duration>,
+        preview: Option<Duration>,
         width: u16,
     ) -> Line<'static> {
         if self.now.track.is_none() {
@@ -227,24 +235,49 @@ impl Block<'_> {
         }
         let left = strings::clock(position.unwrap_or_default());
         let right = duration.map(strings::clock).unwrap_or_default();
-        let gap = usize::from(width).saturating_sub(text::width(&left) + text::width(&right));
+        let width = usize::from(width);
+        let (left_width, right_width) = (text::width(&left), text::width(&right));
+        if let Some(preview) = preview {
+            let label = chrome::padded(vec![Span::raw(strings::clock(preview))]);
+            let start = width.saturating_sub(label.width()) / 2;
+            let end = start + label.width();
+            if start > left_width && end < width.saturating_sub(right_width) {
+                let mut spans = vec![
+                    Span::styled(left, self.theme.text()),
+                    Span::raw(" ".repeat(start - left_width)),
+                ];
+                spans.extend(label.spans.into_iter().map(|span| span.style(self.theme.hover())));
+                spans.push(Span::raw(" ".repeat(width - right_width - end)));
+                spans.push(Span::styled(right, self.theme.text()));
+                return Line::from(spans);
+            }
+        }
+        let gap = width.saturating_sub(left_width + right_width);
         let line = format!("{left}{}{right}", " ".repeat(gap.max(1)));
-        Line::styled(text::fit(&line, width), self.theme.text())
+        Line::styled(text::fit(&line, u16::try_from(width).unwrap_or(u16::MAX)), self.theme.text())
     }
 
-    /// `音量` and its bar, the level at the right.
+    /// `音量` and its bar, the level at the right; under the pointer, the level a click would
+    /// set takes the level's place.
     fn volume(&self, frame: &mut Frame, area: Rect, targets: &mut Targets) {
         let label = format!("{} ", strings::VOLUME);
-        let level = format!(" {}", strings::volume_level(self.now.volume));
-        let used = text::width(&label) + text::width(&level);
+        let used = text::width(&label) + 1 + text::width(&strings::volume_level(1.0));
         let bar_width = u16::try_from(usize::from(area.width).saturating_sub(used)).unwrap_or(0);
-        let bar = self.bar(f64::from(self.now.volume), bar_width);
-        let mut spans = vec![Span::styled(label.clone(), self.theme.text())];
-        spans.extend(bar.spans);
-        spans.push(Span::styled(level, self.theme.text()));
-        frame.render_widget(Line::from(spans), area);
         let x = area.x + u16::try_from(text::width(&label)).unwrap_or(0);
-        targets.add(Rect { x, width: bar_width, ..area }, Target::Volume);
+        let bar_area = Rect { x, width: bar_width, ..area };
+        let mark = targets.pointer_x(bar_area);
+        let preview = mark.map(|x| mouse::volume_percent(mouse::share(bar_area, x)));
+        let (level, style) = match preview {
+            Some(percent) => (f32::from(percent) / 100.0, self.theme.hover()),
+            None => (self.now.volume, self.theme.text()),
+        };
+        let bar = self.bar(f64::from(self.now.volume), bar_width, mark.map(|at| at - x));
+        let mut spans = vec![Span::styled(label, self.theme.text())];
+        spans.extend(bar.spans);
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(strings::volume_level(level), style));
+        frame.render_widget(Line::from(spans), area);
+        targets.add(bar_area, Target::Volume);
     }
 
     /// What a control says; one text in every state, which selection shows.
@@ -372,5 +405,32 @@ mod tests {
         let (cells, stacked) = block.cells(20);
         assert!(stacked);
         assert_eq!(cells[0], cells[1]);
+    }
+
+    #[test]
+    fn the_seek_preview_sits_centered_between_the_times_while_it_fits() {
+        let now = Now { track: Some(track()), ..Now::default() };
+        let block = block(&now);
+        let (at, of, to) = (secs(5), secs(200), Some(secs(135)));
+        let line = block.times(Some(at), Some(of), to, 20).to_string();
+        assert_eq!(line, "0:05    2:15    3:20");
+        let line = block.times(Some(at), Some(of), to, 14).to_string();
+        assert_eq!(line, "0:05      3:20");
+    }
+
+    fn secs(secs: u64) -> Duration {
+        Duration::from_secs(secs)
+    }
+
+    fn track() -> Track {
+        Track {
+            details: None,
+            state: State::Playing,
+            position: None,
+            duration: None,
+            quality: None,
+            bitrate: None,
+            provider: String::new(),
+        }
     }
 }
