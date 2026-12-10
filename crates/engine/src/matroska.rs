@@ -9,8 +9,10 @@ use std::path::Path;
 
 use symphonia::core::meta::{RawValue, Tag};
 
-use crate::consts::MATROSKA_TITLE_MAX_BYTES;
 use crate::probe::{Tags, text};
+
+/// Longest Matroska segment title read; anything longer is not a title.
+const MATROSKA_TITLE_MAX_BYTES: u64 = 64 * 1024;
 
 const ID_EBML: u32 = 0x1A45_DFA3;
 const ID_SEGMENT: u32 = 0x1853_8067;

@@ -1,6 +1,31 @@
 //! Responsive layout: which parts a page shows at a given width.
 
-use crate::consts::{CARD_WIDTH, COLUMN_GAP, COLUMNS, HIDE_ORDER, PAGE_BOX_CHROME};
+use crate::ui::theme::{CONTENT_INSET, GAP};
+
+/// Below this the app draws only a "terminal too small" message.
+pub const MIN_TERMINAL_WIDTH: u16 = 60;
+pub const MIN_TERMINAL_HEIGHT: u16 = 16;
+/// Now-playing card beside every page but Play, borders included.
+pub const CARD_WIDTH: u16 = 28;
+/// Cells a page box takes beside its columns: two borders and the content inset.
+const PAGE_BOX_CHROME: u16 = 2 + 2 * CONTENT_INSET;
+/// Track table columns in display order; spare width goes 3:2:2 to title, artist, album.
+const COLUMNS: &[ColumnSpec] = &[
+    ColumnSpec { column: Column::Title, min: 18, flex: 3 },
+    ColumnSpec { column: Column::Artist, min: 10, flex: 2 },
+    ColumnSpec { column: Column::Album, min: 14, flex: 2 },
+    ColumnSpec { column: Column::Duration, min: 5, flex: 0 },
+    ColumnSpec { column: Column::Quality, min: 12, flex: 0 },
+];
+/// Hidden first to last until a page fits; the title always stays.
+/// One order over card and columns keeps a wider terminal from ever showing less.
+const HIDE_ORDER: &[Part] = &[
+    Part::Column(Column::Quality),
+    Part::Column(Column::Album),
+    Part::Card,
+    Part::Column(Column::Duration),
+    Part::Column(Column::Artist),
+];
 
 /// Columns of a track table, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +90,7 @@ fn needed(shown: &[ColumnSpec]) -> u16 {
 }
 
 fn gaps(columns: usize) -> u16 {
-    COLUMN_GAP * u16::try_from(columns.saturating_sub(1)).unwrap_or(u16::MAX)
+    GAP * u16::try_from(columns.saturating_sub(1)).unwrap_or(u16::MAX)
 }
 
 /// Splits spare width by flex; rounding leftovers go to the first column.
@@ -89,7 +114,6 @@ fn spread(room: u16, shown: &[ColumnSpec]) -> Vec<(Column, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::consts::MIN_TERMINAL_WIDTH;
 
     const ALL: [Column; 5] = TRACK_TABLE;
     /// About what the tab labels take.
@@ -113,7 +137,7 @@ mod tests {
             assert!(parts(&plan) >= last, "{width}: {plan:?}");
             assert_eq!(plan.columns[0].0, Column::Title, "{width}");
             let card = if plan.card { CARD_WIDTH } else { 0 };
-            let gaps = COLUMN_GAP * (plan.columns.len() as u16 - 1);
+            let gaps = GAP * (plan.columns.len() as u16 - 1);
             let used: u16 = plan.columns.iter().map(|(_, w)| w).sum::<u16>() + gaps;
             assert_eq!(used, width - card - PAGE_BOX_CHROME, "{width}: {plan:?}");
             last = parts(&plan);

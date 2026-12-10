@@ -7,7 +7,11 @@ use std::sync::Mutex;
 use anyhow::{Context, Result};
 use tracing_subscriber::EnvFilter;
 
-use crate::consts::{DEFAULT_LOG_LEVEL, LOG_ENV_VAR, LOG_FILE_NAME, LOG_PREVIOUS_FILE_NAME};
+use crate::config::DEFAULT_LOG_LEVEL;
+use crate::consts::LOG_ENV_VAR;
+
+const LOG_FILE_NAME: &str = "latest.log";
+const LOG_PREVIOUS_FILE_NAME: &str = "previous.log";
 
 /// Keeps the previous run's log as `previous.log` and returns the path for this run.
 pub fn rotate(log_dir: &Path) -> io::Result<PathBuf> {

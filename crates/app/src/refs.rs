@@ -9,8 +9,11 @@ use anyhow::Result;
 use provider::TrackRef;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::consts::{LOCAL_PROVIDER, REF_ARTIST_SEPARATOR};
+use crate::consts::LOCAL_PROVIDER;
 use crate::library::index;
+
+/// Joins the artist names of a stored track snapshot; never part of a name.
+const REF_ARTIST_SEPARATOR: char = '\u{1f}';
 
 /// Every column pointing at `track_refs.id`, as `(table, column)`.
 const REFERENCING: &[(&str, &str)] = &[

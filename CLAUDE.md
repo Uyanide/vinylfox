@@ -17,5 +17,11 @@
 - Comments, doc comments, and docs carry information the reader cannot get from names, types, or code. Define things by what they are (the membership criterion), not by listing what they are not; a negative statement stays only when a reader would plausibly expect the excluded thing, and then it gives the reason or the actual behavior. Put a trap next to the code that enforces it, not in the interface description.
 - Comments and docs state the current behavior; what changed and why belongs in the commit message. Words such as "no longer", "previously", "fixed", "instead of the old ..." signal history leaking in.
 - Tests stay lean: test only behavior that can realistically break.
-- Constants with real decision value (UI layout constants included) live in a central place organized by purpose, easy to find and tune, never inlined. Mechanically moving them to the top of each file does not count.
+- Constants with real decision value are named, never inlined. Where one lives follows from what it is, not from who uses it:
+  - Project identity and names shared across domains (data-dir files, ids written to the store): `consts.rs`.
+  - Defaults and valid ranges of config keys: the config schema, next to their key; Settings reads them from there.
+  - Default key bindings: the key table. UI text: the strings module.
+  - Visual tokens (colors, spacing, text styles), named by role, never by size: the UI theme. They exist so that every view looks the same.
+  - Everything else (tuning values, mechanism parameters, values taken from a spec or a reference): the top of the module that implements it.
+  - Values constrained together (a time budget split across threads) sit in one place with the constraint stated, at their lowest common owner.
 - `docs/` is intentionally in `.gitignore` (local cross-session working memory, not version-controlled). Keep it flat: one file per system domain records only what the code does today, `roadmap.md` holds what is decided but not built, `open.md` what is undecided or unverified; an item lives in exactly one of them and moves from `roadmap.md` to its domain file when built. Never add subdirectories, dated files, or per-task specs/plans. Update in place (never layer/append overrides), prune details once expressed in code, and record only what code cannot show (rationale, rejected alternatives, non-obvious invariants, measured external traps); exclude execution logs, checklists, and redundant context.

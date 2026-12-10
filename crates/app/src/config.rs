@@ -7,8 +7,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Deserializer, de};
 
-use crate::consts::{DEFAULT_ACCENT, DEFAULT_ARTIST_SEPARATORS, REPLAYGAIN_DB_RANGE};
-
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -17,6 +15,9 @@ pub struct Config {
     pub playback: PlaybackConfig,
     pub ui: UiConfig,
 }
+
+/// Fallback accent, a terminal palette index: 4 is ANSI blue.
+const DEFAULT_ACCENT: u8 = 4;
 
 #[derive(Debug, Deserialize)]
 #[serde(default)]
@@ -30,6 +31,10 @@ impl Default for UiConfig {
         Self { accent: DEFAULT_ACCENT }
     }
 }
+
+/// Split points inside artist tags; never a comma ("Earth, Wind & Fire").
+/// Reference: mygo-music `internal/local/catalog.go:98-100`.
+pub const DEFAULT_ARTIST_SEPARATORS: &[&str] = &[" / ", ";", "、", " feat. ", " ft. "];
 
 #[derive(Debug, Deserialize)]
 #[serde(default)]
@@ -88,6 +93,9 @@ pub struct PlaybackConfig {
     pub replaygain: ReplayGainConfig,
 }
 
+/// Accepted ReplayGain preamp and untagged gain; beyond it a typo could blast the speakers.
+const REPLAYGAIN_DB_RANGE: std::ops::RangeInclusive<f32> = -20.0..=20.0;
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ReplayGainConfig {
@@ -126,6 +134,9 @@ fn gain_db<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> 
     }
     Ok(db)
 }
+
+/// Level when neither `log.level` nor the log env var sets one.
+pub const DEFAULT_LOG_LEVEL: &str = "info";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]

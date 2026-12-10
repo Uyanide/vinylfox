@@ -6,7 +6,7 @@ use std::time::Duration;
 use provider::{AudioQuality, Codec, Gain, Input, ReplayGain, Segment, Source};
 
 use super::*;
-use crate::consts::GAIN_RAMP;
+use crate::gain::GAIN_RAMP;
 
 const RATE: u32 = 48_000;
 /// Rise of the ramp fixtures per second; they last 0.5 s.
@@ -326,7 +326,7 @@ fn volume_ramps_and_clamps() {
     output.render(4800);
     engine.set_volume(f32::NAN);
     let silent = left(&output.render(4800));
-    let ramp = (consts::VOLUME_RAMP.as_secs_f32() * RATE as f32) as usize;
+    let ramp = (crate::shared::VOLUME_RAMP.as_secs_f32() * RATE as f32) as usize;
     assert!(silent[..ramp].windows(2).all(|w| w[1].abs() <= w[0].abs() + 1e-6), "no ramp down");
     assert!(silent[ramp + 1..].iter().all(|&s| s == 0.0), "NaN is silence");
     engine.set_volume(7.0);

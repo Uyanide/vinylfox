@@ -1,8 +1,9 @@
+use crate::terminal;
 use std::backtrace::Backtrace;
 use std::thread;
 
-use crate::consts::PANIC_EXIT_CODE;
-use crate::terminal;
+/// Exit code of a process ended by a panic on any thread.
+const PANIC_EXIT_CODE: i32 = 101;
 
 /// A panic on any thread restores the terminal, logs, then ends the whole process.
 ///

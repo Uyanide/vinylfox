@@ -45,7 +45,7 @@ pub fn split_artists<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::consts::DEFAULT_ARTIST_SEPARATORS;
+    use crate::config::DEFAULT_ARTIST_SEPARATORS;
 
     #[test]
     fn splits_with_default_separators() {

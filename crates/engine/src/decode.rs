@@ -12,7 +12,7 @@ use std::time::Duration;
 use provider::Source;
 use symphonia::core::errors::Error as SymphoniaError;
 
-use crate::consts::{OUTPUT_CHANNELS, RING_FULL_BACKOFF};
+use crate::consts::OUTPUT_CHANNELS;
 use crate::downmix::Downmix;
 use crate::gain::{Level, ReplayGainSettings};
 use crate::resample::Resampler;
@@ -20,6 +20,9 @@ use crate::shared::Shared;
 use crate::source::{self, Track};
 use crate::timeline::Mark;
 use crate::{Error, Event, Token};
+
+/// Decode thread sleep while the ring is full; also bounds its command latency.
+const RING_FULL_BACKOFF: Duration = Duration::from_millis(5);
 
 pub enum Command {
     Load(Token, Box<Source>),

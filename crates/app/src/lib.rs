@@ -36,6 +36,9 @@ use crate::cli::Cli;
 use crate::consts::{DB_FILE_NAME, LOG_DIR_NAME};
 use crate::paths::Paths;
 
+#[cfg(debug_assertions)]
+const DEBUG_PANIC_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Runs the player; the binary is a thin wrapper around it.
 pub fn main() -> ExitCode {
     match run(Cli::parse()) {
@@ -76,7 +79,7 @@ fn spawn_debug_panic() {
     std::thread::Builder::new()
         .name("debug-panic".into())
         .spawn(|| {
-            std::thread::sleep(consts::DEBUG_PANIC_DELAY);
+            std::thread::sleep(DEBUG_PANIC_DELAY);
             panic!("panic requested by --debug-panic");
         })
         .expect("spawning a thread must succeed");

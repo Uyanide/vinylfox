@@ -20,10 +20,17 @@ use symphonia::core::units::{Time, TimeBase, Timestamp};
 use symphonia_adapter_libopus::OpusDecoder;
 use symphonia_common::apple::audio::alac::MagicCookie;
 
-use crate::consts::{AAC_PREROLL_FRAMES, MPEG_PREROLL_FRAMES, OPUS_PREROLL};
 use crate::downmix::Downmix;
 use crate::gain;
 use crate::{Error, TrackInfo};
+
+// Decoded before a seek target and dropped, for codecs whose frames overlap earlier ones.
+/// MPEG audio: two frames; one is measured enough.
+const MPEG_PREROLL_FRAMES: u64 = 2 * 1152;
+/// AAC: two frames; one is measured enough.
+const AAC_PREROLL_FRAMES: u64 = 2 * 1024;
+/// Opus: the preroll RFC 7845 recommends; the output converges, never matching exactly.
+const OPUS_PREROLL: Duration = Duration::from_millis(80);
 
 pub struct Track {
     pub format: Box<dyn FormatReader>,

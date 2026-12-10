@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use engine::{Engine, OutputConfig};
 use provider::Provider;
@@ -13,7 +13,7 @@ use tokio::runtime::Runtime;
 use anyhow::{Result, bail};
 
 use crate::config::{Config, PlaybackConfig};
-use crate::consts::{LOOP_TICK, RUNTIME_SHUTDOWN, RUNTIME_WORKERS, THREAD_JOIN_TIMEOUT};
+use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
 use crate::event::{self, AppEvent, QuitReason};
 use crate::library::Library;
 use crate::library::local::LocalProvider;
@@ -23,6 +23,10 @@ use crate::session::Session;
 use crate::store::{self, Store};
 use crate::terminal::{self, Tui};
 use crate::ui::{self, Outcome, Ui, View};
+
+/// Upper bound on main loop sleep; macOS media controls need regular run loop ticks.
+const LOOP_TICK: Duration = Duration::from_millis(50);
+const RUNTIME_WORKERS: usize = 2;
 
 /// Runs until quit, then shuts down: input and library threads, the final playback save,
 /// engine, tokio runtime, terminal, database.

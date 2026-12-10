@@ -4,7 +4,11 @@ use std::collections::HashSet;
 
 use super::state::{DeckState, valid_cursor};
 use super::{EntryId, relocate};
-use crate::consts::{SHUFFLE_GUARD_DIVISOR, SHUFFLE_GUARD_MAX};
+
+/// A new shuffle deck opens with `n / SHUFFLE_GUARD_DIVISOR` entries (at least 1, at most
+/// `SHUFFLE_GUARD_MAX`) that were not among the old deck's last as many.
+const SHUFFLE_GUARD_DIVISOR: usize = 4;
+const SHUFFLE_GUARD_MAX: usize = 50;
 
 /// A position in one deck; a new deck or a reorder starts a new generation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

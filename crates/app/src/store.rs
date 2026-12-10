@@ -3,11 +3,13 @@
 use std::path::Path;
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{Connection, OpenFlags};
 
-use crate::consts::DB_BUSY_TIMEOUT;
+/// Only this process writes, so waiting on a lock means a stuck statement.
+const DB_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Index `i` migrates `user_version` `i` to `i + 1`; append only, never edit.
 pub const MIGRATIONS: &[&str] = &[

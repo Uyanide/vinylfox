@@ -1,4 +1,19 @@
+//! Visual tokens shared by every view: colors, spacing and text styles, named by role.
+
 use ratatui::style::{Color, Modifier, Style};
+
+/// Cells between a box's border and its content.
+pub const CONTENT_INSET: u16 = 2;
+/// Cells between a box corner and the labels in its border (tabs, hints, counts).
+pub const LABEL_INSET: u16 = 2;
+/// Blanks on each side of a border label, between its text and the border line.
+pub const LABEL_PADDING: u16 = 1;
+/// Cells of border line between neighboring labels.
+pub const LABEL_GAP: u16 = 1;
+/// Cells between side-by-side items: table columns, key hints.
+pub const GAP: u16 = 2;
+/// Cells between a popup's border and its text, on each side.
+pub const POPUP_PADDING: u16 = 1;
 
 /// Colors come from the terminal palette, so the terminal's theme decides how they look.
 #[derive(Debug, Clone, Copy)]

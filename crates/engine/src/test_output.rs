@@ -2,9 +2,13 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
-use crate::consts::{OUTPUT_CHANNELS, PERIOD_FRAMES, TEST_POLL};
+use crate::consts::OUTPUT_CHANNELS;
+use crate::output::PERIOD_FRAMES;
 use crate::shared::{Renderer, Shared};
+
+const TEST_POLL: Duration = Duration::from_millis(1);
 
 pub struct TestOutput {
     shared: Arc<Shared>,

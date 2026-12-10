@@ -15,12 +15,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::Result;
-
-use crate::consts::SYNC_BATCH;
 use crate::store::StoreHandle;
+use anyhow::Result;
 use index::{CueTrack, Known, Lost, Scanned, TrackKey, Vanished};
 pub use service::Library;
+
+/// Rows per write transaction while syncing; bounds how long other store jobs wait.
+pub const SYNC_BATCH: usize = 256;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SyncStats {
@@ -219,7 +220,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::consts::DEFAULT_ARTIST_SEPARATORS;
+    use crate::config::DEFAULT_ARTIST_SEPARATORS;
     use crate::store::{self, Store};
 
     pub(super) fn separators() -> Vec<String> {

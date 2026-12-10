@@ -2,15 +2,16 @@
 
 use std::time::Duration;
 
+use crate::playlists::PlaylistId;
+use crate::queue::{Current, DeckState, EntryId, QueueState, Repeat, SourceEntry};
+use crate::refs::{self, TrackInfo};
 use anyhow::Result;
 use provider::TrackRef;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::consts::DEFAULT_VOLUME;
-use crate::playlists::PlaylistId;
-use crate::queue::{Current, DeckState, EntryId, QueueState, Repeat, SourceEntry};
-use crate::refs::{self, TrackInfo};
+/// Volume before anything was saved: the user-facing level, `0.0..=1.0`.
+const DEFAULT_VOLUME: f32 = 1.0;
 
 /// The source the queue follows.
 #[derive(Debug, Clone, PartialEq, Eq)]

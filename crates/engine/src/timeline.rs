@@ -8,8 +8,12 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use crate::consts::{BITRATE_MIN_SPAN, BITRATE_WINDOW};
 use crate::{Error, Event, Position, Token, TrackInfo};
+
+/// Stretch of heard audio the live bitrate averages over.
+const BITRATE_WINDOW: Duration = Duration::from_secs(1);
+/// Heard audio needed before a bitrate is reported; shorter spans are too noisy.
+const BITRATE_MIN_SPAN: Duration = Duration::from_millis(100);
 
 pub enum Mark {
     /// A track starts playing from its beginning.

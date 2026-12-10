@@ -11,12 +11,34 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, DeviceDirection, DeviceId, ErrorKind, OutputCallbackInfo, StreamConfig};
 
-use crate::consts::{
-    DEVICE_REFRESH, DEVICE_SETTLE, DEVICE_SETTLE_POLL, OUTPUT_CHANNELS, PERIOD_FRAMES,
-    PIPEWIRE_DEFAULT_SINK, REBUILD_DELAY, REBUILD_RETRY, WATCHDOG_POLL, WATCHDOG_STALL,
-};
+use crate::consts::OUTPUT_CHANNELS;
 use crate::shared::{Renderer, Shared};
 use crate::{Error, Event};
+
+/// Callback period requested from every host, in frames (~21 ms at 48 kHz).
+///
+/// The host default is unsafe: PulseAudio then asks for ~2 s at once, more than the ring holds.
+pub const PERIOD_FRAMES: u32 = 1024;
+/// Id of cpal's synthetic PipeWire device that follows the default sink; excluded from the device list.
+const PIPEWIRE_DEFAULT_SINK: &str = "sink_default";
+
+// Device loss
+/// Callback silence that counts as a lost pinned device; ALSA bridges can stall silently.
+const WATCHDOG_STALL: Duration = Duration::from_millis(500);
+/// How often the output thread checks the watchdog.
+const WATCHDOG_POLL: Duration = Duration::from_millis(100);
+/// How long after a default-device change a vanishing device still counts as its cause.
+///
+/// The device list lags the change notice by up to a few hundred ms.
+const DEVICE_SETTLE: Duration = Duration::from_millis(500);
+/// Device list refresh while following the default, so devices removed meanwhile age out.
+const DEVICE_REFRESH: Duration = Duration::from_secs(1);
+/// Device list polling while a default-device change is checked.
+const DEVICE_SETTLE_POLL: Duration = Duration::from_millis(10);
+/// Wait before rebuilding a lost stream on the default device.
+const REBUILD_DELAY: Duration = Duration::from_millis(100);
+/// Wait between rebuild attempts while no device can be opened.
+const REBUILD_RETRY: Duration = Duration::from_secs(1);
 
 /// Where the engine plays.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

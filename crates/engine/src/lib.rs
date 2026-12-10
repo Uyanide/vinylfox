@@ -38,10 +38,15 @@ pub use probe::{Probe, Tags, probe};
 #[cfg(any(test, feature = "test-output"))]
 pub use test_output::TestOutput;
 
-use consts::{OUTPUT_CHANNELS, REPORT_INTERVAL, RING_CAPACITY};
+use consts::OUTPUT_CHANNELS;
 use decode::{Command, Decoder};
 use output::Output;
 use shared::{EventSink, Shared};
+
+/// Decoded audio held between the decode thread and the output.
+const RING_CAPACITY: Duration = Duration::from_millis(500);
+/// How often playback is checked for crossing a track boundary.
+const REPORT_INTERVAL: Duration = Duration::from_millis(10);
 
 /// Names a loaded track in events; assigned by the engine, unique per engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

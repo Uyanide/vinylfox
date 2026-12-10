@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use notify::event::ModifyKind;
@@ -15,10 +15,13 @@ use rusqlite::hooks::Action;
 use super::scan;
 use super::search::SearchIndex;
 use crate::config::LibraryConfig;
-use crate::consts::{THREAD_JOIN_TIMEOUT, WATCH_DEBOUNCE};
+use crate::consts::THREAD_JOIN_TIMEOUT;
 use crate::event::AppEvent;
 use crate::store::{self, StoreHandle};
 use crate::worker::Worker;
+
+/// Quiet period after the last file change before a rescan; a file still being copied waits.
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(500);
 
 enum Request {
     Rescan,
@@ -265,7 +268,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::consts::{DB_FILE_NAME, SYNC_BATCH};
+    use crate::consts::DB_FILE_NAME;
+    use crate::library::SYNC_BATCH;
     use crate::library::tests::{
         REFERENCED, SCENARIOS, SHEET, lost_ids, open_store, reference, rows, scenario_root,
         separators, track_ids,

@@ -10,7 +10,10 @@ use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Indexing, Resampler as _};
 
 use crate::Error;
-use crate::consts::{OUTPUT_CHANNELS, RESAMPLE_CHUNK_FRAMES};
+use crate::consts::OUTPUT_CHANNELS;
+
+/// Fixed input chunk of the synchronous FFT resampler, in frames.
+const RESAMPLE_CHUNK_FRAMES: usize = 1024;
 
 const CHANNELS: usize = OUTPUT_CHANNELS;
 

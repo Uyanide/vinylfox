@@ -1,15 +1,19 @@
 //! Auto-dismissing notices, stacked at the top right of the page area.
 
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Margin, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Clear, Padding, Paragraph};
 
-use crate::consts::{NOTICE_LIFETIME, NOTICE_MAX_SHOWN, NOTICE_MAX_WIDTH};
-use crate::ui::theme::Theme;
+use crate::ui::theme::{POPUP_PADDING, Theme};
+
+const NOTICE_LIFETIME: Duration = Duration::from_secs(4);
+/// The oldest notice gives way to a new one beyond this.
+const NOTICE_MAX_SHOWN: usize = 3;
+const NOTICE_MAX_WIDTH: u16 = 48;
 
 #[derive(Debug, Default)]
 pub struct Notices {
@@ -35,22 +39,27 @@ impl Notices {
 
     /// Newest on top, inside `area`'s border; a long text is cut at the box edge.
     pub fn draw(&self, frame: &mut Frame, area: Rect, theme: Theme) {
-        let mut y = area.y + 1;
+        // One text line between two borders.
+        const HEIGHT: u16 = 3;
+        let inside = area.inner(Margin::new(1, 1));
+        let mut y = inside.y;
         for (text, _) in self.shown.iter().rev() {
-            let line = Line::from(text.as_str());
-            let inner = u16::try_from(line.width()).unwrap_or(u16::MAX).saturating_add(2);
-            let width = inner.saturating_add(2).min(NOTICE_MAX_WIDTH).min(area.width - 2);
-            if y + 3 > area.bottom() - 1 {
+            if y + HEIGHT > inside.bottom() {
                 break;
             }
-            let rect = Rect::new(area.right() - 1 - width, y, width, 3);
-            let block = Block::bordered().border_style(theme.accent());
+            let line = Line::from(text.as_str());
+            let text_width = u16::try_from(line.width()).unwrap_or(u16::MAX);
+            let width = text_width
+                .saturating_add(2 * POPUP_PADDING + 2)
+                .min(NOTICE_MAX_WIDTH)
+                .min(inside.width);
+            let rect = Rect::new(inside.right() - width, y, width, HEIGHT);
+            let block = Block::bordered()
+                .border_style(theme.accent())
+                .padding(Padding::horizontal(POPUP_PADDING));
             frame.render_widget(Clear, rect);
-            frame.render_widget(
-                Paragraph::new(line).block(block.padding(Padding::horizontal(1))),
-                rect,
-            );
-            y += 3;
+            frame.render_widget(Paragraph::new(line).block(block), rect);
+            y += HEIGHT;
         }
     }
 }

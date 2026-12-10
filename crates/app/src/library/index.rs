@@ -438,7 +438,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::consts::DEFAULT_ARTIST_SEPARATORS;
+    use crate::config::DEFAULT_ARTIST_SEPARATORS;
     use crate::store::{MIGRATIONS, migrate};
 
     fn scanned(path: &str, album: &str, album_artist: Option<&str>) -> Scanned {

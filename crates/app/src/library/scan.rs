@@ -7,7 +7,17 @@ use std::time::SystemTime;
 
 use walkdir::{DirEntry, WalkDir};
 
-use crate::consts::{CUE_EXTENSION, DECODABLE_EXTENSIONS, UNSUPPORTED_EXTENSIONS};
+/// Extensions the decoder stack plays; lowercase.
+/// `.mkv` is left out: it is mostly video, whose audio would list as tracks.
+const DECODABLE_EXTENSIONS: &[&str] = &[
+    "flac", "mp3", "mp2", "mp1", "m4a", "m4b", "mp4", "aac", "ogg", "oga", "opus", "wav", "wave",
+    "aif", "aiff", "aifc", "caf", "mka", "webm", "weba",
+];
+/// Known audio formats the decoder stack cannot play; indexed and marked unsupported.
+const UNSUPPORTED_EXTENSIONS: &[&str] =
+    &["ape", "wv", "tta", "dsf", "dff", "wma", "mpc", "mp+", "mpp"];
+/// CUE sheets split an audio file into virtual tracks; lowercase.
+const CUE_EXTENSION: &str = "cue";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FileClass {

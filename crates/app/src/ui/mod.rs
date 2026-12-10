@@ -1,6 +1,7 @@
 //! Terminal UI: pages, the card beside them, notices.
 
 mod chrome;
+mod keys;
 pub mod layout;
 mod notice;
 mod page;
@@ -14,8 +15,8 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 
 use crate::config::UiConfig;
-use crate::consts::{CARD_WIDTH, MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH, QUIT_KEY};
 use crate::ui::layout::TRACK_TABLE;
+use crate::ui::layout::{CARD_WIDTH, MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
 use crate::ui::notice::Notices;
 use crate::ui::page::Page;
 use crate::ui::theme::Theme;
@@ -51,7 +52,7 @@ impl Ui {
         let (KeyEventKind::Press, KeyCode::Char(c), true) = (key.kind, key.code, plain) else {
             return Outcome::Ignored;
         };
-        if c == QUIT_KEY {
+        if c == keys::QUIT {
             return Outcome::Quit;
         }
         match Page::from_key(c) {

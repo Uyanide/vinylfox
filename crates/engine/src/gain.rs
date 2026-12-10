@@ -1,8 +1,13 @@
 //! ReplayGain: the factor a track plays at, and the ramp between factors.
 
+use std::time::Duration;
+
 use provider::{Gain, ReplayGain};
 
-use crate::consts::{GAIN_RAMP, OUTPUT_CHANNELS};
+use crate::consts::OUTPUT_CHANNELS;
+
+/// Length of the linear ramp when a playing track's gain changes; avoids clicks.
+pub const GAIN_RAMP: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ReplayGainMode {

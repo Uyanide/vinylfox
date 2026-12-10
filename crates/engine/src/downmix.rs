@@ -1,9 +1,20 @@
 //! Maps any supported channel layout onto the stereo output by speaker position.
 
+use std::f32::consts::FRAC_1_SQRT_2;
+
 use symphonia::core::audio::{Channels, Position};
 
 use crate::Error;
-use crate::consts::{CENTER_SPLIT, FRONT_LEVEL, LFE_LEVEL, SURROUND_LEVEL, TOP_LEVEL};
+
+// Levels per speaker group (reference: PipeWire `channelmix-ops.c`).
+const FRONT_LEVEL: f32 = 1.0;
+/// Rear, side and rear center speakers: -3 dB.
+const SURROUND_LEVEL: f32 = FRAC_1_SQRT_2;
+/// Height speakers: -6 dB.
+const TOP_LEVEL: f32 = 0.5;
+const LFE_LEVEL: f32 = 0.5;
+/// A centered speaker goes to both sides at its group level times this (-3 dB).
+const CENTER_SPLIT: f32 = FRAC_1_SQRT_2;
 
 pub struct Downmix {
     layout: Channels,

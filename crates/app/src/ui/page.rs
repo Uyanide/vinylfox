@@ -1,4 +1,4 @@
-use crate::consts::PAGE_KEYS;
+use crate::ui::keys::PAGE_KEYS;
 use crate::ui::strings;
 
 /// The views, each switched to by its own key; Play has no frame and no card.

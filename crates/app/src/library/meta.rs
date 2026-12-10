@@ -13,7 +13,9 @@ use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag};
 use provider::{AudioQuality, Codec, Gain, ReplayGain};
 
-use crate::consts::PROBED_EXTENSIONS;
+/// Decodable extensions `lofty` has no reader for; the engine probe reads their headers.
+/// Not left to `lofty`'s content sniffing, which takes Matroska for AAC (measured).
+const PROBED_EXTENSIONS: &[&str] = &["caf", "mka", "webm", "weba"];
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TrackMeta {

@@ -7,11 +7,6 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
-use provider::TrackRef;
-use rusqlite::Connection;
-
-use crate::consts::STATE_FLUSH_INTERVAL;
 use crate::library::lost;
 use crate::player::{Notice, Player, PlayerEvent};
 use crate::playlists::{self, Entry, Kind, PlaylistId};
@@ -19,6 +14,12 @@ use crate::queue::{EntryId, Queue, Repeat, SourceEntry, StackId};
 use crate::refs::{self, TrackInfo};
 use crate::state::{self, Binding, Saved, Write};
 use crate::store::StoreHandle;
+use anyhow::Result;
+use provider::TrackRef;
+use rusqlite::Connection;
+
+/// Longest a change of position or cursor waits to be written; what `kill -9` can lose.
+const STATE_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Snapshots of tracks of other providers, stored with their refs on first write.
 type Snapshots = HashMap<TrackRef, TrackInfo>;

@@ -3,10 +3,14 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::Duration;
 
-use crate::consts::{OUTPUT_CHANNELS, VOLUME_RAMP};
+use crate::consts::OUTPUT_CHANNELS;
 use crate::timeline::Timeline;
 use crate::{Event, Position};
+
+/// Length of the linear volume ramp; avoids clicks on change.
+pub const VOLUME_RAMP: Duration = Duration::from_millis(10);
 
 pub type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
 

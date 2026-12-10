@@ -12,7 +12,11 @@ use rusqlite::types::Value;
 use serde::{Deserialize, Serialize};
 
 use super::index::{blob_path, path_blob};
-use crate::consts::LOSSY_BITRATE_STEPS;
+
+/// Lossy bitrates (kbps) offered as quality choices: MPEG-1 Layer III (ISO/IEC 11172-3).
+/// Measured bitrates snap to the nearest, so VBR averages do not scatter.
+const LOSSY_BITRATE_STEPS: &[u32] =
+    &[32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

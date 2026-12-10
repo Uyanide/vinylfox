@@ -5,10 +5,14 @@ use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
-use crate::consts::{BOX_TITLE_INSET, MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH, QUIT_KEY};
+use crate::ui::keys;
+use crate::ui::layout::{MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
 use crate::ui::page::Page;
 use crate::ui::strings;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, Theme};
+
+/// Keys every page box hints; quitting is the only one until bindings exist.
+const BOX_HINTS: &[(char, &str)] = &[(keys::QUIT, strings::QUIT)];
 
 pub fn too_small(frame: &mut Frame, area: Rect, theme: Theme) {
     let text = strings::too_small(area.width, area.height, MIN_TERMINAL_WIDTH, MIN_TERMINAL_HEIGHT);
@@ -18,9 +22,10 @@ pub fn too_small(frame: &mut Frame, area: Rect, theme: Theme) {
 
 /// Width the tab labels take in a page box's top border, insets included.
 pub fn tabs_width() -> u16 {
-    let labels: u16 = Page::ALL.into_iter().map(|page| width(&tab(page))).sum();
-    let gaps = u16::try_from(Page::ALL.len() - 1).unwrap_or(0);
-    labels + gaps + 2 * BOX_TITLE_INSET
+    let labels: u16 =
+        Page::ALL.into_iter().map(|page| width(&tab(page.key().to_string().into(), page))).sum();
+    let gaps = LABEL_GAP * u16::try_from(Page::ALL.len() - 1).unwrap_or(0);
+    labels + gaps + 2 * LABEL_INSET
 }
 
 /// Draws the box of `page` with its tabs, key hints and `counts`; returns the area inside.
@@ -35,21 +40,22 @@ pub fn page_box(
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let mut x = area.x + BOX_TITLE_INSET;
+    let mut x = area.x + LABEL_INSET;
     for each in Page::ALL {
-        let label = tab(each);
-        let styled = if each == page {
-            label.style(theme.highlight())
+        let key = Span::raw(each.key().to_string());
+        let label = if each == page {
+            tab(key, each).style(theme.highlight())
         } else {
-            Line::from(vec![label.spans[0].clone().style(theme.dim()), label.spans[1].clone()])
+            tab(key.style(theme.dim()), each)
         };
-        x = put(frame, styled, x, area.y, area.right()) + 1;
+        x = put(frame, label, x, area.y, area.right()) + LABEL_GAP;
     }
 
-    put(frame, hints(theme), area.x + BOX_TITLE_INSET, area.bottom() - 1, area.right());
+    let hints = padded(hints(BOX_HINTS.iter().copied(), theme));
+    put(frame, hints, area.x + LABEL_INSET, area.bottom() - 1, area.right());
     if let Some(counts) = counts {
-        let line = Line::from(format!(" {counts} ")).style(theme.dim());
-        let x = area.right().saturating_sub(BOX_TITLE_INSET + width(&line));
+        let line = padded(vec![Span::raw(counts)]).style(theme.dim());
+        let x = area.right().saturating_sub(LABEL_INSET + width(&line));
         put(frame, line, x, area.bottom() - 1, area.right());
     }
     inner
@@ -66,30 +72,36 @@ pub fn card(frame: &mut Frame, area: Rect, theme: Theme) -> Rect {
 /// Draws Play's bottom line mapping keys to pages; returns the area above it.
 pub fn play(frame: &mut Frame, area: Rect, theme: Theme) -> Rect {
     let [page, bottom] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
-    let mut spans = Vec::new();
-    for page in Page::ALL {
-        spans.push(Span::styled(page.key().to_string(), theme.accent()));
-        spans.push(Span::styled(format!(" {}  ", page.label()), theme.dim()));
-    }
-    spans.extend(hints(theme).spans);
-    frame.render_widget(Line::from(spans).centered(), bottom);
+    let pages = Page::ALL.into_iter().map(|page| (page.key(), page.label()));
+    let line = Line::from(hints(pages.chain(BOX_HINTS.iter().copied()), theme));
+    frame.render_widget(line.centered(), bottom);
     page
 }
 
-/// " 1 播放 ": the key and the label as two spans.
-fn tab(page: Page) -> Line<'static> {
-    Line::from(vec![
-        Span::raw(format!(" {}", page.key())),
-        Span::raw(format!(" {} ", page.label())),
-    ])
+/// "1 播放" inside its label padding.
+fn tab(key: Span<'static>, page: Page) -> Line<'static> {
+    padded(vec![key, Span::raw(" "), Span::raw(page.label())])
 }
 
-/// Key hints; quitting is the only key until bindings exist.
-fn hints(theme: Theme) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(format!(" {QUIT_KEY}"), theme.accent()),
-        Span::styled(format!(" {} ", strings::QUIT), theme.dim()),
-    ])
+/// Each key in the accent, then its label; items `GAP` apart.
+fn hints(items: impl Iterator<Item = (char, &'static str)>, theme: Theme) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    for (key, label) in items {
+        if !spans.is_empty() {
+            spans.push(Span::raw(" ".repeat(GAP.into())));
+        }
+        spans.push(Span::styled(key.to_string(), theme.accent()));
+        spans.push(Span::styled(format!(" {label}"), theme.dim()));
+    }
+    spans
+}
+
+/// A border label: `LABEL_PADDING` blanks on each side keep it off the border line.
+fn padded(mut spans: Vec<Span<'static>>) -> Line<'static> {
+    let pad = " ".repeat(LABEL_PADDING.into());
+    spans.insert(0, Span::raw(pad.clone()));
+    spans.push(Span::raw(pad));
+    Line::from(spans)
 }
 
 /// Renders `line` at `x` on row `y`, cut at `right`; returns where it ends.
