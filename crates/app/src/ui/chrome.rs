@@ -1,4 +1,4 @@
-//! What surrounds the pages: page box with tabs, card frame, Play's hint line.
+//! What surrounds the pages: page box with tabs, card frame, Play's tab and hint lines.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
@@ -40,19 +40,8 @@ pub fn page_box(
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let mut x = area.x + LABEL_INSET;
-    for each in Page::ALL {
-        let key = Span::raw(each.key().to_string());
-        let label = if each == page {
-            tab(key, each).style(theme.highlight())
-        } else {
-            tab(key.style(theme.dim()), each)
-        };
-        x = put(frame, label, x, area.y, area.right()) + LABEL_GAP;
-    }
-
-    let hints = padded(hints(BOX_HINTS.iter().copied(), theme));
-    put(frame, hints, area.x + LABEL_INSET, area.bottom() - 1, area.right());
+    tabs(frame, area, page, theme);
+    box_hints(frame, area, theme);
     if let Some(counts) = counts {
         let line = padded(vec![Span::raw(counts)]).style(theme.dim());
         let x = area.right().saturating_sub(LABEL_INSET + width(&line));
@@ -69,13 +58,32 @@ pub fn card(frame: &mut Frame, area: Rect, theme: Theme) -> Rect {
     inner
 }
 
-/// Draws Play's bottom line mapping keys to pages; returns the area above it.
-pub fn play(frame: &mut Frame, area: Rect, theme: Theme) -> Rect {
-    let [page, bottom] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(area);
-    let pages = Page::ALL.into_iter().map(|page| (page.key(), page.label()));
-    let line = Line::from(hints(pages.chain(BOX_HINTS.iter().copied()), theme));
-    frame.render_widget(line.centered(), bottom);
-    page
+/// Draws Play's tabs on the top line and its key hints on the bottom line, where the page
+/// box has them; returns the rows between.
+pub fn play(frame: &mut Frame, area: Rect, page: Page, theme: Theme) -> Rect {
+    tabs(frame, area, page, theme);
+    box_hints(frame, area, theme);
+    Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area }
+}
+
+/// The tab labels on `area`'s top row, `page` highlighted.
+fn tabs(frame: &mut Frame, area: Rect, page: Page, theme: Theme) {
+    let mut x = area.x + LABEL_INSET;
+    for each in Page::ALL {
+        let key = Span::raw(each.key().to_string());
+        let label = if each == page {
+            tab(key, each).style(theme.highlight())
+        } else {
+            tab(key.style(theme.dim()), each)
+        };
+        x = put(frame, label, x, area.y, area.right()) + LABEL_GAP;
+    }
+}
+
+/// The key hints on `area`'s bottom row.
+fn box_hints(frame: &mut Frame, area: Rect, theme: Theme) {
+    let hints = padded(hints(BOX_HINTS.iter().copied(), theme));
+    put(frame, hints, area.x + LABEL_INSET, area.bottom() - 1, area.right());
 }
 
 /// "1 播放" inside its label padding.

@@ -80,7 +80,7 @@ impl Ui {
             return;
         }
         let page_area = if self.page == Page::Play {
-            chrome::play(frame, area, self.theme)
+            chrome::play(frame, area, self.page, self.theme)
         } else {
             let plan = layout::plan(area.width, &TRACK_TABLE, chrome::tabs_width());
             let page_area = if plan.card {
