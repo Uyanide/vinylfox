@@ -324,7 +324,7 @@ impl Bars {
         }
         self.shown = true;
         let Some(analysis) = &mut self.analysis else {
-            bars::draw(frame, area, &vec![0.0; bars::count(area.width)], theme);
+            bars::draw(frame, area, &vec![0.0; bars::count(area.width)], &[], theme);
             return;
         };
         let heard = engine.map(|engine| {
@@ -333,6 +333,7 @@ impl Bars {
             self.heard.as_slice()
         });
         analysis.update(heard, bars::count(area.width), now);
-        bars::draw(frame, area, analysis.levels(), theme);
+        let peaks: Vec<f32> = analysis.peaks().collect();
+        bars::draw(frame, area, analysis.levels(), &peaks, theme);
     }
 }

@@ -66,6 +66,11 @@ impl Theme {
         Style::new().fg(STRUCTURE)
     }
 
+    /// The marker a spectrum band's recent peak leaves above its bar.
+    pub fn meter_peak(self) -> Style {
+        Style::new().fg(TEXT)
+    }
+
     /// Titles of overlays and of sections within them.
     pub fn heading(self) -> Style {
         Style::new().fg(self.accent).add_modifier(Modifier::BOLD)
