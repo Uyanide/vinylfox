@@ -66,19 +66,22 @@ fn rewrite_orphans(prev: &Buffer, next: &mut Buffer) {
     if prev.area != next.area {
         return;
     }
-    let row = usize::from(next.area.width);
-    for start in (0..next.content.len()).step_by(row.max(1)) {
-        let end = start + row;
-        let mut i = start;
-        while i < end {
-            let width = usize::from(next.content[i].cell_width()).max(1);
-            for j in i + 1..(i + width).min(end) {
-                let old_end = (j + usize::from(prev.content[j].cell_width())).min(end);
-                for orphan in i + width..old_end {
-                    next.content[orphan].diff_option = CellDiffOption::AlwaysUpdate;
-                }
+    let row = usize::from(next.area.width).max(1);
+    for (prev, next) in prev.content.chunks(row).zip(next.content.chunks_mut(row)) {
+        let mut i = 0;
+        while i < next.len() {
+            let covered = (i + usize::from(next[i].cell_width()).max(1)).min(next.len());
+            // Where the old characters starting under the new one's right half end.
+            let old_end = (i + 1..covered)
+                .zip(&prev[i + 1..covered])
+                .map(|(at, cell)| at + usize::from(cell.cell_width()))
+                .max()
+                .unwrap_or(covered)
+                .min(next.len());
+            for orphan in next.get_mut(covered..old_end).into_iter().flatten() {
+                orphan.diff_option = CellDiffOption::AlwaysUpdate;
             }
-            i += width;
+            i = covered;
         }
     }
 }
