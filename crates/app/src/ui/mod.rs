@@ -122,11 +122,21 @@ impl Ui {
         }
     }
 
+    /// Any key press clears the hover: the keyboard is in use, and a hover left from the
+    /// mouse would mark a stale target.
     pub fn key(&mut self, event: KeyEvent, view: &View, now: Instant) -> Outcome {
         let key = match (event.kind, Key::from_event(event)) {
             (KeyEventKind::Press, Some(key)) => key,
             _ => return Outcome::Ignored,
         };
+        let unhovered = self.targets.point(None);
+        match self.dispatch(key, view, now) {
+            Outcome::Ignored if unhovered => Outcome::Redraw,
+            outcome => outcome,
+        }
+    }
+
+    fn dispatch(&mut self, key: Key, view: &View, now: Instant) -> Outcome {
         if let Some(help) = &mut self.help {
             return match help.key(key, self.page, &self.keymap) {
                 help::Outcome::Close => {
@@ -144,17 +154,11 @@ impl Ui {
             .or_else(|| page_scope.and_then(|scope| self.keymap.action(scope, key)))
             .or_else(|| self.keymap.action(Scope::List, key));
         let Some(action) = action else { return Outcome::Ignored };
-        // The keyboard is in use: a hover left from the mouse would mark a stale target.
-        let unhovered = self.targets.point(None);
         let scope = action.scope();
-        let outcome = if self.page == Page::Queue && matches!(scope, Scope::List | Scope::Queue) {
+        if self.page == Page::Queue && matches!(scope, Scope::List | Scope::Queue) {
             self.queue.key(action, view.session)
         } else {
             self.act(action, now)
-        };
-        match outcome {
-            Outcome::Ignored if unhovered => Outcome::Redraw,
-            outcome => outcome,
         }
     }
 
