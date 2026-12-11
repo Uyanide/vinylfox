@@ -26,10 +26,12 @@ pub struct Look {
     pub selected: bool,
 }
 
-/// Draws the column names on `y`, each column on the header band.
+/// Draws the column names on `y`, on a band that runs unbroken across the dividers.
 pub fn header(frame: &mut Frame, area: Rect, y: u16, columns: &[(Column, u16)], theme: Theme) {
+    let band = Rect { x: area.x + GUTTER, y, height: 1, width: area.width.saturating_sub(GUTTER) };
+    frame.buffer_mut().set_style(band, theme.table_header());
     let cells = columns.iter().map(|&(column, _)| strings::column(column).to_owned());
-    draw(frame, area, y, columns, cells, |_| theme.table_header(), theme.divider(), true);
+    draw(frame, area, y, columns, cells, |_| theme.table_header(), theme.header_divider());
 }
 
 /// Draws `row` on `y`; a row not looked up yet stays blank.
@@ -71,7 +73,7 @@ pub fn row(
         Column::Duration | Column::Quality => backing,
     };
     let divider = if look.selected { style } else { theme.divider() };
-    draw(frame, area, y, columns, cells, column_style, divider, false);
+    draw(frame, area, y, columns, cells, column_style, divider);
 }
 
 fn cell(row: &TrackRow, column: Column) -> String {
@@ -86,8 +88,7 @@ fn cell(row: &TrackRow, column: Column) -> String {
 }
 
 /// Puts each cell in its column, cut to fit, with a divider after every column but the last;
-/// durations align right. `fill` paints each column's whole width in its style.
-#[expect(clippy::too_many_arguments, reason = "one helper for header and rows")]
+/// durations align right.
 fn draw(
     frame: &mut Frame,
     area: Rect,
@@ -96,16 +97,12 @@ fn draw(
     cells: impl Iterator<Item = String>,
     style: impl Fn(Column) -> Style,
     divider: Style,
-    fill: bool,
 ) {
     let mut x = area.x + GUTTER;
     let last = columns.len().saturating_sub(1);
     for (at, (&(column, width), cell)) in columns.iter().zip(cells).enumerate() {
         let width = width.min(area.right().saturating_sub(x));
         let style = style(column);
-        if fill {
-            frame.buffer_mut().set_style(Rect::new(x, y, width, 1), style);
-        }
         let cell = text::fit(&cell, width);
         let used = u16::try_from(text::width(&cell)).unwrap_or(width);
         let pad = if column == Column::Duration { width.saturating_sub(used) } else { 0 };

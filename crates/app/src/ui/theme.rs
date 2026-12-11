@@ -98,6 +98,11 @@ impl Theme {
         Style::new().fg(TEXT).bg(STRUCTURE)
     }
 
+    /// The line between two column names, on the header band.
+    pub fn header_divider(self) -> Style {
+        self.table_header().add_modifier(Modifier::DIM)
+    }
+
     /// Borders of a window drawn over the page: overlays, notices.
     pub fn popup_border(self) -> Style {
         Style::new().fg(self.accent)

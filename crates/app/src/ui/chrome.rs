@@ -2,6 +2,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
+use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
@@ -10,7 +11,7 @@ use crate::ui::layout::{MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
 use crate::ui::mouse::{Target, Targets};
 use crate::ui::page::Page;
 use crate::ui::strings;
-use crate::ui::theme::{GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, Theme};
+use crate::ui::theme::{CONTENT_INSET, GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, Theme};
 
 /// Actions a page hints at its bottom, each by its first key; unbound ones are left out.
 fn hinted(page: Page) -> &'static [Action] {
@@ -63,6 +64,24 @@ pub fn page_box(
     }
     box_hints(frame, area, page, keymap, theme, hints_end);
     inner
+}
+
+/// Splits the page box at row `y` with a line joined to both borders; `content` is the area
+/// inside the box and its inset. Returns the row the box spans there.
+pub fn split(frame: &mut Frame, content: Rect, y: u16, theme: Theme) -> Rect {
+    let reach = CONTENT_INSET + 1;
+    let x = content.x.saturating_sub(reach);
+    let width = content.right().saturating_add(reach).saturating_sub(x);
+    let row = Rect::new(x, y, width, 1);
+    let inner = usize::from(width.saturating_sub(2));
+    let line = format!(
+        "{}{}{}",
+        symbols::line::VERTICAL_RIGHT,
+        symbols::line::HORIZONTAL.repeat(inner),
+        symbols::line::VERTICAL_LEFT
+    );
+    frame.render_widget(Line::from(line).style(theme.border()), row);
+    row
 }
 
 /// Frame of the now-playing card.

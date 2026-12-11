@@ -145,8 +145,7 @@ pub const FAVORITE: &str = "收藏";
 /// The repeat control's label; all of one width, so the controls never shift.
 pub fn repeat(repeat: Repeat) -> &'static str {
     match repeat {
-        Repeat::Off => "顺序",
-        Repeat::All => "循环",
+        Repeat::Off | Repeat::All => "循环",
         Repeat::One => "单曲",
     }
 }
@@ -219,8 +218,15 @@ fn codec_name(codec: Codec) -> &'static str {
 
 /// Titles the Queue page's pane of what plays next, in order.
 pub const NEXT_UP: &str = "待播";
-/// Beside that title under repeat-one: the pane lists what a manual next plays.
-pub const REPEAT_ONE: &str = "单曲循环";
+/// Beside that title while repeat is on; under repeat-one the pane lists what a manual
+/// next plays.
+pub fn repeat_state(repeat: Repeat) -> Option<&'static str> {
+    match repeat {
+        Repeat::Off => None,
+        Repeat::All => Some("列表循环"),
+        Repeat::One => Some("单曲循环"),
+    }
+}
 /// Row hints in the Queue page's pane titles, for the row under the cursor.
 pub const ROW_PLAY: &str = "播放";
 pub const ROW_REMOVE: &str = "移出";
