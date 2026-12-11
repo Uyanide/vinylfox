@@ -14,6 +14,8 @@ pub struct List {
     offset: usize,
     /// Rows the last draw had room for; paging moves by it.
     viewport: usize,
+    /// Put the window around the cursor at the next `window`, which knows its height.
+    center: bool,
 }
 
 impl List {
@@ -63,7 +65,9 @@ impl List {
     /// in view, and never leaves blank rows below the last while more fit above.
     pub fn window(&mut self, len: usize, height: usize) -> Range<usize> {
         self.viewport = height;
-        if self.selected < self.offset {
+        if std::mem::take(&mut self.center) {
+            self.offset = self.selected.saturating_sub(height / 2);
+        } else if self.selected < self.offset {
             self.offset = self.selected;
         } else if height > 0 && self.selected >= self.offset + height {
             self.offset = self.selected + 1 - height;
@@ -75,7 +79,7 @@ impl List {
     /// Puts the cursor on `at` with the window around it, as when a list is opened there.
     pub fn center(&mut self, at: usize) {
         self.selected = at;
-        self.offset = at.saturating_sub(self.viewport / 2);
+        self.center = true;
     }
 }
 
@@ -125,6 +129,13 @@ mod tests {
         assert_eq!(list.window(10, 4), 2..6);
         list.select(9);
         assert_eq!(list.window(10, 20), 0..10, "a taller view shows all");
+    }
+
+    #[test]
+    fn centers_before_the_first_draw() {
+        let mut list = List::default();
+        list.center(10);
+        assert_eq!(list.window(20, 6), 7..13);
     }
 
     #[test]
