@@ -36,8 +36,11 @@ pub enum AppEvent {
         track: TrackRef,
         details: Details,
     },
-    /// Rows of tracks a list drew, looked up for the UI.
-    Rows(Vec<(TrackRef, TrackRow)>),
+    /// Rows of tracks a list drew, looked up for the UI in the rows' `generation`.
+    Rows {
+        generation: u64,
+        found: Vec<(TrackRef, TrackRow)>,
+    },
     /// The saved source's total length, as of the session's `writes`-th source write.
     SourceTotal {
         writes: u64,

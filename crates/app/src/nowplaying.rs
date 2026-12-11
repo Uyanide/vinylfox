@@ -54,7 +54,7 @@ impl Lookup {
 impl Lookup {
     /// Sends `AppEvent::Rows` for `tracks` when done; a failed read is logged and leaves
     /// its track out.
-    pub fn rows(&self, tracks: Vec<TrackRef>) {
+    pub fn rows(&self, generation: u64, tracks: Vec<TrackRef>) {
         let (conn, tx) = (Arc::clone(&self.conn), self.tx.clone());
         self.runtime.spawn_blocking(move || {
             let conn = conn.lock().unwrap_or_else(PoisonError::into_inner);
@@ -68,7 +68,7 @@ impl Lookup {
                     }
                 })
                 .collect();
-            let _ = tx.send(AppEvent::Rows(found));
+            let _ = tx.send(AppEvent::Rows { generation, found });
         });
     }
 }

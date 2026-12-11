@@ -189,7 +189,7 @@ fn event_loop(
             terminal::draw(tui, &mut last_frame, |frame| ui.draw(frame, &view, now))?;
             let wanted = rows.ask(ui.take_wanted());
             if !wanted.is_empty() {
-                lookup.rows(wanted);
+                lookup.rows(rows.generation(), wanted);
             }
             dirty = false;
             shown_second = second;
@@ -223,8 +223,8 @@ fn event_loop(
                 total = Some((writes, found));
                 dirty = true;
             }
-            Ok(AppEvent::Rows(found)) => {
-                rows.insert(found);
+            Ok(AppEvent::Rows { generation, found }) => {
+                rows.insert(generation, found);
                 dirty = true;
             }
             Ok(AppEvent::Key(_) | AppEvent::Mouse(_)) => {

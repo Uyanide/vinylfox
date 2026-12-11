@@ -18,6 +18,9 @@ const ROW_CACHE_LIMIT: usize = 4096;
 pub struct Rows {
     known: HashMap<TrackRef, TrackRow>,
     asked: HashSet<TrackRef>,
+    /// Counts the times every row was forgotten; rows looked up before the last time are
+    /// stale.
+    generation: u64,
 }
 
 impl Rows {
@@ -33,7 +36,16 @@ impl Rows {
             .collect()
     }
 
-    pub fn insert(&mut self, found: Vec<(TrackRef, TrackRow)>) {
+    /// What a lookup of rows asked for now hands back to `insert`.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Takes rows looked up in `generation`; those of an older one are dropped.
+    pub fn insert(&mut self, generation: u64, found: Vec<(TrackRef, TrackRow)>) {
+        if generation != self.generation {
+            return;
+        }
         if self.known.len() + found.len() > ROW_CACHE_LIMIT {
             self.known.clear();
         }
@@ -47,6 +59,7 @@ impl Rows {
     pub fn clear(&mut self) {
         self.known.clear();
         self.asked.clear();
+        self.generation += 1;
     }
 }
 
