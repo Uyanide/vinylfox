@@ -112,7 +112,8 @@ fn tabs(
         } else if targets.hovered(shown) {
             tab(key, each).style(theme.hover())
         } else {
-            tab(key.map(|key| key.style(theme.key())), each).style(theme.text())
+            let key = key.map(|key| key.style(theme.key()));
+            labeled(key, Span::styled(each.label(), theme.detail())).style(theme.text())
         };
         put(frame, label, x, area.y, right);
         targets.add(shown, Target::Action(Action::page(each)));
@@ -141,9 +142,14 @@ fn tab(key: Option<Span<'static>>, page: Page) -> Line<'static> {
 
 /// `key`, when given, then `text`, inside the label padding: how tabs and controls read.
 pub fn label(key: Option<Span<'static>>, text: &'static str) -> Line<'static> {
+    labeled(key, Span::raw(text))
+}
+
+/// `label` with the text styled apart from the key.
+fn labeled(key: Option<Span<'static>>, text: Span<'static>) -> Line<'static> {
     let mut spans: Vec<Span<'static>> =
         key.into_iter().flat_map(|key| [key, Span::raw(" ")]).collect();
-    spans.push(Span::raw(text));
+    spans.push(text);
     padded(spans)
 }
 
@@ -155,7 +161,8 @@ fn hints(items: impl Iterator<Item = (String, &'static str)>, theme: Theme) -> V
             spans.push(Span::raw(" ".repeat(GAP.into())));
         }
         spans.push(Span::styled(key, theme.key()));
-        spans.push(Span::raw(format!(" {label}")));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(label, theme.detail()));
     }
     spans
 }
