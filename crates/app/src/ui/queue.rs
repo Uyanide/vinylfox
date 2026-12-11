@@ -272,7 +272,9 @@ impl QueuePage {
             let shown = next.row(at);
             let Some(track) = next.track(shown) else { continue };
             let selected = focused && at == self.next_up.selected();
-            let look = Look { current: shown == Row::Current, played: false, selected };
+            let current = shown == Row::Current;
+            let queued = matches!(shown, Row::Stack(_));
+            let look = Look { current, queued, played: false, selected };
             row(y, track, look);
         }
         let focused = self.focus == Pane::Queue;
@@ -286,6 +288,7 @@ impl QueuePage {
             let entry = &entries[at];
             let look = Look {
                 current: current == Some(entry.id),
+                queued: false,
                 played: queue.passed(entry.id),
                 selected: focused && at == self.queue.selected(),
             };

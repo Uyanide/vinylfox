@@ -1,7 +1,8 @@
 //! The track table every track list draws: columns from the responsive plan, one row per
 //! track, a mark in place of the last column's value.
 //!
-//! A one-cell gutter left of the columns marks the current row; dividers sit between columns.
+//! A one-cell gutter left of the columns marks the current row and queued ones; dividers sit
+//! between columns.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -20,6 +21,8 @@ use crate::ui::theme::Theme;
 pub struct Look {
     /// Playing now.
     pub current: bool,
+    /// Queued to play next, ahead of the play order.
+    pub queued: bool,
     /// Done with in this pass.
     pub played: bool,
     /// Under the cursor.
@@ -53,9 +56,15 @@ pub fn row(
     } else {
         theme.text()
     };
-    if look.current && area.width > 0 {
-        let mark = Line::from(symbols::block::HALF).style(theme.current());
-        frame.render_widget(mark, Rect::new(area.x, y, 1, 1));
+    let mark = match look {
+        Look { current: true, .. } => Some((symbols::block::HALF, theme.current())),
+        Look { queued: true, .. } => Some((symbols::block::ONE_EIGHTH, theme.queued())),
+        _ => None,
+    };
+    if let Some((mark, style)) = mark
+        && area.width > 0
+    {
+        frame.render_widget(Line::from(mark).style(style), Rect::new(area.x, y, 1, 1));
     }
     let line = Rect { x: area.x + GUTTER, y, height: 1, width: area.width.saturating_sub(GUTTER) };
     // Painted across the dividers too, so a reversed row reads as one bar.

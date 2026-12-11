@@ -47,6 +47,11 @@ impl Theme {
         Style::new().fg(self.accent).add_modifier(Modifier::BOLD)
     }
 
+    /// The gutter mark of a list entry queued to play next, ahead of the play order.
+    pub fn queued(self) -> Style {
+        Style::new().fg(TEXT)
+    }
+
     /// What backs up the text next to it.
     pub fn detail(self) -> Style {
         Style::new().fg(TEXT).add_modifier(Modifier::DIM)
