@@ -399,14 +399,15 @@ impl Block<'_> {
         }
     }
 
-    /// One control centered in `width` cells: selected when its mode is on, reversed under
-    /// the pointer, else its key in the key color.
+    /// One control centered in `width` cells: selected when its mode is on, hovered under the
+    /// pointer (bold when also on), else its key in the key color.
     fn control(&self, action: Action, width: u16, hovered: bool) -> Line<'static> {
         let theme = self.theme;
-        let style = if self.active(action) {
-            Some(theme.selected())
-        } else {
-            hovered.then(|| theme.hover())
+        let style = match (self.active(action), hovered) {
+            (true, true) => Some(theme.selected_hover()),
+            (true, false) => Some(theme.selected()),
+            (false, true) => Some(theme.hover()),
+            (false, false) => None,
         };
         let mut line = match style {
             Some(_) => self.chip(action, Span::raw),

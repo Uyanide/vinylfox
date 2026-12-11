@@ -101,6 +101,11 @@ impl Theme {
         Style::new().fg(TEXT).add_modifier(Modifier::REVERSED)
     }
 
+    /// A control that is on, under the pointer: hovered, and bold as `selected` is.
+    pub fn selected_hover(self) -> Style {
+        self.hover().add_modifier(Modifier::BOLD)
+    }
+
     /// The cell under a text input's cursor; the terminal's own cursor stays hidden.
     pub fn cursor(self) -> Style {
         Style::new().fg(TEXT).add_modifier(Modifier::REVERSED)
