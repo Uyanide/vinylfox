@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::library::lost;
 use crate::player::{Notice, Player, PlayerEvent};
 use crate::playlists::{self, Entry, Kind, PlaylistId};
-use crate::queue::{EntryId, Queue, Repeat, SourceEntry, StackId};
+use crate::queue::{Changes, EntryId, Queue, Repeat, SourceEntry, StackId};
 use crate::refs::{self, TrackInfo};
 use crate::state::{self, Saved, Source, Write};
 use crate::store::StoreHandle;
@@ -307,8 +307,7 @@ impl Session {
 
     /// Writes at once when a list changed; the rest waits for the next coalesced write.
     fn save_changes(&mut self, snapshots: &Snapshots) {
-        let changes = self.player.peek_changes();
-        if changes.entries || changes.stack || changes.deck {
+        if self.player.peek_changes() != Changes::default() {
             self.write(snapshots, None);
         }
     }
