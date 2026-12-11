@@ -7,6 +7,8 @@ mod deck;
 mod stack;
 mod state;
 
+use std::collections::HashMap;
+
 use provider::TrackRef;
 
 use deck::{Deck, Slot};
@@ -55,6 +57,8 @@ pub struct Pick {
 #[derive(Debug)]
 pub struct Queue {
     entries: Vec<SourceEntry>,
+    /// Source index of each entry, rebuilt whenever `entries` changes.
+    index: HashMap<EntryId, usize>,
     /// Source index of the last committed source entry.
     cursor: Option<usize>,
     /// That entry was removed; `cursor` is where the rest resumes.
@@ -72,6 +76,7 @@ impl Queue {
     pub fn new(rng: fastrand::Rng) -> Self {
         Self {
             entries: Vec::new(),
+            index: HashMap::new(),
             cursor: None,
             detached: false,
             current: None,
@@ -118,7 +123,8 @@ impl Queue {
             });
             Deck::new(ids, first, current.is_some(), &mut rng)
         });
-        Self { entries, cursor, detached, current, stack, repeat, deck, rng, changes }
+        let index = index_of(&entries);
+        Self { entries, index, cursor, detached, current, stack, repeat, deck, rng, changes }
     }
 
     /// Counts every list as changed, so the next save writes them all.
@@ -179,6 +185,7 @@ impl Queue {
     ///
     /// Without a pick (no entries, or `start` is not among them), nothing is current.
     pub fn replace(&mut self, entries: Vec<SourceEntry>, start: Option<EntryId>) -> Option<Pick> {
+        self.index = index_of(&entries);
         self.entries = entries;
         self.cursor = None;
         self.detached = false;
@@ -188,7 +195,7 @@ impl Queue {
             self.changes.deck = true;
         }
         let pick = match start {
-            Some(id) if self.entries.iter().all(|entry| entry.id != id) => None,
+            Some(id) if !self.index.contains_key(&id) => None,
             _ if self.deck.is_some() => self.deck_pick(Deck::next),
             Some(id) => self.pick(id),
             None => self.entries.first().map(source_pick),
@@ -202,8 +209,7 @@ impl Queue {
     /// The pick for an entry of the current source chosen directly; under shuffle, it moves
     /// to the cursor and the unplayed rest is reshuffled.
     pub fn pick(&mut self, id: EntryId) -> Option<Pick> {
-        let entry = self.entries.iter().find(|entry| entry.id == id)?;
-        let mut pick = source_pick(entry);
+        let mut pick = source_pick(self.entry(id)?);
         if let Some(deck) = &mut self.deck {
             pick.slot = deck.pick(id, &mut self.rng);
             self.changes.deck = true;
@@ -268,9 +274,7 @@ impl Queue {
     pub fn advance_to(&mut self, pick: &Pick) -> bool {
         match pick.origin {
             Origin::Source(id) => {
-                let Some(at) = self.entries.iter().position(|entry| entry.id == id) else {
-                    return false;
-                };
+                let Some(&at) = self.index.get(&id) else { return false };
                 if let Some(deck) = &mut self.deck {
                     let generation = deck.generation();
                     if !deck.commit(pick.slot, id) {
@@ -347,14 +351,33 @@ impl Queue {
         step: impl FnOnce(&mut Deck, &mut fastrand::Rng) -> Option<(Slot, EntryId)>,
     ) -> Option<Pick> {
         let (slot, id) = step(self.deck.as_mut()?, &mut self.rng)?;
-        let entry = self.entries.iter().find(|entry| entry.id == id)?;
-        Some(Pick { slot: Some(slot), ..source_pick(entry) })
+        Some(Pick { slot: Some(slot), ..source_pick(self.entry(id)?) })
+    }
+
+    fn entry(&self, id: EntryId) -> Option<&SourceEntry> {
+        self.index.get(&id).map(|&at| &self.entries[at])
+    }
+
+    /// The source in the order it plays, with where playback stands in it.
+    pub fn play_order(&self) -> PlayOrder<'_> {
+        let (order, cursor, detached) = match &self.deck {
+            Some(deck) => {
+                let (cursor, detached) = deck.cursor();
+                (Some(deck.order()), cursor, detached)
+            }
+            None => (None, self.cursor, self.detached),
+        };
+        let played = cursor.map_or(0, |at| if detached { at } else { at + 1 });
+        let from_source = matches!(self.current, Some(Pick { origin: Origin::Source(_), .. }));
+        let current = cursor.filter(|_| !detached && from_source);
+        PlayOrder { queue: self, order, played, current }
     }
 
     /// Takes the source's new entries, matched by id; the current entry plays on even when it
     /// was removed, and what follows it is what followed its old place.
     pub fn update_source(&mut self, entries: Vec<SourceEntry>) {
         let old: Vec<EntryId> = self.ids();
+        self.index = index_of(&entries);
         self.entries = entries;
         let ids = self.ids();
         (self.cursor, self.detached) = relocate(&old, &ids, self.cursor, self.detached);
@@ -373,6 +396,48 @@ impl Queue {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// The source in play order: source order, or the shuffle deck.
+#[derive(Debug, Clone, Copy)]
+pub struct PlayOrder<'a> {
+    queue: &'a Queue,
+    /// The deck while shuffled.
+    order: Option<&'a [EntryId]>,
+    /// Entries before this index were played this pass.
+    pub played: usize,
+    /// Index of the entry playing, when the current track came from the source.
+    pub current: Option<usize>,
+}
+
+impl<'a> PlayOrder<'a> {
+    pub fn len(&self) -> usize {
+        self.queue.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The entry at play order index `at`.
+    pub fn get(&self, at: usize) -> Option<&'a SourceEntry> {
+        match self.order {
+            Some(order) => self.queue.entry(*order.get(at)?),
+            None => self.queue.entries.get(at),
+        }
+    }
+
+    /// Play order index of entry `id`; scans the deck while shuffled.
+    pub fn position(&self, id: EntryId) -> Option<usize> {
+        match self.order {
+            Some(order) => order.iter().position(|&entry| entry == id),
+            None => self.queue.index.get(&id).copied(),
+        }
+    }
+}
+
+fn index_of(entries: &[SourceEntry]) -> HashMap<EntryId, usize> {
+    entries.iter().enumerate().map(|(at, entry)| (entry.id, at)).collect()
 }
 
 /// Where a cursor into `old` lands in `new`, and whether its entry is gone.
@@ -913,5 +978,52 @@ mod tests {
         assert_eq!(state.stack, vec![to.clone()]);
         assert_eq!(state.current.unwrap().track, to);
         assert_eq!(queue.current().unwrap().track, to);
+    }
+
+    fn order_ids(queue: &Queue) -> Vec<u64> {
+        let order = queue.play_order();
+        (0..order.len()).map(|at| order.get(at).unwrap().id.0).collect()
+    }
+
+    #[test]
+    fn play_order_marks_played_and_current() {
+        let mut queue = playing(4);
+        let next = queue.manual_next();
+        play(&mut queue, next);
+        let order = queue.play_order();
+        assert_eq!(order_ids(&queue), [1, 2, 3, 4]);
+        assert_eq!((order.played, order.current), (2, Some(1)));
+        assert_eq!(order.position(EntryId(3)), Some(2));
+
+        // A stack track is current: the cursor entry counts as played, nothing as current.
+        queue.push_next(track(9));
+        let next = queue.manual_next();
+        play(&mut queue, next);
+        let order = queue.play_order();
+        assert_eq!((order.played, order.current), (2, None));
+    }
+
+    #[test]
+    fn play_order_follows_the_deck() {
+        let mut queue = shuffled(6);
+        let next = queue.manual_next();
+        play(&mut queue, next);
+        let deck = queue.state().deck.unwrap().order;
+        assert_eq!(order_ids(&queue), deck.iter().map(|id| id.0).collect::<Vec<_>>());
+        let order = queue.play_order();
+        assert_eq!(order.current, queue.state().deck.unwrap().cursor);
+        let current = order.get(order.current.unwrap()).unwrap().id;
+        assert_eq!(queue.current().unwrap().origin, Origin::Source(current));
+    }
+
+    #[test]
+    fn play_order_without_removed_current_entry() {
+        let mut queue = playing(4);
+        let next = queue.manual_next();
+        play(&mut queue, next);
+        queue.update_source(without(4, &[2]));
+        let order = queue.play_order();
+        assert_eq!(order_ids(&queue), [1, 3, 4]);
+        assert_eq!((order.played, order.current), (1, None));
     }
 }

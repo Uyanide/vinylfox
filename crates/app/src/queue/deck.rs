@@ -57,6 +57,15 @@ impl Deck {
         DeckState { order: self.order.clone(), cursor: self.cursor, detached: self.detached }
     }
 
+    pub fn order(&self) -> &[EntryId] {
+        &self.order
+    }
+
+    /// The cursor and whether its entry was removed.
+    pub fn cursor(&self) -> (Option<usize>, bool) {
+        (self.cursor, self.detached)
+    }
+
     pub fn generation(&self) -> u64 {
         self.generation
     }
