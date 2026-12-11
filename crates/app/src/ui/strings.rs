@@ -190,7 +190,7 @@ pub fn quality(quality: &AudioQuality) -> String {
     }
 }
 
-/// The bitrate of what was just heard, spelled apart from a lossy stream's `320k`.
+/// The bitrate of what was just heard.
 pub fn live_bitrate(kbps: u32) -> String {
     format!("{kbps} kbps")
 }
