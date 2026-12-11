@@ -12,8 +12,9 @@ use crate::{Error, Event, Position, Token, TrackInfo};
 
 /// Stretch of heard audio the live bitrate averages over.
 const BITRATE_WINDOW: Duration = Duration::from_secs(1);
-/// Heard audio needed before a bitrate is reported; shorter spans are too noisy.
-const BITRATE_MIN_SPAN: Duration = Duration::from_millis(100);
+/// Heard audio needed before a bitrate is reported, as mpv's 0.5 s (`demux/demux.c`): a
+/// span of a few packets swings by half either way.
+const BITRATE_MIN_SPAN: Duration = Duration::from_millis(500);
 
 pub enum Mark {
     /// A track starts playing from its beginning.

@@ -155,7 +155,9 @@ fn live_bitrate_follows_what_is_heard() {
     engine.load(source("pcm768k.wav"));
     output.render(RATE as usize / 20);
     assert_eq!(engine.position().unwrap().bitrate_kbps, None, "too little heard");
+    // In two calls: one render waits for its frames, and the ring holds less than 0.6 s.
     output.render(RATE as usize * 2 / 5);
+    output.render(RATE as usize / 5);
     let kbps = engine.position().unwrap().bitrate_kbps.unwrap();
     // The last packet heard may be counted only partly.
     assert!(kbps.abs_diff(768) <= 768 / 16, "{kbps} kbps");

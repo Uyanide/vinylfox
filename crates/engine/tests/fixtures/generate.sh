@@ -61,7 +61,7 @@ ffmpeg -nostdin -hide_banner -loglevel error -y \
 
 # Uncompressed, so the bitrate is exact: 48000 Hz * 16 bit * 1 channel = 768 kbps.
 ffmpeg -nostdin -hide_banner -loglevel error -y \
-    -f lavfi -i "aevalsrc=exprs=0.9*t:s=48000:d=0.5" \
+    -f lavfi -i "aevalsrc=exprs=0.9*t:s=48000:d=1" \
     -c:a pcm_s16le pcm768k.wav
 
 # Probe fixtures: 0.5 s of stereo silence.
