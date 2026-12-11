@@ -5,7 +5,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::symbols;
 use ratatui::text::Line;
 
@@ -67,7 +67,7 @@ pub fn row(
         _ => cell(row, column),
     });
     // The cursor bar stays one style; elsewhere the columns that back up the track recede.
-    let backing = if look.selected { style } else { style.add_modifier(Modifier::DIM) };
+    let backing = if look.selected { style } else { theme.detail() };
     let column_style = |column| match column {
         Column::Title | Column::Artist | Column::Album => style,
         Column::Duration | Column::Quality => backing,
