@@ -29,7 +29,7 @@ impl List {
     /// empty or headers-only list it stays.
     pub fn settle(&mut self, len: usize, selectable: impl Fn(usize) -> bool) {
         let at = self.selected.min(len.saturating_sub(1));
-        if let Some(found) = forward(at, len, &selectable).or_else(|| back(at, &selectable)) {
+        if let Some(found) = forward(at, len, &selectable).or_else(|| back(at, len, &selectable)) {
             self.selected = found;
         }
     }
@@ -39,17 +39,17 @@ impl List {
         let page = self.viewport.max(1);
         let at = self.selected;
         let found = match action {
-            Action::Up => at.checked_sub(1).and_then(|from| back(from, &selectable)),
+            Action::Up => at.checked_sub(1).and_then(|from| back(from, len, &selectable)),
             Action::Down => forward(at + 1, len, &selectable),
             Action::First => forward(0, len, &selectable),
-            Action::Last => len.checked_sub(1).and_then(|last| back(last, &selectable)),
+            Action::Last => len.checked_sub(1).and_then(|last| back(last, len, &selectable)),
             Action::PageUp => {
                 let to = at.saturating_sub(page);
-                back(to, &selectable).or_else(|| forward(to, len, &selectable))
+                back(to, len, &selectable).or_else(|| forward(to, len, &selectable))
             }
             Action::PageDown => {
                 let to = (at + page).min(len.saturating_sub(1));
-                forward(to, len, &selectable).or_else(|| back(to, &selectable))
+                forward(to, len, &selectable).or_else(|| back(to, len, &selectable))
             }
             _ => return false,
         };
@@ -84,9 +84,10 @@ fn forward(from: usize, len: usize, selectable: impl Fn(usize) -> bool) -> Optio
     (from..len).find(|&at| selectable(at))
 }
 
-/// The last selectable row up to `from`.
-fn back(from: usize, selectable: impl Fn(usize) -> bool) -> Option<usize> {
-    (0..=from).rev().find(|&at| selectable(at))
+/// The last selectable row up to `from`; a cursor left past the end of a shrunk list
+/// starts from the last row.
+fn back(from: usize, len: usize, selectable: impl Fn(usize) -> bool) -> Option<usize> {
+    (0..len.min(from + 1)).rev().find(|&at| selectable(at))
 }
 
 #[cfg(test)]
@@ -124,5 +125,16 @@ mod tests {
         assert_eq!(list.window(10, 4), 2..6);
         list.select(9);
         assert_eq!(list.window(10, 20), 0..10, "a taller view shows all");
+    }
+
+    #[test]
+    fn an_empty_list_asks_about_no_row() {
+        let mut list = List::default();
+        list.select(3);
+        let none = |at| panic!("asked about row {at}");
+        list.settle(0, none);
+        for action in [Action::Up, Action::Down, Action::PageUp, Action::PageDown] {
+            list.act(action, 0, none);
+        }
     }
 }
