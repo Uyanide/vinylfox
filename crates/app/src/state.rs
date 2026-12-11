@@ -101,6 +101,7 @@ pub struct Write {
     pub stack: Option<Vec<(TrackRef, Option<TrackInfo>)>>,
     /// `Some(None)` clears the deck.
     pub deck: Option<Option<Vec<EntryId>>>,
+    pub skipped: Option<Vec<EntryId>>,
     pub cursor: Option<usize>,
     pub detached: bool,
     pub deck_cursor: Option<usize>,
@@ -144,7 +145,7 @@ pub fn load(conn: &Connection) -> Result<Saved> {
         .query_row(
             "SELECT s.cursor, s.detached, s.deck, s.deck_cursor, s.deck_detached, \
              r.provider, r.track_id, s.current_entry, s.position_ms, s.volume, s.repeat, \
-             s.shuffle, s.source \
+             s.shuffle, s.source, s.skipped \
              FROM playback_state s LEFT JOIN track_refs r ON r.id = s.current_ref",
             [],
             |row| {
@@ -159,7 +160,7 @@ pub fn load(conn: &Connection) -> Result<Saved> {
                     Ok(DeckState {
                         order: row
                             .get::<_, Option<Vec<u8>>>(2)?
-                            .map(decode_deck)
+                            .map(decode_ids)
                             .unwrap_or_default(),
                         cursor: index(row.get(3)?),
                         detached: row.get(4)?,
@@ -175,6 +176,10 @@ pub fn load(conn: &Connection) -> Result<Saved> {
                         stack: Vec::new(),
                         repeat: repeat_from(&row.get::<_, String>(10)?),
                         deck: deck.transpose()?,
+                        skipped: row
+                            .get::<_, Option<Vec<u8>>>(13)?
+                            .map(decode_ids)
+                            .unwrap_or_default(),
                     },
                     position: Duration::from_millis(
                         u64::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
@@ -263,8 +268,11 @@ pub fn save(conn: &mut Connection, write: &Write) -> Result<()> {
         ],
     )?;
     if let Some(deck) = &write.deck {
-        let blob = deck.as_deref().map(encode_deck);
+        let blob = deck.as_deref().map(encode_ids);
         tx.execute("UPDATE playback_state SET deck = ?1", [blob])?;
+    }
+    if let Some(skipped) = &write.skipped {
+        tx.execute("UPDATE playback_state SET skipped = ?1", [encode_ids(skipped)])?;
     }
     refs::release(&tx)?;
     tx.commit()?;
@@ -280,12 +288,12 @@ fn entry_id(bits: i64) -> EntryId {
     EntryId(bits.cast_unsigned())
 }
 
-fn encode_deck(order: &[EntryId]) -> Vec<u8> {
-    order.iter().flat_map(|id| id.0.to_le_bytes()).collect()
+fn encode_ids(ids: &[EntryId]) -> Vec<u8> {
+    ids.iter().flat_map(|id| id.0.to_le_bytes()).collect()
 }
 
-/// A blob that is not whole ids gives an empty deck, which restore deals anew.
-fn decode_deck(blob: Vec<u8>) -> Vec<EntryId> {
+/// A blob that is not whole ids gives no ids: an empty deck, which restore deals anew.
+fn decode_ids(blob: Vec<u8>) -> Vec<EntryId> {
     let (ids, rest) = blob.as_chunks::<8>();
     if !rest.is_empty() {
         return Vec::new();
@@ -357,6 +365,7 @@ mod tests {
             ]),
             stack: Some(vec![(remote("s"), None)]),
             deck: Some(Some(vec![EntryId(u64::MAX), EntryId(1), EntryId(2)])),
+            skipped: Some(vec![EntryId(2)]),
             cursor: Some(1),
             detached: false,
             deck_cursor: Some(2),
@@ -400,6 +409,7 @@ mod tests {
                 cursor: Some(2),
                 detached: false,
             }),
+            skipped: vec![EntryId(2)],
         };
         assert_eq!(saved.queue, expected);
         assert_eq!(saved.position, Duration::from_millis(1234));

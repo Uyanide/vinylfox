@@ -34,11 +34,8 @@ pub enum QueueEdit {
     /// Queues a source entry to play next.
     Push(EntryId),
     Remove(StackId),
-    /// Moves a stack entry to play order index `to`.
-    Move {
-        id: StackId,
-        to: usize,
-    },
+    /// Leaves a source entry out of this pass.
+    Skip(EntryId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +81,7 @@ pub(crate) fn run(
                 QueueEdit::PlayNow(id) => session.play_next_now(id),
                 QueueEdit::Push(id) => session.push_entry(id),
                 QueueEdit::Remove(id) => session.remove_next(id),
-                QueueEdit::Move { id, to } => session.move_next(id, to),
+                QueueEdit::Skip(id) => session.skip(id),
             }
         }
     }

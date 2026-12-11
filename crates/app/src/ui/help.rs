@@ -218,7 +218,7 @@ fn rows(page: Page, keymap: &Keymap, query: &str) -> Vec<Row> {
     for scope in scopes {
         let mut bindings: Vec<Row> = Action::ALL
             .iter()
-            .filter(|action| action.scope() == scope)
+            .filter(|action| action.scope() == scope && action.is_built())
             .map(|&action| Row::Binding {
                 keys: joined(keymap.keys(action)),
                 description: strings::action(action),
@@ -299,7 +299,7 @@ mod tests {
         let next = strings::action(Action::Next);
         assert!(descriptions(Page::Play, "xiaqu").contains(&next), "pinyin");
         assert!(descriptions(Page::Play, "global.next").contains(&next), "config key");
-        assert!(descriptions(Page::Play, "SPACE").contains(&strings::action(Action::Select)));
+        assert!(descriptions(Page::Play, "pagedown").contains(&strings::action(Action::PageDown)));
         assert!(descriptions(Page::Play, "zzzz").is_empty());
     }
 

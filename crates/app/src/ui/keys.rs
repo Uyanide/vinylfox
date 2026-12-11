@@ -103,8 +103,7 @@ table! {
     queue: Queue, QueueOverrides {
         add_next: AddNext ["a"],
         remove_next: RemoveNext ["d", "delete"],
-        move_up: MoveUp ["K"],
-        move_down: MoveDown ["J"],
+        switch_pane: SwitchPane ["tab"],
         locate: Locate ["c"],
     }
     local: Local, LocalOverrides {
@@ -153,6 +152,12 @@ impl Action {
             Page::Playlists => Self::PagePlaylists,
             Page::Local => Self::PageLocal,
         }
+    }
+
+    /// Whether anything acts on it; the help lists only these. Multi-select is not built:
+    /// its key stays reserved, so a config written for it keeps working once it is.
+    pub fn is_built(self) -> bool {
+        self != Self::Select
     }
 
     /// Its config key, e.g. `keybindings.global.next`.

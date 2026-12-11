@@ -34,14 +34,10 @@ pub fn track_count(count: usize) -> String {
     format!("{count} 首")
 }
 
-/// The Queue page's counts: the stack while it has entries, the source and its length; a
-/// length missing some durations is a lower bound.
-pub fn queue_counts(stack: usize, source: usize, total: Option<Total>) -> String {
-    let mut parts = Vec::new();
-    if stack > 0 {
-        parts.push(format!("接下来 {stack}"));
-    }
-    parts.push(track_count(source));
+/// The Queue page's counts: the source and its length; a length missing some durations is
+/// a lower bound.
+pub fn queue_counts(source: usize, total: Option<Total>) -> String {
+    let mut parts = vec![track_count(source)];
     match total {
         Some(total) if total.known == source && source > 0 => parts.push(clock(total.duration)),
         Some(total) if total.known > 0 => parts.push(format!("至少 {}", clock(total.duration))),
@@ -80,18 +76,17 @@ pub fn action(action: Action) -> &'static str {
         Action::Shuffle => "随机播放开关",
         Action::Repeat => "切换循环模式",
         Action::Like => "收藏/取消收藏",
-        Action::Up => "上移",
-        Action::Down => "下移",
+        Action::Up => "上一项",
+        Action::Down => "下一项",
         Action::First => "第一项",
         Action::Last => "最后一项",
         Action::PageUp => "上翻页",
         Action::PageDown => "下翻页",
         Action::Select => "选中/取消选中",
         Action::Confirm => "确认",
-        Action::AddNext => "加到接下来",
-        Action::RemoveNext => "移出接下来",
-        Action::MoveUp => "提前",
-        Action::MoveDown => "推后",
+        Action::AddNext => "插播",
+        Action::RemoveNext => "移出插播, 或本轮跳过",
+        Action::SwitchPane => "切换窗格",
         Action::Locate => "定位当前曲目",
         Action::Rescan => "重新扫描曲库",
         Action::HelpSearch => "搜索按键",
@@ -222,8 +217,14 @@ fn codec_name(codec: Codec) -> &'static str {
     }
 }
 
-/// Heads the Next-Up stack on the Queue page.
-pub const NEXT_UP: &str = "接下来播放";
+/// Titles the Queue page's pane of what plays next, in order.
+pub const NEXT_UP: &str = "待播";
+/// Beside that title under repeat-one: the pane lists what a manual next plays.
+pub const REPEAT_ONE: &str = "单曲循环";
+/// Row hints in the Queue page's pane titles, for the row under the cursor.
+pub const ROW_PLAY: &str = "播放";
+pub const ROW_REMOVE: &str = "移出";
+pub const ROW_SKIP: &str = "跳过";
 pub const QUEUE_EMPTY: &str = "队列为空";
 /// Favorites, stored without a name.
 pub const FAVORITES: &str = "我的收藏";
@@ -239,7 +240,7 @@ pub fn source(source: Option<&Source>) -> String {
         }
         Some(Source::Smart { name, .. }) => format!("智能歌单「{name}」"),
         Some(Source::Deleted { name }) => format!("歌单「{name}」"),
-        Some(Source::Unknown(_)) | None => "播放来源".to_owned(),
+        Some(Source::Unknown(_)) | None => "队列".to_owned(),
     }
 }
 

@@ -1,6 +1,6 @@
 //! Responsive layout: which parts a page shows at a given width.
 
-use crate::ui::theme::{CONTENT_INSET, GAP};
+use crate::ui::theme::CONTENT_INSET;
 
 /// Below this the app draws only a "terminal too small" message.
 pub const MIN_TERMINAL_WIDTH: u16 = 60;
@@ -8,8 +8,12 @@ pub const MIN_TERMINAL_HEIGHT: u16 = 16;
 /// Now-playing card beside every page but Play, borders included; inside its inset it
 /// holds the playback controls in two rows.
 pub const CARD_WIDTH: u16 = 30;
-/// Cells a page box takes beside its columns: two borders and the content inset.
-const PAGE_BOX_CHROME: u16 = 2 + 2 * CONTENT_INSET;
+/// Cells left of a table's columns, where the current row's mark goes.
+pub const GUTTER: u16 = 1;
+/// Cells between two table columns: the divider line, with no padding beside it.
+pub const DIVIDER: u16 = 1;
+/// Cells a page box takes beside its columns: two borders, the content inset, the gutter.
+const PAGE_BOX_CHROME: u16 = 2 + 2 * CONTENT_INSET + GUTTER;
 /// Track table columns in display order; spare width goes 3:2:2 to title, artist, album.
 const COLUMNS: &[ColumnSpec] = &[
     ColumnSpec { column: Column::Title, min: 18, flex: 3 },
@@ -91,7 +95,7 @@ fn needed(shown: &[ColumnSpec]) -> u16 {
 }
 
 fn gaps(columns: usize) -> u16 {
-    GAP * u16::try_from(columns.saturating_sub(1)).unwrap_or(u16::MAX)
+    DIVIDER * u16::try_from(columns.saturating_sub(1)).unwrap_or(u16::MAX)
 }
 
 /// Splits spare width by flex; rounding leftovers go to the first column.
@@ -138,7 +142,7 @@ mod tests {
             assert!(parts(&plan) >= last, "{width}: {plan:?}");
             assert_eq!(plan.columns[0].0, Column::Title, "{width}");
             let card = if plan.card { CARD_WIDTH } else { 0 };
-            let gaps = GAP * (plan.columns.len() as u16 - 1);
+            let gaps = DIVIDER * (plan.columns.len() as u16 - 1);
             let used: u16 = plan.columns.iter().map(|(_, w)| w).sum::<u16>() + gaps;
             assert_eq!(used, width - card - PAGE_BOX_CHROME, "{width}: {plan:?}");
             last = parts(&plan);

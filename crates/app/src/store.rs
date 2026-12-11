@@ -20,6 +20,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/005_playback_state.sql"),
     include_str!("../migrations/006_source.sql"),
     include_str!("../migrations/007_lossy_measure.sql"),
+    include_str!("../migrations/008_skipped.sql"),
 ];
 
 /// Opens the single write connection and brings the schema up to date.

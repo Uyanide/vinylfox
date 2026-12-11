@@ -221,11 +221,9 @@ impl Ui {
                 Outcome::Run(Command::Rescan)
             }
             // The Queue page takes its own keys before they get here.
-            Action::AddNext
-            | Action::RemoveNext
-            | Action::MoveUp
-            | Action::MoveDown
-            | Action::Locate => Outcome::Ignored,
+            Action::AddNext | Action::RemoveNext | Action::SwitchPane | Action::Locate => {
+                Outcome::Ignored
+            }
             // Pages without a list ignore list keys; overlays handle their own.
             Action::Up
             | Action::Down
@@ -329,8 +327,7 @@ impl Ui {
                 Page::Local => view.tracks.map(strings::track_count),
                 Page::Queue => view.session.map(|session| {
                     let queue = session.player().queue();
-                    let source = queue.play_order().len();
-                    strings::queue_counts(queue.stack().len(), source, view.total)
+                    strings::queue_counts(queue.entries().len(), view.total)
                 }),
                 _ => None,
             };
@@ -346,9 +343,10 @@ impl Ui {
             let content = inner.inner(Margin::new(CONTENT_INSET, 0));
             if self.page == Page::Queue {
                 let rows = view.rows.unwrap_or(&NO_ROWS);
-                let (session, theme) = (view.session, self.theme);
+                let (session, keymap, theme) = (view.session, &self.keymap, self.theme);
                 let columns = &plan.columns;
-                self.queue.draw(frame, content, columns, session, rows, theme, &mut self.wanted);
+                let wanted = &mut self.wanted;
+                self.queue.draw(frame, content, columns, session, rows, keymap, theme, wanted);
             }
             page_area
         };

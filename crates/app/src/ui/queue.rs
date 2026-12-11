@@ -1,4 +1,5 @@
-//! The Queue page: the Next-Up stack over the source in play order, in one list.
+//! The Queue page: 待播, what plays next in the order it plays, over the queue's source in
+//! its own order.
 
 use provider::TrackRef;
 use ratatui::Frame;
@@ -6,107 +7,125 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
 use crate::action::{Command, QueueEdit};
-use crate::queue::{EntryId, Origin, Queue, StackId};
+use crate::queue::{EntryId, Origin, Queue, Repeat, SourceEntry, StackEntry, StackId};
 use crate::rows::Rows;
 use crate::session::Session;
 use crate::state::Source;
 use crate::ui::Outcome;
 use crate::ui::chrome;
-use crate::ui::keys::Action;
-use crate::ui::layout::Column;
+use crate::ui::keys::{Action, Keymap};
+use crate::ui::layout::{Column, GUTTER};
 use crate::ui::list::List;
 use crate::ui::strings;
-use crate::ui::table;
-use crate::ui::theme::{GAP, SPACING, Theme};
+use crate::ui::table::{self, Look};
+use crate::ui::theme::{GAP, Theme};
+
+/// Upcoming rows 待播 lists after the current track: the stack first, the play order fills
+/// the rest, so a stack this long or longer shows alone.
+const AHEAD: usize = 5;
+/// Rows the queue pane keeps on a short terminal; 待播 gives up rows before it goes below.
+const QUEUE_MIN_ROWS: u16 = 3;
 
 #[derive(Debug, Default)]
 pub struct QueuePage {
-    list: List,
-    /// The entry under the cursor, which it follows as the queue changes.
-    anchor: Option<Anchor>,
+    focus: Pane,
+    next_up: List,
+    queue: List,
+    /// The rows under the cursors, which they follow as the queue changes.
+    next_anchor: Option<Anchor>,
+    queue_anchor: Option<EntryId>,
     /// Put the cursor on the current track at the next draw.
     locate: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Anchor {
-    Playing,
-    Stack(StackId),
-    Source(EntryId),
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    NextUp,
+    #[default]
+    Queue,
 }
 
-/// One row of the list.
+/// A row of 待播.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
-    StackHeader,
-    /// The current track, taken from the stack.
-    Playing,
+    Current,
     /// Index in stack play order.
     Stack(usize),
-    /// Between the sections.
-    Gap,
-    SourceHeader,
-    /// Index in source play order.
-    Source(usize),
+    /// Index among the source entries that follow.
+    Ahead(usize),
 }
 
-impl Row {
-    fn selectable(self) -> bool {
-        matches!(self, Self::Playing | Self::Stack(_) | Self::Source(_))
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Anchor {
+    Current,
+    Stack(StackId),
+    Ahead(EntryId),
 }
 
-/// Where each part of the list sits; the stack section shows while it has rows.
-#[derive(Debug, Clone, Copy)]
-struct Sections {
-    playing: bool,
-    stack: usize,
-    source: usize,
+/// What 待播 lists: the current track, the stack, then the source entries that follow.
+struct NextUp<'a> {
+    current: Option<&'a TrackRef>,
+    stack: &'a [StackEntry],
+    ahead: Vec<&'a SourceEntry>,
 }
 
-impl Sections {
-    fn of(queue: &Queue) -> Self {
-        let playing = queue.current().is_some_and(|pick| matches!(pick.origin, Origin::Stack(_)));
-        Self { playing, stack: queue.stack().len(), source: queue.play_order().len() }
+impl<'a> NextUp<'a> {
+    fn of(queue: &'a Queue) -> Self {
+        let stack = queue.stack();
+        let ahead = queue.ahead(AHEAD.saturating_sub(stack.len()));
+        Self { current: queue.current().map(|pick| &pick.track), stack, ahead }
     }
 
-    fn stacked(self) -> bool {
-        self.playing || self.stack > 0
+    fn len(&self) -> usize {
+        usize::from(self.current.is_some()) + self.stack.len() + self.ahead.len()
     }
 
-    /// Index of the source header.
-    fn source_header(self) -> usize {
-        if self.stacked() { 1 + usize::from(self.playing) + self.stack + 1 } else { 0 }
+    fn row(&self, at: usize) -> Row {
+        let at = match (self.current, at) {
+            (Some(_), 0) => return Row::Current,
+            (Some(_), _) => at - 1,
+            (None, _) => at,
+        };
+        if at < self.stack.len() { Row::Stack(at) } else { Row::Ahead(at - self.stack.len()) }
     }
 
-    fn len(self) -> usize {
-        self.source_header() + 1 + self.source
-    }
-
-    fn row(self, at: usize) -> Row {
-        let header = self.source_header();
-        if at >= header {
-            return if at == header { Row::SourceHeader } else { Row::Source(at - header - 1) };
-        }
-        let playing = usize::from(self.playing);
-        match at {
-            0 => Row::StackHeader,
-            1 if self.playing => Row::Playing,
-            _ if at == header - 1 => Row::Gap,
-            _ => Row::Stack(at - 1 - playing),
-        }
-    }
-
-    fn index(self, row: Row) -> usize {
-        let playing = usize::from(self.playing);
+    fn index(&self, row: Row) -> usize {
+        let current = usize::from(self.current.is_some());
         match row {
-            Row::StackHeader => 0,
-            Row::Playing => 1,
-            Row::Stack(at) => 1 + playing + at,
-            Row::Gap => self.source_header() - 1,
-            Row::SourceHeader => self.source_header(),
-            Row::Source(at) => self.source_header() + 1 + at,
+            Row::Current => 0,
+            Row::Stack(at) => current + at,
+            Row::Ahead(at) => current + self.stack.len() + at,
         }
+    }
+
+    fn track(&self, row: Row) -> Option<&'a TrackRef> {
+        match row {
+            Row::Current => self.current,
+            Row::Stack(at) => self.stack.get(at).map(|entry| &entry.track),
+            Row::Ahead(at) => self.ahead.get(at).map(|entry| &entry.track),
+        }
+    }
+
+    /// The row under a cursor at `at`, if the pane has rows.
+    fn at(&self, at: usize) -> Option<Row> {
+        (self.len() > 0).then(|| self.row(at))
+    }
+
+    fn anchor(&self, row: Row) -> Option<Anchor> {
+        match row {
+            Row::Current => Some(Anchor::Current),
+            Row::Stack(at) => self.stack.get(at).map(|entry| Anchor::Stack(entry.id)),
+            Row::Ahead(at) => self.ahead.get(at).map(|entry| Anchor::Ahead(entry.id)),
+        }
+    }
+
+    fn find(&self, anchor: Anchor) -> Option<usize> {
+        let row = match anchor {
+            Anchor::Current => self.current.map(|_| Row::Current)?,
+            Anchor::Stack(id) => Row::Stack(self.stack.iter().position(|entry| entry.id == id)?),
+            Anchor::Ahead(id) => Row::Ahead(self.ahead.iter().position(|entry| entry.id == id)?),
+        };
+        Some(self.index(row))
     }
 }
 
@@ -120,41 +139,66 @@ impl QueuePage {
         let Some(queue) = session.map(|session| session.player().queue()) else {
             return Outcome::Ignored;
         };
-        let rows = self.resolve(queue);
+        let next = self.resolve(queue);
         let edit = |edit| Outcome::Run(Command::Queue(edit));
-        let row = rows.row(self.list.selected());
-        let stack_id = |at: usize| queue.stack()[at].id;
-        match (action, row) {
-            (Action::Locate, _) => {
+        match action {
+            Action::Locate => {
                 self.locate = true;
-                Outcome::Redraw
+                return Outcome::Redraw;
             }
-            (Action::Confirm, Row::Source(at)) => {
-                source_id(queue, at).map_or(Outcome::Ignored, |id| edit(QueueEdit::Pick(id)))
+            Action::SwitchPane => {
+                self.focus = match self.focus {
+                    Pane::NextUp => Pane::Queue,
+                    Pane::Queue => Pane::NextUp,
+                };
+                return Outcome::Redraw;
             }
-            (Action::Confirm, Row::Stack(at)) => edit(QueueEdit::PlayNow(stack_id(at))),
-            (Action::AddNext, Row::Source(at)) => {
-                source_id(queue, at).map_or(Outcome::Ignored, |id| edit(QueueEdit::Push(id)))
-            }
-            (Action::RemoveNext, Row::Stack(at)) => edit(QueueEdit::Remove(stack_id(at))),
-            (Action::MoveUp, Row::Stack(at)) if at > 0 => {
-                edit(QueueEdit::Move { id: stack_id(at), to: at - 1 })
-            }
-            (Action::MoveDown, Row::Stack(at)) if at + 1 < rows.stack => {
-                edit(QueueEdit::Move { id: stack_id(at), to: at + 1 })
-            }
-            _ => {
-                let selectable = |at| rows.row(at).selectable();
-                if !self.list.act(action, rows.len(), selectable) {
-                    return Outcome::Ignored;
+            _ => {}
+        }
+        match self.focus {
+            Pane::NextUp => {
+                let row = next.at(self.next_up.selected());
+                match (action, row) {
+                    (Action::Confirm, Some(Row::Stack(at))) => {
+                        edit(QueueEdit::PlayNow(next.stack[at].id))
+                    }
+                    (Action::Confirm, Some(Row::Ahead(at))) => {
+                        edit(QueueEdit::Pick(next.ahead[at].id))
+                    }
+                    (Action::RemoveNext, Some(Row::Stack(at))) => {
+                        edit(QueueEdit::Remove(next.stack[at].id))
+                    }
+                    (Action::RemoveNext, Some(Row::Ahead(at))) => {
+                        edit(QueueEdit::Skip(next.ahead[at].id))
+                    }
+                    _ => {
+                        if !self.next_up.act(action, next.len(), |_| true) {
+                            return Outcome::Ignored;
+                        }
+                        let row = next.at(self.next_up.selected());
+                        self.next_anchor = row.and_then(|row| next.anchor(row));
+                        Outcome::Redraw
+                    }
                 }
-                self.anchor = anchor(queue, rows.row(self.list.selected()));
-                Outcome::Redraw
+            }
+            Pane::Queue => {
+                let entries = queue.entries();
+                match (action, entries.get(self.queue.selected())) {
+                    (Action::Confirm, Some(entry)) => edit(QueueEdit::Pick(entry.id)),
+                    (Action::AddNext, Some(entry)) => edit(QueueEdit::Push(entry.id)),
+                    _ => {
+                        if !self.queue.act(action, entries.len(), |_| true) {
+                            return Outcome::Ignored;
+                        }
+                        self.queue_anchor = entries.get(self.queue.selected()).map(|e| e.id);
+                        Outcome::Redraw
+                    }
+                }
             }
         }
     }
 
-    /// Draws the list in `area`; tracks drawn without a known row go to `wanted`.
+    /// Draws the panes in `area`; tracks drawn without a known row go to `wanted`.
     #[expect(clippy::too_many_arguments, reason = "one draw call, one place it is made from")]
     pub fn draw(
         &mut self,
@@ -163,6 +207,7 @@ impl QueuePage {
         columns: &[(Column, u16)],
         session: Option<&Session>,
         known: &Rows,
+        keymap: &Keymap,
         theme: Theme,
         wanted: &mut Vec<TrackRef>,
     ) {
@@ -172,115 +217,163 @@ impl QueuePage {
         };
         let Some(session) = session.filter(listed) else {
             let line = Line::from(strings::QUEUE_EMPTY).style(theme.text());
-            chrome::put(frame, line, area.x, area.y, area.right());
+            chrome::put(frame, line, area.x + GUTTER, area.y, area.right());
             return;
         };
         let queue = session.player().queue();
+        let next = self.resolve(queue);
         table::header(frame, area, area.y, columns, theme);
-        let top = area.y + 1 + SPACING;
-        let height = area.bottom().saturating_sub(top);
-        let rows = self.resolve(queue);
-        let order = queue.play_order();
-        let window = self.list.window(rows.len(), usize::from(height));
-        for (y, at) in (top..area.bottom()).zip(window) {
-            let selected = at == self.list.selected();
-            let row = rows.row(at);
-            let (track, style) = match row {
-                Row::StackHeader => {
-                    let count = Span::styled(queue.stack().len().to_string(), theme.detail());
-                    header(frame, area, y, Span::styled(strings::NEXT_UP, theme.heading()), count);
-                    continue;
-                }
-                Row::SourceHeader => {
-                    let name = strings::source(session.source());
-                    let mut state = Vec::new();
-                    if queue.shuffle() {
-                        state.push(strings::SHUFFLE);
-                    }
-                    match session.source() {
-                        Some(source) if source.bound().is_some() => state.push(strings::BOUND),
-                        Some(Source::Deleted { .. }) => state.push(strings::DELETED),
-                        _ => {}
-                    }
-                    let state = Span::styled(state.join(strings::SEPARATOR), theme.detail());
-                    header(frame, area, y, Span::styled(name, theme.heading()), state);
-                    continue;
-                }
-                Row::Gap => continue,
-                Row::Playing => {
-                    let Some(pick) = queue.current() else { continue };
-                    (&pick.track, theme.current())
-                }
-                Row::Stack(at) => (&queue.stack()[at].track, theme.text()),
-                Row::Source(at) => {
-                    let Some(entry) = order.get(at) else { continue };
-                    let style = if order.current == Some(at) {
-                        theme.current()
-                    } else if at < order.played {
-                        theme.detail()
-                    } else {
-                        theme.text()
-                    };
-                    (&entry.track, style)
-                }
-            };
-            let style = if selected { theme.selected() } else { style };
-            let row = known.get(track);
-            if row.is_none() {
+        // Below the header: 待播's title and rows, then the queue's title and rows.
+        let body = area.height.saturating_sub(1);
+        let next_rows = (1 + AHEAD as u16).min(body.saturating_sub(2 + QUEUE_MIN_ROWS)).max(1);
+        let next_title = area.y + 1;
+        let next_area = Rect::new(area.x, next_title + 1, area.width, next_rows);
+        let queue_title = next_area.bottom();
+        let queue_area = Rect {
+            y: queue_title + 1,
+            height: area.bottom().saturating_sub(queue_title + 1),
+            ..area
+        };
+        if queue_title >= area.bottom() {
+            return;
+        }
+        let mut row = |y: u16, track: &TrackRef, look: Look| {
+            let found = known.get(track);
+            if found.is_none() {
                 wanted.push(track.clone());
             }
-            table::row(frame, area, y, columns, row, style);
+            table::row(frame, area, y, columns, found, look, theme);
+        };
+
+        let focused = self.focus == Pane::NextUp;
+        let window = self.next_up.window(next.len(), usize::from(next_area.height));
+        for (y, at) in (next_area.y..next_area.bottom()).zip(window) {
+            let shown = next.row(at);
+            let Some(track) = next.track(shown) else { continue };
+            let selected = focused && at == self.next_up.selected();
+            let look = Look { current: shown == Row::Current, played: false, selected };
+            row(y, track, look);
         }
+        let focused = self.focus == Pane::Queue;
+        let current = match queue.current().map(|pick| pick.origin) {
+            Some(Origin::Source(id)) => Some(id),
+            _ => None,
+        };
+        let entries = queue.entries();
+        let window = self.queue.window(entries.len(), usize::from(queue_area.height));
+        for (y, at) in (queue_area.y..queue_area.bottom()).zip(window) {
+            let entry = &entries[at];
+            let look = Look {
+                current: current == Some(entry.id),
+                played: queue.passed(entry.id),
+                selected: focused && at == self.queue.selected(),
+            };
+            row(y, &entry.track, look);
+        }
+
+        let hint = |action, label| keymap.keys(action).first().map(|key| (key.to_string(), label));
+        let mut state = Vec::new();
+        if queue.shuffle() {
+            state.push(strings::SHUFFLE);
+        }
+        if queue.repeat() == Repeat::One {
+            state.push(strings::REPEAT_ONE);
+        }
+        let hints = match next.at(self.next_up.selected()) {
+            Some(Row::Stack(_)) => [
+                hint(Action::Confirm, strings::ROW_PLAY),
+                hint(Action::RemoveNext, strings::ROW_REMOVE),
+            ],
+            Some(Row::Ahead(_)) => [
+                hint(Action::Confirm, strings::ROW_PLAY),
+                hint(Action::RemoveNext, strings::ROW_SKIP),
+            ],
+            Some(Row::Current) | None => [None, None],
+        };
+        let title =
+            Title { name: strings::NEXT_UP.to_owned(), state, focused: self.focus == Pane::NextUp };
+        title.draw(frame, area, next_title, hints.into_iter().flatten(), theme);
+
+        let mut state = Vec::new();
+        match session.source() {
+            Some(source) if source.bound().is_some() => state.push(strings::BOUND),
+            Some(Source::Deleted { .. }) => state.push(strings::DELETED),
+            _ => {}
+        }
+        let hints = match entries.is_empty() {
+            true => [None, None],
+            false => [
+                hint(Action::Confirm, strings::ROW_PLAY),
+                hint(Action::AddNext, strings::action(Action::AddNext)),
+            ],
+        };
+        let name = strings::source(session.source());
+        let title = Title { name, state, focused: self.focus == Pane::Queue };
+        title.draw(frame, area, queue_title, hints.into_iter().flatten(), theme);
     }
 
-    /// The list's rows with the cursor back on its anchor, or on the current track when
+    /// 待播's rows, with the cursors back on their anchors, or on the current track when
     /// asked to locate it.
-    fn resolve(&mut self, queue: &Queue) -> Sections {
-        let rows = Sections::of(queue);
-        let order = queue.play_order();
-        let current =
-            if rows.playing { Some(Row::Playing) } else { order.current.map(Row::Source) };
+    fn resolve<'a>(&mut self, queue: &'a Queue) -> NextUp<'a> {
+        let next = NextUp::of(queue);
+        let entries = queue.entries();
         if self.locate {
-            if let Some(current) = current {
-                self.list.center(rows.index(current));
+            let in_source = match queue.current().map(|pick| pick.origin) {
+                Some(Origin::Source(id)) => queue.source_position(id),
+                _ => None,
+            };
+            if let Some(at) = in_source {
+                self.focus = Pane::Queue;
+                self.queue.center(at);
+            } else if next.current.is_some() {
+                self.focus = Pane::NextUp;
+                self.next_up.center(0);
             }
             self.locate = false;
-        } else if let Some(found) = self.anchor.and_then(|anchor| find(queue, rows, anchor)) {
-            self.list.select(found);
+        } else {
+            if let Some(at) = self.queue_anchor.and_then(|id| queue.source_position(id)) {
+                self.queue.select(at);
+            }
+            if let Some(at) = self.next_anchor.and_then(|anchor| next.find(anchor)) {
+                self.next_up.select(at);
+            }
         }
-        self.list.settle(rows.len(), |at| rows.row(at).selectable());
-        self.anchor = anchor(queue, rows.row(self.list.selected()));
-        rows
+        self.queue.settle(entries.len(), |_| true);
+        self.next_up.settle(next.len(), |_| true);
+        self.queue_anchor = entries.get(self.queue.selected()).map(|entry| entry.id);
+        self.next_anchor = next.at(self.next_up.selected()).and_then(|row| next.anchor(row));
+        next
     }
 }
 
-fn source_id(queue: &Queue, at: usize) -> Option<EntryId> {
-    queue.play_order().get(at).map(|entry| entry.id)
+/// A pane's title row: its name and state on the left, the hints for its cursor's row on
+/// the right, dimmed while the pane is out of focus.
+struct Title {
+    name: String,
+    state: Vec<&'static str>,
+    focused: bool,
 }
 
-fn anchor(queue: &Queue, row: Row) -> Option<Anchor> {
-    match row {
-        Row::Playing => Some(Anchor::Playing),
-        Row::Stack(at) => queue.stack().get(at).map(|entry| Anchor::Stack(entry.id)),
-        Row::Source(at) => source_id(queue, at).map(Anchor::Source),
-        Row::StackHeader | Row::Gap | Row::SourceHeader => None,
+impl Title {
+    fn draw(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        y: u16,
+        hints: impl Iterator<Item = (String, &'static str)>,
+        theme: Theme,
+    ) {
+        let mut spans = vec![Span::styled(self.name.clone(), theme.heading())];
+        if !self.state.is_empty() {
+            spans.push(Span::raw(" ".repeat(GAP.into())));
+            spans.push(Span::styled(self.state.join(strings::SEPARATOR), theme.detail()));
+        }
+        let end = chrome::put(frame, Line::from(spans), area.x + GUTTER, y, area.right());
+        let room = area.right().saturating_sub(end + GAP);
+        let hints = Line::from(chrome::fitting(hints, room, theme, self.focused));
+        let width = u16::try_from(hints.width()).unwrap_or(0);
+        chrome::put(frame, hints, area.right().saturating_sub(width), y, area.right());
     }
-}
-
-/// The row of `anchor`, if its entry is still there.
-fn find(queue: &Queue, rows: Sections, anchor: Anchor) -> Option<usize> {
-    let row = match anchor {
-        Anchor::Playing => rows.playing.then_some(Row::Playing)?,
-        Anchor::Stack(id) => Row::Stack(queue.stack().iter().position(|entry| entry.id == id)?),
-        Anchor::Source(id) => Row::Source(queue.play_order().position(id)?),
-    };
-    Some(rows.index(row))
-}
-
-/// A section header: its title, then what backs it up.
-fn header(frame: &mut Frame, area: Rect, y: u16, title: Span<'static>, after: Span<'static>) {
-    let gap = Span::raw(" ".repeat(GAP.into()));
-    chrome::put(frame, Line::from(vec![title, gap, after]), area.x, y, area.right());
 }
 
 #[cfg(test)]
@@ -288,29 +381,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rows_place_the_sections() {
-        let rows = Sections { playing: true, stack: 2, source: 3 };
-        let all: Vec<Row> = (0..rows.len()).map(|at| rows.row(at)).collect();
-        use Row::*;
-        assert_eq!(
-            all,
-            [
-                StackHeader,
-                Playing,
-                Stack(0),
-                Stack(1),
-                Gap,
-                SourceHeader,
-                Source(0),
-                Source(1),
-                Source(2)
-            ]
-        );
-        for (at, row) in all.iter().enumerate() {
-            assert_eq!(rows.index(*row), at);
+    fn next_up_rows_and_indices_agree() {
+        let track = TrackRef { provider: "test".into(), id: "1".into() };
+        let mut queue = Queue::new(fastrand::Rng::with_seed(1));
+        queue.push_next(track.clone());
+        let entry = SourceEntry { id: EntryId(1), track: track.clone() };
+        let stack = queue.stack();
+        let next = NextUp { current: Some(&track), stack, ahead: vec![&entry, &entry] };
+        let rows: Vec<Row> = (0..next.len()).map(|at| next.row(at)).collect();
+        assert_eq!(rows, [Row::Current, Row::Stack(0), Row::Ahead(0), Row::Ahead(1)]);
+        for (at, row) in rows.iter().enumerate() {
+            assert_eq!(next.index(*row), at);
         }
-        let plain = Sections { playing: false, stack: 0, source: 2 };
-        assert_eq!(plain.row(0), SourceHeader);
-        assert_eq!(plain.row(2), Source(1));
     }
 }

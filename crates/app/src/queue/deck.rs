@@ -24,7 +24,7 @@ pub(super) struct Deck {
     cursor: Option<usize>,
     /// The entry playing was removed; `cursor` is where the rest resumes.
     detached: bool,
-    /// The deck after this one, shuffled once something looked past the end.
+    /// The deck after this one; dropped when this one changes, dealt again on asking.
     pending: Option<Vec<EntryId>>,
     generation: u64,
 }
@@ -83,21 +83,41 @@ impl Deck {
         self.cursor.map_or(0, |at| if self.detached { at } else { at + 1 })
     }
 
-    /// The entry after the cursor; past the end, the first of the next deck.
-    pub fn next(&mut self, rng: &mut fastrand::Rng) -> Option<(Slot, EntryId)> {
-        let index = self.unplayed();
-        if index < self.order.len() {
-            return Some(self.slot(index));
+    /// The first entry after the cursor not in `skipped`; past the end, the first of the
+    /// next deck, which skips nothing.
+    pub fn next(
+        &mut self,
+        rng: &mut fastrand::Rng,
+        skipped: &HashSet<EntryId>,
+    ) -> Option<(Slot, EntryId)> {
+        let kept =
+            (self.unplayed()..self.order.len()).find(|&at| !skipped.contains(&self.order[at]));
+        if let Some(at) = kept {
+            return Some(self.slot(at));
         }
-        let next = self.pending.get_or_insert_with(|| reshuffled(&self.order, rng));
-        let first = *next.first()?;
+        let first = *self.deal_next(rng).first()?;
         Some((Slot { generation: self.generation + 1, index: 0 }, first))
     }
 
-    /// The entry before the cursor; `None` at the start of the deck.
-    pub fn prev(&self) -> Option<(Slot, EntryId)> {
-        let at = self.cursor?.checked_sub(1)?;
+    /// The last entry before the cursor not in `skipped`; `None` at the start of the deck.
+    pub fn prev(&self, skipped: &HashSet<EntryId>) -> Option<(Slot, EntryId)> {
+        let at = (0..self.cursor?).rev().find(|&at| !skipped.contains(&self.order[at]))?;
         Some(self.slot(at))
+    }
+
+    /// The deck after this one, shuffled now if it was not yet.
+    pub fn deal_next(&mut self, rng: &mut fastrand::Rng) -> &[EntryId] {
+        self.pending.get_or_insert_with(|| reshuffled(&self.order, rng))
+    }
+
+    /// The deck after this one, once dealt.
+    pub fn next_order(&self) -> &[EntryId] {
+        self.pending.as_deref().unwrap_or_default()
+    }
+
+    /// Whether `slot` lies in the deck after this one.
+    pub fn is_next(&self, slot: Slot) -> bool {
+        slot.generation > self.generation
     }
 
     /// Moves the cursor to `slot`, falling back to wherever `id` is now; `false` if gone.

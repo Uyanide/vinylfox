@@ -7,7 +7,7 @@ mod deck;
 mod stack;
 mod state;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use provider::TrackRef;
 
@@ -52,6 +52,8 @@ pub struct Pick {
     /// Where in the shuffle deck: the same entry can sit both behind and ahead of the cursor
     /// across a reshuffle.
     slot: Option<Slot>,
+    /// Starts the next pass over the source, which skips nothing.
+    new_pass: bool,
 }
 
 #[derive(Debug)]
@@ -68,6 +70,8 @@ pub struct Queue {
     repeat: Repeat,
     /// `Some` while shuffle is on.
     deck: Option<Deck>,
+    /// Source entries left out of this pass: next, prev and `ahead` pass over them.
+    skipped: HashSet<EntryId>,
     rng: fastrand::Rng,
     changes: Changes,
 }
@@ -83,6 +87,7 @@ impl Queue {
             stack: Stack::default(),
             repeat: Repeat::default(),
             deck: None,
+            skipped: HashSet::new(),
             rng,
             changes: Changes::default(),
         }
@@ -94,7 +99,8 @@ impl Queue {
     /// Duplicate entry ids drop the source; a deck that is not a permutation of the entries
     /// is dealt anew, opening with the current entry.
     pub fn restore(state: QueueState, mut rng: fastrand::Rng) -> Self {
-        let QueueState { mut entries, cursor, detached, current, stack, repeat, deck } = state;
+        let QueueState { mut entries, cursor, detached, current, stack, repeat, deck, skipped } =
+            state;
         let mut changes = Changes::default();
         if !state::ids_unique(&entries) {
             tracing::warn!("saved queue has duplicate entry ids; source dropped");
@@ -108,7 +114,7 @@ impl Queue {
                 Some(id) => Origin::Source(id),
                 None => Origin::Stack(stack.fresh_id()),
             };
-            Pick { origin, track: current.track, slot: None }
+            Pick { origin, track: current.track, slot: None, new_pass: false }
         });
         let ids: Vec<EntryId> = entries.iter().map(|entry| entry.id).collect();
         let deck = deck.map(|deck| {
@@ -124,12 +130,27 @@ impl Queue {
             Deck::new(ids, first, current.is_some(), &mut rng)
         });
         let index = index_of(&entries);
-        Self { entries, index, cursor, detached, current, stack, repeat, deck, rng, changes }
+        let skipped = skipped.into_iter().filter(|id| index.contains_key(id)).collect();
+        let mut queue = Self {
+            entries,
+            index,
+            cursor,
+            detached,
+            current,
+            stack,
+            repeat,
+            deck,
+            skipped,
+            rng,
+            changes,
+        };
+        queue.deal_ahead();
+        queue
     }
 
     /// Counts every list as changed, so the next save writes them all.
     pub fn mark_all_changed(&mut self) {
-        self.changes = Changes { entries: true, stack: true, deck: true };
+        self.changes = Changes { entries: true, stack: true, deck: true, skipped: true };
     }
 
     pub fn state(&self) -> QueueState {
@@ -148,6 +169,7 @@ impl Queue {
             stack: self.stack.entries().iter().map(|entry| entry.track.clone()).collect(),
             repeat: self.repeat,
             deck: self.deck.as_ref().map(Deck::state),
+            skipped: self.skipped.iter().copied().collect(),
         }
     }
 
@@ -190,6 +212,7 @@ impl Queue {
         self.cursor = None;
         self.detached = false;
         self.changes.entries = true;
+        self.clear_skipped();
         if self.deck.is_some() {
             self.deck = Some(Deck::new(self.ids(), start, false, &mut self.rng));
             self.changes.deck = true;
@@ -203,18 +226,30 @@ impl Queue {
         if pick.is_none() {
             self.current = None;
         }
+        self.deal_ahead();
         pick
     }
 
     /// The pick for an entry of the current source chosen directly; under shuffle, it moves
-    /// to the cursor and the unplayed rest is reshuffled.
+    /// to the cursor and the unplayed rest is reshuffled. A skipped entry is skipped no more.
     pub fn pick(&mut self, id: EntryId) -> Option<Pick> {
         let mut pick = source_pick(self.entry(id)?);
+        self.changes.skipped |= self.skipped.remove(&id);
         if let Some(deck) = &mut self.deck {
             pick.slot = deck.pick(id, &mut self.rng);
             self.changes.deck = true;
         }
+        self.deal_ahead();
         Some(pick)
+    }
+
+    /// Leaves source entry `id` out of this pass; `false` when it is not in the source.
+    pub fn skip(&mut self, id: EntryId) -> bool {
+        if !self.index.contains_key(&id) {
+            return false;
+        }
+        self.changes.skipped |= self.skipped.insert(id);
+        true
     }
 
     /// What follows when the current track ends; stable until the queue changes.
@@ -233,19 +268,22 @@ impl Queue {
                 origin: Origin::Stack(top.id),
                 track: top.track.clone(),
                 slot: None,
+                new_pass: false,
             });
         }
         if self.deck.is_some() {
             return self.deck_pick(Deck::next);
         }
-        let next = match self.cursor {
-            None => 0,
-            Some(at) if self.detached && at < self.entries.len() => at,
-            Some(at) if !self.detached && at + 1 < self.entries.len() => at + 1,
-            Some(_) if self.repeat != Repeat::Off => 0,
-            Some(_) => return None,
-        };
-        self.entries.get(next).map(source_pick)
+        let from = self.cursor.map_or(0, |at| if self.detached { at } else { at + 1 });
+        let kept = (from..self.entries.len()).find(|&at| !self.is_skipped(at));
+        match kept {
+            Some(at) => Some(source_pick(&self.entries[at])),
+            None if self.cursor.is_some() && self.repeat != Repeat::Off => {
+                let first = self.entries.first()?;
+                Some(Pick { new_pass: true, ..source_pick(first) })
+            }
+            None => None,
+        }
     }
 
     /// The previous source entry; from a stack track, the source entry played before it.
@@ -256,18 +294,27 @@ impl Queue {
         let again = again(current);
         let from_stack = matches!(current.origin, Origin::Stack(_));
         if self.deck.is_some() {
-            let step = if from_stack { Deck::current } else { Deck::prev };
-            return self.deck_pick(|deck, _| step(deck)).or(Some(again));
+            if from_stack {
+                return self.deck_pick(|deck, _, _| deck.current()).or(Some(again));
+            }
+            return self.deck_pick(|deck, _, skipped| deck.prev(skipped)).or(Some(again));
         }
         let Some(at) = self.cursor else { return Some(again) };
+        let back = |from: usize| (0..=from).rev().find(|&at| !self.is_skipped(at));
         let at = match at {
             _ if from_stack && self.detached => return Some(again),
-            _ if from_stack => at,
-            0 if self.repeat == Repeat::Off || self.entries.is_empty() => return Some(again),
-            0 => self.entries.len() - 1,
-            _ => at - 1,
+            _ if from_stack => Some(at),
+            _ => at.checked_sub(1).and_then(back),
         };
-        self.entries.get(at).map(source_pick)
+        let wrap = || match self.entries.len() {
+            0 => None,
+            len if self.repeat != Repeat::Off => back(len - 1),
+            _ => None,
+        };
+        match at.or_else(wrap) {
+            Some(at) => Some(source_pick(&self.entries[at])),
+            None => Some(again),
+        }
     }
 
     /// Commits `pick` as the current one; `false` when its entry is gone.
@@ -284,6 +331,10 @@ impl Queue {
                 }
                 self.cursor = Some(at);
                 self.detached = false;
+                if pick.new_pass {
+                    self.clear_skipped();
+                }
+                self.deal_ahead();
             }
             Origin::Stack(id) => {
                 if self.stack.remove(id).is_none() {
@@ -339,19 +390,79 @@ impl Queue {
             let current = self.cursor.filter(|_| !self.detached).map(|at| self.entries[at].id);
             Deck::new(self.ids(), current, true, &mut self.rng)
         });
+        self.deal_ahead();
     }
 
     fn ids(&self) -> Vec<EntryId> {
         self.entries.iter().map(|entry| entry.id).collect()
     }
 
+    /// Whether the entry at source index `at` is skipped this pass.
+    fn is_skipped(&self, at: usize) -> bool {
+        self.skipped.contains(&self.entries[at].id)
+    }
+
+    fn clear_skipped(&mut self) {
+        self.changes.skipped |= !self.skipped.is_empty();
+        self.skipped.clear();
+    }
+
+    /// Shuffles the next deck as soon as this one is final, so `ahead` can look past its end
+    /// without changing the queue.
+    fn deal_ahead(&mut self) {
+        if let Some(deck) = &mut self.deck {
+            deck.deal_next(&mut self.rng);
+        }
+    }
+
     /// The deck's choice as a pick.
     fn deck_pick(
         &mut self,
-        step: impl FnOnce(&mut Deck, &mut fastrand::Rng) -> Option<(Slot, EntryId)>,
+        step: impl FnOnce(&mut Deck, &mut fastrand::Rng, &HashSet<EntryId>) -> Option<(Slot, EntryId)>,
     ) -> Option<Pick> {
-        let (slot, id) = step(self.deck.as_mut()?, &mut self.rng)?;
-        Some(Pick { slot: Some(slot), ..source_pick(self.entry(id)?) })
+        let deck = self.deck.as_mut()?;
+        let (slot, id) = step(deck, &mut self.rng, &self.skipped)?;
+        let new_pass = deck.is_next(slot);
+        Some(Pick { slot: Some(slot), new_pass, ..source_pick(self.entry(id)?) })
+    }
+
+    /// Up to `n` source entries that follow the cursor in play order, as next would reach
+    /// them: skipped ones left out, then into the next pass where there is one.
+    pub fn ahead(&self, n: usize) -> Vec<&SourceEntry> {
+        let order = self.play_order();
+        let kept = (order.played..order.len())
+            .filter_map(|at| order.get(at))
+            .filter(|entry| !self.skipped.contains(&entry.id));
+        let mut ahead: Vec<&SourceEntry> = kept.take(n).collect();
+        let rest = n - ahead.len();
+        match &self.deck {
+            Some(deck) => {
+                let next = deck.next_order().iter().filter_map(|&id| self.entry(id));
+                ahead.extend(next.take(rest));
+            }
+            None if self.cursor.is_some() && self.repeat != Repeat::Off => {
+                ahead.extend(self.entries.iter().take(rest));
+            }
+            None => {}
+        }
+        ahead
+    }
+
+    /// Whether source entry `id` is behind the cursor in play order, or skipped: this pass is
+    /// done with it.
+    pub fn passed(&self, id: EntryId) -> bool {
+        let order = self.play_order();
+        self.skipped.contains(&id) || order.position(id).is_some_and(|at| at < order.played)
+    }
+
+    /// The source in its own order.
+    pub fn entries(&self) -> &[SourceEntry] {
+        &self.entries
+    }
+
+    /// Source index of entry `id`.
+    pub fn source_position(&self, id: EntryId) -> Option<usize> {
+        self.index.get(&id).copied()
     }
 
     pub fn entry(&self, id: EntryId) -> Option<&SourceEntry> {
@@ -382,10 +493,14 @@ impl Queue {
         let ids = self.ids();
         (self.cursor, self.detached) = relocate(&old, &ids, self.cursor, self.detached);
         self.changes.entries = true;
+        let before = self.skipped.len();
+        self.skipped.retain(|id| self.index.contains_key(id));
+        self.changes.skipped |= self.skipped.len() != before;
         if let Some(deck) = &mut self.deck {
             deck.update(&ids, &mut self.rng);
             self.changes.deck = true;
         }
+        self.deal_ahead();
     }
 
     /// Source and stack entries together.
@@ -476,11 +591,16 @@ fn retarget<'a>(
 }
 
 fn source_pick(entry: &SourceEntry) -> Pick {
-    Pick { origin: Origin::Source(entry.id), track: entry.track.clone(), slot: None }
+    Pick {
+        origin: Origin::Source(entry.id),
+        track: entry.track.clone(),
+        slot: None,
+        new_pass: false,
+    }
 }
 
 fn again(current: &Pick) -> Pick {
-    Pick { origin: Origin::Again, track: current.track.clone(), slot: None }
+    Pick { origin: Origin::Again, track: current.track.clone(), slot: None, new_pass: false }
 }
 
 #[cfg(test)]
@@ -898,7 +1018,11 @@ mod tests {
         let mut doubled = good.clone();
         doubled.entries[1].id = EntryId(1);
         let repaired = Queue::restore(doubled.clone(), fastrand::Rng::with_seed(2)).take_changes();
-        assert_eq!(repaired, Changes { entries: true, stack: false, deck: true }, "saved anew");
+        assert_eq!(
+            repaired,
+            Changes { entries: true, stack: false, deck: true, skipped: false },
+            "saved anew"
+        );
         let state = restore(doubled);
         assert!(state.entries.is_empty());
         assert_eq!(state.cursor, None);
@@ -972,7 +1096,10 @@ mod tests {
         queue.retarget(&track(9), &to);
         assert_eq!(queue.take_changes(), Changes::default(), "nothing named it");
         queue.retarget(&from, &to);
-        assert_eq!(queue.take_changes(), Changes { entries: true, stack: true, deck: false });
+        assert_eq!(
+            queue.take_changes(),
+            Changes { entries: true, stack: true, deck: false, skipped: false }
+        );
         let state = queue.state();
         assert_eq!(state.entries[0].track, to);
         assert_eq!(state.stack, vec![to.clone()]);
@@ -1025,5 +1152,47 @@ mod tests {
         let order = queue.play_order();
         assert_eq!(order_ids(&queue), [1, 3, 4]);
         assert_eq!((order.played, order.current), (1, None));
+    }
+    fn ahead_ids(queue: &Queue, n: usize) -> Vec<u64> {
+        queue.ahead(n).iter().map(|entry| entry.id.0).collect()
+    }
+
+    #[test]
+    fn skipped_entries_are_passed_over_until_the_next_pass() {
+        let mut queue = playing(4);
+        queue.set_repeat(Repeat::All);
+        assert!(queue.skip(EntryId(2)));
+        assert_eq!(ahead_ids(&queue, 5), [3, 4, 1, 2, 3], "the next pass skips nothing");
+        assert!(queue.passed(EntryId(2)) && !queue.passed(EntryId(3)));
+        let next = queue.manual_next();
+        assert_eq!(play(&mut queue, next), source(3));
+        let prev = queue.prev();
+        assert_eq!(play(&mut queue, prev), source(1), "prev passes over it too");
+        for _ in 0..2 {
+            let next = queue.manual_next();
+            play(&mut queue, next);
+        }
+        assert_eq!(queue.current().unwrap().origin, Origin::Source(EntryId(4)));
+        let next = queue.manual_next();
+        assert_eq!(play(&mut queue, next), source(1));
+        assert!(!queue.passed(EntryId(2)), "a new pass clears the skips");
+        queue.skip(EntryId(3));
+        let pick = queue.pick(EntryId(3));
+        assert_eq!(play(&mut queue, pick), source(3), "a pick unskips");
+        assert!(!queue.passed(EntryId(4)));
+    }
+
+    #[test]
+    fn shuffled_ahead_skips_and_runs_into_the_next_deck() {
+        let mut queue = shuffled(4);
+        let deck = queue.state().deck.unwrap().order;
+        queue.skip(deck[1]);
+        let ahead = ahead_ids(&queue, 4);
+        assert_eq!(ahead[..2], [deck[2].0, deck[3].0]);
+        assert_eq!(ahead.len(), 4, "the next deck follows");
+        let next = queue.manual_next();
+        assert_eq!(play(&mut queue, next), Some(Origin::Source(deck[2])));
+        let prev = queue.prev();
+        assert_eq!(play(&mut queue, prev), Some(Origin::Source(deck[0])));
     }
 }

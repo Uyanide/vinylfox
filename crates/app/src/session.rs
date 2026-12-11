@@ -182,8 +182,8 @@ impl Session {
         self.save_changes(&Snapshots::new());
     }
 
-    pub fn move_next(&mut self, id: StackId, to: usize) {
-        self.player.move_next(id, to);
+    pub fn skip(&mut self, id: EntryId) {
+        self.player.skip(id);
         self.save_changes(&Snapshots::new());
     }
 
@@ -343,6 +343,7 @@ impl Session {
                 .stack
                 .then(|| state.stack.iter().map(|track| (track.clone(), info(track))).collect()),
             deck: changes.deck.then(|| state.deck.as_ref().map(|deck| deck.order.clone())),
+            skipped: changes.skipped.then(|| state.skipped.clone()),
             cursor: state.cursor,
             detached: state.detached,
             deck_cursor,

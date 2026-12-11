@@ -17,6 +17,8 @@ pub struct QueueState {
     pub repeat: Repeat,
     /// `Some` while shuffle is on.
     pub deck: Option<DeckState>,
+    /// Source entries left out of this pass.
+    pub skipped: Vec<EntryId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +41,7 @@ pub struct Changes {
     pub entries: bool,
     pub stack: bool,
     pub deck: bool,
+    pub skipped: bool,
 }
 
 /// `cursor` over `len` entries, or none when it points past them; a detached cursor may sit

@@ -12,7 +12,7 @@ pub const LABEL_PADDING: u16 = 1;
 pub const LABEL_GAP: u16 = 1;
 /// Cells between groups of labels in one row, such as the transport and mode controls.
 pub const GROUP_GAP: u16 = 3;
-/// Cells between side-by-side items: table columns, key hints.
+/// Cells between side-by-side items: key hints, a title and what backs it up.
 pub const GAP: u16 = 2;
 /// Blank rows between the stacked parts of a view, and around them where it keeps a margin.
 pub const SPACING: u16 = 1;
@@ -86,6 +86,16 @@ impl Theme {
     /// Borders of the page box and the card.
     pub fn border(self) -> Style {
         Style::new().fg(STRUCTURE)
+    }
+
+    /// The line between two table columns.
+    pub fn divider(self) -> Style {
+        Style::new().fg(STRUCTURE)
+    }
+
+    /// A table's column names, on a band that sets them apart from the rows below.
+    pub fn table_header(self) -> Style {
+        Style::new().fg(TEXT).bg(STRUCTURE)
     }
 
     /// Borders of a window drawn over the page: overlays, notices.

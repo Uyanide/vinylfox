@@ -17,14 +17,8 @@ fn hinted(page: Page) -> &'static [Action] {
     match page {
         // Play's controls are on the page itself.
         Page::Play => &[Action::Quit, Action::Help],
-        Page::Queue => &[
-            Action::AddNext,
-            Action::RemoveNext,
-            Action::MoveUp,
-            Action::MoveDown,
-            Action::Quit,
-            Action::Help,
-        ],
+        // Row actions sit in the pane titles, beside what they act on.
+        Page::Queue => &[Action::SwitchPane, Action::Locate, Action::Quit, Action::Help],
         Page::Local => &[Action::Rescan, Action::Quit, Action::Help],
         Page::Search | Page::Playlists => &[Action::Quit, Action::Help],
     }
@@ -59,12 +53,15 @@ pub fn page_box(
     frame.render_widget(block, area);
 
     tabs(frame, area, page, keymap, theme, targets);
-    box_hints(frame, area, page, keymap, theme);
+    // Counts come first; hints that do not fit before them are left out whole.
+    let mut hints_end = area.right().saturating_sub(LABEL_INSET);
     if let Some(counts) = counts {
         let line = padded(vec![Span::raw(counts)]).style(theme.detail());
         let x = area.right().saturating_sub(LABEL_INSET + width(&line));
         put(frame, line, x, area.bottom() - 1, area.right());
+        hints_end = x.saturating_sub(LABEL_GAP);
     }
+    box_hints(frame, area, page, keymap, theme, hints_end);
     inner
 }
 
@@ -86,7 +83,7 @@ pub fn play(
     targets: &mut Targets,
 ) -> Rect {
     tabs(frame, area, Page::Play, keymap, theme, targets);
-    box_hints(frame, area, Page::Play, keymap, theme);
+    box_hints(frame, area, Page::Play, keymap, theme, area.right().saturating_sub(LABEL_INSET));
     Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area }
 }
 
@@ -121,13 +118,17 @@ fn tabs(
     }
 }
 
-/// The key hints of `page` on `area`'s bottom row.
-fn box_hints(frame: &mut Frame, area: Rect, page: Page, keymap: &Keymap, theme: Theme) {
+/// The key hints of `page` on `area`'s bottom row, those that fit before `right`.
+fn box_hints(frame: &mut Frame, area: Rect, page: Page, keymap: &Keymap, theme: Theme, right: u16) {
     let items = hinted(page).iter().filter_map(|&action| {
         keymap.keys(action).first().map(|key| (key.to_string(), strings::action(action)))
     });
-    let hints = padded(hints(items, theme)).style(theme.text());
-    put(frame, hints, area.x + LABEL_INSET, area.bottom() - 1, area.right());
+    let x = area.x + LABEL_INSET;
+    let room = right.saturating_sub(x).saturating_sub(2 * LABEL_PADDING);
+    let spans = fitting(items, room, theme, true);
+    if !spans.is_empty() {
+        put(frame, padded(spans).style(theme.text()), x, area.bottom() - 1, right);
+    }
 }
 
 /// The first key switching to `page`; none when unbound.
@@ -153,14 +154,28 @@ fn labeled(key: Option<Span<'static>>, text: Span<'static>) -> Line<'static> {
     padded(spans)
 }
 
-/// Each key, then its label; items `GAP` apart.
-fn hints(items: impl Iterator<Item = (String, &'static str)>, theme: Theme) -> Vec<Span<'static>> {
+/// Key hints, each key then its label, `GAP` apart: as many whole ones as fit in `room`
+/// cells. `active` false dims the keys too, for hints of what is not in focus.
+pub fn fitting(
+    items: impl Iterator<Item = (String, &'static str)>,
+    room: u16,
+    theme: Theme,
+    active: bool,
+) -> Vec<Span<'static>> {
+    let key_style = if active { theme.key() } else { theme.detail() };
     let mut spans = Vec::new();
+    let mut used = 0;
     for (key, label) in items {
-        if !spans.is_empty() {
+        let gap = if spans.is_empty() { 0 } else { GAP };
+        let item = Line::from(vec![Span::raw(key.clone()), Span::raw(" "), Span::raw(label)]);
+        used += gap + width(&item);
+        if used > room {
+            break;
+        }
+        if gap > 0 {
             spans.push(Span::raw(" ".repeat(GAP.into())));
         }
-        spans.push(Span::styled(key, theme.key()));
+        spans.push(Span::styled(key, key_style));
         spans.push(Span::raw(" "));
         spans.push(Span::styled(label, theme.detail()));
     }

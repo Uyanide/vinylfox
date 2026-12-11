@@ -292,6 +292,12 @@ impl Player {
         self.line_up();
     }
 
+    pub fn skip(&mut self, id: EntryId) {
+        if self.queue.skip(id) {
+            self.line_up();
+        }
+    }
+
     pub fn move_next(&mut self, id: StackId, to: usize) {
         self.queue.move_next(id, to);
         self.line_up();
