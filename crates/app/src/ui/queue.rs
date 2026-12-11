@@ -18,6 +18,7 @@ use crate::ui::layout::{Column, GUTTER};
 use crate::ui::list::List;
 use crate::ui::strings;
 use crate::ui::table::{self, Look};
+use crate::ui::text;
 use crate::ui::theme::{GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, Theme};
 
 /// Upcoming rows 待播 lists after the current track: the stack first, the play order fills
@@ -388,11 +389,18 @@ impl Title {
     ) {
         let line = chrome::split(frame, area, y, theme);
         let (left, right) = (line.x + LABEL_INSET, line.right().saturating_sub(LABEL_INSET));
-        let name = if self.focused { theme.heading() } else { theme.text() };
-        let mut spans = vec![Span::styled(self.name.clone(), name)];
-        if !self.state.is_empty() {
+        let style = if self.focused { theme.heading() } else { theme.text() };
+        let state = self.state.join(strings::SEPARATOR);
+        let state_width = match state.is_empty() {
+            true => 0,
+            false => GAP.saturating_add(u16::try_from(text::width(&state)).unwrap_or(u16::MAX)),
+        };
+        // The name gives way first: the state is short and says what the source is.
+        let room = right.saturating_sub(left + 2 * LABEL_PADDING).saturating_sub(state_width);
+        let mut spans = vec![Span::styled(text::fit(&self.name, room), style)];
+        if !state.is_empty() {
             spans.push(Span::raw(" ".repeat(GAP.into())));
-            spans.push(Span::styled(self.state.join(strings::SEPARATOR), theme.detail()));
+            spans.push(Span::styled(state, theme.detail()));
         }
         let end = chrome::put(frame, chrome::padded(spans), left, y, right);
         let room = right.saturating_sub(end + LABEL_GAP + 2 * LABEL_PADDING);
