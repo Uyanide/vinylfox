@@ -1,4 +1,4 @@
-//! The player with what lives beside its queue (the bound source, the volume), kept in the
+//! The player with what lives beside its queue (its source, the volume), kept in the
 //! store so a restart finds it as it was.
 //!
 //! List changes are written at once; position and cursors at most every
@@ -12,7 +12,7 @@ use crate::player::{Notice, Player, PlayerEvent};
 use crate::playlists::{self, Entry, Kind, PlaylistId};
 use crate::queue::{EntryId, Queue, Repeat, SourceEntry, StackId};
 use crate::refs::{self, TrackInfo};
-use crate::state::{self, Binding, Saved, Write};
+use crate::state::{self, Saved, Source, Write};
 use crate::store::StoreHandle;
 use anyhow::Result;
 use provider::TrackRef;
@@ -27,7 +27,7 @@ type Snapshots = HashMap<TrackRef, TrackInfo>;
 pub struct Session {
     player: Player,
     store: StoreHandle,
-    binding: Option<Binding>,
+    source: Option<Source>,
     volume: f32,
     /// When the state was last written.
     flushed: Instant,
@@ -56,7 +56,7 @@ impl Session {
         Ok(Self {
             player,
             store,
-            binding: saved.binding,
+            source: saved.source,
             volume: saved.volume,
             flushed: Instant::now(),
             dirty: false,
@@ -66,11 +66,14 @@ impl Session {
     /// Plays a playlist: a list (Favorites included) binds the queue, so its edits reach it;
     /// a smart playlist plays as a snapshot.
     pub fn play_playlist(&mut self, id: PlaylistId, start: Option<EntryId>) -> Result<()> {
-        let (kind, entries) = self.store.call(move |conn| {
-            anyhow::Ok((playlists::kind_of(conn, id)?, playlists::entries(conn, id)?))
+        let (playlist, entries) = self.store.call(move |conn| {
+            anyhow::Ok((playlists::get(conn, id)?, playlists::entries(conn, id)?))
         })??;
-        let binding = (!matches!(kind, Kind::Smart(_))).then_some(Binding::Playlist(id));
-        self.start(entries, start, binding);
+        let source = match playlist.kind {
+            Kind::Smart(_) => Source::Smart { id, name: playlist.name.unwrap_or_default() },
+            Kind::Favorites | Kind::Normal => Source::Playlist { id, name: playlist.name },
+        };
+        self.start(entries, start, Some(source));
         Ok(())
     }
 
@@ -79,10 +82,10 @@ impl Session {
         self.start(entries, start, None);
     }
 
-    fn start(&mut self, entries: Vec<Entry>, start: Option<EntryId>, binding: Option<Binding>) {
-        let (source, snapshots) = split(entries);
-        self.binding = binding;
-        self.player.play_source(source, start);
+    fn start(&mut self, entries: Vec<Entry>, start: Option<EntryId>, source: Option<Source>) {
+        let (entries, snapshots) = split(entries);
+        self.source = source;
+        self.player.play_source(entries, start);
         self.write(&snapshots, None);
     }
 
@@ -92,7 +95,7 @@ impl Session {
         id: PlaylistId,
         edit: impl FnOnce(&mut Connection) -> Result<R> + Send + 'static,
     ) -> Result<R> {
-        let bound = self.binding == Some(Binding::Playlist(id));
+        let bound = self.bound() == Some(id);
         let (result, entries) = self.store.call(move |conn| {
             let result = edit(conn)?;
             let entries = bound.then(|| playlists::entries(conn, id)).transpose()?;
@@ -116,11 +119,13 @@ impl Session {
         })
     }
 
-    /// Deletes a playlist; when it is the bound one, the queue plays on unbound.
+    /// Deletes a playlist; when it is the bound one, the queue plays on unbound under its name.
     pub fn delete_playlist(&mut self, id: PlaylistId) -> Result<()> {
         self.store.call(move |conn| playlists::delete(conn, id))??;
-        if self.binding == Some(Binding::Playlist(id)) {
-            self.binding = None;
+        if let Some(Source::Playlist { id: bound, name }) = &self.source
+            && *bound == id
+        {
+            self.source = Some(Source::Deleted { name: name.clone().unwrap_or_default() });
             self.write(&Snapshots::new(), None);
         }
         Ok(())
@@ -129,10 +134,7 @@ impl Session {
     /// Moves every reference of lost library track `lost` to `to`, the queue's included; the
     /// bound playlist's entries reach the queue, as it may have lost one.
     pub fn relink(&mut self, lost: i64, to: i64) -> Result<bool> {
-        let bound = match self.binding {
-            Some(Binding::Playlist(id)) => Some(id),
-            _ => None,
-        };
+        let bound = self.bound();
         let (moved, entries) = self.store.call(move |conn| {
             let moved = lost::relink(conn, lost, to)?;
             let entries =
@@ -258,8 +260,12 @@ impl Session {
         &self.player
     }
 
-    pub fn binding(&self) -> Option<&Binding> {
-        self.binding.as_ref()
+    pub fn source(&self) -> Option<&Source> {
+        self.source.as_ref()
+    }
+
+    fn bound(&self) -> Option<PlaylistId> {
+        self.source.as_ref().and_then(Source::bound)
     }
 
     pub fn volume(&self) -> f32 {
@@ -315,7 +321,7 @@ impl Session {
             volume: self.volume,
             repeat: state.repeat,
             shuffle: state.deck.is_some(),
-            binding: self.binding.clone(),
+            source: self.source.clone(),
         }
     }
 }

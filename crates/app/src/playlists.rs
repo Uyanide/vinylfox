@@ -83,6 +83,16 @@ pub fn list(conn: &Connection) -> Result<Vec<Playlist>> {
     Ok(playlists)
 }
 
+pub fn get(conn: &Connection, id: PlaylistId) -> Result<Playlist> {
+    let row = conn
+        .query_row("SELECT name, favorites, filter FROM playlists WHERE id = ?1", [id.0], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?;
+    let (name, favorites, filter) = row.ok_or(Refusal::NoSuchPlaylist)?;
+    Ok(Playlist { id, name, kind: kind(favorites, filter)? })
+}
+
 pub fn favorites(conn: &Connection) -> Result<PlaylistId> {
     let id =
         conn.query_row("SELECT id FROM playlists WHERE favorites = 1", [], |row| row.get(0))?;

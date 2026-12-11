@@ -9,7 +9,7 @@ use app::player::{Notice, Player};
 use app::playlists::{self, Entry, PlaylistId};
 use app::queue::{EntryId, Repeat};
 use app::session::Session;
-use app::state::{self, Binding};
+use app::state::{self, Source};
 use common::*;
 use provider::TrackRef;
 
@@ -35,12 +35,15 @@ fn snapshot(tracks: Vec<TrackRef>) -> Vec<Entry> {
     (1..).zip(tracks).map(|(n, track)| Entry { id: EntryId(n), track, info: None }).collect()
 }
 
+/// Name of the list `playlist` makes.
+const NAME: &str = "list";
+
 fn playlist(library: &Library, names: &[&str]) -> PlaylistId {
     let tracks: Vec<_> = tracks(library, names).into_iter().map(|track| (track, None)).collect();
     library
         .store()
         .call(move |conn| {
-            let id = playlists::create(conn, "list", None)?;
+            let id = playlists::create(conn, NAME, None)?;
             playlists::add(conn, id, &tracks)?;
             anyhow::Ok(id)
         })
@@ -92,7 +95,7 @@ fn restart_restores_paused_with_everything_in_place() {
     assert_near(player(&rig).position(), position);
     assert_eq!(player(&rig).queue().state(), saved);
     assert_eq!(rig.player.volume(), 0.4);
-    assert_eq!(rig.player.binding(), Some(&Binding::Playlist(id)));
+    assert_eq!(rig.player.source(), Some(&Source::Playlist { id, name: Some(NAME.into()) }));
 
     rig.player.edit_playlist(id, move |conn| playlists::add(conn, id, &[(pushed, None)])).unwrap();
     assert_eq!(player(&rig).queue().state().entries.len(), 4, "edits reach the queue");
@@ -172,11 +175,12 @@ fn deleting_the_bound_playlist_unbinds() {
     rig.render(CHUNK);
     let entries = player(&rig).queue().state().entries;
     rig.player.delete_playlist(id).unwrap();
-    assert_eq!(rig.player.binding(), None);
+    let deleted = Source::Deleted { name: NAME.into() };
+    assert_eq!(rig.player.source(), Some(&deleted));
     assert_eq!(player(&rig).queue().state().entries, entries, "plays on its snapshot");
     quit(rig);
     let rig = session(&library);
-    assert_eq!(rig.player.binding(), None);
+    assert_eq!(rig.player.source(), Some(&deleted));
 }
 
 #[test]
@@ -190,7 +194,7 @@ fn smart_playlist_plays_as_a_snapshot() {
     let mut rig = session(&library);
     rig.player.play_playlist(id, None).unwrap();
     assert!(!player(&rig).queue().state().entries.is_empty());
-    assert_eq!(rig.player.binding(), None);
+    assert_eq!(rig.player.source(), Some(&Source::Smart { id, name: "smart".into() }));
 }
 
 #[test]

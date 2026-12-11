@@ -1,4 +1,4 @@
-//! Playback state as saved in the store: the queue, its binding, position and volume.
+//! Playback state as saved in the store: the queue, its source, position and volume.
 
 use std::time::Duration;
 
@@ -13,34 +13,62 @@ use serde::{Deserialize, Serialize};
 /// Volume before anything was saved: the user-facing level, `0.0..=1.0`.
 const DEFAULT_VOLUME: f32 = 1.0;
 
-/// The source the queue follows.
+/// What the queue plays, as its header names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Binding {
-    Playlist(PlaylistId),
+pub enum Source {
+    /// A list (Favorites included) the queue is bound to: its edits reach the queue.
+    /// `name` is `None` for Favorites, whose name comes from the UI strings.
+    Playlist { id: PlaylistId, name: Option<String> },
+    /// A smart playlist's result when it was played; nothing keeps it in step.
+    Smart { id: PlaylistId, name: String },
+    /// A list deleted while the queue played it; its entries play on.
+    Deleted { name: String },
     /// Written by a version that knows more kinds; kept and written back as stored.
     Unknown(String),
 }
 
-/// The kinds of binding this version knows, as stored.
+/// The kinds of source this version knows, as stored.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Stored {
-    Playlist(i64),
+    Playlist {
+        id: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    Smart {
+        id: i64,
+        name: String,
+    },
+    Deleted {
+        name: String,
+    },
 }
 
-impl Binding {
-    fn to_text(&self) -> Result<String> {
+impl Source {
+    /// The playlist the queue is bound to.
+    pub fn bound(&self) -> Option<PlaylistId> {
         match self {
-            Self::Playlist(id) => {
-                Ok(toml::to_string(&Stored::Playlist(id.0))?.trim_end().to_owned())
-            }
-            Self::Unknown(raw) => Ok(raw.clone()),
+            Self::Playlist { id, .. } => Some(*id),
+            Self::Smart { .. } | Self::Deleted { .. } | Self::Unknown(_) => None,
         }
+    }
+
+    fn to_text(&self) -> Result<String> {
+        let stored = match self.clone() {
+            Self::Playlist { id, name } => Stored::Playlist { id: id.0, name },
+            Self::Smart { id, name } => Stored::Smart { id: id.0, name },
+            Self::Deleted { name } => Stored::Deleted { name },
+            Self::Unknown(raw) => return Ok(raw),
+        };
+        Ok(toml::to_string(&stored)?.trim_end().to_owned())
     }
 
     fn from_text(text: String) -> Self {
         match toml::from_str(&text) {
-            Ok(Stored::Playlist(id)) => Self::Playlist(PlaylistId(id)),
+            Ok(Stored::Playlist { id, name }) => Self::Playlist { id: PlaylistId(id), name },
+            Ok(Stored::Smart { id, name }) => Self::Smart { id: PlaylistId(id), name },
+            Ok(Stored::Deleted { name }) => Self::Deleted { name },
             Err(_) => Self::Unknown(text),
         }
     }
@@ -51,7 +79,7 @@ pub struct Saved {
     pub queue: QueueState,
     pub position: Duration,
     pub volume: f32,
-    pub binding: Option<Binding>,
+    pub source: Option<Source>,
 }
 
 impl Default for Saved {
@@ -60,7 +88,7 @@ impl Default for Saved {
             queue: QueueState::default(),
             position: Duration::ZERO,
             volume: DEFAULT_VOLUME,
-            binding: None,
+            source: None,
         }
     }
 }
@@ -81,7 +109,7 @@ pub struct Write {
     pub volume: f32,
     pub repeat: Repeat,
     pub shuffle: bool,
-    pub binding: Option<Binding>,
+    pub source: Option<Source>,
 }
 
 /// The saved state; a store that never saved gives the defaults.
@@ -90,7 +118,7 @@ pub fn load(conn: &Connection) -> Result<Saved> {
         .query_row(
             "SELECT s.cursor, s.detached, s.deck, s.deck_cursor, s.deck_detached, \
              r.provider, r.track_id, s.current_entry, s.position_ms, s.volume, s.repeat, \
-             s.shuffle, s.binding \
+             s.shuffle, s.source \
              FROM playback_state s LEFT JOIN track_refs r ON r.id = s.current_ref",
             [],
             |row| {
@@ -126,7 +154,7 @@ pub fn load(conn: &Connection) -> Result<Saved> {
                         u64::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
                     ),
                     volume: volume_from(volume as f32),
-                    binding: row.get::<_, Option<String>>(12)?.map(Binding::from_text),
+                    source: row.get::<_, Option<String>>(12)?.map(Source::from_text),
                 })
             },
         )
@@ -186,14 +214,14 @@ pub fn save(conn: &mut Connection, write: &Write) -> Result<()> {
         }
         None => (None, None),
     };
-    let binding = write.binding.as_ref().map(Binding::to_text).transpose()?;
+    let source = write.source.as_ref().map(Source::to_text).transpose()?;
     let volume = f64::from(volume_from(write.volume));
     let position = i64::try_from(write.position.as_millis()).unwrap_or(i64::MAX);
     tx.execute("INSERT INTO playback_state (id) VALUES (1) ON CONFLICT DO NOTHING", [])?;
     tx.execute(
         "UPDATE playback_state SET cursor = ?1, detached = ?2, deck_cursor = ?3, \
          deck_detached = ?4, current_ref = ?5, current_entry = ?6, position_ms = ?7, \
-         volume = ?8, repeat = ?9, shuffle = ?10, binding = ?11",
+         volume = ?8, repeat = ?9, shuffle = ?10, source = ?11",
         params![
             stored_index(write.cursor)?,
             write.detached,
@@ -205,7 +233,7 @@ pub fn save(conn: &mut Connection, write: &Write) -> Result<()> {
             volume,
             repeat_text(write.repeat),
             write.shuffle,
-            binding,
+            source,
         ],
     )?;
     if let Some(deck) = &write.deck {
@@ -312,12 +340,12 @@ mod tests {
             volume: 0.4,
             repeat: Repeat::All,
             shuffle: true,
-            binding: Some(Binding::Playlist(PlaylistId(1))),
+            source: Some(Source::Playlist { id: PlaylistId(1), name: Some("P".into()) }),
         }
     }
 
-    fn stored_binding(conn: &Connection) -> Option<String> {
-        conn.query_row("SELECT binding FROM playback_state", [], |row| row.get(0)).unwrap()
+    fn stored_source(conn: &Connection) -> Option<String> {
+        conn.query_row("SELECT source FROM playback_state", [], |row| row.get(0)).unwrap()
     }
 
     #[test]
@@ -326,7 +354,7 @@ mod tests {
         assert_eq!(saved.queue, QueueState::default());
         assert_eq!(saved.position, Duration::ZERO);
         assert_eq!(saved.volume, 1.0);
-        assert_eq!(saved.binding, None);
+        assert_eq!(saved.source, None);
     }
 
     #[test]
@@ -350,8 +378,8 @@ mod tests {
         assert_eq!(saved.queue, expected);
         assert_eq!(saved.position, Duration::from_millis(1234));
         assert_eq!(saved.volume, 0.4);
-        assert_eq!(saved.binding, Some(Binding::Playlist(PlaylistId(1))));
-        assert_eq!(stored_binding(&conn).as_deref(), Some("playlist = 1"));
+        assert_eq!(saved.source, full().source);
+        assert_eq!(stored_source(&conn).as_deref(), Some("[playlist]\nid = 1\nname = \"P\""));
         let title: Option<String> = conn
             .query_row("SELECT title FROM track_refs WHERE track_id = 'a'", [], |row| row.get(0))
             .unwrap();
@@ -372,19 +400,19 @@ mod tests {
     }
 
     #[test]
-    fn odd_values_fall_back_and_unknown_binding_round_trips() {
+    fn odd_values_fall_back_and_unknown_source_round_trips() {
         let mut conn = db();
         save(&mut conn, &Write { volume: f32::NAN, ..Write::default() }).unwrap();
         assert_eq!(load(&conn).unwrap().volume, 1.0);
         let raw = "station = { provider = \"p\", id = \"s\" }";
-        conn.execute("UPDATE playback_state SET volume = 7.0, repeat = 'x', binding = ?1", [raw])
+        conn.execute("UPDATE playback_state SET volume = 7.0, repeat = 'x', source = ?1", [raw])
             .unwrap();
         let saved = load(&conn).unwrap();
         assert_eq!(saved.volume, 1.0);
         assert_eq!(saved.queue.repeat, Repeat::Off);
-        assert_eq!(saved.binding, Some(Binding::Unknown(raw.into())));
-        save(&mut conn, &Write { binding: saved.binding, ..Write::default() }).unwrap();
-        assert_eq!(stored_binding(&conn).as_deref(), Some(raw));
+        assert_eq!(saved.source, Some(Source::Unknown(raw.into())));
+        save(&mut conn, &Write { source: saved.source, ..Write::default() }).unwrap();
+        assert_eq!(stored_source(&conn).as_deref(), Some(raw));
     }
 
     #[test]
