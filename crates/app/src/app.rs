@@ -137,7 +137,7 @@ fn event_loop(
     let mut rows = Rows::default();
     // The source's total, with the source write it counts, and the last write asked about.
     let mut total: Option<(u64, Total)> = None;
-    let mut asked_total = 0;
+    let mut asked_total: Option<u64> = None;
     let mut shown_second = None;
     loop {
         let current = session.as_deref().and_then(|s| s.player().queue().current());
@@ -147,13 +147,13 @@ fn event_loop(
         }
         asked.clone_from(&current);
         if let Some(session) = session.as_deref()
-            && session.source_writes() != asked_total
+            && Some(session.source_writes()) != asked_total
         {
             let (writes, tx) = (session.source_writes(), tx.clone());
             session.total(move |total| {
                 let _ = tx.send(AppEvent::SourceTotal { writes, total });
             });
-            asked_total = writes;
+            asked_total = Some(writes);
         }
         let source_writes = session.as_deref().map(Session::source_writes);
         let shown_total =
@@ -206,8 +206,10 @@ fn event_loop(
             Ok(AppEvent::Resize) => dirty = true,
             Ok(AppEvent::LibraryChanged(index)) => {
                 search = Some(index);
-                // Tags of the current track and of listed ones may have changed with it.
+                // Tags of the current track and of listed ones, and the queue's length, may
+                // have changed with it.
                 asked = None;
+                asked_total = None;
                 rows.clear();
                 dirty = true;
             }
