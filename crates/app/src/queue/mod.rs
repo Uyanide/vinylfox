@@ -429,25 +429,25 @@ impl Queue {
     }
 
     /// Up to `n` source entries that follow the cursor in play order, as next would reach
-    /// them: skipped ones left out, then into the next pass where there is one.
-    pub fn ahead(&self, n: usize) -> Vec<&SourceEntry> {
+    /// them.
+    pub fn ahead(&self, n: usize) -> Ahead<'_> {
         let order = self.play_order();
         let kept = (order.played..order.len())
             .filter_map(|at| order.get(at))
             .filter(|entry| !self.skipped.contains(&entry.id));
-        let mut ahead: Vec<&SourceEntry> = kept.take(n).collect();
-        let rest = n - ahead.len();
-        match &self.deck {
+        let this_pass: Vec<&SourceEntry> = kept.take(n).collect();
+        let rest = n - this_pass.len();
+        let next_pass = match &self.deck {
             Some(deck) => {
                 let next = deck.next_order().iter().filter_map(|&id| self.entry(id));
-                ahead.extend(next.take(rest));
+                next.take(rest).collect()
             }
             None if self.cursor.is_some() && self.repeat != Repeat::Off => {
-                ahead.extend(self.entries.iter().take(rest));
+                self.entries.iter().take(rest).collect()
             }
-            None => {}
-        }
-        ahead
+            None => Vec::new(),
+        };
+        Ahead { this_pass, next_pass }
     }
 
     /// Whether source entry `id` is behind the cursor in play order, or skipped: this pass is
@@ -513,6 +513,15 @@ impl Queue {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// Source entries that follow the cursor in play order, split where the next pass starts.
+#[derive(Debug)]
+pub struct Ahead<'a> {
+    /// The rest of this pass, skipped ones left out.
+    pub this_pass: Vec<&'a SourceEntry>,
+    /// The opening of the next pass, where there is one; it starts with no skips.
+    pub next_pass: Vec<&'a SourceEntry>,
 }
 
 /// The source in play order: source order, or the shuffle deck.
@@ -1157,8 +1166,10 @@ mod tests {
         assert_eq!(order_ids(&queue), [1, 3, 4]);
         assert_eq!((order.played, order.current), (1, None));
     }
-    fn ahead_ids(queue: &Queue, n: usize) -> Vec<u64> {
-        queue.ahead(n).iter().map(|entry| entry.id.0).collect()
+    fn ahead_ids(queue: &Queue, n: usize) -> (Vec<u64>, Vec<u64>) {
+        let ahead = queue.ahead(n);
+        let ids = |entries: Vec<&SourceEntry>| entries.iter().map(|entry| entry.id.0).collect();
+        (ids(ahead.this_pass), ids(ahead.next_pass))
     }
 
     #[test]
@@ -1166,7 +1177,8 @@ mod tests {
         let mut queue = playing(4);
         queue.set_repeat(Repeat::All);
         assert!(queue.skip(EntryId(2)));
-        assert_eq!(ahead_ids(&queue, 5), [3, 4, 1, 2, 3], "the next pass skips nothing");
+        let ahead = (vec![3, 4], vec![1, 2, 3]);
+        assert_eq!(ahead_ids(&queue, 5), ahead, "the next pass skips nothing");
         assert!(queue.passed(EntryId(2)) && !queue.passed(EntryId(3)));
         let next = queue.manual_next();
         assert_eq!(play(&mut queue, next), source(3));
@@ -1191,9 +1203,9 @@ mod tests {
         let mut queue = shuffled(4);
         let deck = queue.state().deck.unwrap().order;
         queue.skip(deck[1]);
-        let ahead = ahead_ids(&queue, 4);
-        assert_eq!(ahead[..2], [deck[2].0, deck[3].0]);
-        assert_eq!(ahead.len(), 4, "the next deck follows");
+        let (this_pass, next_pass) = ahead_ids(&queue, 4);
+        assert_eq!(this_pass, [deck[2].0, deck[3].0]);
+        assert_eq!(next_pass.len(), 2, "the next deck follows");
         let next = queue.manual_next();
         assert_eq!(play(&mut queue, next), Some(Origin::Source(deck[2])));
         let prev = queue.prev();

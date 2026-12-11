@@ -7,7 +7,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
 use crate::action::{Command, QueueEdit};
-use crate::queue::{EntryId, Origin, Queue, SourceEntry, StackEntry, StackId};
+use crate::queue::{Ahead, EntryId, Origin, Queue, SourceEntry, StackEntry, StackId};
 use crate::rows::Rows;
 use crate::session::Session;
 use crate::state::Source;
@@ -51,8 +51,10 @@ enum Row {
     Current,
     /// Index in stack play order.
     Stack(usize),
-    /// Index among the source entries that follow.
+    /// Index among the source entries left in this pass.
     Ahead(usize),
+    /// Index among the opening entries of the next pass.
+    NextPass(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,13 +62,14 @@ enum Anchor {
     Current,
     Stack(StackId),
     Ahead(EntryId),
+    NextPass(EntryId),
 }
 
 /// What 待播 lists: the current track, the stack, then the source entries that follow.
 struct NextUp<'a> {
     current: Option<&'a TrackRef>,
     stack: &'a [StackEntry],
-    ahead: Vec<&'a SourceEntry>,
+    ahead: Ahead<'a>,
 }
 
 impl<'a> NextUp<'a> {
@@ -77,7 +80,8 @@ impl<'a> NextUp<'a> {
     }
 
     fn len(&self) -> usize {
-        usize::from(self.current.is_some()) + self.stack.len() + self.ahead.len()
+        let ahead = self.ahead.this_pass.len() + self.ahead.next_pass.len();
+        usize::from(self.current.is_some()) + self.stack.len() + ahead
     }
 
     fn row(&self, at: usize) -> Row {
@@ -86,7 +90,12 @@ impl<'a> NextUp<'a> {
             (Some(_), _) => at - 1,
             (None, _) => at,
         };
-        if at < self.stack.len() { Row::Stack(at) } else { Row::Ahead(at - self.stack.len()) }
+        let this_pass = self.stack.len() + self.ahead.this_pass.len();
+        match at {
+            _ if at < self.stack.len() => Row::Stack(at),
+            _ if at < this_pass => Row::Ahead(at - self.stack.len()),
+            _ => Row::NextPass(at - this_pass),
+        }
     }
 
     fn index(&self, row: Row) -> usize {
@@ -95,6 +104,7 @@ impl<'a> NextUp<'a> {
             Row::Current => 0,
             Row::Stack(at) => current + at,
             Row::Ahead(at) => current + self.stack.len() + at,
+            Row::NextPass(at) => current + self.stack.len() + self.ahead.this_pass.len() + at,
         }
     }
 
@@ -102,7 +112,8 @@ impl<'a> NextUp<'a> {
         match row {
             Row::Current => self.current,
             Row::Stack(at) => self.stack.get(at).map(|entry| &entry.track),
-            Row::Ahead(at) => self.ahead.get(at).map(|entry| &entry.track),
+            Row::Ahead(at) => self.ahead.this_pass.get(at).map(|entry| &entry.track),
+            Row::NextPass(at) => self.ahead.next_pass.get(at).map(|entry| &entry.track),
         }
     }
 
@@ -115,7 +126,10 @@ impl<'a> NextUp<'a> {
         match row {
             Row::Current => Some(Anchor::Current),
             Row::Stack(at) => self.stack.get(at).map(|entry| Anchor::Stack(entry.id)),
-            Row::Ahead(at) => self.ahead.get(at).map(|entry| Anchor::Ahead(entry.id)),
+            Row::Ahead(at) => self.ahead.this_pass.get(at).map(|entry| Anchor::Ahead(entry.id)),
+            Row::NextPass(at) => {
+                self.ahead.next_pass.get(at).map(|entry| Anchor::NextPass(entry.id))
+            }
         }
     }
 
@@ -123,7 +137,8 @@ impl<'a> NextUp<'a> {
         let row = match anchor {
             Anchor::Current => self.current.map(|_| Row::Current)?,
             Anchor::Stack(id) => Row::Stack(self.stack.iter().position(|entry| entry.id == id)?),
-            Anchor::Ahead(id) => Row::Ahead(self.ahead.iter().position(|entry| entry.id == id)?),
+            Anchor::Ahead(id) => Row::Ahead(position(&self.ahead.this_pass, id)?),
+            Anchor::NextPass(id) => Row::NextPass(position(&self.ahead.next_pass, id)?),
         };
         Some(self.index(row))
     }
@@ -163,14 +178,19 @@ impl QueuePage {
                         edit(QueueEdit::PlayNow(next.stack[at].id))
                     }
                     (Action::Confirm, Some(Row::Ahead(at))) => {
-                        edit(QueueEdit::Pick(next.ahead[at].id))
+                        edit(QueueEdit::Pick(next.ahead.this_pass[at].id))
+                    }
+                    (Action::Confirm, Some(Row::NextPass(at))) => {
+                        edit(QueueEdit::Pick(next.ahead.next_pass[at].id))
                     }
                     (Action::RemoveNext, Some(Row::Stack(at))) => {
                         edit(QueueEdit::Remove(next.stack[at].id))
                     }
                     (Action::RemoveNext, Some(Row::Ahead(at))) => {
-                        edit(QueueEdit::Skip(next.ahead[at].id))
+                        edit(QueueEdit::Skip(next.ahead.this_pass[at].id))
                     }
+                    // A skip lasts one pass, so the next pass has none to take.
+                    (Action::RemoveNext, Some(Row::NextPass(_))) => Outcome::Ignored,
                     _ => {
                         if !self.next_up.act(action, next.len(), |_| true) {
                             return Outcome::Ignored;
@@ -286,6 +306,7 @@ impl QueuePage {
                 hint(Action::Confirm, strings::ROW_PLAY),
                 hint(Action::RemoveNext, strings::ROW_SKIP),
             ],
+            Some(Row::NextPass(_)) => [hint(Action::Confirm, strings::ROW_PLAY), None],
             Some(Row::Current) | None => [None, None],
         };
         let title =
@@ -344,6 +365,10 @@ impl QueuePage {
     }
 }
 
+fn position(entries: &[&SourceEntry], id: EntryId) -> Option<usize> {
+    entries.iter().position(|entry| entry.id == id)
+}
+
 /// A pane's title, on a line that splits the page box above the pane: its name and state on
 /// the left, the hints for its cursor's row on the right, dimmed while out of focus.
 struct Title {
@@ -392,11 +417,14 @@ mod tests {
         queue.push_next(track.clone());
         let entry = SourceEntry { id: EntryId(1), track: track.clone() };
         let stack = queue.stack();
-        let next = NextUp { current: Some(&track), stack, ahead: vec![&entry, &entry] };
+        // A short source shows an entry in both passes.
+        let ahead = Ahead { this_pass: vec![&entry], next_pass: vec![&entry] };
+        let next = NextUp { current: Some(&track), stack, ahead };
         let rows: Vec<Row> = (0..next.len()).map(|at| next.row(at)).collect();
-        assert_eq!(rows, [Row::Current, Row::Stack(0), Row::Ahead(0), Row::Ahead(1)]);
+        assert_eq!(rows, [Row::Current, Row::Stack(0), Row::Ahead(0), Row::NextPass(0)]);
         for (at, row) in rows.iter().enumerate() {
             assert_eq!(next.index(*row), at);
+            assert_eq!(next.anchor(*row).and_then(|anchor| next.find(anchor)), Some(at));
         }
     }
 }
