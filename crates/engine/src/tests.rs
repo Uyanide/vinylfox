@@ -199,6 +199,20 @@ fn an_mpeg_stream_without_a_frame_count_takes_its_packets_length() {
 }
 
 #[test]
+fn an_mpeg_stream_without_a_frame_count_plays_and_seeks_to_its_end() {
+    let (_, length) = packets("noxing.mp3");
+    let frames = |time: Duration| frames_at(time, RATE) * OUTPUT_CHANNELS;
+    let (mut engine, mut output, _) = engine();
+    engine.load(source("noxing.mp3"));
+    assert_eq!(output.render_to_end().len(), frames(length));
+    let tail = ms(30);
+    engine.load(source("noxing.mp3"));
+    output.render(1);
+    engine.seek(length - tail);
+    assert_eq!(output.render_to_end().len(), frames(tail));
+}
+
+#[test]
 fn live_bitrate_follows_what_is_heard() {
     let (mut engine, mut output, _events) = engine();
     engine.load(source("pcm768k.wav"));
