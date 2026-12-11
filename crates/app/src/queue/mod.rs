@@ -386,10 +386,12 @@ impl Queue {
             return;
         }
         self.changes.deck = true;
+        // A new pass starts at the current entry, in the new order's terms.
         self.deck = on.then(|| {
             let current = self.cursor.filter(|_| !self.detached).map(|at| self.entries[at].id);
             Deck::new(self.ids(), current, true, &mut self.rng)
         });
+        self.clear_skipped();
         self.deal_ahead();
     }
 
@@ -845,11 +847,13 @@ mod tests {
     }
 
     #[test]
-    fn toggle_keeps_current_entry() {
+    fn toggle_starts_a_pass_at_the_current_entry() {
         let mut queue = playing(6);
         let next = queue.upcoming();
         play(&mut queue, next);
+        assert!(queue.skip(EntryId(4)));
         queue.set_shuffle(true);
+        assert!([1, 3, 4, 5, 6].iter().all(|&id| !queue.passed(EntryId(id))));
         assert_eq!(queue.prev().map(|pick| pick.origin), Some(Origin::Again));
         let heard = run(&mut queue, 2);
         queue.set_shuffle(false);
