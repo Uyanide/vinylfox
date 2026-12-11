@@ -10,18 +10,55 @@ use crate::ui::keys::{Action, Keymap};
 use crate::ui::layout::{MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
 use crate::ui::mouse::{Target, Targets};
 use crate::ui::page::Page;
-use crate::ui::strings;
-use crate::ui::theme::{CONTENT_INSET, GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, Theme};
+use crate::ui::strings::{self, Phrase};
+use crate::ui::text;
+use crate::ui::theme::{CONTENT_INSET, GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, SPACING, Theme};
 
 /// Actions a page hints at its bottom, each by its first key; unbound ones are left out.
-fn hinted(page: Page) -> &'static [Action] {
+///
+/// `listed` tells whether the page lists anything: keys that act on what it lists go without.
+fn hinted(page: Page, listed: bool) -> &'static [Action] {
     match page {
         // Play's controls are on the page itself.
         Page::Play => &[Action::Quit, Action::Help],
         // Row actions sit in the pane titles, beside what they act on.
-        Page::Queue => &[Action::SwitchPane, Action::Locate, Action::Quit, Action::Help],
+        Page::Queue if listed => &[Action::SwitchPane, Action::Locate, Action::Quit, Action::Help],
         Page::Local => &[Action::Rescan, Action::Quit, Action::Help],
-        Page::Search | Page::Playlists => &[Action::Quit, Action::Help],
+        Page::Queue | Page::Search | Page::Playlists => &[Action::Quit, Action::Help],
+    }
+}
+
+/// What a page box's bottom border carries besides the page's key hints.
+pub struct Footer {
+    /// Whether the page lists anything, which keys it hints at depend on.
+    pub listed: bool,
+    /// Shown at the right, ahead of the hints.
+    pub counts: Option<String>,
+}
+
+/// A page or pane with nothing to list: `message` centered in `area`, and a row below it
+/// `guide`, what to do about it, when it fits whole.
+pub fn empty(frame: &mut Frame, area: Rect, message: &str, guide: &[Phrase], theme: Theme) {
+    if area.height == 0 {
+        return;
+    }
+    let guide: Line = guide
+        .iter()
+        .map(|phrase| match phrase {
+            Phrase::Word(word) => Span::styled(word.clone(), theme.detail()),
+            Phrase::Key(key) => Span::styled(key.clone(), theme.key()),
+        })
+        .collect();
+    let guided_rows = 1 + SPACING + 1;
+    let guided =
+        !guide.spans.is_empty() && width(&guide) <= area.width && area.height >= guided_rows;
+    let rows = if guided { guided_rows } else { 1 };
+    let [middle] = Layout::vertical([Constraint::Length(rows)]).flex(Flex::Center).areas(area);
+    let message = Line::styled(text::fit(message, area.width), theme.text()).centered();
+    frame.render_widget(message, Rect { height: 1, ..middle });
+    if guided {
+        let y = middle.y + 1 + SPACING;
+        frame.render_widget(guide.centered(), Rect { y, height: 1, ..middle });
     }
 }
 
@@ -39,14 +76,14 @@ pub fn tabs_width(keymap: &Keymap) -> u16 {
     labels + gaps + 2 * LABEL_INSET
 }
 
-/// Draws the box of `page` with its tabs, key hints and `counts`; returns the area inside.
+/// Draws the box of `page` with its tabs and its bottom border; returns the area inside.
 pub fn page_box(
     frame: &mut Frame,
     area: Rect,
     page: Page,
     keymap: &Keymap,
     theme: Theme,
-    counts: Option<String>,
+    footer: Footer,
     targets: &mut Targets,
 ) -> Rect {
     let block = Block::bordered().border_style(theme.border());
@@ -56,13 +93,13 @@ pub fn page_box(
     tabs(frame, area, page, keymap, theme, targets);
     // Counts come first; hints that do not fit before them are left out whole.
     let mut hints_end = area.right().saturating_sub(LABEL_INSET);
-    if let Some(counts) = counts {
+    if let Some(counts) = footer.counts {
         let line = padded(vec![Span::raw(counts)]).style(theme.detail());
         let x = area.right().saturating_sub(LABEL_INSET + width(&line));
         put(frame, line, x, area.bottom() - 1, area.right());
         hints_end = x.saturating_sub(LABEL_GAP);
     }
-    box_hints(frame, area, page, keymap, theme, hints_end);
+    box_hints(frame, area, hinted(page, footer.listed), keymap, theme, hints_end);
     inner
 }
 
@@ -102,7 +139,8 @@ pub fn play(
     targets: &mut Targets,
 ) -> Rect {
     tabs(frame, area, Page::Play, keymap, theme, targets);
-    box_hints(frame, area, Page::Play, keymap, theme, area.right().saturating_sub(LABEL_INSET));
+    let right = area.right().saturating_sub(LABEL_INSET);
+    box_hints(frame, area, hinted(Page::Play, true), keymap, theme, right);
     Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area }
 }
 
@@ -137,9 +175,16 @@ fn tabs(
     }
 }
 
-/// The key hints of `page` on `area`'s bottom row, those that fit before `right`.
-fn box_hints(frame: &mut Frame, area: Rect, page: Page, keymap: &Keymap, theme: Theme, right: u16) {
-    let items = hinted(page).iter().filter_map(|&action| {
+/// The key hints of `actions` on `area`'s bottom row, those that fit before `right`.
+fn box_hints(
+    frame: &mut Frame,
+    area: Rect,
+    actions: &[Action],
+    keymap: &Keymap,
+    theme: Theme,
+    right: u16,
+) {
+    let items = actions.iter().filter_map(|&action| {
         keymap.keys(action).first().map(|key| (key.to_string(), strings::action(action)))
     });
     let x = area.x + LABEL_INSET;

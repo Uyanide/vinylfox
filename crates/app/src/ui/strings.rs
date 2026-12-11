@@ -232,6 +232,33 @@ pub const ROW_PLAY: &str = "播放";
 pub const ROW_REMOVE: &str = "移出";
 pub const ROW_SKIP: &str = "跳过";
 pub const QUEUE_EMPTY: &str = "队列为空";
+
+/// A piece of a sentence that names keys, styled by what it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phrase {
+    Word(String),
+    Key(String),
+}
+
+/// What the empty queue suggests: choosing tracks on `pages`, each by its key when bound.
+pub fn choose_tracks(pages: &[(Option<String>, Page)]) -> Vec<Phrase> {
+    let mut phrases = vec![Phrase::Word("从 ".to_owned())];
+    for (at, (key, page)) in pages.iter().enumerate() {
+        let joiner = match at {
+            0 => "",
+            _ if at + 1 == pages.len() => " 或 ",
+            _ => "、",
+        };
+        phrases.push(Phrase::Word(joiner.to_owned()));
+        if let Some(key) = key {
+            phrases.push(Phrase::Key(key.clone()));
+            phrases.push(Phrase::Word(" ".to_owned()));
+        }
+        phrases.push(Phrase::Word(page.label().to_owned()));
+    }
+    phrases.push(Phrase::Word(" 选择曲目播放".to_owned()));
+    phrases
+}
 /// The queue pane over a source with no entries, while 待播 still lists something.
 pub const SOURCE_EMPTY: &str = "没有曲目";
 /// Favorites, stored without a name.
@@ -287,6 +314,25 @@ pub fn config_file(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choose_tracks_joins_pages_into_one_sentence() {
+        let pages = [(Some("3".to_owned()), Page::Search), (None, Page::Playlists)];
+        let sentence: String = choose_tracks(&pages)
+            .into_iter()
+            .map(|phrase| match phrase {
+                Phrase::Word(text) | Phrase::Key(text) => text,
+            })
+            .collect();
+        assert_eq!(
+            sentence,
+            format!(
+                "从 3 {} 或 {} 选择曲目播放",
+                page_label(Page::Search),
+                page_label(Page::Playlists)
+            )
+        );
+    }
 
     #[test]
     fn quality_and_clock() {

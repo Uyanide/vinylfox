@@ -327,9 +327,10 @@ impl Ui {
             } else {
                 area
             };
+            let listed = self.page != Page::Queue || queue::listed(view.session);
             let counts = match self.page {
                 Page::Local => view.tracks.map(strings::track_count),
-                Page::Queue => view.session.map(|session| {
+                Page::Queue => view.session.filter(|_| listed).map(|session| {
                     let queue = session.player().queue();
                     strings::queue_counts(queue.entries().len(), view.total)
                 }),
@@ -341,7 +342,7 @@ impl Ui {
                 self.page,
                 &self.keymap,
                 self.theme,
-                counts,
+                chrome::Footer { listed, counts },
                 &mut self.targets,
             );
             let content = inner.inner(Margin::new(CONTENT_INSET, 0));

@@ -4,7 +4,7 @@
 use provider::TrackRef;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::text::{Line, Span};
+use ratatui::text::Span;
 
 use crate::action::{Command, QueueEdit};
 use crate::queue::{Ahead, EntryId, Origin, Queue, SourceEntry, StackEntry, StackId};
@@ -14,8 +14,9 @@ use crate::state::Source;
 use crate::ui::Outcome;
 use crate::ui::chrome;
 use crate::ui::keys::{Action, Keymap};
-use crate::ui::layout::{Column, GUTTER};
+use crate::ui::layout::Column;
 use crate::ui::list::List;
+use crate::ui::page::Page;
 use crate::ui::strings;
 use crate::ui::table::{self, Look};
 use crate::ui::text;
@@ -26,6 +27,16 @@ use crate::ui::theme::{GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, Theme};
 const AHEAD: usize = 5;
 /// Rows the queue pane keeps on a short terminal; 待播 gives up rows before it goes below.
 const QUEUE_MIN_ROWS: u16 = 3;
+/// The pages an empty queue points to, where tracks are chosen to play.
+const CHOOSE_ON: [Page; 3] = [Page::Search, Page::Playlists, Page::Local];
+
+/// Whether the page has anything to list: the queue's entries, or a track playing.
+pub fn listed(session: Option<&Session>) -> bool {
+    session.is_some_and(|session| {
+        let queue = session.player().queue();
+        !queue.is_empty() || queue.current().is_some()
+    })
+}
 
 #[derive(Debug, Default)]
 pub struct QueuePage {
@@ -232,13 +243,11 @@ impl QueuePage {
         theme: Theme,
         wanted: &mut Vec<TrackRef>,
     ) {
-        let listed = |session: &&Session| {
-            let queue = session.player().queue();
-            !queue.is_empty() || queue.current().is_some()
-        };
-        let Some(session) = session.filter(listed) else {
-            let line = Line::from(strings::QUEUE_EMPTY).style(theme.text());
-            chrome::put(frame, line, area.x + GUTTER, area.y, area.right());
+        let Some(session) = session.filter(|&session| listed(Some(session))) else {
+            let key = |page| keymap.keys(Action::page(page)).first().map(ToString::to_string);
+            let pages = CHOOSE_ON.map(|page| (key(page), page));
+            let guide = strings::choose_tracks(&pages);
+            chrome::empty(frame, area, strings::QUEUE_EMPTY, &guide, theme);
             return;
         };
         let queue = session.player().queue();
@@ -294,9 +303,8 @@ impl QueuePage {
             };
             row(y, &entry.track, look);
         }
-        if entries.is_empty() && queue_area.height > 0 {
-            let line = Line::from(strings::SOURCE_EMPTY).style(theme.text());
-            chrome::put(frame, line, area.x + GUTTER, queue_area.y, area.right());
+        if entries.is_empty() {
+            chrome::empty(frame, queue_area, strings::SOURCE_EMPTY, &[], theme);
         }
 
         let hint = |action, label| keymap.keys(action).first().map(|key| (key.to_string(), label));
