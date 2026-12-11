@@ -100,6 +100,13 @@ table! {
         select: Select ["space"],
         confirm: Confirm ["enter"],
     }
+    queue: Queue, QueueOverrides {
+        add_next: AddNext ["a"],
+        remove_next: RemoveNext ["d", "delete"],
+        move_up: MoveUp ["K"],
+        move_down: MoveDown ["J"],
+        locate: Locate ["c"],
+    }
     local: Local, LocalOverrides {
         rescan: Rescan ["u"],
     }
@@ -130,8 +137,9 @@ impl Scope {
     /// The table of `page`'s own actions, if it has any.
     pub fn of_page(page: Page) -> Option<Self> {
         match page {
+            Page::Queue => Some(Self::Queue),
             Page::Local => Some(Self::Local),
-            Page::Play | Page::Queue | Page::Search | Page::Playlists => None,
+            Page::Play | Page::Search | Page::Playlists => None,
         }
     }
 }

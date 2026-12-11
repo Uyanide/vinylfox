@@ -17,8 +17,16 @@ fn hinted(page: Page) -> &'static [Action] {
     match page {
         // Play's controls are on the page itself.
         Page::Play => &[Action::Quit, Action::Help],
+        Page::Queue => &[
+            Action::AddNext,
+            Action::RemoveNext,
+            Action::MoveUp,
+            Action::MoveDown,
+            Action::Quit,
+            Action::Help,
+        ],
         Page::Local => &[Action::Rescan, Action::Quit, Action::Help],
-        Page::Queue | Page::Search | Page::Playlists => &[Action::Quit, Action::Help],
+        Page::Search | Page::Playlists => &[Action::Quit, Action::Help],
     }
 }
 

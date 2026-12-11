@@ -42,6 +42,11 @@ impl Theme {
         Style::new().fg(TEXT)
     }
 
+    /// A list entry playing now.
+    pub fn current(self) -> Style {
+        Style::new().fg(self.accent).add_modifier(Modifier::BOLD)
+    }
+
     /// What backs up the text next to it.
     pub fn detail(self) -> Style {
         Style::new().fg(TEXT).add_modifier(Modifier::DIM)

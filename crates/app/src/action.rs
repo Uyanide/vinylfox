@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::Result;
 
 use crate::library::Library;
-use crate::queue::Repeat;
+use crate::queue::{EntryId, Repeat, StackId};
 use crate::session::Session;
 
 /// Distance one seek step moves.
@@ -21,6 +21,24 @@ pub enum Command {
     Rescan,
     /// Likes the current track, or unlikes it when it is in Favorites.
     ToggleFavorite,
+    Queue(QueueEdit),
+}
+
+/// A change made on the queue's own entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueEdit {
+    /// Plays a source entry.
+    Pick(EntryId),
+    /// Plays a stack entry now.
+    PlayNow(StackId),
+    /// Queues a source entry to play next.
+    Push(EntryId),
+    Remove(StackId),
+    /// Moves a stack entry to play order index `to`.
+    Move {
+        id: StackId,
+        to: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +76,16 @@ pub(crate) fn run(
             let Some(session) = session else { return Ok(()) };
             let Some(pick) = session.player().queue().current() else { return Ok(()) };
             session.toggle_favorite(pick.track.clone())?;
+        }
+        Command::Queue(edit) => {
+            let Some(session) = session else { return Ok(()) };
+            match edit {
+                QueueEdit::Pick(id) => session.pick(id),
+                QueueEdit::PlayNow(id) => session.play_next_now(id),
+                QueueEdit::Push(id) => session.push_entry(id),
+                QueueEdit::Remove(id) => session.remove_next(id),
+                QueueEdit::Move { id, to } => session.move_next(id, to),
+            }
         }
     }
     Ok(())

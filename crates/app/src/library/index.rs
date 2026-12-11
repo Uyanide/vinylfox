@@ -32,7 +32,7 @@ pub enum Lost {
 }
 
 impl Lost {
-    fn from_sql(value: Option<i64>) -> Option<Self> {
+    pub fn from_sql(value: Option<i64>) -> Option<Self> {
         match value? {
             1 => Some(Self::Missing),
             _ => Some(Self::Broken),
@@ -416,6 +416,14 @@ pub fn blob_path(blob: Vec<u8>) -> std::path::PathBuf {
 pub fn file_stem(path: Vec<u8>) -> String {
     let path = blob_path(path);
     path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// The codec stored as `name`; `None` for one this version does not name.
+pub fn codec_by_name(name: &str) -> Option<Codec> {
+    use Codec::*;
+    [Mp1, Mp2, Mp3, Aac, Vorbis, Opus, Flac, Alac, Pcm, Ape, WavPack, Tta, Dsd, Wma, Musepack]
+        .into_iter()
+        .find(|&codec| codec_name(codec) == name)
 }
 
 fn codec_name(codec: Codec) -> &'static str {

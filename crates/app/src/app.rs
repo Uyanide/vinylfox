@@ -21,6 +21,7 @@ use crate::library::local::LocalProvider;
 use crate::library::search::SearchIndex;
 use crate::nowplaying::{Details, Lookup};
 use crate::player::{Player, PlayerEvent, Providers};
+use crate::rows::Rows;
 use crate::session::Session;
 use crate::store::{self, Store};
 use crate::terminal::{self, Tui};
@@ -124,6 +125,7 @@ fn event_loop(
     // The track whose details were asked for, and those of the current one once known.
     let mut asked: Option<TrackRef> = None;
     let mut details: Option<(TrackRef, Details)> = None;
+    let mut rows = Rows::default();
     let mut shown_second = None;
     loop {
         let current = session.as_deref().and_then(|s| s.player().queue().current());
@@ -139,14 +141,18 @@ fn event_loop(
         let second = session.as_deref().and_then(|s| s.player().position()).map(|at| at.as_secs());
         dirty |= second != shown_second;
         let animating = {
-            let view = view(&search, session.as_deref(), current.as_ref(), details.as_ref());
+            let view = view(&search, session.as_deref(), current.as_ref(), details.as_ref(), &rows);
             ui.animating(&view)
         };
         let now = Instant::now();
         dirty |= animating && now >= next_frame;
         if dirty {
-            let view = view(&search, session.as_deref(), current.as_ref(), details.as_ref());
+            let view = view(&search, session.as_deref(), current.as_ref(), details.as_ref(), &rows);
             terminal::draw(tui, &mut last_frame, |frame| ui.draw(frame, &view, now))?;
+            let wanted = rows.ask(ui.take_wanted());
+            if !wanted.is_empty() {
+                lookup.rows(wanted);
+            }
             dirty = false;
             shown_second = second;
             next_frame = now + FRAME_INTERVAL;
@@ -162,8 +168,9 @@ fn event_loop(
             Ok(AppEvent::Resize) => dirty = true,
             Ok(AppEvent::LibraryChanged(index)) => {
                 search = Some(index);
-                // Tags of the current track may have changed with it.
+                // Tags of the current track and of listed ones may have changed with it.
                 asked = None;
+                rows.clear();
                 dirty = true;
             }
             Ok(AppEvent::Details { track, details: found }) => {
@@ -172,14 +179,16 @@ fn event_loop(
                     dirty = true;
                 }
             }
+            Ok(AppEvent::Rows(found)) => {
+                rows.insert(found);
+                dirty = true;
+            }
             Ok(AppEvent::Key(_) | AppEvent::Mouse(_)) => {
+                let view =
+                    view(&search, session.as_deref(), current.as_ref(), details.as_ref(), &rows);
                 let outcome = match event {
-                    Ok(AppEvent::Key(key)) => ui.key(key, now),
-                    Ok(AppEvent::Mouse(mouse)) => {
-                        let view =
-                            view(&search, session.as_deref(), current.as_ref(), details.as_ref());
-                        ui.mouse(mouse, &view, now)
-                    }
+                    Ok(AppEvent::Key(key)) => ui.key(key, &view, now),
+                    Ok(AppEvent::Mouse(mouse)) => ui.mouse(mouse, &view, now),
                     _ => unreachable!("matched above"),
                 };
                 match outcome {
@@ -221,9 +230,11 @@ fn view<'a>(
     session: Option<&'a Session>,
     current: Option<&TrackRef>,
     details: Option<&'a (TrackRef, Details)>,
+    rows: &'a Rows,
 ) -> View<'a> {
     let details = details.filter(|(track, _)| Some(track) == current).map(|(_, details)| details);
-    View { tracks: search.as_deref().map(SearchIndex::track_count), session, details }
+    let tracks = search.as_deref().map(SearchIndex::track_count);
+    View { tracks, session, details, rows: Some(rows) }
 }
 
 /// Debug aid for "no thread outlives shutdown": expect 1 (main).

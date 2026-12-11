@@ -354,7 +354,7 @@ impl Queue {
         Some(Pick { slot: Some(slot), ..source_pick(self.entry(id)?) })
     }
 
-    fn entry(&self, id: EntryId) -> Option<&SourceEntry> {
+    pub fn entry(&self, id: EntryId) -> Option<&SourceEntry> {
         self.index.get(&id).map(|&at| &self.entries[at])
     }
 

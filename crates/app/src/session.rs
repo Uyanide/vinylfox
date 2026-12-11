@@ -160,6 +160,20 @@ impl Session {
         id
     }
 
+    /// Queues source entry `id` to play next.
+    pub fn push_entry(&mut self, id: EntryId) {
+        let Some(entry) = self.player.queue().entry(id) else { return };
+        let track = entry.track.clone();
+        self.push_next(track, None);
+    }
+
+    /// Plays stack entry `id` now; the rest of the stack stays as it was.
+    pub fn play_next_now(&mut self, id: StackId) {
+        self.player.move_next(id, 0);
+        self.player.next();
+        self.save_changes(&Snapshots::new());
+    }
+
     pub fn remove_next(&mut self, id: StackId) {
         self.player.remove_next(id);
         self.save_changes(&Snapshots::new());

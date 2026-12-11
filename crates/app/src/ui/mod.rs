@@ -7,12 +7,15 @@ mod input;
 mod key;
 pub mod keys;
 pub mod layout;
+mod list;
 mod mouse;
 mod notice;
 mod nowplaying;
 mod page;
 mod play;
+mod queue;
 pub mod strings;
+mod table;
 mod text;
 mod theme;
 
@@ -27,6 +30,7 @@ use crate::action::{Command, Playback};
 use crate::config::UiConfig;
 use crate::nowplaying::Details;
 use crate::player::Phase;
+use crate::rows::Rows;
 use crate::session::Session;
 use crate::spectrum::Spectrum;
 use crate::ui::help::Help;
@@ -38,7 +42,12 @@ use crate::ui::mouse::{Target, Targets};
 use crate::ui::notice::Notices;
 use crate::ui::nowplaying::{Block, LiveBitrate, Now, State};
 use crate::ui::page::Page;
+use crate::ui::queue::QueuePage;
 use crate::ui::theme::{CONTENT_INSET, Theme};
+use provider::TrackRef;
+
+/// Rows when the caller keeps none.
+static NO_ROWS: std::sync::LazyLock<Rows> = std::sync::LazyLock::new(Rows::default);
 
 /// What an input did: a key, a click, a paste.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +67,8 @@ pub struct View<'a> {
     pub session: Option<&'a Session>,
     /// What the store holds about the current track, once looked up.
     pub details: Option<&'a Details>,
+    /// Rows of listed tracks looked up so far.
+    pub rows: Option<&'a Rows>,
 }
 
 pub struct Ui {
@@ -73,6 +84,9 @@ pub struct Ui {
     /// What the last frame drew that a click acts on.
     targets: Targets,
     live_bitrate: LiveBitrate,
+    queue: QueuePage,
+    /// Tracks the last frame listed without a known row.
+    wanted: Vec<TrackRef>,
 }
 
 /// The spectrum's analysis and the buffer the engine fills for it.
@@ -100,10 +114,12 @@ impl Ui {
             }),
             targets: Targets::default(),
             live_bitrate: LiveBitrate::default(),
+            queue: QueuePage::default(),
+            wanted: Vec::new(),
         }
     }
 
-    pub fn key(&mut self, event: KeyEvent, now: Instant) -> Outcome {
+    pub fn key(&mut self, event: KeyEvent, view: &View, now: Instant) -> Outcome {
         let key = match (event.kind, Key::from_event(event)) {
             (KeyEventKind::Press, Some(key)) => key,
             _ => return Outcome::Ignored,
@@ -122,11 +138,18 @@ impl Ui {
         let action = self
             .keymap
             .action(Scope::Global, key)
-            .or_else(|| page_scope.and_then(|scope| self.keymap.action(scope, key)));
+            .or_else(|| page_scope.and_then(|scope| self.keymap.action(scope, key)))
+            .or_else(|| self.keymap.action(Scope::List, key));
         let Some(action) = action else { return Outcome::Ignored };
         // The keyboard is in use: a hover left from the mouse would mark a stale target.
         let unhovered = self.targets.point(None);
-        match self.act(action, now) {
+        let scope = action.scope();
+        let outcome = if self.page == Page::Queue && matches!(scope, Scope::List | Scope::Queue) {
+            self.queue.key(action, view.session)
+        } else {
+            self.act(action, now)
+        };
+        match outcome {
             Outcome::Ignored if unhovered => Outcome::Redraw,
             outcome => outcome,
         }
@@ -194,6 +217,12 @@ impl Ui {
                 self.notify(strings::RESCAN_STARTED.to_owned(), now);
                 Outcome::Run(Command::Rescan)
             }
+            // The Queue page takes its own keys before they get here.
+            Action::AddNext
+            | Action::RemoveNext
+            | Action::MoveUp
+            | Action::MoveDown
+            | Action::Locate => Outcome::Ignored,
             // Pages without a list ignore list keys; overlays handle their own.
             Action::Up
             | Action::Down
@@ -220,7 +249,15 @@ impl Ui {
             return Outcome::Ignored;
         }
         self.page = page;
+        if page == Page::Queue {
+            self.queue.locate();
+        }
         Outcome::Redraw
+    }
+
+    /// Tracks the last frame listed without a known row, to look up.
+    pub fn take_wanted(&mut self) -> Vec<TrackRef> {
+        std::mem::take(&mut self.wanted)
     }
 
     pub fn notify(&mut self, text: String, now: Instant) {
@@ -289,7 +326,7 @@ impl Ui {
                 Page::Local => view.tracks.map(strings::track_count),
                 _ => None,
             };
-            chrome::page_box(
+            let inner = chrome::page_box(
                 frame,
                 page_area,
                 self.page,
@@ -298,6 +335,13 @@ impl Ui {
                 counts,
                 &mut self.targets,
             );
+            let content = inner.inner(Margin::new(CONTENT_INSET, 0));
+            if self.page == Page::Queue {
+                let rows = view.rows.unwrap_or(&NO_ROWS);
+                let (session, theme) = (view.session, self.theme);
+                let columns = &plan.columns;
+                self.queue.draw(frame, content, columns, session, rows, theme, &mut self.wanted);
+            }
             page_area
         };
         if let Some(help) = &self.help {

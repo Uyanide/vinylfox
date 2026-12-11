@@ -7,8 +7,11 @@ use provider::{AudioQuality, Codec};
 use crate::consts::LOCAL_PROVIDER;
 use crate::player::Notice;
 use crate::queue::Repeat;
+use crate::rows::Mark;
+use crate::state::Source;
 use crate::ui::input::Edit;
 use crate::ui::keys::{Action, Scope};
+use crate::ui::layout::Column;
 use crate::ui::page::Page;
 
 pub fn page_label(page: Page) -> &'static str {
@@ -69,6 +72,11 @@ pub fn action(action: Action) -> &'static str {
         Action::PageDown => "下翻页",
         Action::Select => "选中/取消选中",
         Action::Confirm => "确认",
+        Action::AddNext => "加到接下来",
+        Action::RemoveNext => "移出接下来",
+        Action::MoveUp => "提前",
+        Action::MoveDown => "推后",
+        Action::Locate => "定位当前曲目",
         Action::Rescan => "重新扫描曲库",
         Action::HelpSearch => "搜索按键",
         Action::HelpClose => "关闭帮助",
@@ -80,6 +88,7 @@ pub fn scope(scope: Scope) -> &'static str {
     match scope {
         Scope::Global => "全局",
         Scope::List => "列表",
+        Scope::Queue => page_label(Page::Queue),
         Scope::Local => page_label(Page::Local),
         Scope::HelpOverlay => "帮助窗口",
     }
@@ -193,6 +202,47 @@ fn codec_name(codec: Codec) -> &'static str {
         Codec::Wma => "WMA",
         Codec::Musepack => "Musepack",
         _ => "?",
+    }
+}
+
+/// Heads the Next-Up stack on the Queue page.
+pub const NEXT_UP: &str = "接下来播放";
+pub const QUEUE_EMPTY: &str = "队列为空";
+/// Favorites, stored without a name.
+pub const FAVORITES: &str = "我的收藏";
+/// State of the queue's source beside its name.
+pub const BOUND: &str = "已绑定";
+pub const DELETED: &str = "已删除";
+
+/// The source the queue plays, as its header names it.
+pub fn source(source: Option<&Source>) -> String {
+    match source {
+        Some(Source::Playlist { name, .. }) => {
+            format!("歌单「{}」", name.as_deref().unwrap_or(FAVORITES))
+        }
+        Some(Source::Smart { name, .. }) => format!("智能歌单「{name}」"),
+        Some(Source::Deleted { name }) => format!("歌单「{name}」"),
+        Some(Source::Unknown(_)) | None => "播放来源".to_owned(),
+    }
+}
+
+/// A track table's column names.
+pub fn column(column: Column) -> &'static str {
+    match column {
+        Column::Title => "标题",
+        Column::Artist => "艺术家",
+        Column::Album => "专辑",
+        Column::Duration => "时长",
+        Column::Quality => "音质",
+    }
+}
+
+/// Shown in a track row's last column, in place of its value.
+pub fn mark(mark: Mark) -> &'static str {
+    match mark {
+        Mark::Missing => "文件缺失",
+        Mark::Broken => "需重新关联",
+        Mark::Unsupported => "格式不支持",
     }
 }
 

@@ -14,6 +14,7 @@ use crate::consts::INPUT_POLL;
 use crate::library::search::SearchIndex;
 use crate::nowplaying::Details;
 use crate::player::PlayerEvent;
+use crate::rows::TrackRow;
 use crate::worker::Worker;
 
 #[derive(Debug)]
@@ -34,6 +35,8 @@ pub enum AppEvent {
         track: TrackRef,
         details: Details,
     },
+    /// Rows of tracks a list drew, looked up for the UI.
+    Rows(Vec<(TrackRef, TrackRow)>),
 }
 
 #[derive(Debug, Clone, Copy)]
