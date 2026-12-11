@@ -33,6 +33,8 @@ pub struct Session {
     flushed: Instant,
     /// Something happened since then that a coalesced write should catch.
     dirty: bool,
+    /// Counts the writes that carried the source's entries; the restored ones count as one.
+    source_writes: u64,
 }
 
 impl Session {
@@ -60,6 +62,7 @@ impl Session {
             volume: saved.volume,
             flushed: Instant::now(),
             dirty: false,
+            source_writes: 1,
         })
     }
 
@@ -286,6 +289,22 @@ impl Session {
         self.volume
     }
 
+    pub fn source_writes(&self) -> u64 {
+        self.source_writes
+    }
+
+    /// Hands the saved source's total length to `done` on the store thread, after every
+    /// write made so far.
+    pub fn total(&self, done: impl FnOnce(state::Total) + Send + 'static) {
+        let submitted = self.store.submit(move |conn| match state::total(conn) {
+            Ok(total) => done(total),
+            Err(err) => tracing::warn!("cannot sum the queue's durations: {err:#}"),
+        });
+        if let Err(err) = submitted {
+            tracing::warn!("cannot sum the queue's durations: {err:#}");
+        }
+    }
+
     /// Writes at once when a list changed; the rest waits for the next coalesced write.
     fn save_changes(&mut self, snapshots: &Snapshots) {
         let changes = self.player.peek_changes();
@@ -311,6 +330,7 @@ impl Session {
     /// The state to write, with the lists that changed since the last one.
     fn build(&mut self, snapshots: &Snapshots, position: Option<Duration>) -> Write {
         let changes = self.player.take_changes();
+        self.source_writes += u64::from(changes.entries);
         let state = self.player.queue().state();
         let info = |track: &TrackRef| snapshots.get(track).cloned();
         let (deck_cursor, deck_detached) =

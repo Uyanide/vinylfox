@@ -33,6 +33,7 @@ use crate::player::Phase;
 use crate::rows::Rows;
 use crate::session::Session;
 use crate::spectrum::Spectrum;
+use crate::state::Total;
 use crate::ui::help::Help;
 use crate::ui::key::Key;
 use crate::ui::keys::{Action, Keymap, Scope};
@@ -69,6 +70,8 @@ pub struct View<'a> {
     pub details: Option<&'a Details>,
     /// Rows of listed tracks looked up so far.
     pub rows: Option<&'a Rows>,
+    /// The queue's source's total length, once summed for its current entries.
+    pub total: Option<Total>,
 }
 
 pub struct Ui {
@@ -324,6 +327,11 @@ impl Ui {
             };
             let counts = match self.page {
                 Page::Local => view.tracks.map(strings::track_count),
+                Page::Queue => view.session.map(|session| {
+                    let queue = session.player().queue();
+                    let source = queue.play_order().len();
+                    strings::queue_counts(queue.stack().len(), source, view.total)
+                }),
                 _ => None,
             };
             let inner = chrome::page_box(

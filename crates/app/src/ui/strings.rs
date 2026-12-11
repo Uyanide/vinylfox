@@ -8,7 +8,7 @@ use crate::consts::LOCAL_PROVIDER;
 use crate::player::Notice;
 use crate::queue::Repeat;
 use crate::rows::Mark;
-use crate::state::Source;
+use crate::state::{Source, Total};
 use crate::ui::input::Edit;
 use crate::ui::keys::{Action, Scope};
 use crate::ui::layout::Column;
@@ -32,6 +32,22 @@ pub fn too_small(width: u16, height: u16, min_width: u16, min_height: u16) -> St
 
 pub fn track_count(count: usize) -> String {
     format!("{count} 首")
+}
+
+/// The Queue page's counts: the stack while it has entries, the source and its length; a
+/// length missing some durations is a lower bound.
+pub fn queue_counts(stack: usize, source: usize, total: Option<Total>) -> String {
+    let mut parts = Vec::new();
+    if stack > 0 {
+        parts.push(format!("接下来 {stack}"));
+    }
+    parts.push(track_count(source));
+    match total {
+        Some(total) if total.known == source && source > 0 => parts.push(clock(total.duration)),
+        Some(total) if total.known > 0 => parts.push(format!("至少 {}", clock(total.duration))),
+        _ => {}
+    }
+    parts.join(SEPARATOR)
 }
 
 /// What a player notice tells the user; a lower layer's reason goes only to the log.

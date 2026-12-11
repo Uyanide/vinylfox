@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use engine::{Engine, OutputConfig};
@@ -23,6 +23,7 @@ use crate::nowplaying::{Details, Lookup};
 use crate::player::{Player, PlayerEvent, Providers};
 use crate::rows::Rows;
 use crate::session::Session;
+use crate::state::Total;
 use crate::store::{self, Store};
 use crate::terminal::{self, Tui};
 use crate::ui::{self, Outcome, Ui, View};
@@ -46,6 +47,7 @@ pub fn run(store: Store, db: &Path, config: &Config, config_file: &Path) -> Resu
     let mut session = start_playback(&store, db, &config.playback, &runtime, &tx);
     let stop = Arc::new(AtomicBool::new(false));
     let lookup_tx = tx.clone();
+    let loop_tx = tx.clone();
     let result = event::spawn_signals(&runtime, tx.clone())
         .and_then(|()| terminal::enter())
         .and_then(|mut tui| {
@@ -55,7 +57,14 @@ pub fn run(store: Store, db: &Path, config: &Config, config_file: &Path) -> Resu
                 let lookup = store::open_reader(db)
                     .map(|conn| Lookup::new(conn, runtime.handle().clone(), lookup_tx));
                 let result = lookup.and_then(|lookup| {
-                    event_loop(&mut tui, &mut ui, &rx, session.as_mut(), &library, &lookup)
+                    event_loop(
+                        &mut tui,
+                        &mut ui,
+                        (&loop_tx, &rx),
+                        session.as_mut(),
+                        &library,
+                        &lookup,
+                    )
                 });
                 // Both threads stop concurrently and share one join deadline.
                 let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
@@ -113,7 +122,7 @@ fn start_playback(
 fn event_loop(
     tui: &mut Tui,
     ui: &mut Ui,
-    rx: &Receiver<AppEvent>,
+    (tx, rx): (&Sender<AppEvent>, &Receiver<AppEvent>),
     mut session: Option<&mut Session>,
     library: &Library,
     lookup: &Lookup,
@@ -126,6 +135,9 @@ fn event_loop(
     let mut asked: Option<TrackRef> = None;
     let mut details: Option<(TrackRef, Details)> = None;
     let mut rows = Rows::default();
+    // The source's total, with the source write it counts, and the last write asked about.
+    let mut total: Option<(u64, Total)> = None;
+    let mut asked_total = 0;
     let mut shown_second = None;
     loop {
         let current = session.as_deref().and_then(|s| s.player().queue().current());
@@ -134,6 +146,18 @@ fn event_loop(
             lookup.request(current.clone().expect("checked"));
         }
         asked.clone_from(&current);
+        if let Some(session) = session.as_deref()
+            && session.source_writes() != asked_total
+        {
+            let (writes, tx) = (session.source_writes(), tx.clone());
+            session.total(move |total| {
+                let _ = tx.send(AppEvent::SourceTotal { writes, total });
+            });
+            asked_total = writes;
+        }
+        let source_writes = session.as_deref().map(Session::source_writes);
+        let shown_total =
+            total.filter(|(writes, _)| Some(*writes) == source_writes).map(|(_, total)| total);
         // Kept for a track no longer current, they would show again, stale, when it returns.
         if details.as_ref().is_some_and(|(track, _)| Some(track) != current.as_ref()) {
             details = None;
@@ -141,13 +165,27 @@ fn event_loop(
         let second = session.as_deref().and_then(|s| s.player().position()).map(|at| at.as_secs());
         dirty |= second != shown_second;
         let animating = {
-            let view = view(&search, session.as_deref(), current.as_ref(), details.as_ref(), &rows);
+            let view = view(
+                &search,
+                session.as_deref(),
+                current.as_ref(),
+                details.as_ref(),
+                &rows,
+                shown_total,
+            );
             ui.animating(&view)
         };
         let now = Instant::now();
         dirty |= animating && now >= next_frame;
         if dirty {
-            let view = view(&search, session.as_deref(), current.as_ref(), details.as_ref(), &rows);
+            let view = view(
+                &search,
+                session.as_deref(),
+                current.as_ref(),
+                details.as_ref(),
+                &rows,
+                shown_total,
+            );
             terminal::draw(tui, &mut last_frame, |frame| ui.draw(frame, &view, now))?;
             let wanted = rows.ask(ui.take_wanted());
             if !wanted.is_empty() {
@@ -179,13 +217,23 @@ fn event_loop(
                     dirty = true;
                 }
             }
+            Ok(AppEvent::SourceTotal { writes, total: found }) => {
+                total = Some((writes, found));
+                dirty = true;
+            }
             Ok(AppEvent::Rows(found)) => {
                 rows.insert(found);
                 dirty = true;
             }
             Ok(AppEvent::Key(_) | AppEvent::Mouse(_)) => {
-                let view =
-                    view(&search, session.as_deref(), current.as_ref(), details.as_ref(), &rows);
+                let view = view(
+                    &search,
+                    session.as_deref(),
+                    current.as_ref(),
+                    details.as_ref(),
+                    &rows,
+                    shown_total,
+                );
                 let outcome = match event {
                     Ok(AppEvent::Key(key)) => ui.key(key, &view, now),
                     Ok(AppEvent::Mouse(mouse)) => ui.mouse(mouse, &view, now),
@@ -231,10 +279,11 @@ fn view<'a>(
     current: Option<&TrackRef>,
     details: Option<&'a (TrackRef, Details)>,
     rows: &'a Rows,
+    total: Option<Total>,
 ) -> View<'a> {
     let details = details.filter(|(track, _)| Some(track) == current).map(|(_, details)| details);
     let tracks = search.as_deref().map(SearchIndex::track_count);
-    View { tracks, session, details, rows: Some(rows) }
+    View { tracks, session, details, rows: Some(rows), total }
 }
 
 /// Debug aid for "no thread outlives shutdown": expect 1 (main).

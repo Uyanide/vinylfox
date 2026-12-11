@@ -15,6 +15,7 @@ use crate::library::search::SearchIndex;
 use crate::nowplaying::Details;
 use crate::player::PlayerEvent;
 use crate::rows::TrackRow;
+use crate::state::Total;
 use crate::worker::Worker;
 
 #[derive(Debug)]
@@ -37,6 +38,11 @@ pub enum AppEvent {
     },
     /// Rows of tracks a list drew, looked up for the UI.
     Rows(Vec<(TrackRef, TrackRow)>),
+    /// The saved source's total length, as of the session's `writes`-th source write.
+    SourceTotal {
+        writes: u64,
+        total: Total,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
