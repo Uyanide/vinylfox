@@ -96,15 +96,26 @@ fn read_inner(path: &Path) -> Result<TrackMeta> {
         }
     };
     let properties = file.properties();
+    let mut duration = properties.duration();
     let quality = codec.and_then(|codec| {
         if is_lossless(codec) {
             let sample_rate = properties.sample_rate()?;
-            Some(AudioQuality::Lossless { codec, bits: properties.bit_depth(), sample_rate })
-        } else {
-            Some(AudioQuality::Lossy { codec, bitrate_kbps: properties.audio_bitrate() })
+            return Some(AudioQuality::Lossless {
+                codec,
+                bits: properties.bit_depth(),
+                sample_rate,
+            });
         }
+        // `lofty` gives declared bitrates for some formats and estimated lengths for others.
+        let measured = engine::measure(path).ok();
+        duration = measured.as_ref().and_then(|info| info.duration).unwrap_or(duration);
+        let bitrate_kbps = match measured.and_then(|info| info.quality) {
+            Some(AudioQuality::Lossy { bitrate_kbps, .. }) => bitrate_kbps,
+            _ => None,
+        };
+        Some(AudioQuality::Lossy { codec, bitrate_kbps })
     });
-    let mut meta = TrackMeta { duration: properties.duration(), quality, ..TrackMeta::default() };
+    let mut meta = TrackMeta { duration, quality, ..TrackMeta::default() };
     if let Some(tag) = file.primary_tag().or_else(|| file.first_tag()) {
         fill_from_tag(&mut meta, tag);
     }
@@ -269,18 +280,16 @@ mod tests {
             let quality = read(&fixture(name)).unwrap().quality;
             assert_eq!(quality, Some(lossless(codec, bits, rate)), "{name}");
         }
-        // Bitrates of 0.2 s silence say nothing about real files; check the codec only.
-        for (name, codec) in [
-            ("cbr320.mp3", Codec::Mp3),
-            ("aac.m4a", Codec::Aac),
-            ("vorbis.ogg", Codec::Vorbis),
-            ("opus.opus", Codec::Opus),
-        ] {
-            let quality = read(&fixture(name)).unwrap().quality;
+        // A lossy file's bitrate and length are the engine's: a played file shows the same.
+        for name in ["cbr320.mp3", "aac.m4a", "vorbis.ogg", "opus.opus"] {
+            let meta = read(&fixture(name)).unwrap();
+            let measured = engine::measure(&fixture(name)).unwrap();
             assert!(
-                matches!(quality, Some(AudioQuality::Lossy { codec: c, .. }) if c == codec),
-                "{name}: {quality:?}"
+                matches!(measured.quality, Some(AudioQuality::Lossy { bitrate_kbps: Some(_), .. })),
+                "{name}: {:?}",
+                measured.quality
             );
+            assert_eq!((meta.quality, Some(meta.duration)), (measured.quality, measured.duration));
         }
     }
 }

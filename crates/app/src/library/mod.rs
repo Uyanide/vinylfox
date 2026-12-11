@@ -614,6 +614,10 @@ mod tests {
         assert_eq!(ids.len(), 4);
         assert_eq!(sync(&roots), stats(0, 4));
         assert_eq!(changes(), written, "unchanged rescan must not write");
+        let measure_again = include_str!("../../migrations/007_lossy_measure.sql");
+        handle.call(move |conn| conn.execute_batch(measure_again)).unwrap().unwrap();
+        assert_eq!(sync(&roots), stats(1, 3), "lossy files alone are read again");
+        assert_eq!(track_ids(&handle, dir.path()), ids);
 
         fs::copy(fixture("flac24.flac"), root.join("flac16.flac")).unwrap();
         assert_eq!(sync(&roots), stats(1, 3));
