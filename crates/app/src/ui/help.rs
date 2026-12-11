@@ -297,7 +297,7 @@ mod tests {
     #[test]
     fn query_matches_keys_descriptions_and_config_keys() {
         let next = strings::action(Action::Next);
-        assert!(descriptions(Page::Play, "xiayi").contains(&next), "pinyin");
+        assert!(descriptions(Page::Play, "xiaqu").contains(&next), "pinyin");
         assert!(descriptions(Page::Play, "global.next").contains(&next), "config key");
         assert!(descriptions(Page::Play, "SPACE").contains(&strings::action(Action::Select)));
         assert!(descriptions(Page::Play, "zzzz").is_empty());

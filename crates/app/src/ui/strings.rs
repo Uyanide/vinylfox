@@ -52,8 +52,8 @@ pub fn action(action: Action) -> &'static str {
         Action::Quit => QUIT,
         Action::Help => "帮助",
         Action::PlayPause => "播放/暂停",
-        Action::Next => "下一首",
-        Action::Previous => "上一首",
+        Action::Next => "下曲",
+        Action::Previous => "上曲",
         Action::SeekBackward => "快退",
         Action::SeekForward => "快进",
         Action::VolumeDown => "音量减小",
@@ -116,8 +116,8 @@ pub const VOLUME: &str = "音量";
 pub const COMMAND_FAILED: &str = "操作失败, 原因见日志";
 
 /// Labels of the playback controls; each names its control, whatever state it is in.
-pub const PREVIOUS: &str = "上一首";
-pub const NEXT: &str = "下一首";
+pub const PREVIOUS: &str = "上曲";
+pub const NEXT: &str = "下曲";
 pub const PLAY: &str = "播放";
 pub const SHUFFLE: &str = "随机";
 pub const FAVORITE: &str = "收藏";
