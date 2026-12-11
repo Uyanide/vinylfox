@@ -298,9 +298,11 @@ impl Player {
         }
     }
 
-    pub fn move_next(&mut self, id: StackId, to: usize) {
-        self.queue.move_next(id, to);
+    /// Moves a stack entry to play order index `to`; `false` when it is not in the stack.
+    pub fn move_next(&mut self, id: StackId, to: usize) -> bool {
+        let moved = self.queue.move_next(id, to);
         self.line_up();
+        moved
     }
 
     pub fn set_repeat(&mut self, repeat: Repeat) {

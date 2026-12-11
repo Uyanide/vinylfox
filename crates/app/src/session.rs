@@ -172,7 +172,9 @@ impl Session {
 
     /// Plays stack entry `id` now; the rest of the stack stays as it was.
     pub fn play_next_now(&mut self, id: StackId) {
-        self.player.move_next(id, 0);
+        if !self.player.move_next(id, 0) {
+            return;
+        }
         self.player.next();
         self.save_changes(&Snapshots::new());
     }
