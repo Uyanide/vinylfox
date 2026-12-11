@@ -232,6 +232,8 @@ pub const ROW_PLAY: &str = "播放";
 pub const ROW_REMOVE: &str = "移出";
 pub const ROW_SKIP: &str = "跳过";
 pub const QUEUE_EMPTY: &str = "队列为空";
+/// The queue pane over a source with no entries, while 待播 still lists something.
+pub const SOURCE_EMPTY: &str = "没有曲目";
 /// Favorites, stored without a name.
 pub const FAVORITES: &str = "我的收藏";
 /// State of the queue's source beside its name.

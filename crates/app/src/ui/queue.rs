@@ -294,6 +294,10 @@ impl QueuePage {
             };
             row(y, &entry.track, look);
         }
+        if entries.is_empty() && queue_area.height > 0 {
+            let line = Line::from(strings::SOURCE_EMPTY).style(theme.text());
+            chrome::put(frame, line, area.x + GUTTER, queue_area.y, area.right());
+        }
 
         let hint = |action, label| keymap.keys(action).first().map(|key| (key.to_string(), label));
         let mut state = Vec::new();
