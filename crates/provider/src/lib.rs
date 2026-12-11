@@ -85,7 +85,8 @@ pub struct Gain {
 
 /// Measured stream properties, comparable across providers.
 ///
-/// A provider may declare one before playback; the value measured on open wins.
+/// A lossy bitrate is the audio's bytes over its duration, an average over the whole stream.
+/// A provider's quality tier is no such value: it bounds the bandwidth a platform grants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AudioQuality {
     Lossy { codec: Codec, bitrate_kbps: Option<u32> },

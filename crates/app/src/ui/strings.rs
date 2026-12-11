@@ -178,11 +178,12 @@ pub fn clock(time: Duration) -> String {
     }
 }
 
-/// `FLAC 16/44.1`, `MP3 320k`: what the stream is, whatever part of it plays.
+/// `FLAC 16/44.1`, `MP3 ~152k`: what the stream is, whatever part of it plays; a lossy bitrate
+/// is the whole stream's average, never a fixed rate.
 pub fn quality(quality: &AudioQuality) -> String {
     match *quality {
         AudioQuality::Lossy { codec, bitrate_kbps } => match bitrate_kbps {
-            Some(kbps) => format!("{} {kbps}k", codec_name(codec)),
+            Some(kbps) => format!("{} ~{kbps}k", codec_name(codec)),
             None => codec_name(codec).to_owned(),
         },
         AudioQuality::Lossless { codec, bits, sample_rate } => {
@@ -286,8 +287,8 @@ mod tests {
         let hires =
             AudioQuality::Lossless { codec: Codec::Flac, bits: Some(24), sample_rate: 96_000 };
         assert_eq!(quality(&hires), "FLAC 24/96");
-        let mp3 = AudioQuality::Lossy { codec: Codec::Mp3, bitrate_kbps: Some(320) };
-        assert_eq!(quality(&mp3), "MP3 320k");
+        let mp3 = AudioQuality::Lossy { codec: Codec::Mp3, bitrate_kbps: Some(152) };
+        assert_eq!(quality(&mp3), "MP3 ~152k");
         assert_eq!(clock(Duration::from_secs(187)), "3:07");
         assert_eq!(clock(Duration::from_secs(3723)), "1:02:03");
     }
