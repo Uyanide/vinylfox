@@ -53,7 +53,7 @@ pub fn page_box(
     tabs(frame, area, page, keymap, theme, targets);
     box_hints(frame, area, page, keymap, theme);
     if let Some(counts) = counts {
-        let line = padded(vec![Span::raw(counts)]).style(theme.text());
+        let line = padded(vec![Span::raw(counts)]).style(theme.detail());
         let x = area.right().saturating_sub(LABEL_INSET + width(&line));
         put(frame, line, x, area.bottom() - 1, area.right());
     }

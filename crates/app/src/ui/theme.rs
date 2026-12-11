@@ -26,9 +26,6 @@ const STRUCTURE: Color = Color::DarkGray;
 
 /// One style per identity of what is drawn; every element takes one, so none inherits the
 /// cell under it.
-///
-/// Text differs by hue, weight and reversal, never by brightness: how bright a palette gray
-/// is depends on the terminal's theme.
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     accent: Color,
@@ -40,9 +37,14 @@ impl Theme {
         Self { accent: Color::Indexed(accent) }
     }
 
-    /// Anything read: content, details, labels, messages.
+    /// Anything read: content, labels, messages.
     pub fn text(self) -> Style {
         Style::new().fg(TEXT)
+    }
+
+    /// What backs up the text next to it.
+    pub fn detail(self) -> Style {
+        Style::new().fg(TEXT).add_modifier(Modifier::DIM)
     }
 
     /// A key spelling, wherever it is shown.

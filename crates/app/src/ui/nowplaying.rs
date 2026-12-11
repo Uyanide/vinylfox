@@ -199,7 +199,9 @@ impl Block<'_> {
         let preview = mark.zip(duration).map(|(x, of)| mouse::seek_to(of, mouse::share(bar, x)));
         let middle = match (preview, track.and_then(|t| t.bitrate)) {
             (Some(to), _) => Some(self.middle(strings::clock(to), self.theme.hover())),
-            (None, Some(kbps)) => Some(self.middle(strings::live_bitrate(kbps), self.theme.text())),
+            (None, Some(kbps)) => {
+                Some(self.middle(strings::live_bitrate(kbps), self.theme.detail()))
+            }
             (None, None) => None,
         };
         row(frame, self.times(position, duration, middle, area.width), times_y);
@@ -244,7 +246,7 @@ impl Block<'_> {
             (_, None) => None,
         };
         let caption: Vec<String> = quality.into_iter().chain([track.provider.clone()]).collect();
-        Line::styled(text::fit(&caption.join(strings::SEPARATOR), width), self.theme.text())
+        Line::styled(text::fit(&caption.join(strings::SEPARATOR), width), self.theme.detail())
     }
 
     /// A bar `share` (`0.0..=1.0`) filled, its cell `mark` (counted from 0) under the pointer.

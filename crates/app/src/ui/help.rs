@@ -120,7 +120,7 @@ impl Help {
         let title = chrome::padded(vec![Span::raw(strings::HELP_TITLE)]).style(theme.heading());
         chrome::put(frame, title, window.x + LABEL_INSET, window.y, window.right());
         let path = strings::config_file(&self.config_file.display().to_string());
-        let path = chrome::padded(vec![Span::raw(path)]).style(theme.text());
+        let path = chrome::padded(vec![Span::raw(path)]).style(theme.detail());
         let right = window.right().saturating_sub(LABEL_INSET);
         chrome::put(frame, path, window.x + LABEL_INSET, window.bottom() - 1, right);
 
@@ -185,7 +185,7 @@ impl Help {
                     let description = Line::from(*description).style(theme.text());
                     chrome::put(frame, description, description_x, y, table.right());
                     if show_config && !config_key.is_empty() {
-                        let line = Line::from(config_key.as_str()).style(theme.text());
+                        let line = Line::from(config_key.as_str()).style(theme.detail());
                         chrome::put(frame, line, config_x, y, table.right());
                     }
                 }
