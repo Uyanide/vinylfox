@@ -89,3 +89,17 @@ mkvpropedit --quiet spec.mka --tags global:spec-tags.xml
 # ID3v2 with the title only, then an ID3v1 block that alone names the album.
 probe -c:a libmp3lame -id3v2_version 3 -write_id3v1 0 -metadata title=Title id3.mp3
 printf 'TAG%-30s%-30s%-30s%-4s%-30s\377' '' '' Album '' '' >> id3.mp3
+
+# Non-audio bytes the bitrate must leave out: an ID3 cover and a Matroska attachment, each of
+# noise so it barely compresses.
+ffmpeg -nostdin -hide_banner -loglevel error -y \
+    -f lavfi -i "nullsrc=s=96x96,geq=random(1)*255:128:128" -frames:v 1 -q:v 2 cover.jpg
+ffmpeg -nostdin -hide_banner -loglevel error -y -i sine.mp3 -i cover.jpg -map 0 -map 1 \
+    -c copy -id3v2_version 3 -metadata:s:v comment="Cover (front)" cover.mp3
+ffmpeg -nostdin -hide_banner -loglevel error -y -i sine.opus \
+    -attach cover.jpg -metadata:s:t mimetype=image/jpeg -c copy cover.mka
+rm cover.jpg
+# VBR without a Xing header, loud then quiet: the first frames overstate the average size.
+ffmpeg -nostdin -hide_banner -loglevel error -y \
+    -f lavfi -i "anoisesrc=c=pink:a=0.5:d=1,afade=t=out:d=1" -ac 2 \
+    -c:a libmp3lame -q:a 0 -write_xing 0 noxing.mp3

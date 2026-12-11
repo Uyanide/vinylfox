@@ -1,4 +1,5 @@
-//! Matroska tags as written in practice: by the spec, and by ffmpeg.
+//! Matroska tags as written in practice (by the spec, and by ffmpeg), and what symphonia
+//! parses but does not expose, read by hand.
 //!
 //! ffmpeg puts the title into the segment info and the other tags at album level under its own
 //! names (`ALBUM`, `ALBUM_ARTIST`, `DISC`, `REPLAYGAIN_TRACK_GAIN`); spec values win.
@@ -91,17 +92,39 @@ fn parse_number(value: &str) -> Option<u32> {
     value.split('/').next()?.trim().parse().ok()
 }
 
-/// The segment title, read by hand: symphonia parses it but does not expose it.
-fn segment_title(path: &Path) -> Option<String> {
+/// Bytes the clusters take, their block headers included; `None` when one has no size.
+pub(crate) fn cluster_bytes(path: &Path) -> Option<u64> {
+    let (mut reader, size) = segment(path)?;
+    let len = reader.get_ref().metadata().ok()?.len();
+    let start = reader.stream_position().ok()?;
+    let end = size.map_or(len, |size| start.saturating_add(size).min(len));
+    let mut total = 0;
+    while reader.stream_position().ok()? < end {
+        let (id, size) = header(&mut reader)?;
+        let size = size?;
+        if id == ID_CLUSTER {
+            total += size;
+        }
+        reader.seek_relative(i64::try_from(size).ok()?).ok()?;
+    }
+    Some(total)
+}
+
+/// A reader at the start of the segment's children, and the segment's size when known.
+fn segment(path: &Path) -> Option<(BufReader<File>, Option<u64>)> {
     let mut reader = BufReader::new(File::open(path).ok()?);
     let (id, size) = header(&mut reader)?;
     if id != ID_EBML {
         return None;
     }
     reader.seek_relative(i64::try_from(size?).ok()?).ok()?;
-    if header(&mut reader)?.0 != ID_SEGMENT {
-        return None;
-    }
+    let (id, size) = header(&mut reader)?;
+    (id == ID_SEGMENT).then_some((reader, size))
+}
+
+/// The segment title: symphonia parses it but does not expose it.
+fn segment_title(path: &Path) -> Option<String> {
+    let (mut reader, _) = segment(path)?;
     // Info comes before the first cluster; an element of unknown size cannot be skipped.
     let info_end = loop {
         let (id, size) = header(&mut reader)?;

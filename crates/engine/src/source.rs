@@ -22,7 +22,7 @@ use symphonia_common::apple::audio::alac::MagicCookie;
 
 use crate::downmix::Downmix;
 use crate::gain;
-use crate::{Error, TrackInfo};
+use crate::{Error, TrackInfo, measure};
 
 // Decoded before a seek target and dropped, for codecs whose frames overlap earlier ones.
 /// MPEG audio: two frames; one is measured enough.
@@ -79,7 +79,7 @@ pub fn open(source: &Source) -> Result<Track, Error> {
     let format = open_format(path)?;
     let mut audio = AudioTrack::of(format.as_ref())?;
     // The whole file's, before a segment narrows the duration.
-    estimate_bitrate(&mut audio.info, path);
+    measure::lossy(&mut audio.info, format.as_ref(), audio.id, path);
     let mut params = audio.params.clone();
     let mut shift = 0;
     let mut header_gain = 1.0;
@@ -201,20 +201,9 @@ fn preroll(codec: AudioCodecId, rate: u32) -> u64 {
     }
 }
 
-/// Gives a lossy track without a bitrate the file's average: its size over its duration.
-pub fn estimate_bitrate(info: &mut TrackInfo, path: &Path) {
-    if let (Some(AudioQuality::Lossy { bitrate_kbps: bitrate @ None, .. }), Some(duration)) =
-        (&mut info.quality, info.duration)
-        && let Ok(metadata) = std::fs::metadata(path)
-    {
-        *bitrate = estimate_kbps(metadata.len(), duration);
-    }
-}
-
-/// `None` when degenerate headers give no plausible rate (0, or beyond `u32`).
-fn estimate_kbps(size: u64, duration: Duration) -> Option<u32> {
-    let kbps = (size as f64 * 8.0 / 1000.0 / duration.as_secs_f64()).round();
-    (1.0..=f64::from(u32::MAX)).contains(&kbps).then_some(kbps as u32)
+/// `None` for a negative time or one beyond `u64` nanoseconds.
+pub(crate) fn std_duration(time: Time) -> Option<Duration> {
+    u64::try_from(time.as_nanos()).ok().map(Duration::from_nanos)
 }
 
 /// Reads the container headers; no decoder is created.
@@ -262,8 +251,7 @@ impl AudioTrack {
             (Some(base), Some(duration)) => base.calc_duration(duration),
             _ => media.time_base.zip(media.duration).and_then(|(base, d)| base.calc_duration(d)),
         };
-        let duration =
-            duration.and_then(|time| u64::try_from(time.as_nanos()).ok()).map(Duration::from_nanos);
+        let duration = duration.and_then(std_duration);
         let channels = params.channels.as_ref().map(|layout| layout.count());
         let info = TrackInfo { quality: quality(params, rate), duration, channels };
         let (id, time_base, delay) = (track.id, track.time_base, track.delay);
@@ -312,7 +300,7 @@ const PCM: &[AudioCodecId] = &[
 
 /// Measured quality; `None` for codecs outside `Codec`.
 ///
-/// A lossy bitrate is left to `estimate_bitrate`: the headers do not state it.
+/// A lossy bitrate is left to `measure`: the headers do not state it.
 fn quality(params: &AudioCodecParameters, rate: u32) -> Option<AudioQuality> {
     let id = params.codec;
     // Containers report 0 bits for compressed audio; ALAC states its depth in the cookie.

@@ -12,6 +12,7 @@ mod downmix;
 mod error;
 mod gain;
 mod matroska;
+mod measure;
 mod output;
 mod probe;
 mod resample;
@@ -34,6 +35,7 @@ use provider::{AudioQuality, Source};
 
 pub use error::Error;
 pub use gain::{ReplayGainMode, ReplayGainSettings};
+pub use measure::measure;
 pub use output::{OutputConfig, OutputDevice, devices, hosts};
 pub use probe::{Probe, Tags, probe};
 pub use tap::HEARD_MAX;

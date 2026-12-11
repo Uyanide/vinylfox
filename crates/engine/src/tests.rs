@@ -15,6 +15,9 @@ const RAMP_FRAMES: usize = RATE as usize / 2;
 /// Frames at both ends where the resampler filter bends the ramp.
 const EDGE: usize = 1000;
 const TIMEOUT: Duration = Duration::from_secs(5);
+/// Largest share container framing adds to a measured bitrate; Matroska block headers are
+/// the most, 2.6% for Opus [measured].
+const PAYLOAD_FRAMING: f64 = 0.04;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
@@ -134,19 +137,65 @@ fn seeks_land_on_the_exact_sample() {
 }
 
 #[test]
-fn a_lossy_track_opens_with_its_average_bitrate() {
+fn a_lossy_track_opens_with_its_measured_bitrate() {
     let (mut engine, mut output, events) = engine();
-    engine.load(source("sine.mp3"));
+    engine.load(source("cover.mp3"));
     output.render(RATE as usize / 20);
     let Ok(Event::Started { info, .. }) = events.recv_timeout(TIMEOUT) else {
         panic!("expected a start");
     };
-    let Some(AudioQuality::Lossy { bitrate_kbps: Some(kbps), .. }) = info.quality else {
-        panic!("{:?}", info.quality);
+    assert_eq!(info, measure(&fixture("cover.mp3")).unwrap());
+}
+
+/// Bytes and length of the default audio track's packets, length untrimmed.
+fn packets(name: &str) -> (u64, Duration) {
+    let mut format = source::open_format(&fixture(name)).unwrap();
+    let track = format.default_track(symphonia::core::formats::TrackType::Audio).unwrap();
+    let (id, base) = (track.id, track.time_base.unwrap());
+    let (mut bytes, mut units) = (0, 0);
+    while let Ok(Some(packet)) = format.next_packet() {
+        if packet.track_id == id {
+            bytes += packet.data.len() as u64;
+            units += packet.dur.get();
+        }
+    }
+    let time = base.calc_duration(units.into()).unwrap();
+    (bytes, source::std_duration(time).unwrap())
+}
+
+#[test]
+fn lossy_bitrate_counts_the_audio_alone() {
+    let kbps = |name| match measure(&fixture(name)).unwrap().quality {
+        Some(AudioQuality::Lossy { bitrate_kbps: Some(kbps), .. }) => f64::from(kbps),
+        other => panic!("{name}: {other:?}"),
     };
-    let size = std::fs::metadata(fixture("sine.mp3")).unwrap().len();
-    let secs = info.duration.unwrap().as_secs_f64();
-    assert_eq!(f64::from(kbps), (size as f64 * 8.0 / 1000.0 / secs).round());
+    assert_eq!(kbps("cover.mp3"), kbps("sine.mp3"), "the cover counts");
+    // Container framing (Ogg pages, Matroska blocks) is counted with the audio.
+    for name in ["sine.mp3", "cover.mp3", "sine.m4a", "sine.ogg", "sine.opus", "cover.mka"] {
+        let (bytes, _) = packets(name);
+        let duration = measure(&fixture(name)).unwrap().duration.unwrap();
+        let exact = bytes as f64 * 8.0 / 1000.0 / duration.as_secs_f64();
+        let off = (kbps(name) - exact) / exact;
+        assert!((0.0..PAYLOAD_FRAMING).contains(&off.abs()), "{name}: {off:+.4}");
+    }
+}
+
+#[test]
+fn an_mpeg_stream_without_a_frame_count_takes_its_packets_length() {
+    let path = fixture("noxing.mp3");
+    let estimated = source::AudioTrack::of(source::open_format(&path).unwrap().as_ref())
+        .unwrap()
+        .info
+        .duration
+        .unwrap();
+    let (bytes, length) = packets("noxing.mp3");
+    assert!(estimated.abs_diff(length) > ms(20), "the estimate is exact: {estimated:?}");
+    let info = measure(&path).unwrap();
+    assert_eq!(info.duration, Some(length));
+    let kbps = (bytes as f64 * 8.0 / 1000.0 / length.as_secs_f64()).round() as u32;
+    assert!(
+        matches!(info.quality, Some(AudioQuality::Lossy { bitrate_kbps: Some(k), .. }) if k == kbps)
+    );
 }
 
 #[test]

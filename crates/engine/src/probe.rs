@@ -6,13 +6,11 @@ use symphonia::core::formats::well_known::FORMAT_ID_MKV;
 use symphonia::core::meta::{Metadata, MetadataRevision, StandardTag, Tag};
 
 use crate::source::{self, AudioTrack};
-use crate::{Error, TrackInfo, matroska};
+use crate::{Error, TrackInfo, matroska, measure};
 
 /// Header facts of one file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Probe {
-    /// A lossy bitrate is estimated as size * 8 / duration; covers and other attachments
-    /// inflate it.
     pub info: TrackInfo,
     pub tags: Tags,
 }
@@ -59,8 +57,9 @@ impl Tags {
 
 pub fn probe(path: &Path) -> Result<Probe, Error> {
     let mut format = source::open_format(path)?;
-    let mut info = AudioTrack::of(format.as_ref())?.info;
-    source::estimate_bitrate(&mut info, path);
+    let audio = AudioTrack::of(format.as_ref())?;
+    let mut info = audio.info;
+    measure::lossy(&mut info, format.as_ref(), audio.id, path);
     let matroska = format.format_info().format == FORMAT_ID_MKV;
     // Tags aimed at a track name it by an id the reader does not map to its tracks.
     let single = format.tracks().len() == 1;
