@@ -6,14 +6,11 @@
 
 ## Rules
 
-- VCS is jj (colocated with git); git commands are fine. A detached HEAD in git is the normal state under jj: expected, not something to report or fix. Never move `master` (or any bookmark) on the side.
+- VCS is jj (colocated with git); git commands are fine. A detached HEAD in git is the normal state under jj: expected, not something to report or fix.
 - Committed files and commit messages never reference milestones (e.g. `M1.4`) or anything that exists only in `docs/` (file names, section names, terms defined there).
-- Commit messages are written in English and follow Conventional Commits (`type(scope): summary`); UI text they quote (e.g. a pane's name) stays as the UI shows it. The body explains what changed and why; it never reports routine verification (tests, fmt, clippy, CI passing).
-- Never push anything (no `jj git push`, no `git push`); pushing is left to the user.
+- Commit messages are written in English; UI text they quote (e.g. a pane's name) stays as the UI shows it. The body explains what changed and why; it never reports routine verification (tests, fmt, clippy, CI passing).
 - Half-width punctuation in every file, everywhere, except in UI text literals, which may use full-width punctuation (e.g. 「」 quotes), and in quotes of them. Characters that are data themselves (e.g. separator literals) stay as they are.
 - Code comments and doc comments are written in English; UI text they quote stays as the UI shows it.
-- In code files (source, comments, string literals, manifests), the project name appears only in Cargo package names and the identity section of `crates/app/src/consts.rs`; everything else refers to it through those constants or the crate aliases `engine` / `provider`. Docs and log output may mention it freely.
-- Comments stay short: one comment paragraph (doc comments included) is at most 2 lines; when there is more to say, split into paragraphs or a list.
 - Comments, doc comments, and docs carry information the reader cannot get from names, types, or code. Define things by what they are (the membership criterion), not by listing what they are not; a negative statement stays only when a reader would plausibly expect the excluded thing, and then it gives the reason or the actual behavior. Put a trap next to the code that enforces it, not in the interface description.
 - Comments and docs state the current behavior; what changed and why belongs in the commit message. Words such as "no longer", "previously", "fixed", "instead of the old ..." signal history leaking in.
 - Tests stay lean: test only behavior that can realistically break.
