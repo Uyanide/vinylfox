@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Checks that commit subjects follow Conventional Commits.
+#
+# check-commit-msg < message        checks one message
+# check-commit-msg <base> <head>    checks every commit in base..head, or head alone when
+#                                   base is empty, all zeros or unknown (a new branch)
+set -euo pipefail
+
+types='feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert'
+
+# Prints the problem of the message on stdin, labeled with $1, and fails when it has one.
+check() {
+    local msg subject
+    msg=$(cat)
+    subject=${msg%%$'\n'*}
+    if ! grep -qE "^($types)(\([^()]+\))?!?: [^ ]" <<<"$subject"; then
+        echo "$1: subject is not 'type(scope): summary': $subject"
+        return 1
+    fi
+}
+
+if [[ $# -eq 0 ]]; then
+    check message
+    exit
+fi
+
+base=$1 head=$2
+if [[ -z $base || $base =~ ^0+$ ]] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+    commits=$head
+else
+    commits=$(git rev-list --no-merges "$base..$head")
+fi
+
+status=0
+for c in $commits; do
+    git log -1 --format=%B "$c" | check "$(git log -1 --format=%h "$c")" || status=1
+done
+exit $status
