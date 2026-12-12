@@ -1,0 +1,54 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(git push *)",
+      "Bash(jj git push *)",
+      "Bash(jj bookmark set *)",
+      "Bash(jj bookmark s *)",
+      "Bash(jj bookmark move *)",
+      "Bash(jj bookmark m *)",
+      "Bash(jj b set *)",
+      "Bash(jj b s *)",
+      "Bash(jj b move *)",
+      "Bash(jj b m *)",
+      "Bash(git branch -f *)",
+      "Bash(git branch --force *)",
+      "Bash(git update-ref *)",
+      "Bash(git checkout -B *)",
+      "Bash(git switch -C *)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/docs-flat.sh"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/check-new-commits.sh pre"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/check-new-commits.sh post"
+          }
+        ]
+      }
+    ]
+  }
+}
