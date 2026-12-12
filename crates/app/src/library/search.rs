@@ -282,6 +282,7 @@ mod tests {
     /// Acceptance: `cargo test --release -- --ignored search_benchmark`.
     #[test]
     #[ignore = "timing bars hold in release builds only"]
+    #[allow(clippy::print_stdout, reason = "reports the measured timings")]
     fn search_benchmark() {
         const TITLES: usize = 50_000;
         const BUILD_LIMIT: Duration = Duration::from_millis(100);

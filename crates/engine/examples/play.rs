@@ -12,6 +12,8 @@
 //!
 //! `--gain <dB>` tags every file with that track gain, for trying ReplayGain modes.
 
+#![allow(clippy::print_stdout, reason = "a command-line example: stdout is its interface")]
+
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::sync::mpsc;

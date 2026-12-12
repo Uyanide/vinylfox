@@ -52,6 +52,14 @@ unicode-segmentation = "1.13.3"
 unicode-width = "0.2.3"
 walkdir = "2.5.1"
 
+[workspace.lints.clippy]
+# Output on stdout or stderr draws over the TUI; diagnostics go to the log.
+print_stdout = "warn"
+print_stderr = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+
 # Unoptimized decoding and resampling are too slow to play in real time.
 [profile.dev]
 opt-level = 1
