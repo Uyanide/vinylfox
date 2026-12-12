@@ -1,0 +1,6 @@
+# Visual tokens live in the UI theme (theme.rs), named by role, so that every view looks the same.
+disallowed-types = [
+    { path = "ratatui::style::Color", reason = "take a color from the UI theme" },
+    { path = "ratatui::style::Modifier", reason = "take a text style from the UI theme" },
+    { path = "ratatui::style::Stylize", reason = "take a style from the UI theme" },
+]

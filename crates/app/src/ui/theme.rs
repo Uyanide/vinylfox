@@ -1,5 +1,7 @@
 //! Visual tokens shared by every view: colors, spacing and text styles, named by role.
 
+#![allow(clippy::disallowed_types, reason = "the module that defines the visual tokens")]
+
 use ratatui::style::{Color, Modifier, Style};
 
 /// Cells between a box's border and its content.
