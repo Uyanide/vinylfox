@@ -17,16 +17,21 @@ use crate::ui::theme::{CONTENT_INSET, GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING
 /// Actions a page hints at its bottom, each by its first key; unbound ones are left out.
 ///
 /// `listed` tells whether the page lists anything: keys that act on what it lists go without.
-fn hinted(page: Page, listed: bool) -> &'static [Action] {
+/// `scannable` whether the library has roots to rescan.
+fn hinted(page: Page, listed: bool, scannable: bool) -> &'static [Action] {
     match page {
         // Play's controls are on the page itself.
         Page::Play => &[Action::Quit, Action::Help],
         // Row actions sit in the pane titles, beside what they act on.
         Page::Queue if listed => &[Action::SwitchPane, Action::Locate, Action::Quit, Action::Help],
-        Page::Local if listed => {
-            &[Action::Filter, Action::SaveSmart, Action::Rescan, Action::Quit, Action::Help]
-        }
-        Page::Local => &[Action::Rescan, Action::Quit, Action::Help],
+        Page::Local => match (listed, scannable) {
+            (true, true) => {
+                &[Action::Filter, Action::SaveSmart, Action::Rescan, Action::Quit, Action::Help]
+            }
+            (true, false) => &[Action::Filter, Action::SaveSmart, Action::Quit, Action::Help],
+            (false, true) => &[Action::Rescan, Action::Quit, Action::Help],
+            (false, false) => &[Action::Quit, Action::Help],
+        },
         Page::Queue | Page::Search | Page::Playlists => &[Action::Quit, Action::Help],
     }
 }
@@ -35,6 +40,8 @@ fn hinted(page: Page, listed: bool) -> &'static [Action] {
 pub struct Footer {
     /// Whether the page lists anything, which keys it hints at depend on.
     pub listed: bool,
+    /// Whether the library has roots to rescan.
+    pub scannable: bool,
     /// Shown at the right, ahead of the hints.
     pub counts: Option<String>,
 }
@@ -102,7 +109,7 @@ pub fn page_box(
         put(frame, line, x, area.bottom() - 1, area.right());
         hints_end = x.saturating_sub(LABEL_GAP);
     }
-    box_hints(frame, area, hinted(page, footer.listed), keymap, theme, hints_end);
+    box_hints(frame, area, hinted(page, footer.listed, footer.scannable), keymap, theme, hints_end);
     inner
 }
 
@@ -143,7 +150,7 @@ pub fn play(
 ) -> Rect {
     tabs(frame, area, Page::Play, keymap, theme, targets);
     let right = area.right().saturating_sub(LABEL_INSET);
-    box_hints(frame, area, hinted(Page::Play, true), keymap, theme, right);
+    box_hints(frame, area, hinted(Page::Play, true, true), keymap, theme, right);
     Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area }
 }
 

@@ -36,6 +36,8 @@ pub struct SyncStats {
     pub lost: usize,
     /// Offline roots and entries the walk could not read; rows below them stay untouched.
     pub unreachable: usize,
+    /// Roots among them.
+    pub offline_roots: usize,
 }
 
 /// How a sync of the library thread ended, for the UI to tell.
@@ -43,6 +45,9 @@ pub struct SyncStats {
 pub struct SyncReport {
     /// Asked for by the user, not set off by startup or a file change.
     pub manual: bool,
+    /// Roots the library is configured with: none tells an unset library from one where
+    /// nothing was found.
+    pub roots: usize,
     /// `None` when the sync failed; the reason went to the log.
     pub stats: Option<SyncStats>,
 }
@@ -92,7 +97,9 @@ pub fn sync(
         .map(|known| known.size)
         .collect();
 
-    let mut stats = SyncStats { unreachable: unreachable.len(), ..SyncStats::default() };
+    let offline_roots = walk.unreachable.iter().filter(|path| roots.contains(path)).count();
+    let mut stats =
+        SyncStats { unreachable: unreachable.len(), offline_roots, ..SyncStats::default() };
     let (mut batch, mut held) = (Vec::new(), Vec::new());
     let flush = |batch: Vec<Scanned>| -> Result<()> {
         let separators = separators.to_vec();
@@ -648,7 +655,8 @@ mod tests {
 
         // An offline root keeps its rows.
         fs::rename(&root, dir.path().join("moved")).unwrap();
-        assert_eq!(sync(&roots), SyncStats { unreachable: 1, ..SyncStats::default() });
+        let offline = SyncStats { unreachable: 1, offline_roots: 1, ..SyncStats::default() };
+        assert_eq!(sync(&roots), offline);
         assert_eq!(track_ids(&handle, dir.path()), ids);
         store.close();
     }

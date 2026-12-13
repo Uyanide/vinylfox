@@ -265,6 +265,10 @@ impl Ui {
             Action::Shuffle => playback(Playback::ToggleShuffle),
             Action::Repeat => playback(Playback::CycleRepeat),
             Action::Like => Outcome::Run(Command::ToggleFavorite),
+            Action::Rescan if !self.local.scannable() => {
+                self.notify(strings::NO_ROOTS_TO_SCAN.to_owned(), now);
+                Outcome::Redraw
+            }
             Action::Rescan => {
                 self.notify(strings::RESCAN_STARTED.to_owned(), now);
                 Outcome::Run(Command::Rescan)
@@ -345,27 +349,23 @@ impl Ui {
         }
     }
 
-    /// Tells how a sync ended: a failure always, a rescan the user asked for with what it
-    /// found, unreadable entries when there are more than the last sync found.
-    ///
-    /// `true` when it showed a notice.
-    pub fn synced(&mut self, report: &SyncReport, now: Instant) -> bool {
+    /// Takes in how a sync ended, and tells it: a failure always, a rescan the user asked
+    /// for with what it found, unreadable entries when there are more than the last sync found.
+    pub fn synced(&mut self, report: &SyncReport, now: Instant) {
+        let offline = report.stats.as_ref().map(|stats| stats.offline_roots);
+        self.local.set_roots(report.roots, offline);
         let Some(stats) = &report.stats else {
             self.notify(strings::SCAN_FAILED.to_owned(), now);
-            return true;
+            return;
         };
-        let mut shown = false;
         if report.manual {
             self.notify(strings::scan_done(stats), now);
-            shown = true;
         }
         // Every file change syncs again; an offline root is told once, not at each.
         if stats.unreachable > 0 && (report.manual || stats.unreachable > self.unreachable) {
             self.notify(strings::unreachable(stats.unreachable), now);
-            shown = true;
         }
         self.unreachable = stats.unreachable;
-        shown
     }
 
     /// Tells the user what a command did.
@@ -485,7 +485,7 @@ impl Ui {
                 self.page,
                 &self.keymap,
                 self.theme,
-                chrome::Footer { listed, counts },
+                chrome::Footer { listed, scannable: self.local.scannable(), counts },
                 &mut self.targets,
             );
             let content = inner.inner(Margin::new(CONTENT_INSET, 0));

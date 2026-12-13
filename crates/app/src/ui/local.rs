@@ -45,6 +45,15 @@ pub struct LocalPage {
     picking: Option<(i64, String)>,
     /// A lost track whose candidates the relink dialog waits for.
     candidates: Option<i64>,
+    /// The library's roots as the last sync found them; `None` before the first one ends.
+    roots: Option<Roots>,
+}
+
+/// The roots a sync found: what an empty library means depends on them.
+#[derive(Clone, Copy)]
+struct Roots {
+    configured: usize,
+    offline: usize,
 }
 
 /// The last result: what a filter set selected.
@@ -74,6 +83,17 @@ impl LocalPage {
     pub fn set_catalog(&mut self, catalog: Arc<Catalog>) {
         self.catalog = Some(catalog);
         self.stale = true;
+    }
+
+    /// `offline` is `None` when the sync failed before walking them; the last count stays.
+    pub fn set_roots(&mut self, configured: usize, offline: Option<usize>) {
+        let last = self.roots.map_or(0, |roots| roots.offline);
+        self.roots = Some(Roots { configured, offline: offline.unwrap_or(last) });
+    }
+
+    /// Whether a rescan can find anything: `false` once a sync found no roots configured.
+    pub fn scannable(&self) -> bool {
+        self.roots.is_none_or(|roots| roots.configured > 0)
     }
 
     /// The filter run to ask for, once per change.
@@ -279,12 +299,26 @@ impl LocalPage {
         wanted: &mut Vec<TrackRef>,
     ) {
         let Some(catalog) = &self.catalog else { return };
+        let key = |action| keymap.keys(action).first().map(ToString::to_string);
         if catalog.len() == 0 {
-            let guide = [Phrase::Word(strings::LIBRARY_EMPTY_GUIDE.to_owned())];
-            chrome::empty(frame, area, strings::LIBRARY_EMPTY, &guide, theme);
+            // Until a sync tells the roots, the empty library has no explanation yet.
+            let Some(roots) = self.roots else { return };
+            let (message, guide) = if roots.configured == 0 {
+                (strings::NO_ROOTS, vec![Phrase::Word(strings::NO_ROOTS_GUIDE.to_owned())])
+            } else if roots.offline == roots.configured {
+                (
+                    strings::ROOTS_OFFLINE,
+                    strings::rescan_when(strings::MOUNTED, key(Action::Rescan)),
+                )
+            } else {
+                (
+                    strings::LIBRARY_EMPTY,
+                    strings::rescan_when(strings::FILES_ADDED, key(Action::Rescan)),
+                )
+            };
+            chrome::empty(frame, area, message, &guide, theme);
             return;
         }
-        let key = |action| keymap.keys(action).first().map(ToString::to_string);
         if area.height == 0 {
             return;
         }

@@ -216,7 +216,11 @@ fn event_loop(
                 total = Some((writes, found));
                 dirty = true;
             }
-            Ok(AppEvent::Synced(report)) => dirty |= ui.synced(&report, now),
+            Ok(AppEvent::Synced(report)) => {
+                // The roots it found decide what an empty Local page says.
+                ui.synced(&report, now);
+                dirty = true;
+            }
             Ok(AppEvent::Filtered { seq, filtered }) => {
                 ui.filtered(seq, filtered);
                 dirty = true;

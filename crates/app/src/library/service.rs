@@ -143,7 +143,7 @@ impl LibraryThread {
                             None
                         }
                     };
-                report = Some(SyncReport { manual, stats });
+                report = Some(SyncReport { manual, roots: self.roots.len(), stats });
             }
             // Cleared before the index is read, so a deletion after that flags the next one.
             if self.deleted.swap(false, Ordering::Relaxed) {

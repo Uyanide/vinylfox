@@ -368,9 +368,21 @@ pub fn filter_part(dimension: Dimension, values: &[String]) -> (String, String) 
 pub fn filtered_count(matched: usize, all: usize) -> String {
     format!("{matched} / {all} 首")
 }
-pub const LIBRARY_EMPTY: &str = "曲库为空";
+pub const NO_ROOTS: &str = "未配置曲库目录";
 // TODO: point to Settings, where roots are managed, once it exists.
-pub const LIBRARY_EMPTY_GUIDE: &str = "占位文字";
+pub const NO_ROOTS_GUIDE: &str = "占位文字";
+pub const ROOTS_OFFLINE: &str = "曲库目录都无法访问";
+pub const LIBRARY_EMPTY: &str = "曲库目录里没有可播放的曲目";
+pub const MOUNTED: &str = "确认目录已挂载后";
+pub const FILES_ADDED: &str = "放入音频文件后";
+/// What an empty library suggests: a rescan after `when`.
+pub fn rescan_when(when: &str, key: Option<String>) -> Vec<Phrase> {
+    let mut phrases = press(key, "重新扫描");
+    if !phrases.is_empty() {
+        phrases.insert(0, Phrase::Word(when.to_owned()));
+    }
+    phrases
+}
 pub const NO_MATCHES: &str = "没有符合筛选的曲目";
 /// Tells to press `key` for `what`; an unbound key leaves nothing to tell.
 fn press(key: Option<String>, what: &str) -> Vec<Phrase> {
@@ -450,6 +462,7 @@ pub const INPUT_SECTION: &str = "输入框";
 pub const CLOSE: &str = "关闭";
 pub const NO_MATCHING_KEYS: &str = "没有匹配的按键";
 pub const RESCAN_STARTED: &str = "开始重新扫描曲库";
+pub const NO_ROOTS_TO_SCAN: &str = "未配置曲库目录, 无法扫描";
 pub const SCAN_FAILED: &str = "曲库扫描失败, 原因见日志";
 
 /// What a rescan found: the counts that are not zero.
