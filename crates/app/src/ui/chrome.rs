@@ -23,6 +23,9 @@ fn hinted(page: Page, listed: bool) -> &'static [Action] {
         Page::Play => &[Action::Quit, Action::Help],
         // Row actions sit in the pane titles, beside what they act on.
         Page::Queue if listed => &[Action::SwitchPane, Action::Locate, Action::Quit, Action::Help],
+        Page::Local if listed => {
+            &[Action::Filter, Action::SaveSmart, Action::Rescan, Action::Quit, Action::Help]
+        }
         Page::Local => &[Action::Rescan, Action::Quit, Action::Help],
         Page::Queue | Page::Search | Page::Playlists => &[Action::Quit, Action::Help],
     }

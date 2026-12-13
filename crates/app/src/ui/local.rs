@@ -1,0 +1,387 @@
+//! The Local page: the library's tracks under a filter, the filter shown in a line above
+//! them.
+//!
+//! Filtering and counting run off the main thread on the catalog; the page shows the last
+//! result and asks again whenever the filter or the catalog changes.
+
+use std::sync::Arc;
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+
+use crate::action::{Command, Tracks};
+use crate::library::catalog::{Catalog, Choice, Filtered};
+use crate::library::filter::{Dimension, FilterSet, Value};
+use crate::refs;
+use crate::rows::{Mark, Rows, TrackRow};
+use crate::ui::Outcome;
+use crate::ui::chrome;
+use crate::ui::filter::FilterDialog;
+use crate::ui::keys::{Action, Keymap};
+use crate::ui::layout::Column;
+use crate::ui::list::List;
+use crate::ui::overlay::{Confirm, Overlay, Prompt, Relink, phrases};
+use crate::ui::strings::{self, Phrase};
+use crate::ui::table::{self, Look};
+use crate::ui::text;
+use crate::ui::theme::Theme;
+use provider::TrackRef;
+
+#[derive(Default)]
+pub struct LocalPage {
+    catalog: Option<Arc<Catalog>>,
+    /// The filter as the user set it; `shown` may still be for an earlier one.
+    filter: FilterSet,
+    shown: Option<Shown>,
+    /// Numbers the requests; only the latest one's result is taken.
+    seq: u64,
+    /// The filter or the catalog changed since the last request.
+    stale: bool,
+    list: List,
+    /// The track under the cursor, which the cursor follows into a new result.
+    anchor: Option<i64>,
+    /// A lost track whose relink target is picked from the list, with its title.
+    picking: Option<(i64, String)>,
+    /// A lost track whose candidates the relink dialog waits for.
+    candidates: Option<i64>,
+}
+
+/// The last result: what a filter set selected.
+struct Shown {
+    filter: FilterSet,
+    tracks: Arc<[i64]>,
+    /// Per dimension, in [`Dimension::ALL`] order.
+    choices: Vec<Vec<Choice>>,
+}
+
+/// A filter run the page asks for.
+pub struct Request {
+    pub catalog: Arc<Catalog>,
+    pub filter: FilterSet,
+    pub seq: u64,
+}
+
+/// What a key did on the page: as any page's, or an overlay to open.
+pub enum Done {
+    Page(Outcome),
+    Open(Overlay),
+    /// Tells why the key did nothing.
+    Refuse(&'static str),
+}
+
+impl LocalPage {
+    pub fn set_catalog(&mut self, catalog: Arc<Catalog>) {
+        self.catalog = Some(catalog);
+        self.stale = true;
+    }
+
+    /// The filter run to ask for, once per change.
+    pub fn take_request(&mut self) -> Option<Request> {
+        let catalog = self.catalog.clone().filter(|_| self.stale)?;
+        self.stale = false;
+        self.seq += 1;
+        Some(Request { catalog, filter: self.filter.clone(), seq: self.seq })
+    }
+
+    /// The lost track whose relink candidates to look up, once.
+    pub fn take_candidates(&mut self) -> Option<i64> {
+        self.candidates.take()
+    }
+
+    /// Takes the result of request `seq` when it is the latest.
+    pub fn filtered(&mut self, seq: u64, filtered: Filtered) {
+        if seq != self.seq {
+            return;
+        }
+        let tracks: Arc<[i64]> = filtered.tracks.into();
+        let at = self.anchor.and_then(|id| tracks.iter().position(|&each| each == id));
+        self.list.select(at.unwrap_or(0));
+        self.list.settle(tracks.len(), |_| true);
+        self.anchor = tracks.get(self.list.selected()).copied();
+        self.shown = Some(Shown { filter: filtered.filter, tracks, choices: filtered.choices });
+    }
+
+    pub fn filter(&self) -> &FilterSet {
+        &self.filter
+    }
+
+    /// The last result's choices of `dimension`.
+    pub fn choices(&self, dimension: Dimension) -> &[Choice] {
+        let at = Dimension::ALL.iter().position(|&each| each == dimension).unwrap_or(0);
+        self.shown.as_ref().and_then(|shown| shown.choices.get(at)).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn toggle(&mut self, value: Value) {
+        self.filter.toggle(value);
+        self.stale = true;
+    }
+
+    pub fn clear(&mut self, dimension: Dimension) {
+        if self.filter.count(dimension) > 0 {
+            self.filter.clear(dimension);
+            self.stale = true;
+        }
+    }
+
+    /// Whether the library has tracks to list, once read.
+    pub fn listed(&self) -> bool {
+        self.catalog.as_ref().is_some_and(|catalog| catalog.len() > 0)
+    }
+
+    /// The counts at the bottom: the library's tracks, and the matches while filtered.
+    pub fn counts(&self) -> Option<String> {
+        let all = self.catalog.as_ref()?.len();
+        if all == 0 {
+            return None;
+        }
+        match &self.shown {
+            Some(shown) if !shown.filter.is_empty() => {
+                Some(strings::filtered_count(shown.tracks.len(), all))
+            }
+            _ => Some(strings::track_count(all)),
+        }
+    }
+
+    /// Stops picking a relink target; `false` when none was being picked.
+    pub fn cancel(&mut self) -> bool {
+        self.picking.take().is_some()
+    }
+
+    /// Takes the relink target of lost track `lost` from the cursor.
+    pub fn pick_target(&mut self, lost: i64, title: String) {
+        self.picking = Some((lost, title));
+    }
+
+    pub fn key(&mut self, action: Action, rows: &Rows) -> Done {
+        let page = Done::Page;
+        let track = self.under_cursor();
+        let row = track.and_then(|id| rows.get(&refs::local(id)));
+        let lost = row.is_some_and(|row| matches!(row.mark, Some(Mark::Missing | Mark::Broken)));
+        let title = || {
+            row.and_then(|row| row.info.title.clone())
+                .unwrap_or_else(|| strings::UNKNOWN_TRACK.to_owned())
+        };
+        let picking = self.picking.is_some();
+        match action {
+            // Filtering stays while picking: it narrows the list to the target.
+            Action::Filter if self.listed() => Done::Open(Overlay::Filter(FilterDialog::default())),
+            Action::SaveSmart if self.listed() && !picking => {
+                Done::Open(Overlay::Prompt(Prompt::new(self.filter.clone())))
+            }
+            Action::Confirm => {
+                let Some(id) = track else { return page(Outcome::Ignored) };
+                if let Some((from_id, from)) = self.picking.clone() {
+                    // Only a present track, known to be one, can take the references.
+                    if row.is_none() || lost {
+                        return Done::Refuse(strings::TARGET_NOT_PRESENT);
+                    }
+                    // Picking goes on until the relink runs: a cancelled confirmation picks again.
+                    let message = strings::confirm_relink(&from, &title());
+                    let command = Command::Relink { lost: from_id, to: id };
+                    return Done::Open(Overlay::Confirm(Confirm::new(message, command)));
+                }
+                let Some(shown) = &self.shown else { return page(Outcome::Ignored) };
+                page(Outcome::Run(Command::PlayFilter {
+                    tracks: Tracks(Arc::clone(&shown.tracks)),
+                    start: Some(id),
+                    name: self.describe(),
+                }))
+            }
+            Action::PushTrack => match track {
+                // Pushed, it would only be skipped with a notice when its turn comes.
+                Some(_) if !picking && unplayable(row) => Done::Refuse(strings::NOT_PUSHABLE),
+                Some(id) if !picking => page(Outcome::Run(Command::PushTrack(id))),
+                _ => page(Outcome::Ignored),
+            },
+            Action::Relink => match track {
+                Some(id) if lost && !picking => {
+                    self.candidates = Some(id);
+                    Done::Open(Overlay::Relink(Relink::new(id, title())))
+                }
+                _ => page(Outcome::Ignored),
+            },
+            Action::Filter | Action::SaveSmart => page(Outcome::Ignored),
+            _ => {
+                let len = self.shown.as_ref().map_or(0, |shown| shown.tracks.len());
+                if !self.list.act(action, len, |_| true) {
+                    return page(Outcome::Ignored);
+                }
+                self.anchor = self.under_cursor();
+                page(Outcome::Redraw)
+            }
+        }
+    }
+
+    fn under_cursor(&self) -> Option<i64> {
+        self.shown.as_ref().and_then(|shown| shown.tracks.get(self.list.selected()).copied())
+    }
+
+    /// The shown filter in words, as the filter line reads.
+    fn describe(&self) -> String {
+        match self.filter_parts() {
+            Some(parts) => parts
+                .into_iter()
+                .map(|(label, values)| label + &values)
+                .collect::<Vec<_>>()
+                .join(strings::SEPARATOR),
+            None => strings::ALL_TRACKS.to_owned(),
+        }
+    }
+
+    /// The shown result's filter, a label and the chosen values per dimension; `None` for
+    /// no filter.
+    fn filter_parts(&self) -> Option<Vec<(String, String)>> {
+        let shown = self.shown.as_ref().filter(|shown| !shown.filter.is_empty())?;
+        let parts = Dimension::ALL
+            .into_iter()
+            .zip(&shown.choices)
+            .filter(|(dimension, _)| shown.filter.count(*dimension) > 0)
+            .map(|(dimension, choices)| {
+                let names: Vec<String> = choices
+                    .iter()
+                    .filter(|choice| shown.filter.contains(&choice.value))
+                    .map(|choice| strings::choice(&choice.name))
+                    .collect();
+                strings::filter_part(dimension, &names)
+            })
+            .collect();
+        Some(parts)
+    }
+
+    /// The filter line: labels and separators faint, values plain.
+    fn filter_line(&self, width: u16, theme: Theme) -> Line<'static> {
+        let Some(parts) = self.filter_parts() else {
+            return Line::styled(text::fit(strings::ALL_TRACKS, width), theme.detail());
+        };
+        let mut spans = Vec::new();
+        for (at, (label, values)) in parts.into_iter().enumerate() {
+            if at > 0 {
+                spans.push(Span::styled(strings::SEPARATOR, theme.detail()));
+            }
+            spans.push(Span::styled(label, theme.detail()));
+            spans.push(Span::styled(values, theme.text()));
+        }
+        Line::from(text::fit_spans(spans, width))
+    }
+
+    /// Draws the page in `area`; tracks drawn without a known row go to `wanted`.
+    #[expect(clippy::too_many_arguments, reason = "one draw call, one place it is made from")]
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        columns: &[(Column, u16)],
+        current: Option<&TrackRef>,
+        known: &Rows,
+        keymap: &Keymap,
+        theme: Theme,
+        wanted: &mut Vec<TrackRef>,
+    ) {
+        let Some(catalog) = &self.catalog else { return };
+        if catalog.len() == 0 {
+            let guide = [Phrase::Word(strings::LIBRARY_EMPTY_GUIDE.to_owned())];
+            chrome::empty(frame, area, strings::LIBRARY_EMPTY, &guide, theme);
+            return;
+        }
+        let key = |action| keymap.keys(action).first().map(ToString::to_string);
+        if area.height == 0 {
+            return;
+        }
+        let line = match &self.picking {
+            Some(_) => phrases(&strings::picking_target(key(Action::Confirm)), theme),
+            // Of the shown result, not the pending one.
+            None => self.filter_line(area.width, theme),
+        };
+        frame.render_widget(line, Rect { height: 1, ..area });
+        let Some(shown) = &self.shown else { return };
+        let body = Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area };
+        if shown.tracks.is_empty() {
+            chrome::empty(
+                frame,
+                body,
+                strings::NO_MATCHES,
+                &strings::change_filter(key(Action::Filter)),
+                theme,
+            );
+            return;
+        }
+        if body.height == 0 {
+            return;
+        }
+        table::header(frame, body, body.y, columns, theme);
+        let rows = Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body };
+        self.list.settle(shown.tracks.len(), |_| true);
+        let window = self.list.window(shown.tracks.len(), usize::from(rows.height));
+        for (y, at) in (rows.y..rows.bottom()).zip(window) {
+            let track = refs::local(shown.tracks[at]);
+            let found = known.get(&track);
+            if found.is_none() {
+                wanted.push(track.clone());
+            }
+            let look = Look {
+                current: current == Some(&track),
+                selected: at == self.list.selected(),
+                ..Look::default()
+            };
+            table::row(frame, rows, y, columns, found, look, theme);
+        }
+    }
+}
+
+/// A row whose track is known not to play: its file is gone or its format undecoded.
+fn unplayable(row: Option<&TrackRow>) -> bool {
+    row.is_some_and(|row| {
+        matches!(row.mark, Some(Mark::Missing | Mark::Broken | Mark::Unsupported))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::catalog::Name;
+
+    fn result(tracks: &[i64], artists: &[&str]) -> Filtered {
+        let choice = |key: &&str| Choice {
+            value: Value::Artist((*key).to_owned()),
+            name: Name::Plain((*key).to_owned()),
+            count: 1,
+        };
+        let mut choices = vec![Vec::new(); Dimension::ALL.len()];
+        choices[1] = artists.iter().map(choice).collect();
+        Filtered { filter: FilterSet::default(), tracks: tracks.to_vec(), choices }
+    }
+
+    #[test]
+    fn only_the_latest_result_shows_and_the_cursor_follows_its_track() {
+        let mut page = LocalPage::default();
+        page.set_catalog(Arc::new(Catalog::default()));
+        let first = page.take_request().unwrap().seq;
+        page.filtered(first, result(&[1, 2, 3], &[]));
+        page.key(Action::Down, &Rows::default());
+        page.toggle(Value::Artist("a".into()));
+        let second = page.take_request().unwrap().seq;
+        assert!(page.take_request().is_none(), "asked once per change");
+        page.filtered(first, result(&[9], &[]));
+        page.filtered(second, result(&[5, 2], &[]));
+        assert_eq!(page.under_cursor(), Some(2));
+    }
+
+    #[test]
+    fn chosen_values_come_first() {
+        let mut page = LocalPage::default();
+        page.set_catalog(Arc::new(Catalog::default()));
+        let seq = page.take_request().unwrap().seq;
+        page.filtered(seq, result(&[], &["a", "b", "c"]));
+        page.toggle(Value::Artist("c".into()));
+        let mut dialog = FilterDialog::default();
+        dialog.key("down".parse().unwrap(), &Keymap::default(), &mut page);
+        let names = |dialog: &FilterDialog, page: &LocalPage| -> Vec<String> {
+            dialog.rows(page).into_iter().map(|row| row.name).collect()
+        };
+        assert_eq!(names(&dialog, &page), ["c", "a", "b"]);
+        // A value chosen in the open list keeps its row.
+        page.toggle(Value::Artist("b".into()));
+        assert_eq!(names(&dialog, &page), ["c", "a", "b"]);
+    }
+}

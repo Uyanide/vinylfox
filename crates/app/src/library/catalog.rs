@@ -1,0 +1,637 @@
+//! The library held in memory for browsing: which tracks a filter set matches, and how many
+//! tracks each choice of a dimension would match given the selections of the others.
+//!
+//! Selects what [`filter::query`] selects, in the same order; a test holds the two together.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::{self, Path, PathBuf};
+
+use anyhow::Result;
+use rusqlite::Connection;
+
+use super::filter::{self, Dimension, FilterSet, ORDERED_TRACKS, Quality, TRACK_ORDER, Value};
+use super::index::{blob_path, path_blob};
+
+#[derive(Debug, Default)]
+pub struct Catalog {
+    /// In library order.
+    tracks: Vec<Track>,
+    directories: Vec<Directory>,
+    artists: Vec<Named>,
+    albums: Vec<Album>,
+    formats: Vec<String>,
+    qualities: Vec<Quality>,
+    /// Artist positions in choice order (by key), each list holding only those it may count.
+    artist_order: Vec<u32>,
+    album_order: Vec<u32>,
+}
+
+#[derive(Debug)]
+struct Track {
+    id: i64,
+    path: Vec<u8>,
+    /// Every directory from its folder up to its root.
+    directories: Box<[u32]>,
+    artists: Box<[u32]>,
+    album: Option<u32>,
+    format: Option<u32>,
+    quality: Option<u32>,
+}
+
+#[derive(Debug)]
+struct Directory {
+    path: Vec<u8>,
+    name: String,
+}
+
+#[derive(Debug)]
+struct Named {
+    key: String,
+    name: String,
+}
+
+#[derive(Debug)]
+struct Album {
+    key: Vec<u8>,
+    title: String,
+    artists: Box<[u32]>,
+    /// Name of the folder its first track lies in.
+    folder: String,
+}
+
+/// A value of a dimension with the tracks choosing it would match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub value: Value,
+    pub name: Name,
+    pub count: usize,
+}
+
+/// What a choice is called; the UI words it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Name {
+    /// A name as stored: an artist's, or a directory's path below its root.
+    Plain(String),
+    Album {
+        title: String,
+        artists: Vec<String>,
+        folder: String,
+    },
+    /// A codec as stored, e.g. `flac`.
+    Format(String),
+    Quality(Quality),
+}
+
+/// What a filter set selects, for browsing.
+#[derive(Debug, Default)]
+pub struct Filtered {
+    pub filter: FilterSet,
+    /// Track ids in library order.
+    pub tracks: Vec<i64>,
+    /// Per dimension, in [`Dimension::ALL`] order, its choices.
+    pub choices: Vec<Vec<Choice>>,
+}
+
+/// A filter set turned into positions, so a track is checked without string compares.
+struct Selection<'a> {
+    filter: &'a FilterSet,
+    /// Per dimension, the chosen positions; `None` when nothing is chosen there.
+    chosen: [Option<Vec<bool>>; Dimension::ALL.len()],
+    /// Directory prefixes, each ending in a separator.
+    prefixes: Vec<Vec<u8>>,
+}
+
+impl Catalog {
+    /// Reads every track in library order with what the dimensions need.
+    pub fn load(conn: &Connection) -> Result<Self> {
+        let mut catalog = Self::default();
+
+        let mut artist_at = HashMap::new();
+        let mut stmt = conn.prepare("SELECT id, key, name FROM artists ORDER BY key")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        for row in rows {
+            let (id, key, name): (i64, String, String) = row?;
+            artist_at.insert(id, position(catalog.artists.len()));
+            catalog.artists.push(Named { key, name });
+        }
+        catalog.artist_order = (0..position(catalog.artists.len())).collect();
+
+        let mut album_artists: HashMap<i64, Vec<u32>> = HashMap::new();
+        let mut stmt = conn
+            .prepare("SELECT album_id, artist_id FROM album_artists ORDER BY album_id, position")?;
+        for row in stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))? {
+            let (album, artist): (i64, i64) = row?;
+            if let Some(&at) = artist_at.get(&artist) {
+                album_artists.entry(album).or_default().push(at);
+            }
+        }
+        let mut album_at = HashMap::new();
+        let mut stmt = conn.prepare(
+            "SELECT al.id, al.group_key, al.title FROM albums al \
+             LEFT JOIN album_artists aa ON aa.album_id = al.id AND aa.position = 0 \
+             LEFT JOIN artists aar ON aar.id = aa.artist_id \
+             ORDER BY aar.key NULLS LAST, al.group_key",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        for row in rows {
+            let (id, key, title): (i64, Vec<u8>, String) = row?;
+            album_at.insert(id, position(catalog.albums.len()));
+            let artists = album_artists.remove(&id).unwrap_or_default().into();
+            catalog.albums.push(Album { key, title, artists, folder: String::new() });
+        }
+        catalog.album_order = (0..position(catalog.albums.len())).collect();
+
+        let mut track_artists: HashMap<i64, Vec<u32>> = HashMap::new();
+        let mut stmt = conn
+            .prepare("SELECT track_id, artist_id FROM track_artists ORDER BY track_id, position")?;
+        for row in stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))? {
+            let (track, artist): (i64, i64) = row?;
+            if let Some(&at) = artist_at.get(&artist) {
+                track_artists.entry(track).or_default().push(at);
+            }
+        }
+
+        let roots: Vec<Vec<u8>> = conn
+            .prepare("SELECT DISTINCT r.path FROM roots r JOIN tracks t ON t.root_id = r.id")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+
+        let mut directories: HashMap<Vec<u8>, u32> = HashMap::new();
+        let mut formats: BTreeSet<String> = BTreeSet::new();
+        let mut qualities: BTreeSet<Quality> = BTreeSet::new();
+        struct Read {
+            id: i64,
+            path: Vec<u8>,
+            root: Vec<u8>,
+            album: Option<i64>,
+            format: Option<String>,
+            quality: Option<Quality>,
+        }
+        let sql = format!(
+            "SELECT t.id, t.path, r.path, t.album_id, t.codec, t.lossless, t.bitrate_kbps, \
+             t.bits, t.sample_rate {ORDERED_TRACKS} JOIN roots r ON r.id = t.root_id {TRACK_ORDER}"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |row| {
+            let codec: Option<String> = row.get(4)?;
+            let lossless: Option<bool> = row.get(5)?;
+            let sample_rate: Option<u32> = row.get(8)?;
+            let quality = match (codec.clone(), lossless, sample_rate) {
+                (Some(codec), Some(true), Some(sample_rate)) => {
+                    Some(Quality::Lossless { codec, bits: row.get(7)?, sample_rate })
+                }
+                (Some(codec), Some(false), _) => Some(Quality::Lossy {
+                    codec,
+                    bitrate_kbps: row.get::<_, Option<u32>>(6)?.map(filter::snap),
+                }),
+                _ => None,
+            };
+            Ok(Read {
+                id: row.get(0)?,
+                path: row.get(1)?,
+                root: row.get(2)?,
+                album: row.get(3)?,
+                format: codec,
+                quality,
+            })
+        })?;
+        let read: Vec<Read> = rows.collect::<rusqlite::Result<_>>()?;
+        for track in &read {
+            formats.extend(track.format.clone());
+            qualities.extend(track.quality.clone());
+        }
+        catalog.formats = formats.into_iter().collect();
+        catalog.qualities = qualities.into_iter().collect();
+        let format_at = |name: &str| catalog.formats.binary_search_by(|f| f.as_str().cmp(name));
+        let quality_at = |quality: &Quality| catalog.qualities.binary_search(quality);
+        let mut tracks = Vec::with_capacity(read.len());
+        for track in read {
+            let root = blob_path(track.root);
+            let file = blob_path(track.path.clone());
+            let mut dirs = Vec::new();
+            for dir in file.ancestors().skip(1) {
+                if !dir.starts_with(&root) {
+                    break;
+                }
+                let blob = path_blob(dir)?;
+                let next = position(directories.len());
+                dirs.push(*directories.entry(blob).or_insert(next));
+            }
+            let album = track.album.and_then(|id| album_at.get(&id).copied());
+            if let Some(album) = album {
+                let album = &mut catalog.albums[album as usize];
+                if album.folder.is_empty() {
+                    album.folder = folder_name(file.parent().unwrap_or(&file));
+                }
+            }
+            tracks.push(Track {
+                id: track.id,
+                path: track.path,
+                directories: dirs.into(),
+                artists: track_artists.remove(&track.id).unwrap_or_default().into(),
+                album,
+                format: track.format.and_then(|f| format_at(&f).ok()).map(position),
+                quality: track.quality.and_then(|q| quality_at(&q).ok()).map(position),
+            });
+        }
+        // By components, so a folder's subfolders follow it before any sibling: as bytes,
+        // `a b` would sort between `a` and `a/x`.
+        let mut by_path: Vec<(Vec<u8>, u32)> = directories.into_iter().collect();
+        by_path.sort_by_cached_key(|(blob, _)| blob_path(blob.clone()));
+        let mut moved = vec![0; by_path.len()];
+        for (at, (_, found)) in by_path.iter().enumerate() {
+            moved[*found as usize] = position(at);
+        }
+        for track in &mut tracks {
+            track.directories.iter_mut().for_each(|at| *at = moved[*at as usize]);
+        }
+        catalog.tracks = tracks;
+        let roots: Vec<_> = roots.into_iter().map(blob_path).collect();
+        let labels = root_labels(&roots);
+        catalog.directories = by_path
+            .into_iter()
+            .map(|(blob, _)| {
+                let path = blob_path(blob.clone());
+                let name = directory_name(&path, &roots, &labels);
+                Directory { path: blob, name }
+            })
+            .collect();
+        Ok(catalog)
+    }
+
+    pub fn len(&self) -> usize {
+        self.tracks.len()
+    }
+
+    /// The tracks `filter` matches and the choices of every dimension.
+    pub fn run(&self, filter: FilterSet) -> Filtered {
+        let choices = Dimension::ALL.map(|dimension| self.choices(&filter, dimension)).into();
+        Filtered { tracks: self.filter(&filter), choices, filter }
+    }
+
+    /// The tracks `filter` matches, in library order.
+    pub fn filter(&self, filter: &FilterSet) -> Vec<i64> {
+        let selection = self.select(filter);
+        let matched = |track: &&Track| selection.matched(self, track) == ALL_MATCHED;
+        self.tracks.iter().filter(matched).map(|track| track.id).collect()
+    }
+
+    /// The choices of `dimension` some track would match given the other dimensions'
+    /// selections, with those counts, and every chosen value even without a match.
+    ///
+    /// In the dimension's order; chosen values the library lacks come last.
+    pub fn choices(&self, filter: &FilterSet, dimension: Dimension) -> Vec<Choice> {
+        let selection = self.select(filter);
+        let bit = 1 << dimension as u8;
+        let mut counts = vec![0usize; self.values(dimension)];
+        for track in &self.tracks {
+            if selection.matched(self, track) | bit != ALL_MATCHED {
+                continue;
+            }
+            let mut add = |at: u32| counts[at as usize] += 1;
+            match dimension {
+                Dimension::Directory => track.directories.iter().copied().for_each(&mut add),
+                Dimension::Artist => track.artists.iter().copied().for_each(&mut add),
+                Dimension::AlbumArtist => {
+                    let artists = track.album.map(|at| &self.albums[at as usize].artists);
+                    artists.into_iter().flatten().copied().for_each(&mut add);
+                }
+                Dimension::Album => track.album.into_iter().for_each(&mut add),
+                Dimension::Format => track.format.into_iter().for_each(&mut add),
+                Dimension::Quality => track.quality.into_iter().for_each(&mut add),
+            }
+        }
+        let order: Box<dyn Iterator<Item = u32>> = match dimension {
+            Dimension::Artist | Dimension::AlbumArtist => {
+                Box::new(self.artist_order.iter().copied())
+            }
+            Dimension::Album => Box::new(self.album_order.iter().copied()),
+            _ => Box::new(0..position(counts.len())),
+        };
+        let mut choices: Vec<Choice> = order
+            .filter_map(|at| {
+                let value = self.value(dimension, at);
+                let count = counts[at as usize];
+                (count > 0 || filter.contains(&value)).then(|| Choice {
+                    name: self.name(dimension, at),
+                    value,
+                    count,
+                })
+            })
+            .collect();
+        for value in filter.values(dimension) {
+            if !choices.iter().any(|choice| choice.value == value) {
+                let name = fallback_name(&value);
+                choices.push(Choice { value, name, count: 0 });
+            }
+        }
+        choices
+    }
+
+    fn values(&self, dimension: Dimension) -> usize {
+        match dimension {
+            Dimension::Directory => self.directories.len(),
+            Dimension::Artist | Dimension::AlbumArtist => self.artists.len(),
+            Dimension::Album => self.albums.len(),
+            Dimension::Format => self.formats.len(),
+            Dimension::Quality => self.qualities.len(),
+        }
+    }
+
+    fn value(&self, dimension: Dimension, at: u32) -> Value {
+        let at = at as usize;
+        match dimension {
+            Dimension::Directory => Value::Directory(self.directories[at].path.clone()),
+            Dimension::Artist => Value::Artist(self.artists[at].key.clone()),
+            Dimension::AlbumArtist => Value::AlbumArtist(self.artists[at].key.clone()),
+            Dimension::Album => Value::Album(self.albums[at].key.clone()),
+            Dimension::Format => Value::Format(self.formats[at].clone()),
+            Dimension::Quality => Value::Quality(self.qualities[at].clone()),
+        }
+    }
+
+    fn name(&self, dimension: Dimension, at: u32) -> Name {
+        let at = at as usize;
+        match dimension {
+            Dimension::Directory => Name::Plain(self.directories[at].name.clone()),
+            Dimension::Artist | Dimension::AlbumArtist => {
+                Name::Plain(self.artists[at].name.clone())
+            }
+            Dimension::Album => {
+                let album = &self.albums[at];
+                Name::Album {
+                    title: album.title.clone(),
+                    artists: album
+                        .artists
+                        .iter()
+                        .map(|&artist| self.artists[artist as usize].name.clone())
+                        .collect(),
+                    folder: album.folder.clone(),
+                }
+            }
+            Dimension::Format => Name::Format(self.formats[at].clone()),
+            Dimension::Quality => Name::Quality(self.qualities[at].clone()),
+        }
+    }
+
+    fn select<'a>(&self, filter: &'a FilterSet) -> Selection<'a> {
+        let flags = |len: usize, picked: &mut dyn Iterator<Item = Option<usize>>| {
+            let mut flags = vec![false; len];
+            for at in picked.flatten() {
+                flags[at] = true;
+            }
+            flags
+        };
+        let artist_at = |key: &String| self.artists.iter().position(|artist| &artist.key == key);
+        let chosen = Dimension::ALL.map(|dimension| {
+            if filter.count(dimension) == 0 {
+                return None;
+            }
+            Some(match dimension {
+                // Matched by prefix, so a directory the catalog lacks still matches below it.
+                Dimension::Directory => Vec::new(),
+                Dimension::Artist => {
+                    flags(self.artists.len(), &mut filter.artists.iter().map(artist_at))
+                }
+                Dimension::AlbumArtist => {
+                    flags(self.artists.len(), &mut filter.album_artists.iter().map(artist_at))
+                }
+                Dimension::Album => flags(
+                    self.albums.len(),
+                    &mut filter
+                        .albums
+                        .iter()
+                        .map(|key| self.albums.iter().position(|album| &album.key == key)),
+                ),
+                Dimension::Format => flags(
+                    self.formats.len(),
+                    &mut filter
+                        .formats
+                        .iter()
+                        .map(|name| self.formats.iter().position(|f| f == name)),
+                ),
+                Dimension::Quality => flags(
+                    self.qualities.len(),
+                    &mut filter.qualities.iter().map(|quality| {
+                        let quality = quality.snapped();
+                        self.qualities.iter().position(|q| *q == quality)
+                    }),
+                ),
+            })
+        });
+        // An empty path names no directory, and the query's range for it is empty as well.
+        let prefixes = filter
+            .directories
+            .iter()
+            .filter(|dir| !dir.is_empty())
+            .map(|dir| prefix(dir))
+            .collect();
+        Selection { filter, chosen, prefixes }
+    }
+}
+
+/// A bit per dimension, all set.
+const ALL_MATCHED: u8 = (1 << Dimension::ALL.len()) - 1;
+
+impl Selection<'_> {
+    /// A bit per dimension the track matches; one without a selection matches every track.
+    fn matched(&self, catalog: &Catalog, track: &Track) -> u8 {
+        let mut bits = 0;
+        for dimension in Dimension::ALL {
+            let Some(chosen) = &self.chosen[dimension as usize] else {
+                bits |= 1 << dimension as u8;
+                continue;
+            };
+            let picked = |at: &u32| chosen[*at as usize];
+            let hit = match dimension {
+                Dimension::Directory => {
+                    debug_assert!(!self.filter.directories.is_empty());
+                    self.prefixes.iter().any(|prefix| track.path.starts_with(prefix))
+                }
+                Dimension::Artist => track.artists.iter().any(picked),
+                Dimension::AlbumArtist => track
+                    .album
+                    .is_some_and(|at| catalog.albums[at as usize].artists.iter().any(picked)),
+                Dimension::Album => track.album.as_ref().is_some_and(picked),
+                Dimension::Format => track.format.as_ref().is_some_and(picked),
+                Dimension::Quality => track.quality.as_ref().is_some_and(picked),
+            };
+            if hit {
+                bits |= 1 << dimension as u8;
+            }
+        }
+        bits
+    }
+}
+
+/// The bytes every path below `dir` starts with: `dir` and a separator.
+fn prefix(dir: &[u8]) -> Vec<u8> {
+    let separator = path::MAIN_SEPARATOR as u8;
+    let mut prefix = dir.to_vec();
+    if prefix.last() != Some(&separator) {
+        prefix.push(separator);
+    }
+    prefix
+}
+
+/// A directory by its path below its root, the root by its label; with several roots,
+/// every path starts with its root's label.
+fn directory_name(dir: &Path, roots: &[PathBuf], labels: &[String]) -> String {
+    let Some((root, label)) = roots
+        .iter()
+        .zip(labels)
+        .filter(|(root, _)| dir.starts_with(root))
+        .max_by_key(|(root, _)| root.as_os_str().len())
+    else {
+        return dir.display().to_string();
+    };
+    let below = dir.strip_prefix(root).unwrap_or(dir);
+    if below.as_os_str().is_empty() {
+        label.clone()
+    } else if roots.len() > 1 {
+        Path::new(label).join(below).display().to_string()
+    } else {
+        below.display().to_string()
+    }
+}
+
+/// Each root's label: its last components, as few as tell it from the other roots, so
+/// `/mnt/a/Music` and `/mnt/b/Music` read `a/Music` and `b/Music`.
+fn root_labels(roots: &[PathBuf]) -> Vec<String> {
+    let last = |root: &Path, count: usize| -> PathBuf {
+        let mut parts: Vec<_> = root.components().rev().take(count).collect();
+        parts.reverse();
+        parts.into_iter().collect()
+    };
+    roots
+        .iter()
+        .map(|root| {
+            let depth = root.components().count();
+            let count = (1..depth)
+                .find(|&count| {
+                    let own = last(root, count);
+                    roots
+                        .iter()
+                        .filter(|other| *other != root)
+                        .all(|other| last(other, count) != own)
+                })
+                .unwrap_or(depth);
+            last(root, count).display().to_string()
+        })
+        .collect()
+}
+
+/// A directory's own name; the whole path for one without, such as `/`.
+fn folder_name(dir: &Path) -> String {
+    dir.file_name()
+        .map_or_else(|| dir.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
+
+/// A chosen value the library no longer holds, named by its key.
+fn fallback_name(value: &Value) -> Name {
+    match value {
+        Value::Directory(blob) => Name::Plain(blob_path(blob.clone()).display().to_string()),
+        Value::Artist(key) | Value::AlbumArtist(key) => Name::Plain(key.clone()),
+        Value::Album(key) => {
+            let title = key.split(|&byte| byte == 0).next().unwrap_or_default();
+            Name::Plain(String::from_utf8_lossy(title).into_owned())
+        }
+        Value::Format(name) => Name::Format(name.clone()),
+        Value::Quality(quality) => Name::Quality(quality.clone()),
+    }
+}
+
+fn position(at: usize) -> u32 {
+    u32::try_from(at).expect("fewer than 2^32 values")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::filter::tests::{dir, library, lossy};
+
+    fn ids(catalog: &Catalog, filter: &FilterSet) -> Vec<i64> {
+        catalog.filter(filter)
+    }
+
+    #[test]
+    fn selects_what_the_query_selects() {
+        let conn = library();
+        let catalog = Catalog::load(&conn).unwrap();
+        let album = |title: &str| {
+            let choices = catalog.choices(&FilterSet::default(), Dimension::Album);
+            let found = choices
+                .into_iter()
+                .find(|c| matches!(&c.name, Name::Album { title: t, .. } if t == title));
+            match found.unwrap().value {
+                Value::Album(key) => key,
+                _ => unreachable!(),
+            }
+        };
+        let filters = [
+            FilterSet::default(),
+            FilterSet { directories: vec![dir("/m/b")], ..Default::default() },
+            FilterSet { directories: vec![dir("/")], ..Default::default() },
+            FilterSet { artists: vec!["y".into(), "z".into()], ..Default::default() },
+            FilterSet { album_artists: vec!["bb".into()], ..Default::default() },
+            FilterSet { albums: vec![album("One")], ..Default::default() },
+            FilterSet { formats: vec!["mp3".into()], ..Default::default() },
+            FilterSet { qualities: vec![lossy(250)], ..Default::default() },
+            FilterSet {
+                directories: vec![dir("/m/b"), dir("/m/bb")],
+                artists: vec!["z".into()],
+                qualities: vec![lossy(320)],
+                ..Default::default()
+            },
+        ];
+        for filter in filters {
+            assert_eq!(
+                ids(&catalog, &filter),
+                filter::query(&conn, &filter).unwrap(),
+                "{filter:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn roots_of_one_name_are_told_apart() {
+        let roots: Vec<PathBuf> =
+            ["/mnt/a/Music", "/mnt/b/Music", "/data/Other"].map(PathBuf::from).into();
+        assert_eq!(root_labels(&roots), ["a/Music", "b/Music", "Other"]);
+    }
+
+    #[test]
+    fn counts_follow_the_other_dimensions() {
+        let catalog = Catalog::load(&library()).unwrap();
+        let counts = |filter: &FilterSet, dimension| -> Vec<(String, usize)> {
+            catalog
+                .choices(filter, dimension)
+                .into_iter()
+                .map(|choice| match choice.name {
+                    Name::Plain(name) | Name::Format(name) => (name, choice.count),
+                    other => (format!("{other:?}"), choice.count),
+                })
+                .collect()
+        };
+        let none = FilterSet::default();
+        assert_eq!(counts(&none, Dimension::Format), [("flac".into(), 2), ("mp3".into(), 2)]);
+        assert_eq!(
+            counts(&none, Dimension::Directory),
+            [("m".into(), 4), ("a".into(), 2), ("b".into(), 1), ("bb".into(), 1)],
+            "every directory up to the root, a subtree's tracks counted"
+        );
+        let flac = FilterSet { formats: vec!["flac".into()], ..Default::default() };
+        assert_eq!(
+            counts(&flac, Dimension::Format),
+            [("flac".into(), 2), ("mp3".into(), 2)],
+            "a dimension's own selection leaves its counts alone"
+        );
+        assert_eq!(
+            counts(&flac, Dimension::Artist),
+            [("X".into(), 2), ("Y".into(), 1)],
+            "values the others rule out are left out"
+        );
+        let gone = FilterSet { artists: vec!["gone".into()], ..Default::default() };
+        assert_eq!(counts(&gone, Dimension::Artist).last(), Some(&("gone".into(), 0)));
+    }
+}

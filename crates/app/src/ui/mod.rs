@@ -2,15 +2,18 @@
 
 mod bars;
 mod chrome;
+mod filter;
 mod help;
 mod input;
 mod key;
 pub mod keys;
 pub mod layout;
 mod list;
+mod local;
 mod mouse;
 mod notice;
 mod nowplaying;
+mod overlay;
 mod page;
 mod play;
 mod queue;
@@ -26,10 +29,13 @@ use crossterm::event::{KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEve
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 
-use crate::action::{Command, Playback};
+use crate::action::{Command, Feedback, Playback};
 use crate::config::UiConfig;
+use crate::library::catalog::{Catalog, Filtered};
+use crate::nowplaying::Candidate;
 use crate::nowplaying::Details;
 use crate::player::Phase;
+use crate::playlists::Refusal;
 use crate::rows::Rows;
 use crate::session::Session;
 use crate::spectrum::Spectrum;
@@ -39,9 +45,11 @@ use crate::ui::key::Key;
 use crate::ui::keys::{Action, Keymap, Scope};
 use crate::ui::layout::TRACK_TABLE;
 use crate::ui::layout::{CARD_WIDTH, MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
+use crate::ui::local::{Done, LocalPage};
 use crate::ui::mouse::{Target, Targets};
 use crate::ui::notice::Notices;
 use crate::ui::nowplaying::{Block, LiveBitrate, Now, State};
+use crate::ui::overlay::Overlay;
 use crate::ui::page::Page;
 use crate::ui::queue::QueuePage;
 use crate::ui::theme::{CONTENT_INSET, Theme};
@@ -50,8 +58,10 @@ use provider::TrackRef;
 /// Rows when the caller keeps none.
 static NO_ROWS: std::sync::LazyLock<Rows> = std::sync::LazyLock::new(Rows::default);
 
+pub use crate::ui::local::Request as FilterRequest;
+
 /// What an input did: a key, a click, a paste.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Ignored,
     Redraw,
@@ -62,8 +72,6 @@ pub enum Outcome {
 /// What the pages show, owned elsewhere.
 #[derive(Default)]
 pub struct View<'a> {
-    /// Library size, once the first index arrived.
-    pub tracks: Option<usize>,
     /// `None` when playback could not start.
     pub session: Option<&'a Session>,
     /// What the store holds about the current track, once looked up.
@@ -79,8 +87,8 @@ pub struct Ui {
     theme: Theme,
     keymap: Keymap,
     notices: Notices,
-    /// The open overlay; while it is, only its keys and `Esc` act.
-    help: Option<Help>,
+    /// The open overlay; while it is, only its keys, list keys and `Esc` act.
+    overlay: Option<Overlay>,
     config_file: PathBuf,
     /// `None` while the spectrum is off in the config.
     spectrum: Option<Bars>,
@@ -88,6 +96,7 @@ pub struct Ui {
     targets: Targets,
     live_bitrate: LiveBitrate,
     queue: QueuePage,
+    local: LocalPage,
     /// Tracks the last frame listed without a known row.
     wanted: Vec<TrackRef>,
 }
@@ -108,7 +117,7 @@ impl Ui {
             theme: Theme::new(config.accent),
             keymap,
             notices: Notices::default(),
-            help: None,
+            overlay: None,
             config_file: config_file.to_owned(),
             spectrum: config.spectrum.then(|| Bars {
                 analysis: None,
@@ -118,6 +127,7 @@ impl Ui {
             targets: Targets::default(),
             live_bitrate: LiveBitrate::default(),
             queue: QueuePage::default(),
+            local: LocalPage::default(),
             wanted: Vec::new(),
         }
     }
@@ -137,15 +147,39 @@ impl Ui {
     }
 
     fn dispatch(&mut self, key: Key, view: &View, now: Instant) -> Outcome {
-        if let Some(help) = &mut self.help {
-            return match help.key(key, self.page, &self.keymap) {
-                help::Outcome::Close => {
-                    self.help = None;
+        if let Some(overlay) = &mut self.overlay {
+            let outcome = match overlay {
+                Overlay::Help(help) => help.key(key, self.page, &self.keymap),
+                Overlay::Filter(dialog) => dialog.key(key, &self.keymap, &mut self.local),
+                Overlay::Prompt(prompt) => prompt.key(key),
+                Overlay::Confirm(confirm) => confirm.key(key, &self.keymap),
+                Overlay::Relink(relink) => relink.key(key, &self.keymap),
+            };
+            return match outcome {
+                overlay::Outcome::Close => {
+                    self.overlay = None;
                     Outcome::Redraw
                 }
-                help::Outcome::Redraw => Outcome::Redraw,
-                help::Outcome::Ignored => Outcome::Ignored,
+                overlay::Outcome::Redraw => Outcome::Redraw,
+                overlay::Outcome::Ignored => Outcome::Ignored,
+                overlay::Outcome::Run(command) => {
+                    self.overlay = None;
+                    if matches!(command, Command::Relink { .. }) {
+                        self.local.cancel();
+                    }
+                    Outcome::Run(command)
+                }
+                overlay::Outcome::Submit(command) => Outcome::Run(command),
+                overlay::Outcome::PickTarget(lost) => {
+                    if let Some(Overlay::Relink(relink)) = self.overlay.take() {
+                        self.local.pick_target(lost, relink.into_title());
+                    }
+                    Outcome::Redraw
+                }
             };
+        }
+        if self.page == Page::Local && key.code() == crossterm::event::KeyCode::Esc {
+            return if self.local.cancel() { Outcome::Redraw } else { Outcome::Ignored };
         }
         let page_scope = Scope::of_page(self.page);
         let action = self
@@ -157,6 +191,18 @@ impl Ui {
         let scope = action.scope();
         if self.page == Page::Queue && matches!(scope, Scope::List | Scope::Queue) {
             self.queue.key(action, view.session)
+        } else if self.page == Page::Local && matches!(scope, Scope::List | Scope::Local) {
+            if action == Action::Rescan {
+                return self.act(action, now);
+            }
+            match self.local.key(action, view.rows.unwrap_or(&NO_ROWS)) {
+                Done::Page(outcome) => outcome,
+                Done::Open(overlay) => self.open(overlay),
+                Done::Refuse(text) => {
+                    self.notify(text.to_owned(), now);
+                    Outcome::Redraw
+                }
+            }
         } else {
             self.act(action, now)
         }
@@ -165,7 +211,7 @@ impl Ui {
     /// Hovering marks what a click would act on; a left click acts on it. Ignored while an
     /// overlay is open, as keys other than its own are.
     pub fn mouse(&mut self, event: MouseEvent, view: &View, now: Instant) -> Outcome {
-        if self.help.is_some() {
+        if self.overlay.is_some() {
             return Outcome::Ignored;
         }
         let at = Position::new(event.column, event.row);
@@ -204,12 +250,7 @@ impl Ui {
             Action::PagePlaylists => self.show(Page::Playlists),
             Action::PageLocal => self.show(Page::Local),
             Action::Quit => Outcome::Quit,
-            Action::Help => {
-                self.help = Some(Help::new(&self.config_file));
-                // The mouse is ignored while it is open; what was hovered no longer is.
-                self.targets.point(None);
-                Outcome::Redraw
-            }
+            Action::Help => self.open(Overlay::Help(Help::new(&self.config_file))),
             Action::PlayPause => playback(Playback::PlayPause),
             Action::Next => playback(Playback::Next),
             Action::Previous => playback(Playback::Previous),
@@ -224,10 +265,15 @@ impl Ui {
                 self.notify(strings::RESCAN_STARTED.to_owned(), now);
                 Outcome::Run(Command::Rescan)
             }
-            // The Queue page takes its own keys before they get here.
-            Action::AddNext | Action::RemoveNext | Action::SwitchPane | Action::Locate => {
-                Outcome::Ignored
-            }
+            // The Queue and Local pages take their own keys before they get here.
+            Action::AddNext
+            | Action::RemoveNext
+            | Action::SwitchPane
+            | Action::Locate
+            | Action::Filter
+            | Action::SaveSmart
+            | Action::PushTrack
+            | Action::Relink => Outcome::Ignored,
             // Pages without a list ignore list keys; overlays handle their own.
             Action::Up
             | Action::Down
@@ -238,20 +284,86 @@ impl Ui {
             | Action::Select
             | Action::Confirm
             | Action::HelpSearch
-            | Action::HelpClose => Outcome::Ignored,
+            | Action::HelpClose
+            | Action::FilterSwitch
+            | Action::FilterSearch
+            | Action::FilterClear
+            | Action::FilterClose => Outcome::Ignored,
         }
     }
 
     /// Pasted text goes to a focused input; elsewhere it is dropped, so it never fires
     /// actions.
     pub fn paste(&mut self, text: &str) -> Outcome {
-        let pasted = self.help.as_mut().is_some_and(|help| help.paste(text));
+        let pasted = match &mut self.overlay {
+            Some(Overlay::Help(help)) => help.paste(text),
+            Some(Overlay::Filter(dialog)) => dialog.paste(text),
+            Some(Overlay::Prompt(prompt)) => {
+                prompt.paste(text);
+                true
+            }
+            _ => false,
+        };
         if pasted { Outcome::Redraw } else { Outcome::Ignored }
+    }
+
+    fn open(&mut self, overlay: Overlay) -> Outcome {
+        self.overlay = Some(overlay);
+        // The mouse is ignored while it is open; what was hovered no longer is.
+        self.targets.point(None);
+        Outcome::Redraw
+    }
+
+    pub fn set_catalog(&mut self, catalog: std::sync::Arc<Catalog>) {
+        self.local.set_catalog(catalog);
+    }
+
+    /// The filter run the Local page asks for, once per change.
+    pub fn take_filter_request(&mut self) -> Option<FilterRequest> {
+        self.local.take_request()
+    }
+
+    pub fn filtered(&mut self, seq: u64, filtered: Filtered) {
+        self.local.filtered(seq, filtered);
+    }
+
+    /// The lost track whose relink candidates to look up, once.
+    pub fn take_candidates_request(&mut self) -> Option<i64> {
+        self.local.take_candidates()
+    }
+
+    /// Hands found relink candidates to the dialog waiting for them.
+    pub fn candidates(&mut self, lost: i64, found: Vec<Candidate>) {
+        if let Some(Overlay::Relink(relink)) = &mut self.overlay
+            && relink.lost() == lost
+        {
+            relink.found(found);
+        }
+    }
+
+    /// Tells the user what a command did.
+    pub fn feedback(&mut self, feedback: Feedback, now: Instant) {
+        let text = match feedback {
+            Feedback::SmartSaved(name) => {
+                self.overlay = None;
+                strings::smart_saved(&name)
+            }
+            Feedback::Refused(Refusal::NameTaken) => strings::NAME_TAKEN.to_owned(),
+            Feedback::Refused(Refusal::EmptyName) => strings::NAME_EMPTY.to_owned(),
+            Feedback::Refused(_) => strings::COMMAND_FAILED.to_owned(),
+            Feedback::Relinked => strings::RELINKED.to_owned(),
+            Feedback::RelinkRefused => strings::RELINK_REFUSED.to_owned(),
+        };
+        self.notify(text, now);
     }
 
     fn show(&mut self, page: Page) -> Outcome {
         if page == self.page {
             return Outcome::Ignored;
+        }
+        // A relink target is picked on the Local page; coming back finds the list as usual.
+        if self.page == Page::Local {
+            self.local.cancel();
         }
         self.page = page;
         if page == Page::Queue {
@@ -303,8 +415,8 @@ impl Ui {
             let spectrum = self.spectrum.is_some() && view.session.is_some();
             let areas = play::layout(page_area, spectrum, |w| block.rows(w));
             block.draw(frame, areas.block, &mut self.targets);
-            // The help covers the whole column, bars included.
-            let bars_area = areas.spectrum.filter(|_| self.help.is_none());
+            // An overlay covers the whole column, bars included.
+            let bars_area = areas.spectrum.filter(|_| self.overlay.is_none());
             if let (Some(bars), Some(rect)) = (&mut self.spectrum, bars_area) {
                 let heard = (playing.state() == State::Playing)
                     .then(|| view.session.map(|session| session.player().engine()))
@@ -327,9 +439,13 @@ impl Ui {
             } else {
                 area
             };
-            let listed = self.page != Page::Queue || queue::listed(view.session);
+            let listed = match self.page {
+                Page::Queue => queue::listed(view.session),
+                Page::Local => self.local.listed(),
+                _ => true,
+            };
             let counts = match self.page {
-                Page::Local => view.tracks.map(strings::track_count),
+                Page::Local => self.local.counts(),
                 Page::Queue => view.session.filter(|_| listed).map(|session| {
                     let queue = session.player().queue();
                     strings::queue_counts(queue.entries().len(), view.total)
@@ -352,11 +468,39 @@ impl Ui {
                 let columns = &plan.columns;
                 let wanted = &mut self.wanted;
                 self.queue.draw(frame, content, columns, session, rows, keymap, theme, wanted);
+            } else if self.page == Page::Local {
+                let rows = view.rows.unwrap_or(&NO_ROWS);
+                let current = view.session.and_then(|s| s.player().queue().current());
+                let current = current.map(|pick| &pick.track);
+                let (keymap, theme, wanted) = (&self.keymap, self.theme, &mut self.wanted);
+                self.local.draw(
+                    frame,
+                    content,
+                    &plan.columns,
+                    current,
+                    rows,
+                    keymap,
+                    theme,
+                    wanted,
+                );
             }
             page_area
         };
-        if let Some(help) = &self.help {
-            help.draw(frame, page_area, self.page, &self.keymap, self.theme);
+        match &mut self.overlay {
+            Some(Overlay::Help(help)) => {
+                help.draw(frame, page_area, self.page, &self.keymap, self.theme)
+            }
+            Some(Overlay::Filter(dialog)) => {
+                dialog.draw(frame, page_area, &self.local, &self.keymap, self.theme);
+            }
+            Some(Overlay::Prompt(prompt)) => prompt.draw(frame, page_area, self.theme),
+            Some(Overlay::Confirm(confirm)) => {
+                confirm.draw(frame, page_area, &self.keymap, self.theme)
+            }
+            Some(Overlay::Relink(relink)) => {
+                relink.draw(frame, page_area, &self.keymap, self.theme);
+            }
+            None => {}
         }
         self.notices.draw(frame, page_area, self.theme, &mut self.targets);
     }

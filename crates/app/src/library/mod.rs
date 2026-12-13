@@ -1,5 +1,6 @@
 //! Local library: scanning and indexing of the configured roots.
 
+pub mod catalog;
 pub mod cue;
 pub mod filter;
 pub mod index;

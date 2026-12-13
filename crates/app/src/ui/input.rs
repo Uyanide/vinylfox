@@ -1,10 +1,17 @@
 //! A one-line text input; its editing keys are fixed, outside the keymap.
 
 use crossterm::event::KeyCode;
+use ratatui::text::{Line, Span};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::ui::key::Key;
+use crate::ui::text;
+use crate::ui::theme::Theme;
 
 /// The fixed editing keys with what they do, as the help lists them.
+/// The key that submits, as [`EDIT_KEYS`] spells it.
+pub const SUBMIT_KEY: &str = "enter";
+
 pub const EDIT_KEYS: &[(&str, Edit)] = &[
     ("left", Edit::Left),
     ("right", Edit::Right),
@@ -14,7 +21,7 @@ pub const EDIT_KEYS: &[(&str, Edit)] = &[
     ("delete", Edit::Delete),
     ("ctrl+w", Edit::DeleteWord),
     ("ctrl+u", Edit::DeleteToStart),
-    ("enter", Edit::Submit),
+    (SUBMIT_KEY, Edit::Submit),
     ("esc", Edit::Leave),
 ];
 
@@ -59,6 +66,44 @@ impl Input {
     /// The text before and after the cursor.
     pub fn split(&self) -> (&str, &str) {
         self.text.split_at(self.cursor)
+    }
+
+    /// The text after `prompt` in `width` cells, with the cursor's cell marked while
+    /// `focused`; text before the cursor gives way at the front to keep the cursor in view.
+    pub fn line(
+        &self,
+        prompt: &'static str,
+        focused: bool,
+        width: u16,
+        theme: Theme,
+    ) -> Line<'static> {
+        let (mut before, after) = self.split();
+        if focused {
+            let room = usize::from(width).saturating_sub(text::width(prompt) + 1);
+            let over = text::width(before).saturating_sub(room);
+            let start = before
+                .grapheme_indices(true)
+                .scan(over, |left, (at, grapheme)| {
+                    (*left > 0).then(|| {
+                        *left = left.saturating_sub(text::width(grapheme));
+                        at + grapheme.len()
+                    })
+                })
+                .last()
+                .unwrap_or(0);
+            before = &before[start..];
+        }
+        let mut spans =
+            vec![Span::styled(prompt, theme.key()), Span::styled(before.to_owned(), theme.text())];
+        if focused {
+            let mut rest = after.chars();
+            let under = rest.next().map_or_else(|| " ".to_owned(), String::from);
+            spans.push(Span::styled(under, theme.cursor()));
+            spans.push(Span::styled(rest.as_str().to_owned(), theme.text()));
+        } else {
+            spans.push(Span::styled(after.to_owned(), theme.text()));
+        }
+        Line::from(spans)
     }
 
     /// Inserts pasted text at the cursor; line breaks become spaces, as the input holds one line.
@@ -138,6 +183,19 @@ mod tests {
 
     fn press(input: &mut Input, spelled: &str) -> Outcome {
         input.key(fixed_key(spelled))
+    }
+
+    #[test]
+    fn a_long_text_keeps_the_cursor_in_view() {
+        let mut input = Input::default();
+        input.paste("abcdefghij");
+        let shown = |input: &Input| -> String {
+            let line = input.line("/ ", true, 6, Theme::new(4));
+            line.spans.iter().map(|span| span.content.as_ref()).collect()
+        };
+        assert_eq!(shown(&input), "/ hij ");
+        press(&mut input, "home");
+        assert_eq!(shown(&input), "/ abcdefghij");
     }
 
     #[test]

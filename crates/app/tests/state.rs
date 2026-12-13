@@ -184,6 +184,22 @@ fn deleting_the_bound_playlist_unbinds() {
 }
 
 #[test]
+fn filter_results_keep_their_name_across_a_restart() {
+    let library = library();
+    let ids: Vec<i64> =
+        tracks(&library, &["1.flac", "2.flac"]).iter().map(|t| t.id.parse().unwrap()).collect();
+    let mut rig = session(&library);
+    rig.player.play_filter(&ids, Some(ids[1]), "f".into());
+    let filter = Source::Filter { name: "f".into() };
+    assert_eq!(rig.player.source(), Some(&filter));
+    assert_eq!(rig.player.source().and_then(Source::bound), None, "unbound");
+    quit(rig);
+    let rig = session(&library);
+    assert_eq!(rig.player.source(), Some(&filter));
+    assert_eq!(player(&rig).queue().entries().len(), 2);
+}
+
+#[test]
 fn smart_playlist_plays_as_a_snapshot() {
     let library = library();
     let id = library

@@ -1,5 +1,6 @@
 //! Display width of text and cutting it to fit, measured as ratatui measures it.
 
+use ratatui::text::Span;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -32,6 +33,40 @@ pub fn fit(text: &str, cells: u16) -> String {
         cut.push_str(ELLIPSIS);
     }
     cut
+}
+
+/// Styled `spans` within `cells`, cut as [`fit`] cuts; the ellipsis takes the style of the
+/// span it ends.
+pub fn fit_spans(spans: Vec<Span<'static>>, cells: u16) -> Vec<Span<'static>> {
+    let total: usize = spans.iter().map(|span| span.content.width()).sum();
+    if total <= usize::from(cells) {
+        return spans;
+    }
+    let room = usize::from(cells).saturating_sub(ELLIPSIS.width());
+    let mut used = 0;
+    let mut fitted = Vec::new();
+    for span in spans {
+        let width = span.content.width();
+        if used + width <= room {
+            used += width;
+            fitted.push(span);
+            continue;
+        }
+        let mut cut: String = span
+            .content
+            .graphemes(true)
+            .take_while(|grapheme| {
+                used += grapheme.width();
+                used <= room
+            })
+            .collect();
+        if usize::from(cells) >= ELLIPSIS.width() {
+            cut.push_str(ELLIPSIS);
+        }
+        fitted.push(Span::styled(cut, span.style));
+        break;
+    }
+    fitted
 }
 
 #[cfg(test)]

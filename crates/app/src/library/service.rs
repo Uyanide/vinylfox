@@ -12,6 +12,7 @@ use notify::event::ModifyKind;
 use notify::{EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use rusqlite::hooks::Action;
 
+use super::catalog::Catalog;
 use super::scan;
 use super::search::SearchIndex;
 use crate::config::LibraryConfig;
@@ -49,8 +50,8 @@ pub struct Library {
 impl Library {
     /// Starts the thread, which syncs right away and again after every change or rescan.
     ///
-    /// A fresh search index goes to `events` at start, after every sync that changed rows and
-    /// after track rows were deleted.
+    /// A fresh search index and catalog go to `events` at start, after every sync that
+    /// changed rows and after track rows were deleted.
     pub fn spawn(
         store: StoreHandle,
         db: &Path,
@@ -115,7 +116,7 @@ impl LibraryThread {
             .inspect_err(|err| tracing::warn!("library changes are not watched: {err}"))
             .ok();
         // The index serves searches while the first sync is still running.
-        self.publish_index();
+        self.publish();
         let mut due = Due::Sync;
         loop {
             let mut changed = false;
@@ -141,7 +142,7 @@ impl LibraryThread {
                 changed = true;
             }
             if changed {
-                self.publish_index();
+                self.publish();
             }
             match wait(rx) {
                 Some(next) => due = next,
@@ -153,18 +154,25 @@ impl LibraryThread {
 
 impl LibraryThread {
     /// Skipped once stopping: a rebuild would only eat into the join deadline.
-    fn publish_index(&self) {
+    fn publish(&self) {
         if self.stop.load(Ordering::Relaxed) {
             return;
         }
         let started = Instant::now();
-        // A fresh connection reads the latest commit; the index is rebuilt rarely.
-        match store::open_reader(&self.db).and_then(|conn| SearchIndex::load(&conn)) {
-            Ok(index) => {
-                tracing::debug!(tracks = index.track_count(), elapsed = ?started.elapsed(), "search index built");
-                let _ = self.events.send(AppEvent::LibraryChanged(Arc::new(index)));
+        // A fresh connection reads the latest commit; both are rebuilt rarely. One transaction
+        // reads them from the same commit.
+        let read = || -> Result<(SearchIndex, Catalog)> {
+            let mut conn = store::open_reader(&self.db)?;
+            let tx = conn.transaction()?;
+            Ok((SearchIndex::load(&tx)?, Catalog::load(&tx)?))
+        };
+        match read() {
+            Ok((index, catalog)) => {
+                tracing::debug!(tracks = index.track_count(), elapsed = ?started.elapsed(), "library read");
+                let (index, catalog) = (Arc::new(index), Arc::new(catalog));
+                let _ = self.events.send(AppEvent::LibraryChanged { index, catalog });
             }
-            Err(err) => tracing::error!("cannot build the search index: {err:#}"),
+            Err(err) => tracing::error!("cannot read the library: {err:#}"),
         }
     }
 }
@@ -383,7 +391,7 @@ mod tests {
         let handle = store.handle();
         let (library, events) = spawn(&store, dir.path(), &root);
         let next_count = || match events.recv_timeout(STARTUP).unwrap() {
-            AppEvent::LibraryChanged(index) => index.track_count(),
+            AppEvent::LibraryChanged { index, .. } => index.track_count(),
             other => panic!("unexpected {other:?}"),
         };
         assert_eq!(next_count(), 0, "published before the first sync");

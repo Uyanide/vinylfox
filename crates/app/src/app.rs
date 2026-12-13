@@ -18,13 +18,12 @@ use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
 use crate::event::{self, AppEvent, QuitReason};
 use crate::library::Library;
 use crate::library::local::LocalProvider;
-use crate::library::search::SearchIndex;
 use crate::nowplaying::{Details, Lookup};
 use crate::player::{Player, PlayerEvent, Providers};
 use crate::rows::Rows;
 use crate::session::Session;
 use crate::state::Total;
-use crate::store::{self, Store};
+use crate::store::{self, Store, StoreHandle};
 use crate::terminal::{self, Tui};
 use crate::ui::{self, Outcome, Ui, View};
 
@@ -56,13 +55,14 @@ pub fn run(store: Store, db: &Path, config: &Config, config_file: &Path) -> Resu
                 let mut ui = Ui::new(&config.ui, config.keymap.clone(), config_file);
                 let lookup = store::open_reader(db)
                     .map(|conn| Lookup::new(conn, runtime.handle().clone(), lookup_tx));
+                let handle = store.handle();
                 let result = lookup.and_then(|lookup| {
                     event_loop(
                         &mut tui,
                         &mut ui,
                         (&loop_tx, &rx),
                         session.as_mut(),
-                        &library,
+                        (&library, &handle),
                         &lookup,
                     )
                 });
@@ -124,10 +124,9 @@ fn event_loop(
     ui: &mut Ui,
     (tx, rx): (&Sender<AppEvent>, &Receiver<AppEvent>),
     mut session: Option<&mut Session>,
-    library: &Library,
+    (library, store): (&Library, &StoreHandle),
     lookup: &Lookup,
 ) -> Result<QuitReason> {
-    let mut search: Option<Arc<SearchIndex>> = None;
     let mut dirty = true;
     let mut last_frame = None;
     let mut next_frame = Instant::now();
@@ -165,31 +164,25 @@ fn event_loop(
         let second = session.as_deref().and_then(|s| s.player().position()).map(|at| at.as_secs());
         dirty |= second != shown_second;
         let animating = {
-            let view = view(
-                &search,
-                session.as_deref(),
-                current.as_ref(),
-                details.as_ref(),
-                &rows,
-                shown_total,
-            );
+            let view =
+                view(session.as_deref(), current.as_ref(), details.as_ref(), &rows, shown_total);
             ui.animating(&view)
         };
         let now = Instant::now();
         dirty |= animating && now >= next_frame;
         if dirty {
-            let view = view(
-                &search,
-                session.as_deref(),
-                current.as_ref(),
-                details.as_ref(),
-                &rows,
-                shown_total,
-            );
+            let view =
+                view(session.as_deref(), current.as_ref(), details.as_ref(), &rows, shown_total);
             terminal::draw(tui, &mut last_frame, |frame| ui.draw(frame, &view, now))?;
             let wanted = rows.ask(ui.take_wanted());
             if !wanted.is_empty() {
                 lookup.rows(rows.generation(), wanted);
+            }
+            if let Some(request) = ui.take_filter_request() {
+                lookup.filter(request.catalog, request.filter, request.seq);
+            }
+            if let Some(lost) = ui.take_candidates_request() {
+                lookup.candidates(lost);
             }
             dirty = false;
             shown_second = second;
@@ -204,8 +197,8 @@ fn event_loop(
         dirty |= ui.tick(now);
         match event {
             Ok(AppEvent::Resize) => dirty = true,
-            Ok(AppEvent::LibraryChanged(index)) => {
-                search = Some(index);
+            Ok(AppEvent::LibraryChanged { catalog, .. }) => {
+                ui.set_catalog(catalog);
                 // Tags of the current track and of listed ones, and the queue's length, may
                 // have changed with it.
                 asked = None;
@@ -223,13 +216,20 @@ fn event_loop(
                 total = Some((writes, found));
                 dirty = true;
             }
+            Ok(AppEvent::Filtered { seq, filtered }) => {
+                ui.filtered(seq, filtered);
+                dirty = true;
+            }
+            Ok(AppEvent::Candidates { lost, found }) => {
+                ui.candidates(lost, found);
+                dirty = true;
+            }
             Ok(AppEvent::Rows { generation, found }) => {
                 rows.insert(generation, found);
                 dirty = true;
             }
             Ok(AppEvent::Key(_) | AppEvent::Mouse(_)) => {
                 let view = view(
-                    &search,
                     session.as_deref(),
                     current.as_ref(),
                     details.as_ref(),
@@ -245,11 +245,17 @@ fn event_loop(
                     Outcome::Quit => return Ok(QuitReason::Key),
                     Outcome::Redraw => dirty = true,
                     Outcome::Run(command) => {
-                        if let Err(err) = action::run(command, session.as_deref_mut(), library) {
-                            tracing::warn!("{command:?} failed: {err:#}");
-                            ui.notify(ui::strings::COMMAND_FAILED.to_owned(), now);
+                        let described = format!("{command:?}");
+                        let favorite = command == Command::ToggleFavorite;
+                        match action::run(command, session.as_deref_mut(), library, store) {
+                            Ok(Some(feedback)) => ui.feedback(feedback, now),
+                            Ok(None) => {}
+                            Err(err) => {
+                                tracing::warn!("{described} failed: {err:#}");
+                                ui.notify(ui::strings::COMMAND_FAILED.to_owned(), now);
+                            }
                         }
-                        if command == Command::ToggleFavorite {
+                        if favorite {
                             asked = None;
                         }
                         dirty = true;
@@ -276,7 +282,6 @@ fn event_loop(
 
 /// What the pages show; details only while they are the current track's.
 fn view<'a>(
-    search: &Option<Arc<SearchIndex>>,
     session: Option<&'a Session>,
     current: Option<&TrackRef>,
     details: Option<&'a (TrackRef, Details)>,
@@ -284,8 +289,7 @@ fn view<'a>(
     total: Option<Total>,
 ) -> View<'a> {
     let details = details.filter(|(track, _)| Some(track) == current).map(|(_, details)| details);
-    let tracks = search.as_deref().map(SearchIndex::track_count);
-    View { tracks, session, details, rows: Some(rows), total }
+    View { session, details, rows: Some(rows), total }
 }
 
 /// Debug aid for "no thread outlives shutdown": expect 1 (main).

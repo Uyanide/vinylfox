@@ -1,12 +1,18 @@
 //! What the user asks of playback and the library, whichever control asked.
 
+use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
 
-use crate::library::Library;
+use crate::library::filter::FilterSet;
+use crate::library::{Library, lost};
+use crate::playlists::{self, Refusal};
 use crate::queue::{EntryId, Repeat, StackId};
+use crate::refs;
 use crate::session::Session;
+use crate::store::StoreHandle;
 
 /// Distance one seek step moves.
 const SEEK_STEP: Duration = Duration::from_secs(5);
@@ -15,13 +21,51 @@ const VOLUME_STEP: f32 = 0.05;
 /// Past this much of a track, "previous" starts it over instead of going back.
 const RESTART_AFTER: Duration = Duration::from_secs(3);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Playback(Playback),
     Rescan,
     /// Likes the current track, or unlikes it when it is in Favorites.
     ToggleFavorite,
     Queue(QueueEdit),
+    /// Plays library tracks a filter matched, from `start`; `name` words the filter.
+    PlayFilter {
+        tracks: Tracks,
+        start: Option<i64>,
+        name: String,
+    },
+    /// Queues a library track to play next.
+    PushTrack(i64),
+    SaveSmart {
+        name: String,
+        filter: FilterSet,
+    },
+    /// Moves every reference of lost track `lost` to present track `to`.
+    Relink {
+        lost: i64,
+        to: i64,
+    },
+}
+
+/// Library track ids, shared with the list that shows them.
+#[derive(Clone, PartialEq)]
+pub struct Tracks(pub Arc<[i64]>);
+
+/// By count: a log line naming every track of a large library says nothing.
+impl fmt::Debug for Tracks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} tracks", self.0.len())
+    }
+}
+
+/// What a command did that the user is told about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Feedback {
+    SmartSaved(String),
+    Refused(Refusal),
+    Relinked,
+    /// The lost track was relinked or removed meanwhile, or the target went.
+    RelinkRefused,
 }
 
 /// A change made on the queue's own entries.
@@ -61,7 +105,8 @@ pub(crate) fn run(
     command: Command,
     session: Option<&mut Session>,
     library: &Library,
-) -> Result<()> {
+    store: &StoreHandle,
+) -> Result<Option<Feedback>> {
     match command {
         Command::Playback(playback) => {
             if let Some(session) = session {
@@ -70,12 +115,12 @@ pub(crate) fn run(
         }
         Command::Rescan => library.rescan(),
         Command::ToggleFavorite => {
-            let Some(session) = session else { return Ok(()) };
-            let Some(pick) = session.player().queue().current() else { return Ok(()) };
+            let Some(session) = session else { return Ok(None) };
+            let Some(pick) = session.player().queue().current() else { return Ok(None) };
             session.toggle_favorite(pick.track.clone())?;
         }
         Command::Queue(edit) => {
-            let Some(session) = session else { return Ok(()) };
+            let Some(session) = session else { return Ok(None) };
             match edit {
                 QueueEdit::Pick(id) => session.pick(id),
                 QueueEdit::PlayNow(id) => session.play_next_now(id),
@@ -84,8 +129,38 @@ pub(crate) fn run(
                 QueueEdit::Skip(id) => session.skip(id),
             }
         }
+        Command::PlayFilter { tracks, start, name } => {
+            if let Some(session) = session {
+                session.play_filter(&tracks.0, start, name);
+            }
+        }
+        Command::PushTrack(id) => {
+            if let Some(session) = session {
+                session.push_next(refs::local(id), None);
+            }
+        }
+        Command::SaveSmart { name, filter } => {
+            let created = store.call(move |conn| {
+                playlists::create(conn, &name, Some(&filter)).map(|_| name.trim().to_owned())
+            })?;
+            return match created {
+                Ok(name) => Ok(Some(Feedback::SmartSaved(name))),
+                Err(err) => match err.downcast_ref::<Refusal>() {
+                    Some(&refusal) => Ok(Some(Feedback::Refused(refusal))),
+                    None => Err(err),
+                },
+            };
+        }
+        Command::Relink { lost, to } => {
+            let moved = match session {
+                Some(session) => session.relink(lost, to)?,
+                None => store.call(move |conn| lost::relink(conn, lost, to))??,
+            };
+            let feedback = if moved { Feedback::Relinked } else { Feedback::RelinkRefused };
+            return Ok(Some(feedback));
+        }
     }
-    Ok(())
+    Ok(None)
 }
 
 pub fn run_playback(playback: Playback, session: &mut Session) {

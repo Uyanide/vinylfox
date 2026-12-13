@@ -1,17 +1,13 @@
 //! Filter queries over the library: AND across dimensions, OR within one.
 //!
 //! Values are natural keys, not row ids, so a saved filter set outlives pruned rows.
-#![cfg_attr(not(test), expect(dead_code, reason = "first caller is the library view"))]
 
-use std::collections::BTreeSet;
 use std::path;
 
 use anyhow::Result;
 use rusqlite::Connection;
-use rusqlite::types::Value;
+use rusqlite::types::Value as SqlValue;
 use serde::{Deserialize, Serialize};
-
-use super::index::{blob_path, path_blob};
 
 /// Lossy bitrates (kbps) offered as quality choices: MPEG-1 Layer III (ISO/IEC 11172-3).
 /// Measured bitrates snap to the nearest, so VBR averages do not scatter.
@@ -41,23 +37,138 @@ pub enum Quality {
     Lossless { codec: String, bits: Option<u8>, sample_rate: u32 },
 }
 
-/// A choice offered for a dimension: its key and a display name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Choice<K> {
-    pub key: K,
-    pub name: String,
+/// A filter dimension, in the order the filter dialog lists them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Dimension {
+    Directory,
+    Artist,
+    AlbumArtist,
+    Album,
+    Format,
+    Quality,
 }
 
-/// The values present in the library for each dimension.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Facets {
-    /// Directories holding tracks directly, as path blobs.
-    pub directories: Vec<Vec<u8>>,
-    pub artists: Vec<Choice<String>>,
-    pub album_artists: Vec<Choice<String>>,
-    pub albums: Vec<Choice<Vec<u8>>>,
-    pub formats: Vec<String>,
-    pub qualities: Vec<Quality>,
+impl Dimension {
+    pub const ALL: [Self; 6] = [
+        Self::Directory,
+        Self::Artist,
+        Self::AlbumArtist,
+        Self::Album,
+        Self::Format,
+        Self::Quality,
+    ];
+}
+
+/// One value of one dimension, as a filter set holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    Directory(Vec<u8>),
+    Artist(String),
+    AlbumArtist(String),
+    Album(Vec<u8>),
+    Format(String),
+    Quality(Quality),
+}
+
+impl Value {
+    pub fn dimension(&self) -> Dimension {
+        match self {
+            Self::Directory(_) => Dimension::Directory,
+            Self::Artist(_) => Dimension::Artist,
+            Self::AlbumArtist(_) => Dimension::AlbumArtist,
+            Self::Album(_) => Dimension::Album,
+            Self::Format(_) => Dimension::Format,
+            Self::Quality(_) => Dimension::Quality,
+        }
+    }
+}
+
+impl FilterSet {
+    pub fn is_empty(&self) -> bool {
+        Dimension::ALL.into_iter().all(|dimension| self.count(dimension) == 0)
+    }
+
+    /// Values chosen in `dimension`.
+    pub fn count(&self, dimension: Dimension) -> usize {
+        match dimension {
+            Dimension::Directory => self.directories.len(),
+            Dimension::Artist => self.artists.len(),
+            Dimension::AlbumArtist => self.album_artists.len(),
+            Dimension::Album => self.albums.len(),
+            Dimension::Format => self.formats.len(),
+            Dimension::Quality => self.qualities.len(),
+        }
+    }
+
+    /// The values chosen in `dimension`, in the order they were chosen.
+    pub fn values(&self, dimension: Dimension) -> Vec<Value> {
+        match dimension {
+            Dimension::Directory => {
+                self.directories.iter().cloned().map(Value::Directory).collect()
+            }
+            Dimension::Artist => self.artists.iter().cloned().map(Value::Artist).collect(),
+            Dimension::AlbumArtist => {
+                self.album_artists.iter().cloned().map(Value::AlbumArtist).collect()
+            }
+            Dimension::Album => self.albums.iter().cloned().map(Value::Album).collect(),
+            Dimension::Format => self.formats.iter().cloned().map(Value::Format).collect(),
+            Dimension::Quality => self.qualities.iter().cloned().map(Value::Quality).collect(),
+        }
+    }
+
+    pub fn contains(&self, value: &Value) -> bool {
+        match value {
+            Value::Directory(dir) => self.directories.contains(dir),
+            Value::Artist(key) => self.artists.contains(key),
+            Value::AlbumArtist(key) => self.album_artists.contains(key),
+            Value::Album(key) => self.albums.contains(key),
+            Value::Format(name) => self.formats.contains(name),
+            Value::Quality(quality) => self.qualities.contains(quality),
+        }
+    }
+
+    /// Chooses `value`, or takes it back when chosen.
+    pub fn toggle(&mut self, value: Value) {
+        fn flip<T: PartialEq>(list: &mut Vec<T>, value: T) {
+            match list.iter().position(|each| *each == value) {
+                Some(at) => {
+                    list.remove(at);
+                }
+                None => list.push(value),
+            }
+        }
+        match value {
+            Value::Directory(dir) => flip(&mut self.directories, dir),
+            Value::Artist(key) => flip(&mut self.artists, key),
+            Value::AlbumArtist(key) => flip(&mut self.album_artists, key),
+            Value::Album(key) => flip(&mut self.albums, key),
+            Value::Format(name) => flip(&mut self.formats, name),
+            Value::Quality(quality) => flip(&mut self.qualities, quality),
+        }
+    }
+
+    pub fn clear(&mut self, dimension: Dimension) {
+        match dimension {
+            Dimension::Directory => self.directories.clear(),
+            Dimension::Artist => self.artists.clear(),
+            Dimension::AlbumArtist => self.album_artists.clear(),
+            Dimension::Album => self.albums.clear(),
+            Dimension::Format => self.formats.clear(),
+            Dimension::Quality => self.qualities.clear(),
+        }
+    }
+}
+
+impl Quality {
+    /// The choice this quality falls under: a lossy bitrate snapped to its step.
+    pub fn snapped(&self) -> Self {
+        match self {
+            Self::Lossy { codec, bitrate_kbps } => {
+                Self::Lossy { codec: codec.clone(), bitrate_kbps: bitrate_kbps.map(snap) }
+            }
+            Self::Lossless { .. } => self.clone(),
+        }
+    }
 }
 
 /// Joins and order shared with other readers that list tracks in library order: album
@@ -74,7 +185,7 @@ pub const TRACK_ORDER: &str = "ORDER BY aar.key NULLS LAST, al.group_key NULLS L
 /// Ids of the tracks matching `filter`, in library order.
 pub fn query(conn: &Connection, filter: &FilterSet) -> Result<Vec<i64>> {
     let mut clauses = Vec::new();
-    let mut params: Vec<Value> = Vec::new();
+    let mut params: Vec<SqlValue> = Vec::new();
     let mut any_of = |parts: Vec<String>| {
         if !parts.is_empty() {
             clauses.push(format!("({})", parts.join(" OR ")));
@@ -87,12 +198,12 @@ pub fn query(conn: &Connection, filter: &FilterSet) -> Result<Vec<i64>> {
             .iter()
             .map(|dir| {
                 let (low, high) = subtree(dir);
-                params.extend([Value::Blob(low), Value::Blob(high)]);
+                params.extend([SqlValue::Blob(low), SqlValue::Blob(high)]);
                 "(t.path >= ? AND t.path < ?)".to_owned()
             })
             .collect(),
     );
-    let mut list = |values: Vec<Value>, sql: &str| -> Vec<String> {
+    let mut list = |values: Vec<SqlValue>, sql: &str| -> Vec<String> {
         if values.is_empty() {
             return Vec::new();
         }
@@ -100,8 +211,8 @@ pub fn query(conn: &Connection, filter: &FilterSet) -> Result<Vec<i64>> {
         params.extend(values);
         vec![sql.replace("{}", &marks)]
     };
-    let texts = |values: &[String]| values.iter().cloned().map(Value::Text).collect();
-    let blobs = |values: &[Vec<u8>]| values.iter().cloned().map(Value::Blob).collect();
+    let texts = |values: &[String]| values.iter().cloned().map(SqlValue::Text).collect();
+    let blobs = |values: &[Vec<u8>]| values.iter().cloned().map(SqlValue::Blob).collect();
     any_of(list(
         texts(&filter.artists),
         "t.id IN (SELECT ta.track_id FROM track_artists ta \
@@ -127,68 +238,6 @@ pub fn query(conn: &Connection, filter: &FilterSet) -> Result<Vec<i64>> {
     Ok(ids.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Lists the values present in the library for every dimension.
-pub fn facets(conn: &Connection) -> Result<Facets> {
-    let mut directories = BTreeSet::new();
-    let mut stmt = conn.prepare("SELECT DISTINCT path FROM tracks")?;
-    for path in stmt.query_map([], |row| row.get::<_, Vec<u8>>(0))? {
-        if let Some(parent) = blob_path(path?).parent() {
-            directories.insert(path_blob(parent)?);
-        }
-    }
-
-    let choices = |sql: &str| -> Result<Vec<Choice<String>>> {
-        let mut stmt = conn.prepare(sql)?;
-        let rows = stmt.query_map([], |row| Ok(Choice { key: row.get(0)?, name: row.get(1)? }))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    };
-    let artists = choices(
-        "SELECT key, name FROM artists WHERE id IN (SELECT artist_id FROM track_artists) \
-         ORDER BY key",
-    )?;
-    let album_artists = choices(
-        "SELECT key, name FROM artists WHERE id IN (SELECT artist_id FROM album_artists) \
-         ORDER BY key",
-    )?;
-
-    let mut stmt = conn.prepare(
-        "SELECT al.group_key, al.title FROM albums al \
-         LEFT JOIN album_artists aa ON aa.album_id = al.id AND aa.position = 0 \
-         LEFT JOIN artists aar ON aar.id = aa.artist_id \
-         ORDER BY aar.key NULLS LAST, al.group_key",
-    )?;
-    let albums = stmt
-        .query_map([], |row| Ok(Choice { key: row.get(0)?, name: row.get(1)? }))?
-        .collect::<rusqlite::Result<_>>()?;
-
-    let mut stmt =
-        conn.prepare("SELECT DISTINCT codec FROM tracks WHERE codec IS NOT NULL ORDER BY codec")?;
-    let formats = stmt.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
-
-    let mut stmt = conn.prepare(
-        "SELECT DISTINCT codec, lossless, bitrate_kbps, bits, sample_rate FROM tracks \
-         WHERE codec IS NOT NULL AND lossless IS NOT NULL",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        let codec: String = row.get(0)?;
-        Ok(if row.get(1)? {
-            Quality::Lossless { codec, bits: row.get(3)?, sample_rate: row.get(4)? }
-        } else {
-            Quality::Lossy { codec, bitrate_kbps: row.get::<_, Option<u32>>(2)?.map(snap) }
-        })
-    })?;
-    let qualities: BTreeSet<Quality> = rows.collect::<rusqlite::Result<_>>()?;
-
-    Ok(Facets {
-        directories: directories.into_iter().collect(),
-        artists,
-        album_artists,
-        albums,
-        formats,
-        qualities: qualities.into_iter().collect(),
-    })
-}
-
 /// Snaps a lossy bitrate to the nearest step; a tie goes to the higher one.
 ///
 /// Must agree with the ranges [`quality_clause`] queries.
@@ -200,14 +249,14 @@ pub fn snap(kbps: u32) -> u32 {
         .map_or(steps[steps.len() - 1], |pair| pair[0])
 }
 
-fn quality_clause(quality: &Quality, params: &mut Vec<Value>) -> String {
+fn quality_clause(quality: &Quality, params: &mut Vec<SqlValue>) -> String {
     match quality {
         Quality::Lossless { codec, bits, sample_rate } => {
-            params.push(Value::Text(codec.clone()));
-            params.push(Value::Integer(i64::from(*sample_rate)));
+            params.push(SqlValue::Text(codec.clone()));
+            params.push(SqlValue::Integer(i64::from(*sample_rate)));
             let bits = match bits {
                 Some(bits) => {
-                    params.push(Value::Integer(i64::from(*bits)));
+                    params.push(SqlValue::Integer(i64::from(*bits)));
                     "t.bits = ?"
                 }
                 None => "t.bits IS NULL",
@@ -215,7 +264,7 @@ fn quality_clause(quality: &Quality, params: &mut Vec<Value>) -> String {
             format!("(t.lossless = 1 AND t.codec = ? AND t.sample_rate = ? AND {bits})")
         }
         Quality::Lossy { codec, bitrate_kbps } => {
-            params.push(Value::Text(codec.clone()));
+            params.push(SqlValue::Text(codec.clone()));
             let Some(kbps) = bitrate_kbps else {
                 return "(t.lossless = 0 AND t.codec = ? AND t.bitrate_kbps IS NULL)".to_owned();
             };
@@ -226,11 +275,11 @@ fn quality_clause(quality: &Quality, params: &mut Vec<Value>) -> String {
             // Bounds are midpoints to the neighbouring steps, doubled to stay integral.
             let mut bounds = String::new();
             if let Some(below) = at.checked_sub(1).map(|below| steps[below]) {
-                params.push(Value::Integer(i64::from(below + kbps)));
+                params.push(SqlValue::Integer(i64::from(below + kbps)));
                 bounds.push_str(" AND 2 * t.bitrate_kbps >= ?");
             }
             if let Some(above) = steps.get(at + 1) {
-                params.push(Value::Integer(i64::from(kbps + above)));
+                params.push(SqlValue::Integer(i64::from(kbps + above)));
                 bounds.push_str(" AND 2 * t.bitrate_kbps < ?");
             }
             format!("(t.lossless = 0 AND t.codec = ? AND t.bitrate_kbps IS NOT NULL{bounds})")
@@ -253,14 +302,14 @@ fn subtree(dir: &[u8]) -> (Vec<u8>, Vec<u8>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, UNIX_EPOCH};
 
     use provider::{AudioQuality, Codec};
 
     use super::*;
-    use crate::library::index::{Scanned, upsert};
+    use crate::library::index::{Scanned, path_blob, upsert};
     use crate::library::meta::TrackMeta;
     use crate::library::scan::{FileClass, FoundFile};
     use crate::library::tests::separators;
@@ -309,7 +358,7 @@ mod tests {
         Track { path: "/m/bb/4.mp3", artist: "Z", album: None, number: 1, quality: mp3(320) },
     ];
 
-    fn library() -> Connection {
+    pub(in crate::library) fn library() -> Connection {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate(&mut conn, MIGRATIONS).unwrap();
         let batch: Vec<Scanned> = TRACKS
@@ -348,16 +397,24 @@ mod tests {
         PathBuf::from(path.replace('/', path::MAIN_SEPARATOR_STR))
     }
 
-    fn lossy(kbps: u32) -> Quality {
+    /// A directory as a filter set holds it.
+    pub(in crate::library) fn dir(path: &str) -> Vec<u8> {
+        path_blob(&native(path)).unwrap()
+    }
+
+    pub(in crate::library) fn lossy(kbps: u32) -> Quality {
         Quality::Lossy { codec: "mp3".into(), bitrate_kbps: Some(kbps) }
     }
 
     #[test]
     fn each_dimension_and_a_combination() {
         let conn = library();
-        let facets = facets(&conn).unwrap();
-        let album = |name: &str| facets.albums.iter().find(|a| a.name == name).unwrap().key.clone();
-        let dir = |path: &str| path_blob(&native(path)).unwrap();
+        let album = |title: &str| -> Vec<u8> {
+            conn.query_row("SELECT group_key FROM albums WHERE title = ?1", [title], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
         let run = |filter: FilterSet| query(&conn, &filter).unwrap();
 
         assert_eq!(run(FilterSet::default()), [2, 1, 3, 4], "library order");
@@ -387,19 +444,6 @@ mod tests {
             [4],
             "AND across dimensions"
         );
-    }
-
-    #[test]
-    fn facets_list_present_values() {
-        let facets = facets(&library()).unwrap();
-        let keys =
-            |choices: &[Choice<String>]| choices.iter().map(|c| c.key.clone()).collect::<Vec<_>>();
-        assert_eq!(keys(&facets.artists), ["x", "y", "z"]);
-        assert_eq!(keys(&facets.album_artists), ["aa", "bb"]);
-        assert_eq!(facets.albums.len(), 2, "case-only differences group into one album");
-        assert_eq!(facets.formats, ["flac", "mp3"]);
-        assert!(facets.qualities.contains(&lossy(256)), "250k snaps to 256k");
-        assert_eq!(facets.directories.len(), 3);
     }
 
     #[test]

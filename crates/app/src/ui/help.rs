@@ -6,29 +6,18 @@ use std::path::{Path, PathBuf};
 
 use crossterm::event::KeyCode;
 use ratatui::Frame;
-use ratatui::layout::{Margin, Rect};
+use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear};
 
 use crate::text;
 use crate::ui::chrome;
 use crate::ui::input::{self, EDIT_KEYS, Input};
 use crate::ui::key::Key;
 use crate::ui::keys::{Action, Keymap, Scope};
+use crate::ui::overlay::{self, OVERLAY_MARGIN, Outcome};
 use crate::ui::page::Page;
 use crate::ui::strings;
-use crate::ui::theme::{CONTENT_INSET, GAP, LABEL_INSET, Theme};
-
-/// Cells between the overlay and the page area's edges, horizontal then vertical.
-const OVERLAY_MARGIN: Margin = Margin { horizontal: 2, vertical: 1 };
-
-/// What a key did while the help is open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    Close,
-    Redraw,
-    Ignored,
-}
+use crate::ui::theme::{GAP, Theme};
 
 #[derive(Debug)]
 pub struct Help {
@@ -112,36 +101,15 @@ impl Help {
 
     /// Draws the overlay inside `area`, the page area.
     pub fn draw(&self, frame: &mut Frame, area: Rect, page: Page, keymap: &Keymap, theme: Theme) {
-        let window = area.inner(OVERLAY_MARGIN);
-        let block = Block::bordered().border_style(theme.popup_border());
-        let inner = block.inner(window).inner(Margin::new(CONTENT_INSET, 0));
-        frame.render_widget(Clear, window);
-        frame.render_widget(block, window);
-        let title = chrome::padded(vec![Span::raw(strings::HELP_TITLE)]).style(theme.heading());
-        chrome::put(frame, title, window.x + LABEL_INSET, window.y, window.right());
         let path = strings::config_file(&self.config_file.display().to_string());
-        let path = chrome::padded(vec![Span::raw(path)]).style(theme.detail());
-        let right = window.right().saturating_sub(LABEL_INSET);
-        chrome::put(frame, path, window.x + LABEL_INSET, window.bottom() - 1, right);
+        let footer = Line::from(Span::styled(path, theme.detail()));
+        let inner =
+            overlay::window(frame, area.inner(OVERLAY_MARGIN), strings::HELP_TITLE, footer, theme);
 
         let mut table = inner;
         if self.focused || !self.query.text().is_empty() {
-            let (before, after) = self.query.split();
-            let mut spans = vec![
-                Span::styled(strings::QUERY_PROMPT, theme.key()),
-                Span::styled(before.to_owned(), theme.text()),
-            ];
-            if self.focused {
-                let mut rest = after.chars();
-                let under = rest.next().map_or_else(|| " ".to_owned(), String::from);
-                spans.push(Span::styled(under, theme.cursor()));
-                spans.push(Span::styled(rest.as_str().to_owned(), theme.text()));
-            } else {
-                spans.push(Span::styled(after.to_owned(), theme.text()));
-            }
-            frame.render_widget(Line::from(spans), Rect { height: 1, ..inner });
-            table.y += 2;
-            table.height = table.height.saturating_sub(2);
+            let line = self.query.line(strings::QUERY_PROMPT, self.focused, inner.width, theme);
+            table = overlay::top_line(frame, inner, line);
         }
 
         let rows = rows(page, keymap, self.query.text());
@@ -218,7 +186,7 @@ fn rows(page: Page, keymap: &Keymap, query: &str) -> Vec<Row> {
     for scope in scopes {
         let mut bindings: Vec<Row> = Action::ALL
             .iter()
-            .filter(|action| action.scope() == scope && action.is_built())
+            .filter(|action| action.scope() == scope)
             .map(|&action| Row::Binding {
                 keys: joined(keymap.keys(action)),
                 description: strings::action(action),
@@ -308,7 +276,7 @@ mod tests {
         let rows = rows(Page::Local, &Keymap::default(), "");
         assert!(matches!(rows[0], Row::Section { current: true, .. }));
         assert!(
-            matches!(&rows[1], Row::Binding { config_key, .. } if config_key == "keybindings.local.rescan")
+            matches!(&rows[1], Row::Binding { config_key, .. } if config_key == "keybindings.local.filter")
         );
     }
 }

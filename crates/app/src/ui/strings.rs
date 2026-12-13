@@ -5,6 +5,9 @@ use std::time::Duration;
 use provider::{AudioQuality, Codec};
 
 use crate::consts::LOCAL_PROVIDER;
+use crate::library::catalog::Name;
+use crate::library::filter::{Dimension, Quality};
+use crate::library::index::codec_by_name;
 use crate::player::Notice;
 use crate::queue::Repeat;
 use crate::rows::Mark;
@@ -88,9 +91,17 @@ pub fn action(action: Action) -> &'static str {
         Action::RemoveNext => "移出插播, 或本轮跳过",
         Action::SwitchPane => "切换窗格",
         Action::Locate => "定位当前曲目",
+        Action::Filter => "筛选",
+        Action::SaveSmart => "存为智能歌单",
+        Action::PushTrack => "插播",
+        Action::Relink => "重新关联缺失的曲目",
         Action::Rescan => "重新扫描曲库",
         Action::HelpSearch => "搜索按键",
         Action::HelpClose => "关闭帮助",
+        Action::FilterSwitch => "切换窗格",
+        Action::FilterSearch => "搜索取值",
+        Action::FilterClear => "清空当前维度",
+        Action::FilterClose => "关闭筛选",
     }
 }
 
@@ -102,6 +113,7 @@ pub fn scope(scope: Scope) -> &'static str {
         Scope::Queue => page_label(Page::Queue),
         Scope::Local => page_label(Page::Local),
         Scope::HelpOverlay => "帮助窗口",
+        Scope::FilterOverlay => "筛选窗口",
     }
 }
 
@@ -275,6 +287,7 @@ pub fn source(source: Option<&Source>) -> String {
         }
         Some(Source::Smart { name, .. }) => format!("智能歌单「{name}」"),
         Some(Source::Deleted { name }) => format!("歌单「{name}」"),
+        Some(Source::Filter { name }) => format!("本地「{name}」"),
         Some(Source::Unknown(_)) | None => "队列".to_owned(),
     }
 }
@@ -298,6 +311,136 @@ pub fn mark(mark: Mark) -> &'static str {
         Mark::Unsupported => "格式不支持",
     }
 }
+
+/// A filter dimension, in the filter line and the filter dialog.
+pub fn dimension(dimension: Dimension) -> &'static str {
+    match dimension {
+        Dimension::Directory => "目录",
+        Dimension::Artist => "艺术家",
+        Dimension::AlbumArtist => "专辑艺术家",
+        Dimension::Album => "专辑",
+        Dimension::Format => "格式",
+        Dimension::Quality => "音质",
+    }
+}
+
+/// A filter choice by what it is called; codecs and qualities as tracks show them.
+///
+/// An album goes with its album artists, or its folder without any: titles alone repeat.
+pub fn choice(name: &Name) -> String {
+    match name {
+        Name::Plain(name) => name.clone(),
+        Name::Album { title, artists, folder } => {
+            let by = if artists.is_empty() { folder.clone() } else { artists.join(ARTIST_JOINER) };
+            format!("{title}{SEPARATOR}{by}")
+        }
+        Name::Format(name) => {
+            codec_by_name(name).map_or_else(|| name.clone(), |c| codec_name(c).to_owned())
+        }
+        Name::Quality(quality) => filter_quality(quality),
+    }
+}
+
+/// A quality choice, labelled like a track's quality: a snapped step reads `MP3 ~160k`.
+fn filter_quality(choice: &Quality) -> String {
+    let shown = match choice {
+        Quality::Lossy { codec, bitrate_kbps } => codec_by_name(codec)
+            .map(|codec| AudioQuality::Lossy { codec, bitrate_kbps: *bitrate_kbps }),
+        Quality::Lossless { codec, bits, sample_rate } => codec_by_name(codec)
+            .map(|codec| AudioQuality::Lossless { codec, bits: *bits, sample_rate: *sample_rate }),
+    };
+    match (shown, choice) {
+        (Some(shown), _) => quality(&shown),
+        (None, Quality::Lossy { codec, .. } | Quality::Lossless { codec, .. }) => codec.clone(),
+    }
+}
+
+/// Between the chosen values of one dimension in the filter line.
+pub const VALUE_JOINER: &str = "、";
+/// The filter line without any filter.
+pub const ALL_TRACKS: &str = "全部曲目";
+/// A dimension's label and its chosen values in the filter line.
+pub fn filter_part(dimension: Dimension, values: &[String]) -> (String, String) {
+    (format!("{}: ", self::dimension(dimension)), values.join(VALUE_JOINER))
+}
+/// Counts of a filtered list: the matches of the library's tracks.
+pub fn filtered_count(matched: usize, all: usize) -> String {
+    format!("{matched} / {all} 首")
+}
+pub const LIBRARY_EMPTY: &str = "曲库为空";
+// TODO: point to Settings, where roots are managed, once it exists.
+pub const LIBRARY_EMPTY_GUIDE: &str = "占位文字";
+pub const NO_MATCHES: &str = "没有符合筛选的曲目";
+/// Tells to press `key` for `what`; an unbound key leaves nothing to tell.
+fn press(key: Option<String>, what: &str) -> Vec<Phrase> {
+    let Some(key) = key else { return Vec::new() };
+    vec![Phrase::Word("按 ".to_owned()), Phrase::Key(key), Phrase::Word(format!(" {what}"))]
+}
+/// What a filter without matches suggests: changing it.
+pub fn change_filter(key: Option<String>) -> Vec<Phrase> {
+    press(key, "修改筛选")
+}
+pub const FILTER_TITLE: &str = "筛选";
+pub const NO_CHOICES: &str = "没有可选的值";
+/// A chosen value's mark in the filter dialog, a checkbox.
+pub const CHOSEN: &str = "[x] ";
+pub const NOT_CHOSEN: &str = "[ ] ";
+
+pub const SAVE_SMART_TITLE: &str = "存为智能歌单";
+pub const PLAYLIST_NAME_PROMPT: &str = "名称: ";
+pub fn smart_saved(name: &str) -> String {
+    format!("已保存智能歌单「{name}」")
+}
+pub const NAME_TAKEN: &str = "已有同名歌单";
+pub const NAME_EMPTY: &str = "名称不能为空";
+
+pub const RELINK_TITLE: &str = "重新关联";
+/// The relink dialog's line on the track whose references move.
+pub fn relink_from(title: &str) -> String {
+    format!("将「{title}」的引用关联到:")
+}
+pub const LOOKING_UP: &str = "查找中";
+pub const NO_CANDIDATES: &str = "没有大小与标签都相同的曲目";
+/// A relink candidate by its file, a CUE track with its number.
+pub fn candidate(path: &str, cue_track: Option<u32>) -> String {
+    match cue_track {
+        Some(number) => format!("{path} #{number}"),
+        None => path.to_owned(),
+    }
+}
+pub const TARGET_NOT_PRESENT: &str = "缺失或损坏的曲目不能作为关联目标";
+pub const NOT_PUSHABLE: &str = "这首曲目无法播放, 不能插播";
+pub const PICK_OTHER: &str = "从列表选择其他曲目";
+/// The line over Local while a relink target is picked.
+pub fn picking_target(confirm: Option<String>) -> Vec<Phrase> {
+    let mut phrases = vec![Phrase::Word("选择要关联到的曲目, ".to_owned())];
+    phrases.extend(press(confirm, "确认, "));
+    phrases.push(Phrase::Key("esc".to_owned()));
+    phrases.push(Phrase::Word(" 取消".to_owned()));
+    phrases
+}
+pub const CONFIRM_TITLE: &str = "确认";
+/// Asks before references move to a track picked from the list, which may be an unrelated
+/// song.
+pub fn confirm_relink(from: &str, to: &str) -> String {
+    format!("将「{from}」的所有引用改为「{to}」?")
+}
+pub const CONFIRM: &str = "确认";
+pub const SAVE: &str = "保存";
+pub const CHOOSE: &str = "选择";
+/// Hints under a dialog: the key that does `what`, when bound, and the one that cancels.
+pub fn dialog_keys(confirm: Option<String>, what: &str) -> Vec<Phrase> {
+    let mut phrases = Vec::new();
+    if let Some(confirm) = confirm {
+        phrases.push(Phrase::Key(confirm));
+        phrases.push(Phrase::Word(format!(" {what}  ")));
+    }
+    phrases.push(Phrase::Key("esc".to_owned()));
+    phrases.push(Phrase::Word(" 取消".to_owned()));
+    phrases
+}
+pub const RELINKED: &str = "已重新关联";
+pub const RELINK_REFUSED: &str = "无法重新关联: 曲目已变化";
 
 pub const HELP_TITLE: &str = "按键";
 /// Leads the help's query line.

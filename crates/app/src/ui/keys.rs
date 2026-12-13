@@ -107,11 +107,21 @@ table! {
         locate: Locate ["c"],
     }
     local: Local, LocalOverrides {
+        filter: Filter ["f"],
+        save_smart: SaveSmart ["w"],
+        add_next: PushTrack ["a"],
+        relink: Relink ["e"],
         rescan: Rescan ["u"],
     }
     help: HelpOverlay, HelpOverrides {
         search: HelpSearch ["/"],
         close: HelpClose ["?"],
+    }
+    filter: FilterOverlay, FilterOverrides {
+        switch_pane: FilterSwitch ["tab"],
+        search: FilterSearch ["/"],
+        clear: FilterClear ["c"],
+        close: FilterClose ["f"],
     }
 }
 
@@ -130,7 +140,7 @@ impl Scope {
     }
 
     pub fn is_overlay(self) -> bool {
-        matches!(self, Self::HelpOverlay)
+        matches!(self, Self::HelpOverlay | Self::FilterOverlay)
     }
 
     /// The table of `page`'s own actions, if it has any.
@@ -152,12 +162,6 @@ impl Action {
             Page::Playlists => Self::PagePlaylists,
             Page::Local => Self::PageLocal,
         }
-    }
-
-    /// Whether anything acts on it; the help lists only these. Multi-select is not built:
-    /// its key stays reserved, so a config written for it keeps working once it is.
-    pub fn is_built(self) -> bool {
-        self != Self::Select
     }
 
     /// Its config key, e.g. `keybindings.global.next`.

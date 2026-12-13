@@ -1,0 +1,313 @@
+//! Windows over the page: the help, the filter dialog and the small dialogs. While one is
+//! open, only its own keys, list keys and `Esc` act, and the mouse is ignored.
+
+use crossterm::event::KeyCode;
+use ratatui::Frame;
+use ratatui::layout::{Margin, Rect};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
+
+use crate::action::Command;
+use crate::library::filter::FilterSet;
+use crate::nowplaying::Candidate;
+use crate::ui::chrome;
+use crate::ui::filter::FilterDialog;
+use crate::ui::help::Help;
+use crate::ui::input::{self, Input};
+use crate::ui::key::Key;
+use crate::ui::keys::{Action, Keymap, Scope};
+use crate::ui::list::List;
+use crate::ui::strings::{self, Phrase};
+use crate::ui::text;
+use crate::ui::theme::{CONTENT_INSET, LABEL_INSET, SPACING, Theme};
+
+/// Cells between a page-sized window and the page area's edges.
+pub const OVERLAY_MARGIN: Margin = Margin { horizontal: 2, vertical: 1 };
+/// Widest a small dialog grows, borders included.
+const DIALOG_MAX_WIDTH: u16 = 64;
+
+pub enum Overlay {
+    Help(Help),
+    Filter(FilterDialog),
+    Prompt(Prompt),
+    Confirm(Confirm),
+    Relink(Relink),
+}
+
+/// What a key did while an overlay is open.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Close,
+    Redraw,
+    Ignored,
+    /// Closes the overlay and runs the command.
+    Run(Command),
+    /// Runs the command and leaves the overlay open: what the command did decides.
+    Submit(Command),
+    /// Closes the overlay; the page takes the relink target of lost track `lost` from its
+    /// cursor.
+    PickTarget(i64),
+}
+
+/// Draws a window's border with `title` and `footer` on it; returns the area inside, inset.
+pub fn window(
+    frame: &mut Frame,
+    window: Rect,
+    title: &str,
+    footer: Line<'static>,
+    theme: Theme,
+) -> Rect {
+    let block = Block::bordered().border_style(theme.popup_border());
+    let inner = block.inner(window).inner(Margin::new(CONTENT_INSET, 0));
+    frame.render_widget(Clear, window);
+    frame.render_widget(block, window);
+    let title = chrome::padded(vec![Span::raw(title.to_owned())]).style(theme.heading());
+    let right = window.right().saturating_sub(LABEL_INSET);
+    chrome::put(frame, title, window.x + LABEL_INSET, window.y, right);
+    if !footer.spans.is_empty() {
+        let footer = chrome::padded(footer.spans);
+        chrome::put(
+            frame,
+            footer,
+            window.x + LABEL_INSET,
+            window.bottom().saturating_sub(1),
+            right,
+        );
+    }
+    inner
+}
+
+/// Draws `line` on the top row of `area`; returns the rows below it, past a spacing row.
+pub fn top_line(frame: &mut Frame, area: Rect, line: Line<'static>) -> Rect {
+    frame.render_widget(line, Rect { height: 1, ..area });
+    let taken = (1 + SPACING).min(area.height);
+    Rect { y: area.y + taken, height: area.height - taken, ..area }
+}
+
+/// A small dialog's window for `rows` rows of content, centered in `area`.
+fn dialog(area: Rect, rows: u16) -> Rect {
+    let width = DIALOG_MAX_WIDTH.min(area.width.saturating_sub(2 * OVERLAY_MARGIN.horizontal));
+    let height = (rows + 2).min(area.height);
+    let x = area.x + (area.width - width) / 2;
+    let y = area.y + (area.height - height) / 2;
+    Rect::new(x, y, width, height)
+}
+
+/// Content width inside a dialog of `area`.
+fn dialog_inner_width(area: Rect) -> u16 {
+    dialog(area, 1).width.saturating_sub(2 + 2 * CONTENT_INSET)
+}
+
+/// Phrases as a line: keys in key style, words in detail.
+pub fn phrases(phrases: &[Phrase], theme: Theme) -> Line<'static> {
+    phrases
+        .iter()
+        .map(|phrase| match phrase {
+            Phrase::Word(word) => Span::styled(word.clone(), theme.detail()),
+            Phrase::Key(key) => Span::styled(key.clone(), theme.key()),
+        })
+        .collect()
+}
+
+fn first_key(keymap: &Keymap, action: Action) -> Option<String> {
+    keymap.keys(action).first().map(ToString::to_string)
+}
+
+/// Rows `message` takes when wrapped to `width` cells; whole characters, as CJK text wraps.
+fn wrapped_rows(message: &str, width: u16) -> u16 {
+    let cells = u16::try_from(text::width(message)).unwrap_or(u16::MAX);
+    cells.div_ceil(width.max(1)).max(1)
+}
+
+/// Asks before running a command.
+pub struct Confirm {
+    message: String,
+    command: Command,
+}
+
+impl Confirm {
+    pub fn new(message: String, command: Command) -> Self {
+        Self { message, command }
+    }
+
+    pub fn key(&self, key: Key, keymap: &Keymap) -> Outcome {
+        if key.code() == KeyCode::Esc {
+            return Outcome::Close;
+        }
+        match keymap.action(Scope::List, key) {
+            Some(Action::Confirm) => Outcome::Run(self.command.clone()),
+            _ => Outcome::Ignored,
+        }
+    }
+
+    pub fn draw(&self, frame: &mut Frame, area: Rect, keymap: &Keymap, theme: Theme) {
+        let rows = wrapped_rows(&self.message, dialog_inner_width(area));
+        let keys = first_key(keymap, Action::Confirm);
+        let keys = phrases(&strings::dialog_keys(keys, strings::CONFIRM), theme);
+        let inner = window(frame, dialog(area, rows), strings::CONFIRM_TITLE, keys, theme);
+        let text =
+            Paragraph::new(self.message.clone()).style(theme.text()).wrap(Wrap { trim: false });
+        frame.render_widget(text, inner);
+    }
+}
+
+/// Asks for a name to save the filter set under as a smart playlist.
+pub struct Prompt {
+    input: Input,
+    filter: FilterSet,
+}
+
+impl Prompt {
+    pub fn new(filter: FilterSet) -> Self {
+        Self { input: Input::default(), filter }
+    }
+
+    /// Every key edits the name: the input keeps focus until the dialog closes.
+    pub fn key(&mut self, key: Key) -> Outcome {
+        match self.input.key(key) {
+            // A refused name stays in the input to correct; saving closes the dialog.
+            input::Outcome::Submit => Outcome::Submit(Command::SaveSmart {
+                name: self.input.text().to_owned(),
+                filter: self.filter.clone(),
+            }),
+            input::Outcome::Leave => Outcome::Close,
+            input::Outcome::Changed | input::Outcome::Moved => Outcome::Redraw,
+        }
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        self.input.paste(text);
+    }
+
+    pub fn draw(&self, frame: &mut Frame, area: Rect, theme: Theme) {
+        let keys = strings::dialog_keys(Some(input::SUBMIT_KEY.to_owned()), strings::SAVE);
+        let keys = phrases(&keys, theme);
+        let inner = window(frame, dialog(area, 1), strings::SAVE_SMART_TITLE, keys, theme);
+        let line = self.input.line(strings::PLAYLIST_NAME_PROMPT, true, inner.width, theme);
+        frame.render_widget(line, Rect { height: 1, ..inner });
+    }
+}
+
+/// Chooses where a lost track's references move: a candidate, or a track picked from the
+/// list.
+pub struct Relink {
+    lost: i64,
+    title: String,
+    /// `None` until looked up.
+    candidates: Option<Vec<Candidate>>,
+    list: List,
+}
+
+impl Relink {
+    pub fn new(lost: i64, title: String) -> Self {
+        Self { lost, title, candidates: None, list: List::default() }
+    }
+
+    pub fn into_title(self) -> String {
+        self.title
+    }
+
+    pub fn lost(&self) -> i64 {
+        self.lost
+    }
+
+    pub fn found(&mut self, candidates: Vec<Candidate>) {
+        self.candidates = Some(candidates);
+        // The rows under the cursor changed: start at the first candidate, not at what took
+        // the cursor's place.
+        self.list.select(0);
+    }
+
+    /// The dialog's rows, with whether the cursor may rest on them: the candidates, or a note
+    /// while there are none, then the row that picks from the list.
+    fn rows(&self) -> Vec<(String, bool)> {
+        let mut rows: Vec<(String, bool)> = match &self.candidates {
+            None => vec![(strings::LOOKING_UP.to_owned(), false)],
+            Some(found) if found.is_empty() => vec![(strings::NO_CANDIDATES.to_owned(), false)],
+            Some(found) => {
+                found.iter().map(|c| (strings::candidate(&c.path, c.cue_track), true)).collect()
+            }
+        };
+        rows.push((strings::PICK_OTHER.to_owned(), true));
+        rows
+    }
+
+    pub fn key(&mut self, key: Key, keymap: &Keymap) -> Outcome {
+        if key.code() == KeyCode::Esc {
+            return Outcome::Close;
+        }
+        let Some(action) = keymap.action(Scope::List, key) else { return Outcome::Ignored };
+        let rows = self.rows();
+        self.list.settle(rows.len(), |at| rows[at].1);
+        if action == Action::Confirm {
+            // Candidates are the leading rows whenever there are any.
+            let candidates = self.candidates.as_deref().unwrap_or_default();
+            return match candidates.get(self.list.selected()) {
+                Some(candidate) => {
+                    Outcome::Run(Command::Relink { lost: self.lost, to: candidate.id })
+                }
+                None => Outcome::PickTarget(self.lost),
+            };
+        }
+        if self.list.act(action, rows.len(), |at| rows[at].1) {
+            Outcome::Redraw
+        } else {
+            Outcome::Ignored
+        }
+    }
+
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, keymap: &Keymap, theme: Theme) {
+        let from = strings::relink_from(&self.title);
+        let width = dialog_inner_width(area);
+        let head = wrapped_rows(&from, width);
+        let shown = self.candidates.as_ref().map_or(1, |found| found.len().max(1));
+        let rows = head + SPACING + u16::try_from(shown).unwrap_or(u16::MAX) + 1;
+        let keys = first_key(keymap, Action::Confirm);
+        let keys = phrases(&strings::dialog_keys(keys, strings::CHOOSE), theme);
+        let inner = window(frame, dialog(area, rows), strings::RELINK_TITLE, keys, theme);
+        let text = Paragraph::new(from).style(theme.text()).wrap(Wrap { trim: false });
+        frame.render_widget(text, Rect { height: head.min(inner.height), ..inner });
+        let list = Rect {
+            y: inner.y + head + SPACING,
+            height: inner.height.saturating_sub(head + SPACING),
+            ..inner
+        };
+        let lines = self.rows();
+        self.list.settle(lines.len(), |at| lines[at].1);
+        let selected = self.list.selected();
+        let window = self.list.window(lines.len(), usize::from(list.height));
+        for (y, at) in (list.y..list.bottom()).zip(window) {
+            let (text, row) = &lines[at];
+            let style = match (at == selected, row) {
+                (true, _) => theme.selected(),
+                (false, true) => theme.text(),
+                (false, false) => theme.detail(),
+            };
+            let line = Line::styled(text::fit(text, list.width), style);
+            frame.render_widget(line, Rect::new(list.x, y, list.width, 1));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relink_rows_map_to_their_targets() {
+        let keymap = Keymap::default();
+        let mut relink = Relink::new(1, String::new());
+        let press = |relink: &mut Relink, key: &str| relink.key(key.parse().unwrap(), &keymap);
+        // The note while looking up takes no cursor: picking from the list is the only row.
+        assert!(matches!(press(&mut relink, "enter"), Outcome::PickTarget(1)));
+        let candidate = |id| Candidate { id, path: String::new(), cue_track: None };
+        relink.found(vec![candidate(7), candidate(8)]);
+        assert!(matches!(press(&mut relink, "down"), Outcome::Redraw));
+        assert!(matches!(
+            press(&mut relink, "enter"),
+            Outcome::Run(Command::Relink { lost: 1, to: 8 })
+        ));
+        press(&mut relink, "down");
+        assert!(matches!(press(&mut relink, "enter"), Outcome::PickTarget(1)));
+    }
+}

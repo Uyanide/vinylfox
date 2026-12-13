@@ -11,8 +11,9 @@ use provider::TrackRef;
 use tokio::runtime::Runtime;
 
 use crate::consts::INPUT_POLL;
+use crate::library::catalog::{Catalog, Filtered};
 use crate::library::search::SearchIndex;
-use crate::nowplaying::Details;
+use crate::nowplaying::{Candidate, Details};
 use crate::player::PlayerEvent;
 use crate::rows::TrackRow;
 use crate::state::Total;
@@ -28,8 +29,12 @@ pub enum AppEvent {
     /// Size is read at draw time.
     Resize,
     Quit(QuitReason),
-    /// The library changed; carries its new search index.
-    LibraryChanged(Arc<SearchIndex>),
+    /// The library changed; carries what searching and browsing read of it.
+    LibraryChanged {
+        #[cfg_attr(not(test), expect(dead_code, reason = "first reader is the Search page"))]
+        index: Arc<SearchIndex>,
+        catalog: Arc<Catalog>,
+    },
     Player(PlayerEvent),
     /// What the store holds about `track`, looked up for the UI.
     Details {
@@ -40,6 +45,16 @@ pub enum AppEvent {
     Rows {
         generation: u64,
         found: Vec<(TrackRef, TrackRow)>,
+    },
+    /// What a filter set selects in the catalog the `seq`-th request ran on.
+    Filtered {
+        seq: u64,
+        filtered: Filtered,
+    },
+    /// Present tracks the lost track `lost` may have become, with their paths.
+    Candidates {
+        lost: i64,
+        found: Vec<Candidate>,
     },
     /// The saved source's total length, as of the session's `writes`-th source write.
     SourceTotal {

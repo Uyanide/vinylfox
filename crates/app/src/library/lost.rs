@@ -1,5 +1,4 @@
 //! Lost tracks: vanished files kept as missing or broken for their references.
-#![cfg_attr(not(test), expect(dead_code, reason = "first caller is the library view"))]
 
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};

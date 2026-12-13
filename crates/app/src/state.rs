@@ -24,6 +24,9 @@ pub enum Source {
     Smart { id: PlaylistId, name: String },
     /// A list deleted while the queue played it; its entries play on.
     Deleted { name: String },
+    /// Library tracks a filter set matched when played, named by the filter as the UI wrote
+    /// it then; nothing keeps them in step.
+    Filter { name: String },
     /// Written by a version that knows more kinds; kept and written back as stored.
     Unknown(String),
 }
@@ -44,6 +47,9 @@ enum Stored {
     Deleted {
         name: String,
     },
+    Filter {
+        name: String,
+    },
 }
 
 impl Source {
@@ -51,7 +57,9 @@ impl Source {
     pub fn bound(&self) -> Option<PlaylistId> {
         match self {
             Self::Playlist { id, .. } => Some(*id),
-            Self::Smart { .. } | Self::Deleted { .. } | Self::Unknown(_) => None,
+            Self::Smart { .. } | Self::Deleted { .. } | Self::Filter { .. } | Self::Unknown(_) => {
+                None
+            }
         }
     }
 
@@ -60,6 +68,7 @@ impl Source {
             Self::Playlist { id, name } => Stored::Playlist { id: id.0, name },
             Self::Smart { id, name } => Stored::Smart { id: id.0, name },
             Self::Deleted { name } => Stored::Deleted { name },
+            Self::Filter { name } => Stored::Filter { name },
             Self::Unknown(raw) => return Ok(raw),
         };
         Ok(toml::to_string(&stored)?.trim_end().to_owned())
@@ -70,6 +79,7 @@ impl Source {
             Ok(Stored::Playlist { id, name }) => Self::Playlist { id: PlaylistId(id), name },
             Ok(Stored::Smart { id, name }) => Self::Smart { id: PlaylistId(id), name },
             Ok(Stored::Deleted { name }) => Self::Deleted { name },
+            Ok(Stored::Filter { name }) => Self::Filter { name },
             Err(_) => Self::Unknown(text),
         }
     }

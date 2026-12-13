@@ -80,9 +80,22 @@ impl Session {
         Ok(())
     }
 
-    /// Plays entries nothing keeps in step, e.g. filter results.
+    /// Plays entries nothing keeps in step, from no source the header can name.
     pub fn play_snapshot(&mut self, entries: Vec<Entry>, start: Option<EntryId>) {
         self.start(entries, start, None);
+    }
+
+    /// Plays library tracks a filter matched, from `start`, a track among them; `name` is
+    /// the filter as the UI words it, kept for the header.
+    pub fn play_filter(&mut self, tracks: &[i64], start: Option<i64>, name: String) {
+        // Track ids as entry ids, as smart playlists have them: a filter lists a track once.
+        let entry = |&id: &i64| Entry {
+            id: EntryId(id.cast_unsigned()),
+            track: refs::local(id),
+            info: None,
+        };
+        let start = start.map(|id| EntryId(id.cast_unsigned()));
+        self.start(tracks.iter().map(entry).collect(), start, Some(Source::Filter { name }));
     }
 
     fn start(&mut self, entries: Vec<Entry>, start: Option<EntryId>, source: Option<Source>) {
