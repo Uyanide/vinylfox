@@ -102,6 +102,7 @@ pub fn action(action: Action) -> &'static str {
         Action::FilterSwitch => "切换窗格",
         Action::FilterSearch => "搜索取值",
         Action::FilterClear => "清空当前维度",
+        Action::FilterClearAll => "清空全部维度",
         Action::FilterClose => "关闭筛选",
     }
 }

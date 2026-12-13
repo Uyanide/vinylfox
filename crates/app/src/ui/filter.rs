@@ -24,11 +24,12 @@ use crate::ui::text as cells;
 use crate::ui::theme::{GAP, LABEL_INSET, LABEL_PADDING, Theme};
 
 /// Actions the dialog hints at on its bottom border.
-const HINTED: [Action; 5] = [
+const HINTED: [Action; 6] = [
     Action::Select,
     Action::FilterSwitch,
     Action::FilterSearch,
     Action::FilterClear,
+    Action::FilterClearAll,
     Action::FilterClose,
 ];
 
@@ -95,6 +96,10 @@ impl FilterDialog {
             }
             Action::FilterClear => {
                 local.clear(self.dimension());
+                return Outcome::Redraw;
+            }
+            Action::FilterClearAll => {
+                Dimension::ALL.into_iter().for_each(|dimension| local.clear(dimension));
                 return Outcome::Redraw;
             }
             _ => {}

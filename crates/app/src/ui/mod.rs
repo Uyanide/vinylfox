@@ -296,6 +296,7 @@ impl Ui {
             | Action::FilterSwitch
             | Action::FilterSearch
             | Action::FilterClear
+            | Action::FilterClearAll
             | Action::FilterClose => Outcome::Ignored,
         }
     }

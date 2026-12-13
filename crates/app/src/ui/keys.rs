@@ -121,6 +121,7 @@ table! {
         switch_pane: FilterSwitch ["tab"],
         search: FilterSearch ["/"],
         clear: FilterClear ["c"],
+        clear_all: FilterClearAll ["C"],
         close: FilterClose ["f"],
     }
 }
