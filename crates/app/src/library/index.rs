@@ -44,6 +44,32 @@ impl Lost {
     }
 }
 
+/// What sets a library track apart from one that plays from the library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mark {
+    /// Its file vanished and nothing matched it.
+    Missing,
+    /// Its file vanished and several files could be it.
+    Broken,
+    /// It lies below no library root; it plays while its file is there.
+    Outside,
+    /// Its format is known but not decoded.
+    Unsupported,
+}
+
+impl Mark {
+    /// The mark of a track by its `lost` and `status` columns; a lost state comes first.
+    pub fn of(lost: Option<i64>, status: i64) -> Option<Self> {
+        match Lost::from_sql(lost) {
+            Some(Lost::Missing) => Some(Self::Missing),
+            Some(Lost::Broken) => Some(Self::Broken),
+            Some(Lost::Outside) => Some(Self::Outside),
+            None if status == Status::Unsupported as i64 => Some(Self::Unsupported),
+            None => None,
+        }
+    }
+}
+
 /// Index key of a track: path blob and CUE track number (0 for a whole file).
 pub type TrackKey = (Vec<u8>, u32);
 

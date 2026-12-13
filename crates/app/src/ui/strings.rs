@@ -8,10 +8,10 @@ use crate::consts::LOCAL_PROVIDER;
 use crate::library::SyncStats;
 use crate::library::catalog::Name;
 use crate::library::filter::{Dimension, Quality};
+use crate::library::index::Mark;
 use crate::library::index::codec_by_name;
 use crate::player::Notice;
 use crate::queue::Repeat;
-use crate::rows::Mark;
 use crate::state::{Source, Total};
 use crate::ui::input::Edit;
 use crate::ui::keys::{Action, Scope};
@@ -319,6 +319,9 @@ pub fn mark(mark: Mark) -> &'static str {
     }
 }
 
+/// The state choice of tracks without a mark.
+const NORMAL_STATE: &str = "正常";
+
 /// A filter dimension, in the filter line and the filter dialog.
 pub fn dimension(dimension: Dimension) -> &'static str {
     match dimension {
@@ -328,6 +331,7 @@ pub fn dimension(dimension: Dimension) -> &'static str {
         Dimension::Album => "专辑",
         Dimension::Format => "格式",
         Dimension::Quality => "音质",
+        Dimension::State => "状态",
     }
 }
 
@@ -345,6 +349,7 @@ pub fn choice(name: &Name) -> String {
             codec_by_name(name).map_or_else(|| name.clone(), |c| codec_name(c).to_owned())
         }
         Name::Quality(quality) => filter_quality(quality),
+        Name::State(state) => state.mark().map_or(NORMAL_STATE, self::mark).to_owned(),
     }
 }
 

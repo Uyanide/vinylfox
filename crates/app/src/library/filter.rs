@@ -9,6 +9,8 @@ use rusqlite::Connection;
 use rusqlite::types::Value as SqlValue;
 use serde::{Deserialize, Serialize};
 
+use super::index::{Lost, Mark, Status};
+
 /// Lossy bitrates (kbps) offered as quality choices: MPEG-1 Layer III (ISO/IEC 11172-3).
 /// Measured bitrates snap to the nearest, so VBR averages do not scatter.
 const LOSSY_BITRATE_STEPS: &[u32] =
@@ -27,6 +29,7 @@ pub struct FilterSet {
     /// Codec names, e.g. `flac`.
     pub formats: Vec<String>,
     pub qualities: Vec<Quality>,
+    pub states: Vec<State>,
 }
 
 /// An audio quality choice; lossy bitrates are snapped to [`LOSSY_BITRATE_STEPS`].
@@ -35,6 +38,43 @@ pub struct FilterSet {
 pub enum Quality {
     Lossy { codec: String, bitrate_kbps: Option<u32> },
     Lossless { codec: String, bits: Option<u8>, sample_rate: u32 },
+}
+
+/// A state choice: a track's mark, or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    /// No mark.
+    Normal,
+    Missing,
+    Broken,
+    Outside,
+    Unsupported,
+}
+
+impl State {
+    pub const ALL: [Self; 5] =
+        [Self::Normal, Self::Missing, Self::Broken, Self::Outside, Self::Unsupported];
+
+    pub fn of(mark: Option<Mark>) -> Self {
+        match mark {
+            None => Self::Normal,
+            Some(Mark::Missing) => Self::Missing,
+            Some(Mark::Broken) => Self::Broken,
+            Some(Mark::Outside) => Self::Outside,
+            Some(Mark::Unsupported) => Self::Unsupported,
+        }
+    }
+
+    pub fn mark(self) -> Option<Mark> {
+        match self {
+            Self::Normal => None,
+            Self::Missing => Some(Mark::Missing),
+            Self::Broken => Some(Mark::Broken),
+            Self::Outside => Some(Mark::Outside),
+            Self::Unsupported => Some(Mark::Unsupported),
+        }
+    }
 }
 
 /// A filter dimension, in the order the filter dialog lists them.
@@ -46,16 +86,18 @@ pub enum Dimension {
     Album,
     Format,
     Quality,
+    State,
 }
 
 impl Dimension {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Directory,
         Self::Artist,
         Self::AlbumArtist,
         Self::Album,
         Self::Format,
         Self::Quality,
+        Self::State,
     ];
 }
 
@@ -68,6 +110,7 @@ pub enum Value {
     Album(Vec<u8>),
     Format(String),
     Quality(Quality),
+    State(State),
 }
 
 impl Value {
@@ -79,6 +122,7 @@ impl Value {
             Self::Album(_) => Dimension::Album,
             Self::Format(_) => Dimension::Format,
             Self::Quality(_) => Dimension::Quality,
+            Self::State(_) => Dimension::State,
         }
     }
 }
@@ -97,6 +141,7 @@ impl FilterSet {
             Dimension::Album => self.albums.len(),
             Dimension::Format => self.formats.len(),
             Dimension::Quality => self.qualities.len(),
+            Dimension::State => self.states.len(),
         }
     }
 
@@ -113,6 +158,7 @@ impl FilterSet {
             Dimension::Album => self.albums.iter().cloned().map(Value::Album).collect(),
             Dimension::Format => self.formats.iter().cloned().map(Value::Format).collect(),
             Dimension::Quality => self.qualities.iter().cloned().map(Value::Quality).collect(),
+            Dimension::State => self.states.iter().copied().map(Value::State).collect(),
         }
     }
 
@@ -124,6 +170,7 @@ impl FilterSet {
             Value::Album(key) => self.albums.contains(key),
             Value::Format(name) => self.formats.contains(name),
             Value::Quality(quality) => self.qualities.contains(quality),
+            Value::State(state) => self.states.contains(state),
         }
     }
 
@@ -144,6 +191,7 @@ impl FilterSet {
             Value::Album(key) => flip(&mut self.albums, key),
             Value::Format(name) => flip(&mut self.formats, name),
             Value::Quality(quality) => flip(&mut self.qualities, quality),
+            Value::State(state) => flip(&mut self.states, state),
         }
     }
 
@@ -155,6 +203,7 @@ impl FilterSet {
             Dimension::Album => self.albums.clear(),
             Dimension::Format => self.formats.clear(),
             Dimension::Quality => self.qualities.clear(),
+            Dimension::State => self.states.clear(),
         }
     }
 }
@@ -229,6 +278,7 @@ pub fn query(conn: &Connection, filter: &FilterSet) -> Result<Vec<i64>> {
     ));
     any_of(list(texts(&filter.formats), "t.codec IN ({})"));
     any_of(filter.qualities.iter().map(|quality| quality_clause(quality, &mut params)).collect());
+    any_of(filter.states.iter().map(|&state| state_clause(state)).collect());
 
     let filter =
         if clauses.is_empty() { String::new() } else { format!("WHERE {}", clauses.join(" AND ")) };
@@ -285,6 +335,19 @@ fn quality_clause(quality: &Quality, params: &mut Vec<SqlValue>) -> String {
             format!("(t.lossless = 0 AND t.codec = ? AND t.bitrate_kbps IS NOT NULL{bounds})")
         }
     }
+}
+
+/// Must agree with [`Mark::of`].
+fn state_clause(state: State) -> String {
+    let unsupported = Status::Unsupported as i64;
+    let lost = match state {
+        State::Normal => return format!("(t.lost IS NULL AND t.status IS NOT {unsupported})"),
+        State::Unsupported => return format!("(t.lost IS NULL AND t.status = {unsupported})"),
+        State::Missing => Lost::Missing,
+        State::Broken => Lost::Broken,
+        State::Outside => Lost::Outside,
+    };
+    format!("t.lost = {}", lost as i64)
 }
 
 /// Blob range holding exactly the paths below `dir`.
@@ -478,6 +541,7 @@ pub(super) mod tests {
                 Quality::Lossy { codec: "aac".into(), bitrate_kbps: None },
                 Quality::Lossless { codec: "flac".into(), bits: None, sample_rate: 44100 },
             ],
+            states: vec![State::Normal, State::Outside],
         };
         let text = toml::to_string(&filter).unwrap();
         assert_eq!(toml::from_str::<FilterSet>(&text).unwrap(), filter);

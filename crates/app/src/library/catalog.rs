@@ -9,8 +9,10 @@ use std::path::{self, Path, PathBuf};
 use anyhow::Result;
 use rusqlite::Connection;
 
-use super::filter::{self, Dimension, FilterSet, ORDERED_TRACKS, Quality, TRACK_ORDER, Value};
-use super::index::{blob_path, path_blob};
+use super::filter::{
+    self, Dimension, FilterSet, ORDERED_TRACKS, Quality, State, TRACK_ORDER, Value,
+};
+use super::index::{Mark, blob_path, path_blob};
 
 #[derive(Debug, Default)]
 pub struct Catalog {
@@ -36,6 +38,8 @@ struct Track {
     album: Option<u32>,
     format: Option<u32>,
     quality: Option<u32>,
+    /// Position in [`State::ALL`].
+    state: u32,
 }
 
 #[derive(Debug)]
@@ -80,6 +84,7 @@ pub enum Name {
     /// A codec as stored, e.g. `flac`.
     Format(String),
     Quality(Quality),
+    State(State),
 }
 
 /// What a filter set selects, for browsing.
@@ -166,10 +171,11 @@ impl Catalog {
             album: Option<i64>,
             format: Option<String>,
             quality: Option<Quality>,
+            state: State,
         }
         let sql = format!(
             "SELECT t.id, t.path, r.path, t.album_id, t.codec, t.lossless, t.bitrate_kbps, \
-             t.bits, t.sample_rate {ORDERED_TRACKS} JOIN roots r ON r.id = t.root_id {TRACK_ORDER}"
+             t.bits, t.sample_rate, t.lost, t.status {ORDERED_TRACKS} JOIN roots r ON r.id = t.root_id {TRACK_ORDER}"
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], |row| {
@@ -193,6 +199,7 @@ impl Catalog {
                 album: row.get(3)?,
                 format: codec,
                 quality,
+                state: State::of(Mark::of(row.get(9)?, row.get(10)?)),
             })
         })?;
         let read: Vec<Read> = rows.collect::<rusqlite::Result<_>>()?;
@@ -232,6 +239,9 @@ impl Catalog {
                 album,
                 format: track.format.and_then(|f| format_at(&f).ok()).map(position),
                 quality: track.quality.and_then(|q| quality_at(&q).ok()).map(position),
+                state: position(
+                    State::ALL.iter().position(|&each| each == track.state).unwrap_or(0),
+                ),
             });
         }
         // By components, so a folder's subfolders follow it before any sibling: as bytes,
@@ -299,6 +309,7 @@ impl Catalog {
                 Dimension::Album => track.album.into_iter().for_each(&mut add),
                 Dimension::Format => track.format.into_iter().for_each(&mut add),
                 Dimension::Quality => track.quality.into_iter().for_each(&mut add),
+                Dimension::State => add(track.state),
             }
         }
         let order: Box<dyn Iterator<Item = u32>> = match dimension {
@@ -335,6 +346,7 @@ impl Catalog {
             Dimension::Album => self.albums.len(),
             Dimension::Format => self.formats.len(),
             Dimension::Quality => self.qualities.len(),
+            Dimension::State => State::ALL.len(),
         }
     }
 
@@ -347,6 +359,7 @@ impl Catalog {
             Dimension::Album => Value::Album(self.albums[at].key.clone()),
             Dimension::Format => Value::Format(self.formats[at].clone()),
             Dimension::Quality => Value::Quality(self.qualities[at].clone()),
+            Dimension::State => Value::State(State::ALL[at]),
         }
     }
 
@@ -371,6 +384,7 @@ impl Catalog {
             }
             Dimension::Format => Name::Format(self.formats[at].clone()),
             Dimension::Quality => Name::Quality(self.qualities[at].clone()),
+            Dimension::State => Name::State(State::ALL[at]),
         }
     }
 
@@ -417,6 +431,10 @@ impl Catalog {
                         self.qualities.iter().position(|q| *q == quality)
                     }),
                 ),
+                Dimension::State => flags(
+                    State::ALL.len(),
+                    &mut filter.states.iter().map(|s| State::ALL.iter().position(|each| each == s)),
+                ),
             })
         });
         // An empty path names no directory, and the query's range for it is empty as well.
@@ -455,6 +473,7 @@ impl Selection<'_> {
                 Dimension::Album => track.album.as_ref().is_some_and(picked),
                 Dimension::Format => track.format.as_ref().is_some_and(picked),
                 Dimension::Quality => track.quality.as_ref().is_some_and(picked),
+                Dimension::State => picked(&track.state),
             };
             if hit {
                 bits |= 1 << dimension as u8;
@@ -538,6 +557,7 @@ fn fallback_name(value: &Value) -> Name {
         }
         Value::Format(name) => Name::Format(name.clone()),
         Value::Quality(quality) => Name::Quality(quality.clone()),
+        Value::State(state) => Name::State(*state),
     }
 }
 
@@ -549,6 +569,7 @@ fn position(at: usize) -> u32 {
 mod tests {
     use super::*;
     use crate::library::filter::tests::{dir, library, lossy};
+    use crate::library::index::{Lost, Status};
 
     fn ids(catalog: &Catalog, filter: &FilterSet) -> Vec<i64> {
         catalog.filter(filter)
@@ -557,6 +578,12 @@ mod tests {
     #[test]
     fn selects_what_the_query_selects() {
         let conn = library();
+        conn.execute_batch(&format!(
+            "UPDATE tracks SET lost = {} WHERE id = 4; UPDATE tracks SET status = {} WHERE id = 3",
+            Lost::Outside as i64,
+            Status::Unsupported as i64
+        ))
+        .unwrap();
         let catalog = Catalog::load(&conn).unwrap();
         let album = |title: &str| {
             let choices = catalog.choices(&FilterSet::default(), Dimension::Album);
@@ -577,6 +604,9 @@ mod tests {
             FilterSet { albums: vec![album("One")], ..Default::default() },
             FilterSet { formats: vec!["mp3".into()], ..Default::default() },
             FilterSet { qualities: vec![lossy(250)], ..Default::default() },
+            FilterSet { states: vec![State::Outside, State::Unsupported], ..Default::default() },
+            FilterSet { states: vec![State::Normal], ..Default::default() },
+            FilterSet { states: vec![State::Missing], ..Default::default() },
             FilterSet {
                 directories: vec![dir("/m/b"), dir("/m/bb")],
                 artists: vec!["z".into()],

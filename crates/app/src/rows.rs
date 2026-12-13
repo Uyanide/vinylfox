@@ -7,7 +7,7 @@ use provider::{AudioQuality, TrackRef};
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::consts::LOCAL_PROVIDER;
-use crate::library::index::{self, Lost, Status};
+use crate::library::index::{self, Mark};
 use crate::refs::{self, TrackInfo};
 
 /// Rows kept at most; past it the cache starts over, as the rows on screen come back at once.
@@ -73,19 +73,6 @@ pub struct TrackRow {
     pub mark: Option<Mark>,
 }
 
-/// What sets a library track apart from one that plays from the library.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mark {
-    /// Its file vanished and nothing matched it.
-    Missing,
-    /// Its file vanished and several files could be it.
-    Broken,
-    /// It lies below no library root; it plays while its file is there.
-    Outside,
-    /// Its format is known but not decoded.
-    Unsupported,
-}
-
 /// `track` as a row shows it; a track the store no longer knows has no title.
 pub fn read(conn: &Connection, track: &TrackRef) -> Result<TrackRow> {
     let info = refs::describe(conn, track)?.unwrap_or_default();
@@ -114,15 +101,7 @@ pub fn read(conn: &Connection, track: &TrackRef) -> Result<TrackRow> {
                 }
                 _ => None,
             };
-            let status: i64 = row.get(5)?;
-            let mark = match Lost::from_sql(row.get(6)?) {
-                Some(Lost::Missing) => Some(Mark::Missing),
-                Some(Lost::Broken) => Some(Mark::Broken),
-                Some(Lost::Outside) => Some(Mark::Outside),
-                None if status == Status::Unsupported as i64 => Some(Mark::Unsupported),
-                None => None,
-            };
-            Ok((quality, mark))
+            Ok((quality, Mark::of(row.get(6)?, row.get(5)?)))
         })
         .optional()?;
     let (quality, mark) = row.unwrap_or_default();
