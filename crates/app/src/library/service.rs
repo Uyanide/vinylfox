@@ -127,7 +127,8 @@ impl LibraryThread {
                 match super::sync(&self.store, &self.roots, &self.separators, &self.stop) {
                     Ok(Some(stats)) => {
                         tracing::info!(?stats, elapsed = ?started.elapsed(), "library synced");
-                        changed = stats.read + stats.removed > 0;
+                        // Lost tracks change their marks, relocated ones their paths.
+                        changed = stats.read + stats.removed + stats.lost + stats.relocated > 0;
                     }
                     Ok(None) => return,
                     Err(err) => tracing::error!("library sync failed: {err:#}"),
@@ -391,6 +392,7 @@ mod tests {
         fs::remove_file(root.join(REFERENCED)).unwrap();
         let settle = WATCH_DEBOUNCE + Duration::from_secs(1);
         wait_until("missing", settle, || lost_ids(&handle).contains_key(&id));
+        assert_eq!(next_count(), 2, "a lost track stays, with its mark changed");
         handle
             .call(move |conn| playlists::set_favorite(conn, &refs::local(id), None, false))
             .unwrap()
