@@ -8,6 +8,7 @@ use ratatui::layout::{Margin, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Clear, Padding, Paragraph};
 
+use crate::player::Notice;
 use crate::ui::mouse::Targets;
 use crate::ui::theme::{POPUP_PADDING, Theme};
 
@@ -16,25 +17,47 @@ const NOTICE_LIFETIME: Duration = Duration::from_secs(4);
 const NOTICE_MAX_SHOWN: usize = 3;
 const NOTICE_MAX_WIDTH: u16 = 48;
 
+/// Whether a notice tells what happened as asked, or something the user may need to act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// Done as asked: a scan started or ended, a playlist saved.
+    Plain,
+    /// Refused, failed, or gone wrong on its own.
+    Attention,
+}
+
+impl Tone {
+    /// Every player notice reports something gone wrong; matched in full, so a new kind
+    /// gets its own decision.
+    pub fn of(notice: &Notice) -> Self {
+        match notice {
+            Notice::Unplayable { .. }
+            | Notice::NothingPlayable
+            | Notice::DeviceMissing { .. }
+            | Notice::DeviceLost { .. } => Self::Attention,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Notices {
     /// Oldest first.
-    shown: VecDeque<(String, Instant)>,
+    shown: VecDeque<(String, Tone, Instant)>,
 }
 
 impl Notices {
     /// The oldest notice gives way once `NOTICE_MAX_SHOWN` are up.
-    pub fn push(&mut self, text: String, now: Instant) {
+    pub fn push(&mut self, text: String, tone: Tone, now: Instant) {
         if self.shown.len() == NOTICE_MAX_SHOWN {
             self.shown.pop_front();
         }
-        self.shown.push_back((text, now + NOTICE_LIFETIME));
+        self.shown.push_back((text, tone, now + NOTICE_LIFETIME));
     }
 
     /// Drops expired notices; true when any went.
     pub fn expire(&mut self, now: Instant) -> bool {
         let before = self.shown.len();
-        self.shown.retain(|(_, until)| *until > now);
+        self.shown.retain(|(_, _, until)| *until > now);
         self.shown.len() != before
     }
 
@@ -44,7 +67,7 @@ impl Notices {
         const HEIGHT: u16 = 3;
         let inside = area.inner(Margin::new(1, 1));
         let mut y = inside.y;
-        for (text, _) in self.shown.iter().rev() {
+        for (text, tone, _) in self.shown.iter().rev() {
             if y + HEIGHT > inside.bottom() {
                 break;
             }
@@ -55,9 +78,13 @@ impl Notices {
                 .min(NOTICE_MAX_WIDTH)
                 .min(inside.width);
             let rect = Rect::new(inside.right() - width, y, width, HEIGHT);
-            let block = Block::bordered()
-                .border_style(theme.popup_border())
-                .padding(Padding::horizontal(POPUP_PADDING));
+            // The text stays plain: yellow text reads poorly on light terminal themes.
+            let border = match tone {
+                Tone::Plain => theme.popup_border(),
+                Tone::Attention => theme.attention(),
+            };
+            let block =
+                Block::bordered().border_style(border).padding(Padding::horizontal(POPUP_PADDING));
             frame.render_widget(Clear, rect);
             targets.cover(rect);
             frame.render_widget(Paragraph::new(line).block(block), rect);

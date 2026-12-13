@@ -25,8 +25,10 @@ pub const POPUP_PADDING: u16 = 1;
 const TEXT: Color = Color::Reset;
 /// Non-text structure only: terminal themes may make it too dim to read text in.
 const STRUCTURE: Color = Color::DarkGray;
-/// What needs the user's attention without being an error; a palette color, so it follows
-/// the terminal's theme. Never for text: yellow text reads poorly on light themes.
+/// What may need the user; a palette color, so it follows the terminal's theme.
+///
+/// Yellow rather than red: nothing it marks stops the app. Never for text, which yellow
+/// makes hard to read on light themes.
 const ATTENTION: Color = Color::Yellow;
 
 /// One style per identity of what is drawn; every element takes one, so none inherits the
@@ -62,7 +64,8 @@ impl Theme {
         Style::new().fg(TEXT).add_modifier(Modifier::DIM)
     }
 
-    /// The sign before a track row's mark.
+    /// What may need the user: the sign before a track row's mark, the border of a notice
+    /// that reports a refusal or a problem.
     pub fn attention(self) -> Style {
         Style::new().fg(ATTENTION)
     }

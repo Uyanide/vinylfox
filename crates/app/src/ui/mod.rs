@@ -11,7 +11,7 @@ pub mod layout;
 mod list;
 mod local;
 mod mouse;
-mod notice;
+pub mod notice;
 mod nowplaying;
 mod overlay;
 mod page;
@@ -48,7 +48,7 @@ use crate::ui::layout::TRACK_TABLE;
 use crate::ui::layout::{CARD_WIDTH, MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
 use crate::ui::local::{Done, LocalPage};
 use crate::ui::mouse::{Target, Targets};
-use crate::ui::notice::Notices;
+use crate::ui::notice::{Notices, Tone};
 use crate::ui::nowplaying::{Block, LiveBitrate, Now, State};
 use crate::ui::overlay::Overlay;
 use crate::ui::page::Page;
@@ -203,7 +203,7 @@ impl Ui {
                 Done::Page(outcome) => outcome,
                 Done::Open(overlay) => self.open(overlay),
                 Done::Refuse(text) => {
-                    self.notify(text.to_owned(), now);
+                    self.notify(text.to_owned(), Tone::Attention, now);
                     Outcome::Redraw
                 }
             }
@@ -266,11 +266,11 @@ impl Ui {
             Action::Repeat => playback(Playback::CycleRepeat),
             Action::Like => Outcome::Run(Command::ToggleFavorite),
             Action::Rescan if !self.local.scannable() => {
-                self.notify(strings::NO_ROOTS_TO_SCAN.to_owned(), now);
+                self.notify(strings::NO_ROOTS_TO_SCAN.to_owned(), Tone::Attention, now);
                 Outcome::Redraw
             }
             Action::Rescan => {
-                self.notify(strings::RESCAN_STARTED.to_owned(), now);
+                self.notify(strings::RESCAN_STARTED.to_owned(), Tone::Plain, now);
                 Outcome::Run(Command::Rescan)
             }
             // The Queue and Local pages take their own keys before they get here.
@@ -356,33 +356,37 @@ impl Ui {
         let offline = report.stats.as_ref().map(|stats| stats.offline_roots);
         self.local.set_roots(report.roots, offline);
         let Some(stats) = &report.stats else {
-            self.notify(strings::SCAN_FAILED.to_owned(), now);
+            self.notify(strings::SCAN_FAILED.to_owned(), Tone::Attention, now);
             return;
         };
         if report.manual {
-            self.notify(strings::scan_done(stats), now);
+            self.notify(strings::scan_done(stats), Tone::Plain, now);
         }
         // Every file change syncs again; an offline root is told once, not at each.
         if stats.unreachable > 0 && (report.manual || stats.unreachable > self.unreachable) {
-            self.notify(strings::unreachable(stats.unreachable), now);
+            self.notify(strings::unreachable(stats.unreachable), Tone::Attention, now);
         }
         self.unreachable = stats.unreachable;
     }
 
     /// Tells the user what a command did.
     pub fn feedback(&mut self, feedback: Feedback, now: Instant) {
-        let text = match feedback {
+        let (text, tone) = match feedback {
             Feedback::SmartSaved(name) => {
                 self.overlay = None;
-                strings::smart_saved(&name)
+                (strings::smart_saved(&name), Tone::Plain)
             }
-            Feedback::Refused(Refusal::NameTaken) => strings::NAME_TAKEN.to_owned(),
-            Feedback::Refused(Refusal::EmptyName) => strings::NAME_EMPTY.to_owned(),
-            Feedback::Refused(_) => strings::COMMAND_FAILED.to_owned(),
-            Feedback::Relinked => strings::RELINKED.to_owned(),
-            Feedback::RelinkRefused => strings::RELINK_REFUSED.to_owned(),
+            Feedback::Refused(Refusal::NameTaken) => {
+                (strings::NAME_TAKEN.to_owned(), Tone::Attention)
+            }
+            Feedback::Refused(Refusal::EmptyName) => {
+                (strings::NAME_EMPTY.to_owned(), Tone::Attention)
+            }
+            Feedback::Refused(_) => (strings::COMMAND_FAILED.to_owned(), Tone::Attention),
+            Feedback::Relinked => (strings::RELINKED.to_owned(), Tone::Plain),
+            Feedback::RelinkRefused => (strings::RELINK_REFUSED.to_owned(), Tone::Attention),
         };
-        self.notify(text, now);
+        self.notify(text, tone, now);
     }
 
     fn show(&mut self, page: Page) -> Outcome {
@@ -405,8 +409,8 @@ impl Ui {
         std::mem::take(&mut self.wanted)
     }
 
-    pub fn notify(&mut self, text: String, now: Instant) {
-        self.notices.push(text, now);
+    pub fn notify(&mut self, text: String, tone: Tone, now: Instant) {
+        self.notices.push(text, tone, now);
     }
 
     /// True when something changed on its own, e.g. a notice expired.

@@ -25,6 +25,7 @@ use crate::session::Session;
 use crate::state::Total;
 use crate::store::{self, Store, StoreHandle};
 use crate::terminal::{self, Tui};
+use crate::ui::notice::Tone;
 use crate::ui::{self, Outcome, Ui, View};
 
 /// Upper bound on main loop sleep; macOS media controls need regular run loop ticks.
@@ -257,7 +258,11 @@ fn event_loop(
                             Ok(None) => {}
                             Err(err) => {
                                 tracing::warn!("{described} failed: {err:#}");
-                                ui.notify(ui::strings::COMMAND_FAILED.to_owned(), now);
+                                ui.notify(
+                                    ui::strings::COMMAND_FAILED.to_owned(),
+                                    Tone::Attention,
+                                    now,
+                                );
                             }
                         }
                         if favorite {
@@ -273,7 +278,7 @@ fn event_loop(
                 if let Some(session) = session.as_deref_mut() {
                     for notice in session.handle(event) {
                         tracing::info!(?notice, "playback");
-                        ui.notify(ui::strings::notice(&notice), now);
+                        ui.notify(ui::strings::notice(&notice), Tone::of(&notice), now);
                     }
                     dirty = true;
                 }
