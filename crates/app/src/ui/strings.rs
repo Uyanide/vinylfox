@@ -240,10 +240,12 @@ pub fn repeat_state(repeat: Repeat) -> Option<&'static str> {
         Repeat::One => Some("单曲循环"),
     }
 }
-/// Row hints in the Queue page's pane titles, for the row under the cursor.
+/// Row hints in the Queue page's pane titles and on the Local page's filter line, for the
+/// row under the cursor.
 pub const ROW_PLAY: &str = "播放";
 pub const ROW_REMOVE: &str = "移出";
 pub const ROW_SKIP: &str = "跳过";
+pub const ROW_RELINK: &str = "重新关联";
 pub const QUEUE_EMPTY: &str = "队列为空";
 
 /// A piece of a sentence that names keys, styled by what it is.

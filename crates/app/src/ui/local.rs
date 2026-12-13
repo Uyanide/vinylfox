@@ -25,7 +25,7 @@ use crate::ui::overlay::{Confirm, Overlay, Prompt, Relink, phrases};
 use crate::ui::strings::{self, Phrase};
 use crate::ui::table::{self, Look};
 use crate::ui::text;
-use crate::ui::theme::Theme;
+use crate::ui::theme::{GAP, Theme};
 use provider::TrackRef;
 
 #[derive(Default)]
@@ -177,7 +177,7 @@ impl LocalPage {
         let page = Done::Page;
         let track = self.under_cursor();
         let row = track.and_then(|id| rows.get(&refs::local(id)));
-        let lost = row.is_some_and(|row| matches!(row.mark, Some(Mark::Missing | Mark::Broken)));
+        let lost = is_lost(row);
         let title = || {
             row.and_then(|row| row.info.title.clone())
                 .unwrap_or_else(|| strings::UNKNOWN_TRACK.to_owned())
@@ -231,6 +231,27 @@ impl LocalPage {
                 page(Outcome::Redraw)
             }
         }
+    }
+
+    /// Keys for the row under the cursor: a missing or broken one is relinked, an
+    /// unsupported one has none that helps, any other is played or queued.
+    fn row_hints(
+        &self,
+        known: &Rows,
+        keymap: &Keymap,
+    ) -> impl Iterator<Item = (String, &'static str)> {
+        let hint = |action, label| keymap.keys(action).first().map(|key| (key.to_string(), label));
+        let row = self.under_cursor().and_then(|id| known.get(&refs::local(id)));
+        let hints = match self.under_cursor() {
+            None => Vec::new(),
+            Some(_) if is_lost(row) => vec![hint(Action::Relink, strings::ROW_RELINK)],
+            Some(_) if unplayable(row) => Vec::new(),
+            Some(_) => vec![
+                hint(Action::Confirm, strings::ROW_PLAY),
+                hint(Action::PushTrack, strings::action(Action::PushTrack)),
+            ],
+        };
+        hints.into_iter().flatten()
     }
 
     fn under_cursor(&self) -> Option<i64> {
@@ -322,12 +343,25 @@ impl LocalPage {
         if area.height == 0 {
             return;
         }
-        let line = match &self.picking {
-            Some(_) => phrases(&strings::picking_target(key(Action::Confirm)), theme),
-            // Of the shown result, not the pending one.
-            None => self.filter_line(area.width, theme),
-        };
-        frame.render_widget(line, Rect { height: 1, ..area });
+        let top = Rect { height: 1, ..area };
+        if self.picking.is_some() {
+            let line = phrases(&strings::picking_target(key(Action::Confirm)), theme);
+            frame.render_widget(line, top);
+        } else {
+            // The row's keys at the right, as the Queue page's pane titles carry them; they
+            // take at most half the line, the filter the rest.
+            let hints = chrome::fitting(self.row_hints(known, keymap), area.width / 2, theme, true);
+            let hints = Line::from(hints);
+            let hints_width = u16::try_from(hints.width()).unwrap_or(u16::MAX);
+            let gap = if hints_width == 0 { 0 } else { GAP };
+            // Of the shown result, not the pending one. Drawn in its own room: a line's style
+            // fills the area it is drawn in, and would fade the keys drawn over it.
+            let room = area.width.saturating_sub(hints_width + gap);
+            let filter = self.filter_line(room, theme);
+            frame.render_widget(filter, Rect { width: room.min(top.width), ..top });
+            let at = Rect { x: top.right().saturating_sub(hints_width), width: hints_width, ..top };
+            frame.render_widget(hints, at);
+        }
         let Some(shown) = &self.shown else { return };
         let body = Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area };
         if shown.tracks.is_empty() {
@@ -361,6 +395,11 @@ impl LocalPage {
             table::row(frame, rows, y, columns, found, look, theme);
         }
     }
+}
+
+/// A missing or broken row, which can be relinked but not take references.
+fn is_lost(row: Option<&TrackRow>) -> bool {
+    row.is_some_and(|row| matches!(row.mark, Some(Mark::Missing | Mark::Broken)))
 }
 
 /// A row whose track is known not to play: its file is gone or its format undecoded.
