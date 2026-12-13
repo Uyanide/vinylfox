@@ -168,7 +168,7 @@ impl Prompt {
             // A refused name stays in the input to correct; saving closes the dialog.
             input::Outcome::Submit => Outcome::Submit(Command::SaveSmart {
                 name: self.input.text().to_owned(),
-                filter: self.filter.clone(),
+                filter: Box::new(self.filter.clone()),
             }),
             input::Outcome::Leave => Outcome::Close,
             input::Outcome::Changed | input::Outcome::Moved => Outcome::Redraw,

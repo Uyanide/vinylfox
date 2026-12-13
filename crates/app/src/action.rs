@@ -38,7 +38,7 @@ pub enum Command {
     PushTrack(i64),
     SaveSmart {
         name: String,
-        filter: FilterSet,
+        filter: Box<FilterSet>,
     },
     /// Moves every reference of lost track `lost` to present track `to`.
     Relink {

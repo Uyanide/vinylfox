@@ -475,7 +475,7 @@ impl Selection<'_> {
                 Dimension::Quality => track.quality.as_ref().is_some_and(picked),
                 Dimension::State => picked(&track.state),
             };
-            if hit {
+            if hit != self.filter.is_excluded(dimension) {
                 bits |= 1 << dimension as u8;
             }
         }
@@ -607,6 +607,19 @@ mod tests {
             FilterSet { states: vec![State::Outside, State::Unsupported], ..Default::default() },
             FilterSet { states: vec![State::Normal], ..Default::default() },
             FilterSet { states: vec![State::Missing], ..Default::default() },
+            // An album excluded keeps the track without one, whose column is NULL.
+            FilterSet {
+                albums: vec![album("One")],
+                excluded: vec![Dimension::Album],
+                ..Default::default()
+            },
+            FilterSet {
+                directories: vec![dir("/m/b")],
+                artists: vec!["x".into()],
+                excluded: vec![Dimension::Directory, Dimension::Artist],
+                ..Default::default()
+            },
+            FilterSet { excluded: vec![Dimension::Format], ..Default::default() },
             FilterSet {
                 directories: vec![dir("/m/b"), dir("/m/bb")],
                 artists: vec!["z".into()],

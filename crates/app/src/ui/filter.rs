@@ -25,8 +25,9 @@ use crate::ui::theme::{GAP, LABEL_INSET, LABEL_PADDING, Theme};
 
 /// Actions the dialog hints at on its bottom border, most needed first, as hints that do
 /// not fit are dropped from the end: both panes are in sight, and `esc` closes too.
-const HINTED: [Action; 6] = [
+const HINTED: [Action; 7] = [
     Action::Select,
+    Action::FilterExclude,
     Action::FilterSearch,
     Action::FilterClear,
     Action::FilterClearAll,
@@ -93,6 +94,10 @@ impl FilterDialog {
             Action::FilterSearch => {
                 self.focus = Pane::Values;
                 self.typing = true;
+                return Outcome::Redraw;
+            }
+            Action::FilterExclude => {
+                local.toggle_excluded(self.dimension());
                 return Outcome::Redraw;
             }
             Action::FilterClear => {
@@ -189,8 +194,10 @@ impl FilterDialog {
     ) {
         self.pin(local);
         let window = area.inner(OVERLAY_MARGIN);
+        let excluded = local.filter().is_excluded(self.dimension());
         let hints = HINTED.into_iter().filter_map(|action| {
-            keymap.keys(action).first().map(|key| (key.to_string(), strings::filter_hint(action)))
+            let label = strings::filter_hint(action, excluded);
+            keymap.keys(action).first().map(|key| (key.to_string(), label))
         });
         let room = window.width.saturating_sub(2 * (LABEL_INSET + LABEL_PADDING));
         let footer = Line::from(crate::ui::chrome::fitting(hints, room, theme, true));
@@ -201,32 +208,42 @@ impl FilterDialog {
 
         // Dimensions, each with its chosen count at the column's right edge, so the ones
         // with a selection stand out.
+        //
+        // An excluding one signs its count, faint while nothing is chosen: it excludes nothing.
         let filter = local.filter();
-        let labels: Vec<(&str, String)> = Dimension::ALL
+        let labels: Vec<(&str, String, bool)> = Dimension::ALL
             .into_iter()
             .map(|dimension| {
                 let count = match filter.count(dimension) {
                     0 => String::new(),
                     count => count.to_string(),
                 };
-                (strings::dimension(dimension), count)
+                let excluding = filter.is_excluded(dimension);
+                let active = !count.is_empty();
+                let count =
+                    if excluding { format!("{}{count}", strings::EXCLUDING) } else { count };
+                (strings::dimension(dimension), count, active)
             })
             .collect();
-        // Room for a count is kept beside the longest name whether or not one is chosen,
-        // so choosing never shifts the panes.
-        let name_width = labels.iter().map(|(name, _)| cells::width(name)).max().unwrap_or(0);
-        let count_width =
-            labels.iter().map(|(_, count)| cells::width(count)).max().unwrap_or(0).max(1);
+        // Room for a count and the exclusion sign is kept beside the longest name whether
+        // or not one is chosen, so choosing never shifts the panes.
+        let name_width = labels.iter().map(|(name, ..)| cells::width(name)).max().unwrap_or(0);
+        let digits = labels.iter().map(|(_, count, _)| cells::width(count)).max().unwrap_or(0);
+        let count_width = digits.max(cells::width(strings::EXCLUDING) + 1);
         let left_width = name_width + usize::from(GAP / 2) + count_width;
         let left_width = u16::try_from(left_width).unwrap_or(u16::MAX).min(inner.width / 3);
         self.dimensions.settle(Dimension::ALL.len(), |_| true);
-        for (y, (at, (name, count))) in (inner.y..inner.bottom()).zip(labels.iter().enumerate()) {
+        for (y, (at, (name, count, active))) in
+            (inner.y..inner.bottom()).zip(labels.iter().enumerate())
+        {
             let (name_style, count_style) = if at == self.dimensions.selected() {
                 let style =
                     if self.focus == Pane::Dimensions { theme.selected() } else { theme.heading() };
                 (style, style)
-            } else {
+            } else if *active {
                 (theme.text(), theme.key())
+            } else {
+                (theme.text(), theme.detail())
             };
             let count_width = u16::try_from(cells::width(count)).unwrap_or(u16::MAX);
             let name_width = left_width.saturating_sub(count_width);
@@ -264,7 +281,11 @@ impl FilterDialog {
             let selected = focused && at == self.values.selected();
             let count = row.choice.count.to_string();
             let count_width = u16::try_from(count.len()).unwrap_or(0);
-            let mark = if row.chosen { strings::CHOSEN } else { strings::NOT_CHOSEN };
+            let mark = match (row.chosen, excluded) {
+                (false, _) => strings::NOT_CHOSEN,
+                (true, false) => strings::CHOSEN,
+                (true, true) => strings::EXCLUDED,
+            };
             let mark_width = u16::try_from(cells::width(mark)).unwrap_or(0);
             let name_room = right.width.saturating_sub(mark_width + GAP + count_width);
             let style = if selected { theme.selected() } else { theme.text() };

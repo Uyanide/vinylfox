@@ -101,6 +101,7 @@ pub fn action(action: Action) -> &'static str {
         Action::HelpClose => "关闭帮助",
         Action::FilterSwitch => "切换窗格",
         Action::FilterSearch => "搜索取值",
+        Action::FilterExclude => "排除/包含当前维度的取值",
         Action::FilterClear => "清空当前维度",
         Action::FilterClearAll => "清空全部维度",
         Action::FilterClose => "关闭筛选",
@@ -108,9 +109,13 @@ pub fn action(action: Action) -> &'static str {
 }
 
 /// An action in the filter dialog's footer: short, as the help gives it in full.
-pub fn filter_hint(action: Action) -> &'static str {
+///
+/// `excluded` is the current dimension's mode; the exclude key reads as what it does next.
+pub fn filter_hint(action: Action, excluded: bool) -> &'static str {
     match action {
         Action::Select => "选中",
+        Action::FilterExclude if excluded => "包含",
+        Action::FilterExclude => "排除",
         Action::FilterSearch => "搜索",
         Action::FilterClear => "清空",
         Action::FilterClearAll => "全部清空",
@@ -384,9 +389,14 @@ fn filter_quality(choice: &Quality) -> String {
 pub const VALUE_JOINER: &str = "、";
 /// The filter line without any filter.
 pub const ALL_TRACKS: &str = "全部曲目";
-/// A dimension's label and its chosen values in the filter line.
-pub fn filter_part(dimension: Dimension, values: &[String]) -> (String, String) {
-    (format!("{}: ", self::dimension(dimension)), values.join(VALUE_JOINER))
+/// A dimension's label and its chosen values in the filter line; an exclusion leads the
+/// values, drawn as they are, so it stands apart from the faint labels.
+pub fn filter_part(dimension: Dimension, excluded: bool, values: &[String]) -> (String, String) {
+    let excluded = if excluded { "排除 " } else { "" };
+    (
+        format!("{}: ", self::dimension(dimension)),
+        format!("{excluded}{}", values.join(VALUE_JOINER)),
+    )
 }
 /// Counts of a filtered list: the matches of the library's tracks.
 pub fn filtered_count(matched: usize, all: usize) -> String {
@@ -422,6 +432,10 @@ pub const NO_CHOICES: &str = "没有可选的值";
 /// A chosen value's mark in the filter dialog, a checkbox.
 pub const CHOSEN: &str = "[x] ";
 pub const NOT_CHOSEN: &str = "[ ] ";
+/// A value chosen in a dimension that excludes its values.
+pub const EXCLUDED: &str = "[-] ";
+/// Beside a dimension that excludes its values, before their count.
+pub const EXCLUDING: &str = "-";
 
 pub const SAVE_SMART_TITLE: &str = "存为智能歌单";
 pub const PLAYLIST_NAME_PROMPT: &str = "名称: ";

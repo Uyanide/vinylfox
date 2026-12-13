@@ -75,7 +75,7 @@ pub struct Request {
 /// What a key did on the page: as any page's, or an overlay to open.
 pub enum Done {
     Page(Outcome),
-    Open(Overlay),
+    Open(Box<Overlay>),
     /// Tells why the key did nothing.
     Refuse(&'static str),
 }
@@ -139,10 +139,14 @@ impl LocalPage {
     }
 
     pub fn clear(&mut self, dimension: Dimension) {
-        if self.filter.count(dimension) > 0 {
-            self.filter.clear(dimension);
-            self.stale = true;
-        }
+        self.stale |= self.filter.count(dimension) > 0;
+        self.filter.clear(dimension);
+    }
+
+    /// Without values chosen there, the result stays as it is.
+    pub fn toggle_excluded(&mut self, dimension: Dimension) {
+        self.stale |= self.filter.count(dimension) > 0;
+        self.filter.toggle_excluded(dimension);
     }
 
     /// Whether the library has tracks to list, once read.
@@ -186,9 +190,11 @@ impl LocalPage {
         let picking = self.picking.is_some();
         match action {
             // Filtering stays while picking: it narrows the list to the target.
-            Action::Filter if self.listed() => Done::Open(Overlay::Filter(FilterDialog::default())),
+            Action::Filter if self.listed() => {
+                Done::Open(Box::new(Overlay::Filter(FilterDialog::default())))
+            }
             Action::SaveSmart if self.listed() && !picking => {
-                Done::Open(Overlay::Prompt(Prompt::new(self.filter.clone())))
+                Done::Open(Box::new(Overlay::Prompt(Prompt::new(self.filter.clone()))))
             }
             Action::Confirm => {
                 let Some(id) = track else { return page(Outcome::Ignored) };
@@ -200,7 +206,7 @@ impl LocalPage {
                     // Picking goes on until the relink runs: a cancelled confirmation picks again.
                     let message = strings::confirm_relink(&from, &title());
                     let command = Command::Relink { lost: from_id, to: id };
-                    return Done::Open(Overlay::Confirm(Confirm::new(message, command)));
+                    return Done::Open(Box::new(Overlay::Confirm(Confirm::new(message, command))));
                 }
                 let Some(shown) = &self.shown else { return page(Outcome::Ignored) };
                 page(Outcome::Run(Command::PlayFilter {
@@ -218,7 +224,7 @@ impl LocalPage {
             Action::Relink => match track {
                 Some(id) if lost && !picking => {
                     self.candidates = Some(id);
-                    Done::Open(Overlay::Relink(Relink::new(id, title())))
+                    Done::Open(Box::new(Overlay::Relink(Relink::new(id, title()))))
                 }
                 _ => page(Outcome::Ignored),
             },
@@ -293,7 +299,7 @@ impl LocalPage {
                     .filter(|choice| shown.filter.contains(&choice.value))
                     .map(|choice| strings::choice(&choice.name))
                     .collect();
-                strings::filter_part(dimension, &names)
+                strings::filter_part(dimension, shown.filter.is_excluded(dimension), &names)
             })
             .collect();
         Some(parts)

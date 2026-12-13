@@ -120,6 +120,7 @@ table! {
     filter: FilterOverlay, FilterOverrides {
         switch_pane: FilterSwitch ["tab"],
         search: FilterSearch ["/"],
+        exclude: FilterExclude ["x"],
         clear: FilterClear ["c"],
         clear_all: FilterClearAll ["C"],
         close: FilterClose ["f"],

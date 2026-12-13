@@ -201,7 +201,7 @@ impl Ui {
             }
             match self.local.key(action, view.rows.unwrap_or(&NO_ROWS)) {
                 Done::Page(outcome) => outcome,
-                Done::Open(overlay) => self.open(overlay),
+                Done::Open(overlay) => self.open(*overlay),
                 Done::Refuse(text) => {
                     self.notify(text.to_owned(), Tone::Attention, now);
                     Outcome::Redraw
@@ -296,6 +296,7 @@ impl Ui {
             | Action::FilterSwitch
             | Action::FilterSearch
             | Action::FilterClear
+            | Action::FilterExclude
             | Action::FilterClearAll
             | Action::FilterClose => Outcome::Ignored,
         }

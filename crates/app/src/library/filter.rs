@@ -1,4 +1,5 @@
-//! Filter queries over the library: AND across dimensions, OR within one.
+//! Filter queries over the library: AND across dimensions, OR within one; an excluded
+//! dimension matches the tracks that none of its values match.
 //!
 //! Values are natural keys, not row ids, so a saved filter set outlives pruned rows.
 
@@ -30,6 +31,8 @@ pub struct FilterSet {
     pub formats: Vec<String>,
     pub qualities: Vec<Quality>,
     pub states: Vec<State>,
+    /// Dimensions whose values are excluded; one without values excludes nothing.
+    pub excluded: Vec<Dimension>,
 }
 
 /// An audio quality choice; lossy bitrates are snapped to [`LOSSY_BITRATE_STEPS`].
@@ -78,7 +81,8 @@ impl State {
 }
 
 /// A filter dimension, in the order the filter dialog lists them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Dimension {
     Directory,
     Artist,
@@ -195,7 +199,23 @@ impl FilterSet {
         }
     }
 
+    pub fn is_excluded(&self, dimension: Dimension) -> bool {
+        self.excluded.contains(&dimension)
+    }
+
+    /// Switches `dimension` between matching its values and excluding them.
+    pub fn toggle_excluded(&mut self, dimension: Dimension) {
+        match self.excluded.iter().position(|&each| each == dimension) {
+            Some(at) => {
+                self.excluded.remove(at);
+            }
+            None => self.excluded.push(dimension),
+        }
+    }
+
+    /// Takes back the values of `dimension`, and its exclusion.
     pub fn clear(&mut self, dimension: Dimension) {
+        self.excluded.retain(|&each| each != dimension);
         match dimension {
             Dimension::Directory => self.directories.clear(),
             Dimension::Artist => self.artists.clear(),
@@ -235,13 +255,21 @@ pub const TRACK_ORDER: &str = "ORDER BY aar.key NULLS LAST, al.group_key NULLS L
 pub fn query(conn: &Connection, filter: &FilterSet) -> Result<Vec<i64>> {
     let mut clauses = Vec::new();
     let mut params: Vec<SqlValue> = Vec::new();
-    let mut any_of = |parts: Vec<String>| {
-        if !parts.is_empty() {
-            clauses.push(format!("({})", parts.join(" OR ")));
+    let mut any_of = |dimension: Dimension, parts: Vec<String>| {
+        if parts.is_empty() {
+            return;
         }
+        let any = parts.join(" OR ");
+        // `IS NOT 1` also keeps a track whose column is NULL, which matches no value.
+        clauses.push(if filter.is_excluded(dimension) {
+            format!("(({any}) IS NOT 1)")
+        } else {
+            format!("({any})")
+        });
     };
 
     any_of(
+        Dimension::Directory,
         filter
             .directories
             .iter()
@@ -262,23 +290,35 @@ pub fn query(conn: &Connection, filter: &FilterSet) -> Result<Vec<i64>> {
     };
     let texts = |values: &[String]| values.iter().cloned().map(SqlValue::Text).collect();
     let blobs = |values: &[Vec<u8>]| values.iter().cloned().map(SqlValue::Blob).collect();
-    any_of(list(
-        texts(&filter.artists),
-        "t.id IN (SELECT ta.track_id FROM track_artists ta \
+    any_of(
+        Dimension::Artist,
+        list(
+            texts(&filter.artists),
+            "t.id IN (SELECT ta.track_id FROM track_artists ta \
          JOIN artists a ON a.id = ta.artist_id WHERE a.key IN ({}))",
-    ));
-    any_of(list(
-        texts(&filter.album_artists),
-        "t.album_id IN (SELECT x.album_id FROM album_artists x \
+        ),
+    );
+    any_of(
+        Dimension::AlbumArtist,
+        list(
+            texts(&filter.album_artists),
+            "t.album_id IN (SELECT x.album_id FROM album_artists x \
          JOIN artists a ON a.id = x.artist_id WHERE a.key IN ({}))",
-    ));
-    any_of(list(
-        blobs(&filter.albums),
-        "t.album_id IN (SELECT id FROM albums WHERE group_key IN ({}))",
-    ));
-    any_of(list(texts(&filter.formats), "t.codec IN ({})"));
-    any_of(filter.qualities.iter().map(|quality| quality_clause(quality, &mut params)).collect());
-    any_of(filter.states.iter().map(|&state| state_clause(state)).collect());
+        ),
+    );
+    any_of(
+        Dimension::Album,
+        list(
+            blobs(&filter.albums),
+            "t.album_id IN (SELECT id FROM albums WHERE group_key IN ({}))",
+        ),
+    );
+    any_of(Dimension::Format, list(texts(&filter.formats), "t.codec IN ({})"));
+    any_of(
+        Dimension::Quality,
+        filter.qualities.iter().map(|quality| quality_clause(quality, &mut params)).collect(),
+    );
+    any_of(Dimension::State, filter.states.iter().map(|&state| state_clause(state)).collect());
 
     let filter =
         if clauses.is_empty() { String::new() } else { format!("WHERE {}", clauses.join(" AND ")) };
@@ -542,6 +582,7 @@ pub(super) mod tests {
                 Quality::Lossless { codec: "flac".into(), bits: None, sample_rate: 44100 },
             ],
             states: vec![State::Normal, State::Outside],
+            excluded: vec![Dimension::AlbumArtist, Dimension::State],
         };
         let text = toml::to_string(&filter).unwrap();
         assert_eq!(toml::from_str::<FilterSet>(&text).unwrap(), filter);
