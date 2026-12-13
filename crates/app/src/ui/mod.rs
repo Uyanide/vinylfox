@@ -31,6 +31,7 @@ use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 
 use crate::action::{Command, Feedback, Playback};
 use crate::config::UiConfig;
+use crate::library::SyncReport;
 use crate::library::catalog::{Catalog, Filtered};
 use crate::nowplaying::Candidate;
 use crate::nowplaying::Details;
@@ -97,6 +98,8 @@ pub struct Ui {
     live_bitrate: LiveBitrate,
     queue: QueuePage,
     local: LocalPage,
+    /// Entries the last sync could not read; a sync that finds more says so.
+    unreachable: usize,
     /// Tracks the last frame listed without a known row.
     wanted: Vec<TrackRef>,
 }
@@ -128,6 +131,7 @@ impl Ui {
             live_bitrate: LiveBitrate::default(),
             queue: QueuePage::default(),
             local: LocalPage::default(),
+            unreachable: 0,
             wanted: Vec::new(),
         }
     }
@@ -339,6 +343,29 @@ impl Ui {
         {
             relink.found(found);
         }
+    }
+
+    /// Tells how a sync ended: a failure always, a rescan the user asked for with what it
+    /// found, unreadable entries when there are more than the last sync found.
+    ///
+    /// `true` when it showed a notice.
+    pub fn synced(&mut self, report: &SyncReport, now: Instant) -> bool {
+        let Some(stats) = &report.stats else {
+            self.notify(strings::SCAN_FAILED.to_owned(), now);
+            return true;
+        };
+        let mut shown = false;
+        if report.manual {
+            self.notify(strings::scan_done(stats), now);
+            shown = true;
+        }
+        // Every file change syncs again; an offline root is told once, not at each.
+        if stats.unreachable > 0 && (report.manual || stats.unreachable > self.unreachable) {
+            self.notify(strings::unreachable(stats.unreachable), now);
+            shown = true;
+        }
+        self.unreachable = stats.unreachable;
+        shown
     }
 
     /// Tells the user what a command did.

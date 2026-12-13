@@ -5,6 +5,7 @@ use std::time::Duration;
 use provider::{AudioQuality, Codec};
 
 use crate::consts::LOCAL_PROVIDER;
+use crate::library::SyncStats;
 use crate::library::catalog::Name;
 use crate::library::filter::{Dimension, Quality};
 use crate::library::index::codec_by_name;
@@ -449,6 +450,31 @@ pub const INPUT_SECTION: &str = "输入框";
 pub const CLOSE: &str = "关闭";
 pub const NO_MATCHING_KEYS: &str = "没有匹配的按键";
 pub const RESCAN_STARTED: &str = "开始重新扫描曲库";
+pub const SCAN_FAILED: &str = "曲库扫描失败, 原因见日志";
+
+/// What a rescan found: the counts that are not zero.
+pub fn scan_done(stats: &SyncStats) -> String {
+    let parts: Vec<String> = [
+        ("读取", stats.read),
+        ("移动", stats.relocated),
+        ("移除", stats.removed),
+        ("缺失", stats.lost),
+    ]
+    .into_iter()
+    .filter(|(_, count)| *count > 0)
+    .map(|(label, count)| format!("{label} {count}"))
+    .collect();
+    if parts.is_empty() {
+        "扫描完成, 曲库没有变化".to_owned()
+    } else {
+        format!("扫描完成: {}", parts.join(SEPARATOR))
+    }
+}
+
+/// Offline roots, folders and files a sync could not read; what was indexed there stays.
+pub fn unreachable(count: usize) -> String {
+    format!("{count} 处文件或目录无法读取, 原有曲目保留")
+}
 
 pub fn config_file(path: &str) -> String {
     format!("配置文件: {path}")
@@ -475,6 +501,16 @@ mod tests {
                 page_label(Page::Playlists)
             )
         );
+    }
+
+    #[test]
+    fn scan_done_names_only_what_changed() {
+        assert_eq!(
+            scan_done(&SyncStats { unchanged: 5, ..SyncStats::default() }),
+            "扫描完成, 曲库没有变化"
+        );
+        let stats = SyncStats { read: 2, lost: 1, ..SyncStats::default() };
+        assert_eq!(scan_done(&stats), "扫描完成: 读取 2 · 缺失 1");
     }
 
     #[test]

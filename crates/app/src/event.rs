@@ -11,6 +11,7 @@ use provider::TrackRef;
 use tokio::runtime::Runtime;
 
 use crate::consts::INPUT_POLL;
+use crate::library::SyncReport;
 use crate::library::catalog::{Catalog, Filtered};
 use crate::library::search::SearchIndex;
 use crate::nowplaying::{Candidate, Details};
@@ -35,6 +36,8 @@ pub enum AppEvent {
         index: Arc<SearchIndex>,
         catalog: Arc<Catalog>,
     },
+    /// A sync of the library thread ended.
+    Synced(SyncReport),
     Player(PlayerEvent),
     /// What the store holds about `track`, looked up for the UI.
     Details {
