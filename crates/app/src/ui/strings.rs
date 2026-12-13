@@ -107,6 +107,19 @@ pub fn action(action: Action) -> &'static str {
     }
 }
 
+/// An action in the filter dialog's footer: short, as the help gives it in full.
+pub fn filter_hint(action: Action) -> &'static str {
+    match action {
+        Action::Select => "选中",
+        Action::FilterSearch => "搜索",
+        Action::FilterClear => "清空",
+        Action::FilterClearAll => "全部清空",
+        Action::FilterSwitch => "切换",
+        Action::FilterClose => "关闭",
+        other => self::action(other),
+    }
+}
+
 /// Section titles in the help.
 pub fn scope(scope: Scope) -> &'static str {
     match scope {

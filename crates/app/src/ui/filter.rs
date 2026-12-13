@@ -23,13 +23,14 @@ use crate::ui::strings;
 use crate::ui::text as cells;
 use crate::ui::theme::{GAP, LABEL_INSET, LABEL_PADDING, Theme};
 
-/// Actions the dialog hints at on its bottom border.
+/// Actions the dialog hints at on its bottom border, most needed first, as hints that do
+/// not fit are dropped from the end: both panes are in sight, and `esc` closes too.
 const HINTED: [Action; 6] = [
     Action::Select,
-    Action::FilterSwitch,
     Action::FilterSearch,
     Action::FilterClear,
     Action::FilterClearAll,
+    Action::FilterSwitch,
     Action::FilterClose,
 ];
 
@@ -189,7 +190,7 @@ impl FilterDialog {
         self.pin(local);
         let window = area.inner(OVERLAY_MARGIN);
         let hints = HINTED.into_iter().filter_map(|action| {
-            keymap.keys(action).first().map(|key| (key.to_string(), strings::action(action)))
+            keymap.keys(action).first().map(|key| (key.to_string(), strings::filter_hint(action)))
         });
         let room = window.width.saturating_sub(2 * (LABEL_INSET + LABEL_PADDING));
         let footer = Line::from(crate::ui::chrome::fitting(hints, room, theme, true));
