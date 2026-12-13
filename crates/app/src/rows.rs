@@ -73,13 +73,15 @@ pub struct TrackRow {
     pub mark: Option<Mark>,
 }
 
-/// Why a library track may not play.
+/// What sets a library track apart from one that plays from the library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mark {
     /// Its file vanished and nothing matched it.
     Missing,
     /// Its file vanished and several files could be it.
     Broken,
+    /// It lies below no library root; it plays while its file is there.
+    Outside,
     /// Its format is known but not decoded.
     Unsupported,
 }
@@ -116,6 +118,7 @@ pub fn read(conn: &Connection, track: &TrackRef) -> Result<TrackRow> {
             let mark = match Lost::from_sql(row.get(6)?) {
                 Some(Lost::Missing) => Some(Mark::Missing),
                 Some(Lost::Broken) => Some(Mark::Broken),
+                Some(Lost::Outside) => Some(Mark::Outside),
                 None if status == Status::Unsupported as i64 => Some(Mark::Unsupported),
                 None => None,
             };

@@ -91,6 +91,11 @@ pub fn sync(
         .filter(|((path, _), _)| !unreachable.iter().any(|dir| is_under(path, dir)))
         .map(|(_, known)| known)
         .collect();
+    let outside: HashSet<i64> = known
+        .iter()
+        .filter(|((path, _), _)| !root_keys.iter().any(|root| is_under(path, root)))
+        .map(|(_, known)| known.id)
+        .collect();
     let candidate_sizes: HashSet<u64> = vanished
         .iter()
         .filter(|known| known.match_key.is_some() && known.lost != Some(Lost::Broken))
@@ -158,7 +163,9 @@ pub fn sync(
             }
         }
     }
-    let vanished = relocate(&mut held, &vanished);
+    let mut vanished = relocate(&mut held, &vanished);
+    (vanished.outside, vanished.unmatched) =
+        vanished.unmatched.into_iter().partition(|id| outside.contains(id));
     stats.relocated = held.iter().filter(|scanned| scanned.existing.is_some()).count();
     batch.append(&mut held);
     // Stopping between batches is safe: unwritten files are still new on the next sync.
@@ -447,6 +454,26 @@ mod tests {
         };
         handle.call(unlike).unwrap().unwrap();
         assert!(!track_ids(&handle, &root).values().any(|&row| row == id));
+        store.close();
+    }
+
+    #[test]
+    fn a_dropped_root_leaves_its_tracks_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = scenario_root(dir.path());
+        let store = open_store(dir.path());
+        let handle = store.handle();
+        let sync = |roots: &[PathBuf]| {
+            sync(&handle, roots, &separators(), &AtomicBool::new(false)).unwrap().unwrap()
+        };
+        sync(std::slice::from_ref(&root));
+        let id = reference(&handle, &root, REFERENCED);
+        assert_eq!(sync(&[]).lost, 1);
+        assert_eq!(lost_ids(&handle), HashMap::from([(id, Lost::Outside as i64)]));
+        assert_eq!(sync(&[]).lost, 0, "stays outside");
+        fs::remove_file(root.join(REFERENCED)).unwrap();
+        sync(std::slice::from_ref(&root));
+        assert_eq!(lost_ids(&handle), HashMap::from([(id, Lost::Missing as i64)]));
         store.close();
     }
 

@@ -235,6 +235,8 @@ impl LocalPage {
 
     /// Keys for the row under the cursor: a missing or broken one is relinked, an
     /// unsupported one has none that helps, any other is played or queued.
+    ///
+    /// A track outside the library plays while its file is there, and relinks too.
     fn row_hints(
         &self,
         known: &Rows,
@@ -242,15 +244,21 @@ impl LocalPage {
     ) -> impl Iterator<Item = (String, &'static str)> {
         let hint = |action, label| keymap.keys(action).first().map(|key| (key.to_string(), label));
         let row = self.under_cursor().and_then(|id| known.get(&refs::local(id)));
-        let hints = match self.under_cursor() {
+        let outside = row.is_some_and(|row| row.mark == Some(Mark::Outside));
+        let mut hints = match self.under_cursor() {
             None => Vec::new(),
-            Some(_) if is_lost(row) => vec![hint(Action::Relink, strings::ROW_RELINK)],
+            Some(_) if is_lost(row) && !outside => {
+                vec![hint(Action::Relink, strings::ROW_RELINK)]
+            }
             Some(_) if unplayable(row) => Vec::new(),
             Some(_) => vec![
                 hint(Action::Confirm, strings::ROW_PLAY),
                 hint(Action::PushTrack, strings::action(Action::PushTrack)),
             ],
         };
+        if outside {
+            hints.push(hint(Action::Relink, strings::ROW_RELINK));
+        }
         hints.into_iter().flatten()
     }
 
@@ -397,9 +405,9 @@ impl LocalPage {
     }
 }
 
-/// A missing or broken row, which can be relinked but not take references.
+/// A lost row, which can be relinked but not take references.
 fn is_lost(row: Option<&TrackRow>) -> bool {
-    row.is_some_and(|row| matches!(row.mark, Some(Mark::Missing | Mark::Broken)))
+    row.is_some_and(|row| matches!(row.mark, Some(Mark::Missing | Mark::Broken | Mark::Outside)))
 }
 
 /// A row whose track is known not to play: its file is gone or its format undecoded.

@@ -29,12 +29,16 @@ pub enum Lost {
     Missing = 1,
     /// Several files could be it; the user picks.
     Broken = 2,
+    /// Its path lies below no library root, as after the root holding it is dropped; the
+    /// file may still be there.
+    Outside = 3,
 }
 
 impl Lost {
     pub fn from_sql(value: Option<i64>) -> Option<Self> {
         match value? {
             1 => Some(Self::Missing),
+            3 => Some(Self::Outside),
             _ => Some(Self::Broken),
         }
     }
@@ -167,7 +171,10 @@ pub fn match_key(meta: &TrackMeta) -> Vec<u8> {
 /// Vanished tracks after relocation, by whether any new file could have been them.
 #[derive(Debug, Default)]
 pub struct Vanished {
+    /// Below a library root.
     pub unmatched: Vec<i64>,
+    /// Below no library root.
+    pub outside: Vec<i64>,
     pub ambiguous: Vec<i64>,
 }
 
@@ -180,14 +187,20 @@ pub fn remove_and_prune(conn: &mut Connection, vanished: &Vanished) -> Result<(u
     refs::drop_dangling(&tx)?;
     let referenced = refs::local_referenced("id");
     let (mut removed, mut lost) = (0, 0);
-    let cases = [(&vanished.unmatched, Lost::Missing), (&vanished.ambiguous, Lost::Broken)];
+    let cases = [
+        (&vanished.unmatched, Lost::Missing),
+        (&vanished.outside, Lost::Outside),
+        (&vanished.ambiguous, Lost::Broken),
+    ];
     let mut delete =
         tx.prepare(&format!("DELETE FROM tracks WHERE id = ?1 AND NOT {referenced}"))?;
     for (ids, state) in cases {
-        // A broken track stays broken; a missing one turns broken when candidates appear.
+        // A broken track stays broken; any other turns broken when candidates appear. Only
+        // a change counts, as a track stays vanished at every sync.
+        let broken = Lost::Broken as i64;
         let from = match state {
-            Lost::Missing => "lost IS NULL",
-            Lost::Broken => "lost IS NOT ?2",
+            Lost::Broken => "lost IS NOT ?2".to_owned(),
+            Lost::Missing | Lost::Outside => format!("lost IS NOT ?2 AND lost IS NOT {broken}"),
         };
         let mut mark =
             tx.prepare(&format!("UPDATE tracks SET lost = ?2 WHERE id = ?1 AND ({from})"))?;
@@ -491,7 +504,7 @@ mod tests {
     fn a_reference_added_after_removals_were_decided_wins() {
         let mut conn = library(&[scanned("/r/1", "A", None), scanned("/r/2", "A", None)]);
         crate::playlists::set_favorite(&mut conn, &refs::local(1), None, true).unwrap();
-        let vanished = Vanished { unmatched: vec![1, 2], ambiguous: Vec::new() };
+        let vanished = Vanished { unmatched: vec![1, 2], ..Vanished::default() };
         assert_eq!(remove_and_prune(&mut conn, &vanished).unwrap(), (1, 1));
         let rows: Vec<(i64, Option<i64>)> = conn
             .prepare("SELECT id, lost FROM tracks")

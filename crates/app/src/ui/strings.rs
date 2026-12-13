@@ -314,6 +314,7 @@ pub fn mark(mark: Mark) -> &'static str {
     match mark {
         Mark::Missing => "文件缺失",
         Mark::Broken => "需重新关联",
+        Mark::Outside => "不在曲库中",
         Mark::Unsupported => "格式不支持",
     }
 }
