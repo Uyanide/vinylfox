@@ -8,7 +8,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::symbols;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 
 use crate::rows::TrackRow;
 use crate::ui::layout::{Column, DIVIDER, GUTTER};
@@ -33,7 +33,7 @@ pub struct Look {
 pub fn header(frame: &mut Frame, area: Rect, y: u16, columns: &[(Column, u16)], theme: Theme) {
     let band = Rect { x: area.x + GUTTER, y, height: 1, width: area.width.saturating_sub(GUTTER) };
     frame.buffer_mut().set_style(band, theme.table_header());
-    let cells = columns.iter().map(|&(column, _)| strings::column(column).to_owned());
+    let cells = columns.iter().map(|&(column, _)| vec![Span::raw(strings::column(column))]);
     draw(frame, area, y, columns, cells, |_| theme.table_header(), theme.header_divider());
 }
 
@@ -71,13 +71,19 @@ pub fn row(
     frame.buffer_mut().set_style(line, style);
     let Some(row) = row else { return };
     let last = columns.len().saturating_sub(1);
+    // The cursor bar stays one style; elsewhere the columns that back up the track recede,
+    // and a mark stands in plain text after its sign.
+    let sign = if look.selected { style } else { theme.attention() };
     let cells = columns.iter().enumerate().map(|(at, &(column, _))| match row.mark {
-        Some(mark) if at == last => strings::mark(mark).to_owned(),
-        _ => cell(row, column),
+        Some(mark) if at == last => {
+            vec![Span::styled(strings::MARK_SIGN, sign), Span::raw(strings::mark(mark))]
+        }
+        _ => vec![Span::raw(cell(row, column))],
     });
-    // The cursor bar stays one style; elsewhere the columns that back up the track recede.
     let backing = if look.selected { style } else { theme.detail() };
+    let marked = row.mark.and(columns.last()).map(|&(column, _)| column);
     let column_style = |column| match column {
+        _ if marked == Some(column) => style,
         Column::Title | Column::Artist | Column::Album => style,
         Column::Duration | Column::Quality => backing,
     };
@@ -103,7 +109,7 @@ fn draw(
     area: Rect,
     y: u16,
     columns: &[(Column, u16)],
-    cells: impl Iterator<Item = String>,
+    cells: impl Iterator<Item = Vec<Span<'static>>>,
     style: impl Fn(Column) -> Style,
     divider: Style,
 ) {
@@ -112,10 +118,10 @@ fn draw(
     for (at, (&(column, width), cell)) in columns.iter().zip(cells).enumerate() {
         let width = width.min(area.right().saturating_sub(x));
         let style = style(column);
-        let cell = text::fit(&cell, width);
-        let used = u16::try_from(text::width(&cell)).unwrap_or(width);
+        let cell = Line::from(text::fit_spans(cell, width)).style(style);
+        let used = u16::try_from(cell.width()).unwrap_or(width);
         let pad = if column == Column::Duration { width.saturating_sub(used) } else { 0 };
-        frame.render_widget(Line::from(cell).style(style), Rect::new(x + pad, y, used, 1));
+        frame.render_widget(cell, Rect::new(x + pad, y, used, 1));
         x = x.saturating_add(width);
         if at == last || x >= area.right() {
             break;

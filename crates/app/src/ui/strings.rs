@@ -307,6 +307,8 @@ pub fn column(column: Column) -> &'static str {
     }
 }
 
+/// Before a track row's mark, in the attention color, so the row stands out.
+pub const MARK_SIGN: &str = "! ";
 /// Shown in a track row's last column, in place of its value.
 pub fn mark(mark: Mark) -> &'static str {
     match mark {
