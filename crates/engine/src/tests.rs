@@ -748,3 +748,35 @@ fn heard_returns_what_the_output_took() {
     engine.heard(&mut heard);
     assert_eq!(heard, after[2400..]);
 }
+
+#[test]
+fn plays_and_seeks_96khz_m4a_at_its_codec_rate() {
+    let (mut engine, mut output, events) = engine();
+    engine.load(source("sine-96000.m4a"));
+    let frames = left(&output.render_to_end());
+    let Ok(Event::Started { info, .. }) = events.recv_timeout(TIMEOUT) else {
+        panic!("expected a start");
+    };
+    let duration = info.duration.unwrap();
+    assert_eq!(frames.len(), frames_at(duration, RATE), "output length at 48 kHz");
+
+    // 0.3 s of 440 Hz in the steady middle holds ~132 rising zero crossings (220 Hz would hold 66).
+    let middle = &frames[RATE as usize / 10..RATE as usize * 4 / 10];
+    let crossings = middle.windows(2).filter(|pair| pair[0] <= 0.0 && pair[1] > 0.0).count();
+    assert!((130..=134).contains(&crossings), "rising crossings in 0.3 s: {crossings}");
+
+    // Seek at the source rate so the window maps timestamps in the codec's rate.
+    let target = Duration::from_micros(271_300);
+    let (mut engine, mut output, _) = engine_at(96_000);
+    engine.load(source("sine-96000.m4a"));
+    let whole = output.render_to_end();
+
+    let (mut engine, mut output, _) = engine_at(96_000);
+    engine.load(source("sine-96000.m4a"));
+    engine.seek(target);
+    let part = output.render_to_end();
+    let rest = &whole[frames_at(target, 96_000) * 2..];
+    assert_eq!(part.len(), rest.len(), "seeked length");
+    let worst = part.iter().zip(rest).map(|(p, w)| (p - w).abs()).fold(0.0, f32::max);
+    assert!(worst < 1e-6, "off the unseeked decode by {worst}");
+}

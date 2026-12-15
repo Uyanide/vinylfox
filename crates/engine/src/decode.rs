@@ -364,7 +364,15 @@ impl Decoder {
             }
             Err(err) => return Err(err.into()),
         };
-        let layout = buffer.spec().channels();
+        let spec = buffer.spec();
+        if spec.rate() != track.rate {
+            return Err(Error::Unsupported(format!(
+                "sample rate change ({} -> {} Hz)",
+                track.rate,
+                spec.rate()
+            )));
+        }
+        let layout = spec.channels();
         if track.downmix.as_ref().is_none_or(|d| d.layout() != layout) {
             track.downmix = Some(Downmix::new(layout)?);
         }

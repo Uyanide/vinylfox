@@ -24,6 +24,10 @@ sine anull -c:a flac -sample_fmt s16 sine.flac
 sine anull -c:a libmp3lame -b:a 320k sine.mp3
 sine anull -c:a libvorbis -q:a 2 sine.ogg
 sine anull -c:a aac -b:a 96k sine.m4a
+# Above 65535 Hz, mp4a's 16.16 sample-rate field cannot hold 96 kHz; esds holds it.
+ffmpeg -nostdin -hide_banner -loglevel error -y \
+    -f lavfi -i "sine=f=440:r=96000:d=0.5,volume=0.5,aformat=channel_layouts=stereo" \
+    -c:a aac -b:a 96k sine-96000.m4a
 sine anull -c:a libopus -b:a 96k -ar 48000 sine.opus
 # The same stream with an OpusHead output gain of -6 dB (Q7.8: -1536); encoders leave it 0.
 python3 - sine.opus gain.opus <<'PY'

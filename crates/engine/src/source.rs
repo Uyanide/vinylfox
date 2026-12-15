@@ -93,9 +93,25 @@ pub fn open(source: &Source) -> Result<Track, Error> {
         shift = audio.delay.map_or(0, u64::from);
     }
     let decoder = codecs().make_audio_decoder(&params, &AudioDecoderOptions::default())?;
-    let downmix = audio.params.channels.as_ref().map(Downmix::new).transpose()?;
-    let preroll = preroll(audio.params.codec, audio.rate);
-    let AudioTrack { id, rate, time_base, info, .. } = audio;
+    // Decoders amend the container's parameters from codec headers, e.g. AAC's ASC for rates
+    // above MP4's 16-bit AudioSampleEntry limit.
+    let decoded = decoder.codec_params();
+    let rate = decoded
+        .sample_rate
+        .filter(|&r| r > 0)
+        .or(Some(audio.rate).filter(|&r| r > 0))
+        .ok_or_else(|| Error::Unsupported("unknown sample rate".into()))?;
+    let channels = decoded.channels.as_ref().or(audio.params.channels.as_ref());
+    let downmix = channels.map(Downmix::new).transpose()?;
+    let preroll = preroll(audio.params.codec, rate);
+    let AudioTrack { id, time_base, mut info, .. } = audio;
+    info.channels = channels.map(|layout| layout.count());
+    if let Some(AudioQuality::Lossless { sample_rate, bits, .. }) = &mut info.quality {
+        *sample_rate = rate;
+        if bits.is_none() {
+            *bits = decoded.bits_per_sample.and_then(|b| u8::try_from(b).ok()).filter(|&b| b > 0);
+        }
+    }
     let window = Window { time_base, shift, rate, from: 0, start: 0, end: None, preroll };
     let mut track = Track { id, rate, info, downmix, format, decoder, window, header_gain };
     if let Some(segment) = source.segment {
