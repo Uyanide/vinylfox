@@ -327,6 +327,8 @@ pub fn column(column: Column) -> &'static str {
 
 /// Before a track row's mark, in the attention color, so the row stands out.
 pub const MARK_SIGN: &str = "! ";
+/// Shown in place of the last column's value of a queue row that could not play.
+pub const FAILED_MARK: &str = "无法播放";
 /// Shown in a track row's last column, in place of its value.
 pub fn mark(mark: Mark) -> &'static str {
     match mark {

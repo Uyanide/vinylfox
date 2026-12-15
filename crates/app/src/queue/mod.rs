@@ -56,6 +56,15 @@ pub struct Pick {
     new_pass: bool,
 }
 
+/// Why a source entry is left out of a pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeftOut {
+    /// The user's choice; saved with the queue.
+    Skipped,
+    /// It could not play; a new pass, or picking it, tries it again.
+    Failed,
+}
+
 #[derive(Debug)]
 pub struct Queue {
     entries: Vec<SourceEntry>,
@@ -71,7 +80,13 @@ pub struct Queue {
     /// `Some` while shuffle is on.
     deck: Option<Deck>,
     /// Source entries left out of this pass: next, prev and `ahead` pass over them.
-    skipped: HashSet<EntryId>,
+    left_out: HashMap<EntryId, LeftOut>,
+    /// Source entries that failed as the opening of the next pass, before it began; they are
+    /// left out of it.
+    ///
+    /// They hold only while the queue stands where it was when they failed: any other commit
+    /// or change to what the next pass is drops them, so it tries them again.
+    failed_next: HashSet<EntryId>,
     rng: fastrand::Rng,
     changes: Changes,
 }
@@ -87,7 +102,8 @@ impl Queue {
             stack: Stack::default(),
             repeat: Repeat::default(),
             deck: None,
-            skipped: HashSet::new(),
+            left_out: HashMap::new(),
+            failed_next: HashSet::new(),
             rng,
             changes: Changes::default(),
         }
@@ -130,7 +146,11 @@ impl Queue {
             Deck::new(ids, first, current.is_some(), &mut rng)
         });
         let index = index_of(&entries);
-        let skipped = skipped.into_iter().filter(|id| index.contains_key(id)).collect();
+        let left_out = skipped
+            .into_iter()
+            .filter(|id| index.contains_key(id))
+            .map(|id| (id, LeftOut::Skipped))
+            .collect();
         let mut queue = Self {
             entries,
             index,
@@ -140,7 +160,8 @@ impl Queue {
             stack,
             repeat,
             deck,
-            skipped,
+            left_out,
+            failed_next: HashSet::new(),
             rng,
             changes,
         };
@@ -169,7 +190,7 @@ impl Queue {
             stack: self.stack.entries().iter().map(|entry| entry.track.clone()).collect(),
             repeat: self.repeat,
             deck: self.deck.as_ref().map(Deck::state),
-            skipped: self.skipped.iter().copied().collect(),
+            skipped: self.left_out_for(LeftOut::Skipped).collect(),
         }
     }
 
@@ -194,8 +215,15 @@ impl Queue {
         self.deck.is_some()
     }
 
-    /// Points every entry, stack entry and the current track naming `from` at `to`.
+    /// Points every entry, stack entry and the current track naming `from` at `to`; failures
+    /// of those entries no longer hold, as they name another file now.
     pub fn retarget(&mut self, from: &TrackRef, to: &TrackRef) {
+        for entry in self.entries.iter().filter(|entry| entry.track == *from) {
+            if self.left_out.get(&entry.id) == Some(&LeftOut::Failed) {
+                self.left_out.remove(&entry.id);
+            }
+            self.failed_next.remove(&entry.id);
+        }
         let tracks = self.entries.iter_mut().map(|entry| &mut entry.track);
         self.changes.entries |= retarget(tracks, from, to);
         self.changes.stack |= self.stack.retarget(from, to);
@@ -212,7 +240,7 @@ impl Queue {
         self.cursor = None;
         self.detached = false;
         self.changes.entries = true;
-        self.clear_skipped();
+        self.clear_left_out();
         if self.deck.is_some() {
             self.deck = Some(Deck::new(self.ids(), start, false, &mut self.rng));
             self.changes.deck = true;
@@ -231,10 +259,14 @@ impl Queue {
     }
 
     /// The pick for an entry of the current source chosen directly; under shuffle, it moves
-    /// to the cursor and the unplayed rest is reshuffled. A skipped entry is skipped no more.
+    /// to the cursor and the unplayed rest is reshuffled.
+    ///
+    /// A skipped or failed entry is left out no more.
     pub fn pick(&mut self, id: EntryId) -> Option<Pick> {
         let mut pick = source_pick(self.entry(id)?);
-        self.changes.skipped |= self.skipped.remove(&id);
+        let was = self.left_out.remove(&id);
+        self.changes.skipped |= was == Some(LeftOut::Skipped);
+        self.failed_next.remove(&id);
         if let Some(deck) = &mut self.deck {
             pick.slot = deck.pick(id, &mut self.rng);
             self.changes.deck = true;
@@ -248,8 +280,51 @@ impl Queue {
         if !self.index.contains_key(&id) {
             return false;
         }
-        self.changes.skipped |= self.skipped.insert(id);
+        let was = self.left_out.insert(id, LeftOut::Skipped);
+        self.changes.skipped |= was != Some(LeftOut::Skipped);
         true
+    }
+
+    /// Leaves `pick`, chosen to follow the current one, out of play as failed without making
+    /// it current: a stack entry leaves the stack, a source entry its pass.
+    pub fn pass_over(&mut self, pick: &Pick) {
+        match pick.origin {
+            Origin::Source(id) if pick.new_pass => {
+                self.failed_next.insert(id);
+            }
+            Origin::Source(id) => self.fail(id),
+            Origin::Stack(id) => {
+                self.remove_next(id);
+            }
+            Origin::Again => {}
+        }
+    }
+
+    /// The current pick could not play: a source entry is left out of this pass as failed.
+    pub fn current_failed(&mut self) {
+        if let Some(Pick { origin: Origin::Source(id), .. }) = self.current {
+            self.fail(id);
+        }
+    }
+
+    /// The current pick plays: a failure of its entry no longer holds.
+    pub fn current_plays(&mut self) {
+        let Some(Pick { origin: Origin::Source(id), .. }) = self.current else { return };
+        if self.left_out.get(&id) == Some(&LeftOut::Failed) {
+            self.left_out.remove(&id);
+        }
+        self.failed_next.remove(&id);
+    }
+
+    /// Lets the next pass try the entries that failed as its opening again, e.g. once every
+    /// entry failed and nothing else is left to try.
+    pub fn retry_next_pass(&mut self) {
+        self.failed_next.clear();
+    }
+
+    /// Whether source entry `id` could not play, in this pass or as the next one's opening.
+    pub fn failed(&self, id: EntryId) -> bool {
+        self.left_out.get(&id) == Some(&LeftOut::Failed) || self.failed_next.contains(&id)
     }
 
     /// What follows when the current track ends; stable until the queue changes.
@@ -275,11 +350,12 @@ impl Queue {
             return self.deck_pick(Deck::next);
         }
         let from = self.cursor.map_or(0, |at| if self.detached { at } else { at + 1 });
-        let kept = (from..self.entries.len()).find(|&at| !self.is_skipped(at));
+        let kept = (from..self.entries.len()).find(|&at| !self.is_left_out(at));
         match kept {
             Some(at) => Some(source_pick(&self.entries[at])),
             None if self.cursor.is_some() && self.repeat != Repeat::Off => {
-                let first = self.entries.first()?;
+                let first =
+                    self.entries.iter().find(|entry| !self.failed_next.contains(&entry.id))?;
                 Some(Pick { new_pass: true, ..source_pick(first) })
             }
             None => None,
@@ -295,12 +371,12 @@ impl Queue {
         let from_stack = matches!(current.origin, Origin::Stack(_));
         if self.deck.is_some() {
             if from_stack {
-                return self.deck_pick(|deck, _, _| deck.current()).or(Some(again));
+                return self.deck_pick(|deck, _, _, _| deck.current()).or(Some(again));
             }
-            return self.deck_pick(|deck, _, skipped| deck.prev(skipped)).or(Some(again));
+            return self.deck_pick(|deck, _, left_out, _| deck.prev(left_out)).or(Some(again));
         }
         let Some(at) = self.cursor else { return Some(again) };
-        let back = |from: usize| (0..=from).rev().find(|&at| !self.is_skipped(at));
+        let back = |from: usize| (0..=from).rev().find(|&at| !self.is_left_out(at));
         let at = match at {
             _ if from_stack && self.detached => return Some(again),
             _ if from_stack => Some(at),
@@ -331,8 +407,10 @@ impl Queue {
                 }
                 self.cursor = Some(at);
                 self.detached = false;
+                let failed = std::mem::take(&mut self.failed_next);
                 if pick.new_pass {
-                    self.clear_skipped();
+                    self.clear_left_out();
+                    self.left_out = failed.into_iter().map(|id| (id, LeftOut::Failed)).collect();
                 }
                 self.deal_ahead();
             }
@@ -341,6 +419,7 @@ impl Queue {
                     return false;
                 }
                 self.changes.stack = true;
+                self.failed_next.clear();
             }
             Origin::Again => return self.current.is_some(),
         }
@@ -376,6 +455,9 @@ impl Queue {
     }
 
     pub fn set_repeat(&mut self, repeat: Repeat) {
+        if repeat != self.repeat {
+            self.failed_next.clear();
+        }
         self.repeat = repeat;
     }
 
@@ -391,7 +473,7 @@ impl Queue {
             let current = self.cursor.filter(|_| !self.detached).map(|at| self.entries[at].id);
             Deck::new(self.ids(), current, true, &mut self.rng)
         });
-        self.clear_skipped();
+        self.clear_left_out();
         self.deal_ahead();
     }
 
@@ -399,14 +481,26 @@ impl Queue {
         self.entries.iter().map(|entry| entry.id).collect()
     }
 
-    /// Whether the entry at source index `at` is skipped this pass.
-    fn is_skipped(&self, at: usize) -> bool {
-        self.skipped.contains(&self.entries[at].id)
+    /// Whether the entry at source index `at` is left out of this pass.
+    fn is_left_out(&self, at: usize) -> bool {
+        self.left_out.contains_key(&self.entries[at].id)
     }
 
-    fn clear_skipped(&mut self) {
-        self.changes.skipped |= !self.skipped.is_empty();
-        self.skipped.clear();
+    fn fail(&mut self, id: EntryId) {
+        let was = self.left_out.insert(id, LeftOut::Failed);
+        self.changes.skipped |= was == Some(LeftOut::Skipped);
+    }
+
+    fn left_out_for(&self, why: LeftOut) -> impl Iterator<Item = EntryId> + '_ {
+        self.left_out.iter().filter(move |&(_, &was)| was == why).map(|(&id, _)| id)
+    }
+
+    /// Starts afresh: nothing is skipped, and failed entries get tried again.
+    fn clear_left_out(&mut self) {
+        let skipped = self.left_out_for(LeftOut::Skipped).next().is_some();
+        self.changes.skipped |= skipped;
+        self.left_out.clear();
+        self.failed_next.clear();
     }
 
     /// Shuffles the next deck as soon as this one is final, so `ahead` can look past its end
@@ -420,10 +514,15 @@ impl Queue {
     /// The deck's choice as a pick.
     fn deck_pick(
         &mut self,
-        step: impl FnOnce(&mut Deck, &mut fastrand::Rng, &HashSet<EntryId>) -> Option<(Slot, EntryId)>,
+        step: impl FnOnce(
+            &mut Deck,
+            &mut fastrand::Rng,
+            &HashMap<EntryId, LeftOut>,
+            &HashSet<EntryId>,
+        ) -> Option<(Slot, EntryId)>,
     ) -> Option<Pick> {
         let deck = self.deck.as_mut()?;
-        let (slot, id) = step(deck, &mut self.rng, &self.skipped)?;
+        let (slot, id) = step(deck, &mut self.rng, &self.left_out, &self.failed_next)?;
         let new_pass = deck.is_next(slot);
         Some(Pick { slot: Some(slot), new_pass, ..source_pick(self.entry(id)?) })
     }
@@ -434,27 +533,28 @@ impl Queue {
         let order = self.play_order();
         let kept = (order.played..order.len())
             .filter_map(|at| order.get(at))
-            .filter(|entry| !self.skipped.contains(&entry.id));
+            .filter(|entry| !self.left_out.contains_key(&entry.id));
         let this_pass: Vec<&SourceEntry> = kept.take(n).collect();
         let rest = n - this_pass.len();
         let next_pass = match &self.deck {
             Some(deck) => {
                 let next = deck.next_order().iter().filter_map(|&id| self.entry(id));
-                next.take(rest).collect()
+                next.filter(|entry| !self.failed_next.contains(&entry.id)).take(rest).collect()
             }
             None if self.cursor.is_some() && self.repeat != Repeat::Off => {
-                self.entries.iter().take(rest).collect()
+                let next = self.entries.iter();
+                next.filter(|entry| !self.failed_next.contains(&entry.id)).take(rest).collect()
             }
             None => Vec::new(),
         };
         Ahead { this_pass, next_pass }
     }
 
-    /// Whether source entry `id` is behind the cursor in play order, or skipped: this pass is
+    /// Whether source entry `id` is behind the cursor in play order, or left out: this pass is
     /// done with it.
     pub fn passed(&self, id: EntryId) -> bool {
         let order = self.play_order();
-        self.skipped.contains(&id) || order.position(id).is_some_and(|at| at < order.played)
+        self.left_out.contains_key(&id) || order.position(id).is_some_and(|at| at < order.played)
     }
 
     /// The source in its own order.
@@ -495,9 +595,13 @@ impl Queue {
         let ids = self.ids();
         (self.cursor, self.detached) = relocate(&old, &ids, self.cursor, self.detached);
         self.changes.entries = true;
-        let before = self.skipped.len();
-        self.skipped.retain(|id| self.index.contains_key(id));
-        self.changes.skipped |= self.skipped.len() != before;
+        let index = &self.index;
+        self.left_out.retain(|id, why| {
+            let kept = index.contains_key(id);
+            self.changes.skipped |= !kept && *why == LeftOut::Skipped;
+            kept
+        });
+        self.failed_next.clear();
         if let Some(deck) = &mut self.deck {
             deck.update(&ids, &mut self.rng);
             self.changes.deck = true;
@@ -518,9 +622,10 @@ impl Queue {
 /// Source entries that follow the cursor in play order, split where the next pass starts.
 #[derive(Debug)]
 pub struct Ahead<'a> {
-    /// The rest of this pass, skipped ones left out.
+    /// The rest of this pass, without the entries left out of it.
     pub this_pass: Vec<&'a SourceEntry>,
-    /// The opening of the next pass, where there is one; it starts with no skips.
+    /// The opening of the next pass, where there is one; only failures can leave entries out
+    /// of it before it begins.
     pub next_pass: Vec<&'a SourceEntry>,
 }
 
@@ -1196,6 +1301,64 @@ mod tests {
         let pick = queue.pick(EntryId(3));
         assert_eq!(play(&mut queue, pick), source(3), "a pick unskips");
         assert!(!queue.passed(EntryId(4)));
+    }
+
+    #[test]
+    fn passed_over_picks_leave_the_current_one() {
+        let mut queue = playing(3);
+        queue.set_repeat(Repeat::All);
+        let stacked = queue.push_next(track(10));
+        for expected in [Origin::Stack(stacked), Origin::Source(EntryId(2))] {
+            let next = queue.upcoming().unwrap();
+            assert_eq!(next.origin, expected);
+            queue.pass_over(&next);
+            assert_eq!(queue.current().unwrap().origin, Origin::Source(EntryId(1)));
+        }
+        assert!(queue.stack().is_empty() && queue.passed(EntryId(2)) && queue.failed(EntryId(2)));
+        assert!(queue.state().skipped.is_empty(), "a failure is no skip");
+        let next = queue.manual_next();
+        assert_eq!(play(&mut queue, next), source(3));
+        // The first track of the next pass, passed over: that pass goes on without it.
+        let next = queue.upcoming().unwrap();
+        assert_eq!(next.origin, Origin::Source(EntryId(1)));
+        queue.pass_over(&next);
+        assert_eq!(queue.current().unwrap().origin, Origin::Source(EntryId(3)));
+        assert!(queue.failed(EntryId(1)));
+        assert_eq!(ahead_ids(&queue, 2), (vec![], vec![2, 3]));
+        let next = queue.manual_next();
+        assert_eq!(play(&mut queue, next), source(2));
+        assert!(queue.failed(EntryId(1)) && !queue.failed(EntryId(2)), "the new pass tries 2");
+        assert!(queue.passed(EntryId(1)) && !queue.passed(EntryId(3)));
+    }
+
+    #[test]
+    fn next_pass_failures_hold_only_at_the_boundary() {
+        let mut queue = shuffled(3);
+        queue.set_repeat(Repeat::All);
+        run(&mut queue, 2);
+        let opening = queue.upcoming().unwrap();
+        queue.pass_over(&opening);
+        let Origin::Source(failed) = opening.origin else { panic!("{opening:?}") };
+        let (_, next_pass) = ahead_ids(&queue, 3);
+        assert_eq!(next_pass.len(), 2, "the next deck goes on without {failed:?}");
+        assert!(!next_pass.contains(&failed.0));
+        let next = queue.manual_next();
+        assert!(play(&mut queue, next).is_some_and(|origin| origin != opening.origin));
+        assert!(queue.failed(failed), "carried into the pass it failed for");
+
+        // Moving back within the pass drops what failed for the next one.
+        let mut queue = playing(4);
+        queue.set_repeat(Repeat::All);
+        let last = queue.pick(EntryId(4));
+        play(&mut queue, last);
+        for _ in 0..2 {
+            let next = queue.manual_next().unwrap();
+            queue.pass_over(&next);
+        }
+        let first = queue.pick(EntryId(1));
+        play(&mut queue, first);
+        assert!(!queue.failed(EntryId(2)));
+        assert_eq!(queue.upcoming().map(|pick| pick.origin), source(2));
     }
 
     #[test]

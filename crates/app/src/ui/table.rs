@@ -25,6 +25,8 @@ pub struct Look {
     pub queued: bool,
     /// Done with in this pass.
     pub played: bool,
+    /// Could not play; shown as a mark unless the track has one of its own.
+    pub failed: bool,
     /// Under the cursor.
     pub selected: bool,
 }
@@ -74,14 +76,13 @@ pub fn row(
     // The cursor bar stays one style; elsewhere the columns that back up the track recede,
     // and a mark stands in plain text after its sign.
     let sign = if look.selected { style } else { theme.attention() };
-    let cells = columns.iter().enumerate().map(|(at, &(column, _))| match row.mark {
-        Some(mark) if at == last => {
-            vec![Span::styled(strings::MARK_SIGN, sign), Span::raw(strings::mark(mark))]
-        }
+    let mark = row.mark.map(strings::mark).or(look.failed.then_some(strings::FAILED_MARK));
+    let cells = columns.iter().enumerate().map(|(at, &(column, _))| match mark {
+        Some(mark) if at == last => vec![Span::styled(strings::MARK_SIGN, sign), Span::raw(mark)],
         _ => vec![Span::raw(cell(row, column))],
     });
     let backing = if look.selected { style } else { theme.detail() };
-    let marked = row.mark.and(columns.last()).map(|&(column, _)| column);
+    let marked = mark.and(columns.last()).map(|&(column, _)| column);
     let column_style = |column| match column {
         _ if marked == Some(column) => style,
         Column::Title | Column::Artist | Column::Album => style,

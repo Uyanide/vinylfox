@@ -1,9 +1,9 @@
 //! The shuffled play order of a source: played through, then shuffled anew.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::state::{DeckState, valid_cursor};
-use super::{EntryId, relocate};
+use super::{EntryId, LeftOut, relocate};
 
 /// A new shuffle deck opens with `n / SHUFFLE_GUARD_DIVISOR` entries (at least 1, at most
 /// `SHUFFLE_GUARD_MAX`) that were not among the old deck's last as many.
@@ -83,25 +83,28 @@ impl Deck {
         self.cursor.map_or(0, |at| if self.detached { at } else { at + 1 })
     }
 
-    /// The first entry after the cursor not in `skipped`; past the end, the first of the
-    /// next deck, which skips nothing.
+    /// The first entry after the cursor not left out; past the end, the first of the next
+    /// deck not in `failed_next`.
     pub fn next(
         &mut self,
         rng: &mut fastrand::Rng,
-        skipped: &HashSet<EntryId>,
+        left_out: &HashMap<EntryId, LeftOut>,
+        failed_next: &HashSet<EntryId>,
     ) -> Option<(Slot, EntryId)> {
         let kept =
-            (self.unplayed()..self.order.len()).find(|&at| !skipped.contains(&self.order[at]));
+            (self.unplayed()..self.order.len()).find(|&at| !left_out.contains_key(&self.order[at]));
         if let Some(at) = kept {
             return Some(self.slot(at));
         }
-        let first = *self.deal_next(rng).first()?;
-        Some((Slot { generation: self.generation + 1, index: 0 }, first))
+        let generation = self.generation + 1;
+        let next = self.deal_next(rng);
+        let index = next.iter().position(|id| !failed_next.contains(id))?;
+        Some((Slot { generation, index }, next[index]))
     }
 
-    /// The last entry before the cursor not in `skipped`; `None` at the start of the deck.
-    pub fn prev(&self, skipped: &HashSet<EntryId>) -> Option<(Slot, EntryId)> {
-        let at = (0..self.cursor?).rev().find(|&at| !skipped.contains(&self.order[at]))?;
+    /// The last entry before the cursor not left out; `None` at the start of the deck.
+    pub fn prev(&self, left_out: &HashMap<EntryId, LeftOut>) -> Option<(Slot, EntryId)> {
+        let at = (0..self.cursor?).rev().find(|&at| !left_out.contains_key(&self.order[at]))?;
         Some(self.slot(at))
     }
 

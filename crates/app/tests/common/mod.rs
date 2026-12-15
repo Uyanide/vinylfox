@@ -35,6 +35,7 @@ const SHEET: &str = "FILE \"img.flac\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:0
 pub trait Drive {
     fn handle(&mut self, event: PlayerEvent) -> Vec<Notice>;
     fn resolving(&self) -> bool;
+    fn player(&self) -> &Player;
 }
 
 impl Drive for Player {
@@ -45,6 +46,10 @@ impl Drive for Player {
     fn resolving(&self) -> bool {
         Player::resolving(self)
     }
+
+    fn player(&self) -> &Player {
+        self
+    }
 }
 
 impl Drive for Session {
@@ -54,6 +59,10 @@ impl Drive for Session {
 
     fn resolving(&self) -> bool {
         self.player().resolving()
+    }
+
+    fn player(&self) -> &Player {
+        Session::player(self)
     }
 }
 
@@ -220,6 +229,11 @@ impl<T: Drive> Rig<T> {
                     }
                     for notice in self.player.handle(event) {
                         self.log.push((self.frame, Logged::Notice(notice)));
+                    }
+                    let player = self.player.player();
+                    if let Some(heard) = player.heard_track() {
+                        let current = player.queue().current().map(|pick| &pick.track);
+                        assert_eq!(current, Some(heard), "the current track is the one heard");
                     }
                 }
                 Err(_) if settled(&self.player) => return,

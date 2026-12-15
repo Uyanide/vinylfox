@@ -86,10 +86,7 @@ enum Stage {
 /// playback goes on only into one lined up.
 #[derive(Default)]
 struct Running {
-    /// Token of the heard track.
-    heard: Option<Token>,
-    /// What the engine measured when it opened the heard track.
-    info: Option<TrackInfo>,
+    heard: Option<Heard>,
     lined: Option<Lined>,
     /// Next tracks taken back from the engine, which may have started before it got the word.
     ///
@@ -97,6 +94,15 @@ struct Running {
     withdrawn: Vec<(Token, Pick)>,
     /// Told when the heard track ends, where a skipped next track would have started.
     held: Vec<Notice>,
+}
+
+/// The track the engine plays.
+struct Heard {
+    token: Token,
+    /// What the engine measured when it opened the track.
+    info: TrackInfo,
+    /// The track as it went into the engine.
+    track: TrackRef,
 }
 
 /// The track lined up to follow the one heard.
@@ -236,13 +242,22 @@ impl Player {
         let Current::Running(Running { heard: Some(heard), .. }) = &self.current else {
             return None;
         };
-        self.engine.position().filter(|position| position.token == *heard)
+        self.engine.position().filter(|position| position.token == heard.token)
     }
 
     /// What the engine measured on opening the current track, once it is heard.
     pub fn heard_info(&self) -> Option<&TrackInfo> {
         match &self.current {
-            Current::Running(Running { heard: Some(_), info, .. }) => info.as_ref(),
+            Current::Running(Running { heard: Some(heard), .. }) => Some(&heard.info),
+            _ => None,
+        }
+    }
+
+    /// The track the engine plays, as it went in, while one is heard; the queue's current
+    /// track must be this one.
+    pub fn heard_track(&self) -> Option<&TrackRef> {
+        match &self.current {
+            Current::Running(Running { heard: Some(heard), .. }) => Some(&heard.track),
             _ => None,
         }
     }
@@ -255,9 +270,22 @@ impl Player {
         self.queue.peek_changes()
     }
 
-    /// Points every use of `from` in the queue at `to`, e.g. a relinked library track.
+    /// Points every use of `from` at `to`, e.g. a relinked library track: in the queue and in
+    /// every pick on its way through the engine, so the queue commits them as it holds them.
     pub fn retarget(&mut self, from: &TrackRef, to: &TrackRef) {
         self.queue.retarget(from, to);
+        let mut tracks: Vec<&mut TrackRef> = Vec::new();
+        match &mut self.current {
+            Current::Loading(loading) => tracks.push(&mut loading.pick.track),
+            Current::Running(running) => {
+                tracks.extend(running.heard.as_mut().map(|heard| &mut heard.track));
+                tracks.extend(running.withdrawn.iter_mut().map(|(_, pick)| &mut pick.track));
+            }
+            Current::Stopped | Current::Parked(_) => {}
+        }
+        for track in tracks.into_iter().filter(|track| **track == *from) {
+            *track = to.clone();
+        }
         self.line_up();
     }
 
@@ -452,7 +480,7 @@ impl Player {
             Event::Started { token, info } => self.started(token, info),
             Event::Ended { token } => {
                 if let Current::Running(running) = &mut self.current
-                    && running.heard == Some(token)
+                    && running.heard.as_ref().is_some_and(|heard| heard.token == token)
                 {
                     running.heard = None;
                     notices.append(&mut running.held);
@@ -476,10 +504,11 @@ impl Player {
                 if running.lined.as_ref().is_some_and(|lined| lined.token == Some(token)) {
                     let lined = running.lined.take().expect("checked");
                     self.next_failed(lined.pick, reason, notices);
-                } else if running.heard == Some(token) {
+                } else if running.heard.as_ref().is_some_and(|heard| heard.token == token) {
                     // The engine goes on into the next track, if one is lined up.
                     running.heard = None;
                     notices.append(&mut running.held);
+                    self.queue.current_failed();
                     let track = self.queue.current().map(|pick| pick.track.clone());
                     notices.extend(track.map(|track| Notice::Unplayable { track, reason }));
                 }
@@ -496,8 +525,8 @@ impl Player {
         match &mut self.current {
             Current::Loading(loading) if matches!(loading.stage, Stage::Opening(t) if t == token) =>
             {
-                let (heard, info) = (Some(token), Some(info));
-                self.current = Current::Running(Running { heard, info, ..Running::default() });
+                let heard = Some(Heard { token, info, track: loading.pick.track.clone() });
+                self.current = Current::Running(Running { heard, ..Running::default() });
             }
             Current::Running(running) => {
                 let pick = if let Some(lined) =
@@ -511,12 +540,12 @@ impl Player {
                 };
                 running.withdrawn.clear();
                 let Some(pick) = pick else { return };
-                running.heard = Some(token);
-                running.info = Some(info);
+                running.heard = Some(Heard { token, info, track: pick.track.clone() });
                 self.queue.advance_to(&pick);
             }
             Current::Stopped | Current::Parked(_) | Current::Loading(_) => return,
         }
+        self.queue.current_plays();
         self.failures = 0;
         self.line_up();
     }
@@ -561,13 +590,17 @@ impl Player {
     /// The pick lined up next cannot play: it counts as passed at once, so the one after it is
     /// lined up in its place and the skip stays gapless.
     ///
+    /// It never becomes current: the track before it is still heard.
+    ///
     /// Its notice waits for the heard track's end, or goes out now when nothing is heard.
     fn next_failed(&mut self, pick: Pick, reason: String, notices: &mut Vec<Notice>) {
         let mut told = vec![Notice::Unplayable { track: pick.track.clone(), reason }];
-        self.queue.advance_to(&pick);
+        self.queue.pass_over(&pick);
         let more = self.count_failure();
         if !more {
             told.push(Notice::NothingPlayable);
+            // Otherwise a next pass whose every entry failed is left with nothing to play.
+            self.queue.retry_next_pass();
         }
         match &mut self.current {
             Current::Running(running) if running.heard.is_some() => &mut running.held,
@@ -590,6 +623,7 @@ impl Player {
         else {
             return;
         };
+        self.queue.current_failed();
         notices.push(Notice::Unplayable { track: pick.track, reason });
         if direction == Direction::Stay {
             self.stop();

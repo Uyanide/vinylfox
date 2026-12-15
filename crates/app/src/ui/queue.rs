@@ -275,30 +275,33 @@ impl QueuePage {
             table::row(frame, area, y, columns, found, look, theme);
         };
 
+        let current = match queue.current().map(|pick| pick.origin) {
+            Some(Origin::Source(id)) => Some(id),
+            _ => None,
+        };
         let focused = self.focus == Pane::NextUp;
         let window = self.next_up.window(next.len(), usize::from(next_area.height));
         for (y, at) in (next_area.y..next_area.bottom()).zip(window) {
             let shown = next.row(at);
             let Some(track) = next.track(shown) else { continue };
             let selected = focused && at == self.next_up.selected();
-            let current = shown == Row::Current;
+            let is_current = shown == Row::Current;
             let queued = matches!(shown, Row::Stack(_));
-            let look = Look { current, queued, played: false, selected };
+            let failed = is_current && current.is_some_and(|id| queue.failed(id));
+            let look = Look { current: is_current, queued, played: false, failed, selected };
             row(y, track, look);
         }
         let focused = self.focus == Pane::Queue;
-        let current = match queue.current().map(|pick| pick.origin) {
-            Some(Origin::Source(id)) => Some(id),
-            _ => None,
-        };
         let entries = queue.entries();
         let window = self.queue.window(entries.len(), usize::from(queue_area.height));
         for (y, at) in (queue_area.y..queue_area.bottom()).zip(window) {
             let entry = &entries[at];
+            let failed = queue.failed(entry.id);
             let look = Look {
                 current: current == Some(entry.id),
                 queued: false,
-                played: queue.passed(entry.id),
+                played: queue.passed(entry.id) && !failed,
+                failed,
                 selected: focused && at == self.queue.selected(),
             };
             row(y, &entry.track, look);

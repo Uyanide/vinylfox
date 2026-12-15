@@ -180,6 +180,21 @@ fn late_failure_of_the_next_track_is_still_told() {
     assert!(matches!(told[..], [Notice::Unplayable { .. }]), "{told:?}");
 }
 
+/// Every entry failing as the next pass's opening ends the run without leaving the next pass
+/// empty: a later next or play tries them again.
+#[test]
+fn a_next_pass_that_failed_whole_is_tried_again() {
+    let mut rig = Rig::with(Scripted::provider(&[(
+        "a",
+        Script { fail_from: 1, ..ok(engine_fixture("sine-a.flac")) },
+    )]));
+    rig.player.set_repeat(Repeat::All);
+    rig.player.play_source(scripted(&["a"]), None);
+    rig.render(CHUNK);
+    assert_eq!(nothing_playable(&rig), 0, "told only where it would have played");
+    assert_eq!(rig.player.queue().ahead(1).next_pass.len(), 1);
+}
+
 #[test]
 fn failed_direct_pick_only_says_so() {
     let mut rig = Rig::with(Scripted::provider(&[("x", broken())]));
@@ -307,9 +322,11 @@ fn failed_restore_keeps_the_position_for_play() {
     rig.render(CHUNK);
     assert_eq!(rig.notices().len(), 1, "{:?}", rig.log);
     assert_eq!(rig.player.position(), Some(Duration::from_millis(200)), "kept to be saved");
+    assert!(rig.player.queue().failed(EntryId(1)));
     fs::copy(engine_fixture("sine.flac"), &late).unwrap();
     rig.player.play();
     rig.render(4 * CHUNK);
+    assert!(!rig.player.queue().failed(EntryId(1)), "it played on the retry");
     let from = 2 * SEGMENT;
     let heard = &rig.audio[2 * CHUNK..];
     assert_matches(heard, &reference()[from..from + 6 * CHUNK], "plays from the saved position");
