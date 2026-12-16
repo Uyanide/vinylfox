@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use crate::consts::LOCAL_PROVIDER;
 use crate::library::filter::{self, FilterSet};
 use crate::queue::EntryId;
-use crate::refs::{self, TrackInfo};
+use crate::refs::{self, Total, TrackInfo};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PlaylistId(pub i64);
@@ -49,7 +49,7 @@ pub enum Refusal {
     /// Favorites cannot be renamed or deleted.
     Builtin,
     NoSuchPlaylist,
-    /// Entries of a smart playlist come from its filter; a list has no filter.
+    /// Entries of a smart playlist come from its filter, so they are not edited.
     WrongKind,
 }
 
@@ -83,6 +83,37 @@ pub fn list(conn: &Connection) -> Result<Vec<Playlist>> {
     Ok(playlists)
 }
 
+/// Every playlist as [`list`] orders them, with how many tracks it holds now.
+pub fn summaries(conn: &Connection) -> Result<Vec<(Playlist, usize)>> {
+    let mut counts = std::collections::HashMap::new();
+    let mut stmt =
+        conn.prepare("SELECT playlist_id, COUNT(*) FROM playlist_entries GROUP BY playlist_id")?;
+    for row in stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))? {
+        let (id, count) = row?;
+        counts.insert(id, usize::try_from(count).unwrap_or(0));
+    }
+    list(conn)?
+        .into_iter()
+        .map(|playlist| {
+            let count = match &playlist.kind {
+                Kind::Smart(filter) => filter::measure(conn, filter)?.0,
+                Kind::Favorites | Kind::Normal => counts.get(&playlist.id.0).copied().unwrap_or(0),
+            };
+            Ok((playlist, count))
+        })
+        .collect()
+}
+
+/// The playlist's length now.
+pub fn total(conn: &Connection, id: PlaylistId) -> Result<Total> {
+    match kind_of(conn, id)? {
+        Kind::Smart(filter) => Ok(filter::measure(conn, &filter)?.1),
+        Kind::Favorites | Kind::Normal => {
+            refs::total(conn, "SELECT ref_id FROM playlist_entries WHERE playlist_id = ?1", [id.0])
+        }
+    }
+}
+
 pub fn get(conn: &Connection, id: PlaylistId) -> Result<Playlist> {
     let row = conn
         .query_row("SELECT name, favorites, filter FROM playlists WHERE id = ?1", [id.0], |row| {
@@ -110,7 +141,8 @@ pub fn create(conn: &mut Connection, name: &str, filter: Option<&FilterSet>) -> 
     Ok(id)
 }
 
-pub fn rename(conn: &mut Connection, id: PlaylistId, name: &str) -> Result<()> {
+/// Returns the name as stored.
+pub fn rename(conn: &mut Connection, id: PlaylistId, name: &str) -> Result<String> {
     let tx = conn.transaction()?;
     if kind_of(&tx, id)? == Kind::Favorites {
         return Err(Refusal::Builtin.into());
@@ -118,7 +150,7 @@ pub fn rename(conn: &mut Connection, id: PlaylistId, name: &str) -> Result<()> {
     let name = free_name(&tx, name, Some(id))?;
     tx.execute("UPDATE playlists SET name = ?2 WHERE id = ?1", params![id.0, name])?;
     tx.commit()?;
-    Ok(())
+    Ok(name)
 }
 
 /// Deletes the playlist with its entries, and the lost tracks only they kept.
@@ -129,19 +161,6 @@ pub fn delete(conn: &mut Connection, id: PlaylistId) -> Result<()> {
     }
     tx.execute("DELETE FROM playlists WHERE id = ?1", [id.0])?;
     refs::release(&tx)?;
-    tx.commit()?;
-    Ok(())
-}
-
-pub fn set_filter(conn: &mut Connection, id: PlaylistId, filter: &FilterSet) -> Result<()> {
-    let tx = conn.transaction()?;
-    if !matches!(kind_of(&tx, id)?, Kind::Smart(_)) {
-        return Err(Refusal::WrongKind.into());
-    }
-    tx.execute(
-        "UPDATE playlists SET filter = ?2 WHERE id = ?1",
-        params![id.0, toml::to_string(filter)?],
-    )?;
     tx.commit()?;
     Ok(())
 }
@@ -171,21 +190,32 @@ pub fn entries(conn: &Connection, id: PlaylistId) -> Result<Vec<Entry>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Appends `tracks` with their snapshots; returns how many were added.
-///
-/// Tracks already in the playlist are skipped, as are library tracks gone from the library.
+/// What an addition did with the tracks it was given.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Added {
+    pub added: usize,
+    /// Already in the playlist, so skipped.
+    pub present: usize,
+    /// Library tracks gone from the library meanwhile.
+    pub gone: usize,
+}
+
+/// Appends `tracks` with their snapshots; tracks already in the playlist are skipped.
 pub fn add(
     conn: &mut Connection,
     id: PlaylistId,
     tracks: &[(TrackRef, Option<TrackInfo>)],
-) -> Result<usize> {
+) -> Result<Added> {
     let tx = conn.transaction()?;
     if matches!(kind_of(&tx, id)?, Kind::Smart(_)) {
         return Err(Refusal::WrongKind.into());
     }
-    let mut added = 0;
+    let mut added = Added::default();
     for (track, info) in tracks {
-        let Some(ref_id) = refs::ensure(&tx, track, info.as_ref())? else { continue };
+        let Some(ref_id) = refs::ensure(&tx, track, info.as_ref())? else {
+            added.gone += 1;
+            continue;
+        };
         let present = tx
             .query_row(
                 "SELECT 1 FROM playlist_entries WHERE playlist_id = ?1 AND ref_id = ?2",
@@ -194,6 +224,7 @@ pub fn add(
             )
             .optional()?;
         if present.is_some() {
+            added.present += 1;
             continue;
         }
         tx.execute(
@@ -202,7 +233,7 @@ pub fn add(
              WHERE playlist_id = ?1",
             [id.0, ref_id],
         )?;
-        added += 1;
+        added.added += 1;
     }
     tx.commit()?;
     Ok(added)
@@ -236,22 +267,30 @@ pub fn move_entry(
     if matches!(kind_of(&tx, id)?, Kind::Smart(_)) {
         return Err(Refusal::WrongKind.into());
     }
-    let mut order: Vec<i64> = {
-        let mut stmt =
-            tx.prepare("SELECT id FROM playlist_entries WHERE playlist_id = ?1 ORDER BY position")?;
-        let ids = stmt.query_map([id.0], |row| row.get(0))?;
-        ids.collect::<rusqlite::Result<_>>()?
+    let order: Vec<(i64, i64)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, position FROM playlist_entries WHERE playlist_id = ?1 ORDER BY position",
+        )?;
+        let rows = stmt.query_map([id.0], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
     };
     let row = entry_row(entry);
-    let Some(from) = order.iter().position(|&id| id == row) else { return Ok(false) };
-    order.remove(from);
-    order.insert(to.min(order.len()), row);
-    for (position, row) in order.iter().enumerate() {
-        tx.execute(
-            "UPDATE playlist_entries SET position = ?2 WHERE id = ?1",
-            params![row, i64::try_from(position)?],
-        )?;
+    let Some(from) = order.iter().position(|&(id, _)| id == row) else { return Ok(false) };
+    let to = to.min(order.len() - 1);
+    // Only the entries between the two places move; they keep the positions that span holds,
+    // which may have gaps where entries were removed.
+    let span = from.min(to)..=from.max(to);
+    let mut moved: Vec<i64> = order[span.clone()].iter().map(|&(id, _)| id).collect();
+    if from < to {
+        moved.rotate_left(1);
+    } else {
+        moved.rotate_right(1);
     }
+    let mut update = tx.prepare("UPDATE playlist_entries SET position = ?2 WHERE id = ?1")?;
+    for (row, &(_, position)) in moved.iter().zip(&order[span]) {
+        update.execute([*row, position])?;
+    }
+    drop(update);
     tx.commit()?;
     Ok(true)
 }
@@ -394,15 +433,20 @@ mod tests {
         let mut conn = db();
         let id = create(&mut conn, "P", None).unwrap();
         let added = add(&mut conn, id, &[remote("1"), remote("2"), remote("1"), remote("3")]);
-        assert_eq!(added.unwrap(), 3);
-        assert_eq!(add(&mut conn, id, &[remote("2")]).unwrap(), 0);
-        assert_eq!(add(&mut conn, id, &[(refs::local(99), None)]).unwrap(), 0, "not in library");
+        assert_eq!(added.unwrap(), Added { added: 3, present: 1, gone: 0 });
+        let gone = (refs::local(99), None);
+        let added = add(&mut conn, id, &[remote("2"), gone]).unwrap();
+        assert_eq!(added, Added { added: 0, present: 1, gone: 1 });
         let before = entries(&conn, id).unwrap();
         assert!(move_entry(&mut conn, id, before[2].id, 0).unwrap());
         let after = entries(&conn, id).unwrap();
         assert_eq!(after, [before[2].clone(), before[0].clone(), before[1].clone()]);
         remove(&mut conn, id, &[before[0].id]).unwrap();
         assert_eq!(tracks(&conn, id), ["3", "2"]);
+        // Across the hole the removal left, and down past the end.
+        add(&mut conn, id, &[remote("5")]).unwrap();
+        assert!(move_entry(&mut conn, id, before[2].id, 9).unwrap());
+        assert_eq!(tracks(&conn, id), ["2", "5", "3"]);
 
         let newest = entries(&conn, id).unwrap()[0].id;
         remove(&mut conn, id, &[newest]).unwrap();
@@ -462,9 +506,7 @@ mod tests {
         assert_eq!(tracks(&conn, id), ["1"]);
         upsert(&mut conn, &[track("a", "2")], &[]).unwrap();
         assert_eq!(tracks(&conn, id), ["1", "3"]);
-        let filter = FilterSet { directories: vec![dir("b")], ..FilterSet::default() };
-        set_filter(&mut conn, id, &filter).unwrap();
-        assert_eq!(tracks(&conn, id), ["2"]);
+        assert_eq!(summaries(&conn).unwrap()[1].1, 2);
         assert_eq!(refusal(add(&mut conn, id, &[remote("1")])), Refusal::WrongKind);
     }
 }

@@ -135,6 +135,18 @@ impl Session {
         })
     }
 
+    /// Renames a playlist; when it is the bound one, the queue's source takes the new name.
+    pub fn rename_playlist(&mut self, id: PlaylistId, name: String) -> Result<String> {
+        let name = self.store.call(move |conn| playlists::rename(conn, id, &name))??;
+        if let Some(Source::Playlist { id: bound, name: shown }) = &mut self.source
+            && *bound == id
+        {
+            *shown = Some(name.clone());
+            self.write(&Snapshots::new(), None);
+        }
+        Ok(name)
+    }
+
     /// Deletes a playlist; when it is the bound one, the queue plays on unbound under its name.
     pub fn delete_playlist(&mut self, id: PlaylistId) -> Result<()> {
         self.store.call(move |conn| playlists::delete(conn, id))??;

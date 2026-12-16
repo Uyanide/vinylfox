@@ -184,6 +184,19 @@ fn deleting_the_bound_playlist_unbinds() {
 }
 
 #[test]
+fn renaming_the_bound_playlist_renames_the_source() {
+    let library = library();
+    let id = playlist(&library, &["1.flac", "2.flac"]);
+    let mut rig = session(&library);
+    rig.player.play_playlist(id, None).unwrap();
+    assert_eq!(rig.player.rename_playlist(id, " new ".into()).unwrap(), "new");
+    let renamed = Source::Playlist { id, name: Some("new".into()) };
+    assert_eq!(rig.player.source(), Some(&renamed));
+    quit(rig);
+    assert_eq!(session(&library).player.source(), Some(&renamed));
+}
+
+#[test]
 fn filter_results_keep_their_name_across_a_restart() {
     let library = library();
     let ids: Vec<i64> =

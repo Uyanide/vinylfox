@@ -11,6 +11,7 @@ use rusqlite::types::Value as SqlValue;
 use serde::{Deserialize, Serialize};
 
 use super::index::{Lost, Mark, Status};
+use crate::refs::{self, Total};
 
 /// Lossy bitrates (kbps) offered as quality choices: MPEG-1 Layer III (ISO/IEC 11172-3).
 /// Measured bitrates snap to the nearest, so VBR averages do not scatter.
@@ -253,6 +254,30 @@ pub const TRACK_ORDER: &str = "ORDER BY aar.key NULLS LAST, al.group_key NULLS L
 
 /// Ids of the tracks matching `filter`, in library order.
 pub fn query(conn: &Connection, filter: &FilterSet) -> Result<Vec<i64>> {
+    let (filter, params) = selection(filter);
+    let sql = format!("SELECT t.id {ORDERED_TRACKS} {filter} {TRACK_ORDER}");
+    let mut stmt = conn.prepare(&sql)?;
+    let ids = stmt.query_map(rusqlite::params_from_iter(params), |row| row.get(0))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
+}
+
+/// How many tracks match `filter`, and their length.
+pub fn measure(conn: &Connection, filter: &FilterSet) -> Result<(usize, Total)> {
+    let (filter, params) = selection(filter);
+    let sql = format!(
+        "SELECT COUNT(*), COALESCE(SUM(t.duration_ms), 0), COUNT(t.duration_ms) \
+         FROM tracks t {filter}"
+    );
+    let (count, ms, known): (i64, i64, i64) =
+        conn.query_row(&sql, rusqlite::params_from_iter(params), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    Ok((usize::try_from(count).unwrap_or(0), refs::total_of(ms, known)))
+}
+
+/// The `WHERE` clause selecting the tracks `filter` matches, over `tracks t`, with its
+/// parameters; empty without a filter.
+fn selection(filter: &FilterSet) -> (String, Vec<SqlValue>) {
     let mut clauses = Vec::new();
     let mut params: Vec<SqlValue> = Vec::new();
     let mut any_of = |dimension: Dimension, parts: Vec<String>| {
@@ -322,10 +347,7 @@ pub fn query(conn: &Connection, filter: &FilterSet) -> Result<Vec<i64>> {
 
     let filter =
         if clauses.is_empty() { String::new() } else { format!("WHERE {}", clauses.join(" AND ")) };
-    let sql = format!("SELECT t.id {ORDERED_TRACKS} {filter} {TRACK_ORDER}");
-    let mut stmt = conn.prepare(&sql)?;
-    let ids = stmt.query_map(rusqlite::params_from_iter(params), |row| row.get(0))?;
-    Ok(ids.collect::<rusqlite::Result<_>>()?)
+    (filter, params)
 }
 
 /// Snaps a lossy bitrate to the nearest step; a tie goes to the higher one.
