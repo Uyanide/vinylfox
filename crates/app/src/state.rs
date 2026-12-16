@@ -2,10 +2,9 @@
 
 use std::time::Duration;
 
-use crate::consts::LOCAL_PROVIDER;
 use crate::playlists::PlaylistId;
 use crate::queue::{Current, DeckState, EntryId, QueueState, Repeat, SourceEntry};
-use crate::refs::{self, TrackInfo};
+use crate::refs::{self, Total, TrackInfo};
 use anyhow::Result;
 use provider::TrackRef;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -124,29 +123,9 @@ pub struct Write {
     pub source: Option<Source>,
 }
 
-/// The source's length as saved.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Total {
-    /// Sum of the durations known.
-    pub duration: Duration,
-    /// Entries with a known duration.
-    pub known: usize,
-}
-
-/// The saved source's total length: library tracks by their tags, others by their snapshot.
+/// The saved source's total length.
 pub fn total(conn: &Connection) -> Result<Total> {
-    let (ms, known): (i64, i64) = conn.query_row(
-        "SELECT COALESCE(SUM(d), 0), COUNT(d) FROM (\
-         SELECT CASE WHEN r.provider = ?1 THEN t.duration_ms ELSE r.duration_ms END AS d \
-         FROM queue_entries q JOIN track_refs r ON r.id = q.ref_id \
-         LEFT JOIN tracks t ON r.provider = ?1 AND t.id = CAST(r.track_id AS INTEGER))",
-        [LOCAL_PROVIDER],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    Ok(Total {
-        duration: Duration::from_millis(u64::try_from(ms).unwrap_or(0)),
-        known: usize::try_from(known).unwrap_or(0),
-    })
+    refs::total(conn, "SELECT ref_id FROM queue_entries", [])
 }
 
 /// The saved state; a store that never saved gives the defaults.

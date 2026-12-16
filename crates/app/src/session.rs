@@ -310,7 +310,7 @@ impl Session {
 
     /// Hands the saved source's total length to `done` on the store thread, after every
     /// write made so far.
-    pub fn total(&self, done: impl FnOnce(state::Total) + Send + 'static) {
+    pub fn total(&self, done: impl FnOnce(refs::Total) + Send + 'static) {
         let submitted = self.store.submit(move |conn| match state::total(conn) {
             Ok(total) => done(total),
             Err(err) => tracing::warn!("cannot sum the queue's durations: {err:#}"),

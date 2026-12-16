@@ -16,8 +16,8 @@ use crate::library::catalog::{Catalog, Filtered};
 use crate::library::search::SearchIndex;
 use crate::nowplaying::{Candidate, Details};
 use crate::player::PlayerEvent;
+use crate::refs::Total;
 use crate::rows::TrackRow;
-use crate::state::Total;
 use crate::worker::Worker;
 
 #[derive(Debug)]

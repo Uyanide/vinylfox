@@ -32,6 +32,39 @@ pub struct TrackInfo {
     pub duration: Option<Duration>,
 }
 
+/// A list's length.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Total {
+    /// Sum of the durations known.
+    pub duration: Duration,
+    /// Entries with a known duration.
+    pub known: usize,
+}
+
+/// The length of the refs `refs_sql` selects as `ref_id`, one row per entry: library tracks
+/// by their tags, others by their snapshot.
+pub fn total(conn: &Connection, refs_sql: &str, params: impl rusqlite::Params) -> Result<Total> {
+    let sql = format!(
+        "SELECT COALESCE(SUM(d), 0), COUNT(d) FROM (\
+         SELECT CASE WHEN r.provider = '{LOCAL_PROVIDER}' THEN t.duration_ms \
+         ELSE r.duration_ms END AS d \
+         FROM ({refs_sql}) x JOIN track_refs r ON r.id = x.ref_id \
+         LEFT JOIN tracks t ON r.provider = '{LOCAL_PROVIDER}' \
+         AND t.id = CAST(r.track_id AS INTEGER))"
+    );
+    let (ms, known): (i64, i64) =
+        conn.query_row(&sql, params, |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(total_of(ms, known))
+}
+
+/// A total from summed milliseconds and the count of durations summed.
+pub fn total_of(ms: i64, known: i64) -> Total {
+    Total {
+        duration: Duration::from_millis(u64::try_from(ms).unwrap_or(0)),
+        known: usize::try_from(known).unwrap_or(0),
+    }
+}
+
 /// The ref of library track `id`.
 pub fn local(id: i64) -> TrackRef {
     TrackRef { provider: LOCAL_PROVIDER.into(), id: id.to_string() }
