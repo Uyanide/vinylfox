@@ -1,6 +1,7 @@
 //! What the UI shows about the current track and listed tracks, read from the store off the
 //! main thread.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -14,7 +15,7 @@ use crate::library::catalog::Catalog;
 use crate::library::filter::FilterSet;
 use crate::library::index::blob_path;
 use crate::library::lost;
-use crate::playlists;
+use crate::playlists::{self, PlaylistId};
 use crate::refs::{self, TrackInfo};
 use crate::rows;
 
@@ -42,11 +43,15 @@ pub struct Lookup {
     conn: Arc<Mutex<Connection>>,
     runtime: Handle,
     tx: Sender<AppEvent>,
+    /// The latest entries read asked for; one waiting behind it on the connection is
+    /// skipped, as its result would be dropped.
+    entries_seq: Arc<AtomicU64>,
 }
 
 impl Lookup {
     pub fn new(conn: Connection, runtime: Handle, tx: Sender<AppEvent>) -> Self {
-        Self { conn: Arc::new(Mutex::new(conn)), runtime, tx }
+        let conn = Arc::new(Mutex::new(conn));
+        Self { conn, runtime, tx, entries_seq: Arc::default() }
     }
 
     /// Sends `AppEvent::Details` for `track` when done; a failed read is logged and sends
@@ -108,6 +113,51 @@ impl Lookup {
             let _ = tx.send(AppEvent::Candidates { lost, found });
         });
     }
+}
+
+impl Lookup {
+    /// Sends `AppEvent::Playlists` tagged `seq`; a failed read is logged and sends nothing.
+    pub fn playlists(&self, seq: u64) {
+        let (conn, tx) = (Arc::clone(&self.conn), self.tx.clone());
+        self.runtime.spawn_blocking(move || {
+            let conn = conn.lock().unwrap_or_else(PoisonError::into_inner);
+            match playlists::summaries(&conn) {
+                Ok(summaries) => {
+                    let _ = tx.send(AppEvent::Playlists { seq, summaries });
+                }
+                Err(err) => tracing::warn!("cannot read the playlists: {err:#}"),
+            }
+        });
+    }
+
+    /// Sends `AppEvent::Entries` of playlist `id` tagged `seq`; a failed read, such as of a
+    /// playlist deleted meanwhile, is logged and sends nothing.
+    pub fn entries(&self, seq: u64, id: PlaylistId) {
+        let (conn, tx) = (Arc::clone(&self.conn), self.tx.clone());
+        let latest = Arc::clone(&self.entries_seq);
+        latest.store(seq, Ordering::Relaxed);
+        self.runtime.spawn_blocking(move || {
+            let conn = conn.lock().unwrap_or_else(PoisonError::into_inner);
+            if latest.load(Ordering::Relaxed) != seq {
+                return;
+            }
+            match entries(&conn, id) {
+                Ok((entries, total)) => {
+                    let _ = tx.send(AppEvent::Entries { seq, id, entries, total });
+                }
+                Err(err) => tracing::warn!("cannot read the entries of {id:?}: {err:#}"),
+            }
+        });
+    }
+}
+
+/// The entries of playlist `id` with their total, read in one snapshot so the total counts
+/// the entries read.
+fn entries(conn: &Connection, id: PlaylistId) -> Result<(Vec<playlists::Entry>, refs::Total)> {
+    let snapshot = conn.unchecked_transaction()?;
+    let entries = playlists::entries(&snapshot, id)?;
+    let total = playlists::total(&snapshot, id)?;
+    Ok((entries, total))
 }
 
 /// Candidates of lost track `lost` with their paths below their roots.

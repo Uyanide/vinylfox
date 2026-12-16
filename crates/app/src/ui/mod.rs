@@ -16,6 +16,7 @@ mod nowplaying;
 mod overlay;
 mod page;
 mod play;
+mod playlists;
 mod queue;
 pub mod strings;
 mod table;
@@ -36,7 +37,7 @@ use crate::library::catalog::{Catalog, Filtered};
 use crate::nowplaying::Candidate;
 use crate::nowplaying::Details;
 use crate::player::Phase;
-use crate::playlists::Refusal;
+use crate::playlists::{Entry, Playlist, PlaylistId, Refusal};
 use crate::refs::Total;
 use crate::rows::Rows;
 use crate::session::Session;
@@ -52,6 +53,7 @@ use crate::ui::notice::{Notices, Tone};
 use crate::ui::nowplaying::{Block, LiveBitrate, Now, State};
 use crate::ui::overlay::Overlay;
 use crate::ui::page::Page;
+use crate::ui::playlists::PlaylistsPage;
 use crate::ui::queue::QueuePage;
 use crate::ui::theme::{CONTENT_INSET, Theme};
 use provider::TrackRef;
@@ -60,6 +62,7 @@ use provider::TrackRef;
 static NO_ROWS: std::sync::LazyLock<Rows> = std::sync::LazyLock::new(Rows::default);
 
 pub use crate::ui::local::Request as FilterRequest;
+pub use crate::ui::playlists::Request as PlaylistsRequest;
 
 /// What an input did: a key, a click, a paste.
 #[derive(Debug, Clone, PartialEq)]
@@ -97,6 +100,9 @@ pub struct Ui {
     targets: Targets,
     live_bitrate: LiveBitrate,
     queue: QueuePage,
+    playlists: PlaylistsPage,
+    /// A command to run ahead of the next key's.
+    queued: Option<Command>,
     local: LocalPage,
     /// Entries the last sync could not read; a sync that finds more says so.
     unreachable: usize,
@@ -130,6 +136,8 @@ impl Ui {
             targets: Targets::default(),
             live_bitrate: LiveBitrate::default(),
             queue: QueuePage::default(),
+            playlists: PlaylistsPage::new(),
+            queued: None,
             local: LocalPage::default(),
             unreachable: 0,
             wanted: Vec::new(),
@@ -143,6 +151,16 @@ impl Ui {
             (KeyEventKind::Press, Some(key)) => key,
             _ => return Outcome::Ignored,
         };
+        let moving = self.page == Page::Playlists
+            && self.overlay.is_none()
+            && matches!(
+                self.keymap.action(Scope::Playlists, key),
+                Some(Action::MoveDown | Action::MoveUp)
+            );
+        // Anything else acts on the order shown, so it goes after the moves made.
+        if !moving {
+            self.settle();
+        }
         let unhovered = self.targets.point(None);
         match self.dispatch(key, view, now) {
             Outcome::Ignored if unhovered => Outcome::Redraw,
@@ -158,6 +176,7 @@ impl Ui {
                 Overlay::Prompt(prompt) => prompt.key(key),
                 Overlay::Confirm(confirm) => confirm.key(key, &self.keymap),
                 Overlay::Relink(relink) => relink.key(key, &self.keymap),
+                Overlay::AddTo(picker) => picker.key(key, &self.keymap),
             };
             return match outcome {
                 overlay::Outcome::Close => {
@@ -171,6 +190,11 @@ impl Ui {
                     if matches!(command, Command::Relink { .. }) {
                         self.local.cancel();
                     }
+                    // What was selected is added; a further addition starts afresh.
+                    if matches!(command, Command::AddToPlaylist { .. }) && self.page == Page::Local
+                    {
+                        self.local.unmark();
+                    }
                     Outcome::Run(command)
                 }
                 overlay::Outcome::Submit(command) => Outcome::Run(command),
@@ -183,7 +207,8 @@ impl Ui {
             };
         }
         if self.page == Page::Local && key.code() == crossterm::event::KeyCode::Esc {
-            return if self.local.cancel() { Outcome::Redraw } else { Outcome::Ignored };
+            let changed = self.local.cancel() || self.local.unmark();
+            return if changed { Outcome::Redraw } else { Outcome::Ignored };
         }
         let page_scope = Scope::of_page(self.page);
         let action = self
@@ -193,22 +218,26 @@ impl Ui {
             .or_else(|| self.keymap.action(Scope::List, key));
         let Some(action) = action else { return Outcome::Ignored };
         let scope = action.scope();
-        if self.page == Page::Queue && matches!(scope, Scope::List | Scope::Queue) {
-            self.queue.key(action, view.session)
-        } else if self.page == Page::Local && matches!(scope, Scope::List | Scope::Local) {
-            if action == Action::Rescan {
-                return self.act(action, now);
-            }
-            match self.local.key(action, view.rows.unwrap_or(&NO_ROWS)) {
-                Done::Page(outcome) => outcome,
-                Done::Open(overlay) => self.open(*overlay),
-                Done::Refuse(text) => {
-                    self.notify(text.to_owned(), Tone::Attention, now);
-                    Outcome::Redraw
-                }
-            }
+        let rows = view.rows.unwrap_or(&NO_ROWS);
+        let done = if self.page == Page::Queue && matches!(scope, Scope::List | Scope::Queue) {
+            self.queue.key(action, view.session, rows)
+        } else if self.page == Page::Playlists && matches!(scope, Scope::List | Scope::Playlists) {
+            self.playlists.key(action, rows, now)
+        } else if self.page == Page::Local
+            && matches!(scope, Scope::List | Scope::Local)
+            && action != Action::Rescan
+        {
+            self.local.key(action, rows)
         } else {
-            self.act(action, now)
+            return self.act(action, now);
+        };
+        match done {
+            Done::Page(outcome) => outcome,
+            Done::Open(overlay) => self.open(*overlay),
+            Done::Refuse(text) => {
+                self.notify(text.to_owned(), Tone::Attention, now);
+                Outcome::Redraw
+            }
         }
     }
 
@@ -218,6 +247,7 @@ impl Ui {
         if self.overlay.is_some() {
             return Outcome::Ignored;
         }
+        self.settle();
         let at = Position::new(event.column, event.row);
         // Every report says where the pointer is, a drag's and a release's included.
         let moved = self.targets.point(Some(at));
@@ -273,11 +303,21 @@ impl Ui {
                 self.notify(strings::RESCAN_STARTED.to_owned(), Tone::Plain, now);
                 Outcome::Run(Command::Rescan)
             }
-            // The Queue and Local pages take their own keys before they get here.
+            // The pages take their own keys before they get here.
             Action::AddNext
             | Action::RemoveNext
             | Action::SwitchPane
             | Action::Locate
+            | Action::QueueAddTo
+            | Action::PlaylistsSwitch
+            | Action::CreatePlaylist
+            | Action::RenamePlaylist
+            | Action::Delete
+            | Action::MoveDown
+            | Action::MoveUp
+            | Action::PushEntry
+            | Action::EntryAddTo
+            | Action::LocalAddTo
             | Action::Filter
             | Action::SaveSmart
             | Action::PushTrack
@@ -317,7 +357,12 @@ impl Ui {
         if pasted { Outcome::Redraw } else { Outcome::Ignored }
     }
 
-    fn open(&mut self, overlay: Overlay) -> Outcome {
+    fn open(&mut self, mut overlay: Overlay) -> Outcome {
+        if let Overlay::AddTo(picker) = &mut overlay
+            && let Some(targets) = self.playlists.targets(picker.except())
+        {
+            picker.targets(targets);
+        }
         self.overlay = Some(overlay);
         // The mouse is ignored while it is open; what was hovered no longer is.
         self.targets.point(None);
@@ -335,6 +380,30 @@ impl Ui {
 
     pub fn filtered(&mut self, seq: u64, filtered: Filtered) {
         self.local.filtered(seq, filtered);
+    }
+
+    /// The playlist reads the Playlists page asks for, once per change.
+    pub fn take_playlists_requests(&mut self) -> Vec<PlaylistsRequest> {
+        self.playlists.take_requests(self.page == Page::Playlists)
+    }
+
+    /// Something may have changed the playlists: a command ran, or the library changed.
+    pub fn playlists_changed(&mut self) {
+        self.playlists.changed();
+    }
+
+    /// Takes the playlists read by request `seq`; an open picker chooses from them.
+    pub fn playlists_listed(&mut self, seq: u64, summaries: Vec<(Playlist, usize)>) {
+        self.playlists.listed(seq, summaries);
+        if let Some(Overlay::AddTo(picker)) = &mut self.overlay
+            && let Some(targets) = self.playlists.targets(picker.except())
+        {
+            picker.targets(targets);
+        }
+    }
+
+    pub fn entries_read(&mut self, seq: u64, id: PlaylistId, entries: Vec<Entry>, total: Total) {
+        self.playlists.entries_read(seq, id, entries, total);
     }
 
     /// The lost track whose relink candidates to look up, once.
@@ -376,6 +445,21 @@ impl Ui {
             Feedback::SmartSaved(name) => {
                 self.overlay = None;
                 (strings::smart_saved(&name), Tone::Plain)
+            }
+            Feedback::Created { id, name } => {
+                self.overlay = None;
+                self.playlists.select(id);
+                (strings::created(&name), Tone::Plain)
+            }
+            Feedback::Renamed(name) => {
+                self.overlay = None;
+                (strings::renamed(&name), Tone::Plain)
+            }
+            Feedback::Deleted(name) => (strings::deleted(&name), Tone::Plain),
+            Feedback::Added { name, added } => {
+                let text = strings::added(&name, added.added, added.present, added.gone);
+                let tone = if added.added == 0 { Tone::Attention } else { Tone::Plain };
+                (text, tone)
             }
             Feedback::Refused(Refusal::NameTaken) => {
                 (strings::NAME_TAKEN.to_owned(), Tone::Attention)
@@ -419,6 +503,19 @@ impl Ui {
         self.notices.expire(now)
     }
 
+    /// A command the UI runs on its own, before what the next key or click returns: the
+    /// write of entry moves once their keys rest.
+    pub fn take_command(&mut self, now: Instant) -> Option<Command> {
+        self.queued.take().or_else(|| self.playlists.settle(Some(now)))
+    }
+
+    /// Queues the write of the entry moves shown, at once.
+    fn settle(&mut self) {
+        if self.queued.is_none() {
+            self.queued = self.playlists.settle(None);
+        }
+    }
+
     /// Whether the page moves on its own and needs frames at the animation rate: the
     /// spectrum, while it is drawn, while playing and until its bars are down.
     pub fn animating(&self, view: &View) -> bool {
@@ -458,7 +555,9 @@ impl Ui {
             }
             page_area
         } else {
-            let plan = layout::plan(area.width, &TRACK_TABLE, chrome::tabs_width(&self.keymap));
+            let list_pane = self.page == Page::Playlists;
+            let tabs = chrome::tabs_width(&self.keymap);
+            let plan = layout::plan(area.width, &TRACK_TABLE, list_pane, tabs);
             let page_area = if plan.card {
                 let [card, rest] =
                     Layout::horizontal([Constraint::Length(CARD_WIDTH), Constraint::Fill(1)])
@@ -479,9 +578,10 @@ impl Ui {
             };
             let counts = match self.page {
                 Page::Local => self.local.counts(),
+                Page::Playlists => self.playlists.counts(),
                 Page::Queue => view.session.filter(|_| listed).map(|session| {
                     let queue = session.player().queue();
-                    strings::queue_counts(queue.entries().len(), view.total)
+                    strings::list_counts(queue.entries().len(), view.total)
                 }),
                 _ => None,
             };
@@ -501,6 +601,20 @@ impl Ui {
                 let columns = &plan.columns;
                 let wanted = &mut self.wanted;
                 self.queue.draw(frame, content, columns, session, rows, keymap, theme, wanted);
+            } else if self.page == Page::Playlists {
+                let rows = view.rows.unwrap_or(&NO_ROWS);
+                let (keymap, theme, wanted) = (&self.keymap, self.theme, &mut self.wanted);
+                self.playlists.draw(
+                    frame,
+                    content,
+                    &plan.columns,
+                    plan.list_pane,
+                    view.session,
+                    rows,
+                    keymap,
+                    theme,
+                    wanted,
+                );
             } else if self.page == Page::Local {
                 let rows = view.rows.unwrap_or(&NO_ROWS);
                 let current = view.session.and_then(|s| s.player().queue().current());
@@ -532,6 +646,9 @@ impl Ui {
             }
             Some(Overlay::Relink(relink)) => {
                 relink.draw(frame, page_area, &self.keymap, self.theme);
+            }
+            Some(Overlay::AddTo(picker)) => {
+                picker.draw(frame, page_area, &self.keymap, self.theme);
             }
             None => {}
         }

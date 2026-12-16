@@ -105,11 +105,23 @@ table! {
         remove_next: RemoveNext ["d", "delete"],
         switch_pane: SwitchPane ["tab"],
         locate: Locate ["c"],
+        add_to_playlist: QueueAddTo ["A"],
+    }
+    playlists: Playlists, PlaylistsOverrides {
+        switch_pane: PlaylistsSwitch ["tab"],
+        create: CreatePlaylist ["n"],
+        rename: RenamePlaylist ["e"],
+        delete: Delete ["d", "delete"],
+        move_down: MoveDown ["J"],
+        move_up: MoveUp ["K"],
+        add_next: PushEntry ["a"],
+        add_to_playlist: EntryAddTo ["A"],
     }
     local: Local, LocalOverrides {
         filter: Filter ["f"],
         save_smart: SaveSmart ["w"],
         add_next: PushTrack ["a"],
+        add_to_playlist: LocalAddTo ["A"],
         relink: Relink ["e"],
         rescan: Rescan ["u"],
     }
@@ -149,8 +161,9 @@ impl Scope {
     pub fn of_page(page: Page) -> Option<Self> {
         match page {
             Page::Queue => Some(Self::Queue),
+            Page::Playlists => Some(Self::Playlists),
             Page::Local => Some(Self::Local),
-            Page::Play | Page::Search | Page::Playlists => None,
+            Page::Play | Page::Search => None,
         }
     }
 }

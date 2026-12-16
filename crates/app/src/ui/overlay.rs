@@ -10,6 +10,7 @@ use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use crate::action::Command;
 use crate::library::filter::FilterSet;
 use crate::nowplaying::Candidate;
+use crate::playlists::PlaylistId;
 use crate::ui::chrome;
 use crate::ui::filter::FilterDialog;
 use crate::ui::help::Help;
@@ -20,6 +21,7 @@ use crate::ui::list::List;
 use crate::ui::strings::{self, Phrase};
 use crate::ui::text;
 use crate::ui::theme::{CONTENT_INSET, LABEL_INSET, SPACING, Theme};
+use provider::TrackRef;
 
 /// Cells between a page-sized window and the page area's edges.
 pub const OVERLAY_MARGIN: Margin = Margin { horizontal: 2, vertical: 1 };
@@ -32,6 +34,7 @@ pub enum Overlay {
     Prompt(Prompt),
     Confirm(Confirm),
     Relink(Relink),
+    AddTo(AddTo),
 }
 
 /// What a key did while an overlay is open.
@@ -151,25 +154,42 @@ impl Confirm {
     }
 }
 
-/// Asks for a name to save the filter set under as a smart playlist.
+/// Asks for a playlist's name.
 pub struct Prompt {
     input: Input,
-    filter: FilterSet,
+    naming: Naming,
+}
+
+/// What the name is for.
+#[derive(Debug, Clone)]
+pub enum Naming {
+    /// A smart playlist saved from this filter set.
+    Smart(Box<FilterSet>),
+    /// A new list.
+    Create,
+    Rename(PlaylistId),
 }
 
 impl Prompt {
-    pub fn new(filter: FilterSet) -> Self {
-        Self { input: Input::default(), filter }
+    /// `name` is the text the input starts with, the cursor after it.
+    pub fn new(naming: Naming, name: &str) -> Self {
+        let mut input = Input::default();
+        input.paste(name);
+        Self { input, naming }
     }
 
     /// Every key edits the name: the input keeps focus until the dialog closes.
     pub fn key(&mut self, key: Key) -> Outcome {
         match self.input.key(key) {
             // A refused name stays in the input to correct; saving closes the dialog.
-            input::Outcome::Submit => Outcome::Submit(Command::SaveSmart {
-                name: self.input.text().to_owned(),
-                filter: Box::new(self.filter.clone()),
-            }),
+            input::Outcome::Submit => {
+                let name = self.input.text().to_owned();
+                Outcome::Submit(match &self.naming {
+                    Naming::Smart(filter) => Command::SaveSmart { name, filter: filter.clone() },
+                    Naming::Create => Command::CreatePlaylist { name },
+                    Naming::Rename(id) => Command::RenamePlaylist { id: *id, name },
+                })
+            }
             input::Outcome::Leave => Outcome::Close,
             input::Outcome::Changed | input::Outcome::Moved => Outcome::Redraw,
         }
@@ -180,11 +200,94 @@ impl Prompt {
     }
 
     pub fn draw(&self, frame: &mut Frame, area: Rect, theme: Theme) {
-        let keys = strings::dialog_keys(Some(input::SUBMIT_KEY.to_owned()), strings::SAVE);
+        let (title, what) = match self.naming {
+            Naming::Smart(_) => (strings::SAVE_SMART_TITLE, strings::SAVE),
+            Naming::Create => (strings::NEW_PLAYLIST_TITLE, strings::CREATE),
+            Naming::Rename(_) => (strings::RENAME_PLAYLIST_TITLE, strings::RENAME),
+        };
+        let keys = strings::dialog_keys(Some(input::SUBMIT_KEY.to_owned()), what);
         let keys = phrases(&keys, theme);
-        let inner = window(frame, dialog(area, 1), strings::SAVE_SMART_TITLE, keys, theme);
+        let inner = window(frame, dialog(area, 1), title, keys, theme);
         let line = self.input.line(strings::PLAYLIST_NAME_PROMPT, true, inner.width, theme);
         frame.render_widget(line, Rect { height: 1, ..inner });
+    }
+}
+
+/// Chooses the playlist tracks are added to, among those that take entries.
+pub struct AddTo {
+    /// What is added, as the head line says it.
+    head: String,
+    tracks: Vec<TrackRef>,
+    /// The playlist the tracks are shown in, left out of the choices.
+    except: Option<PlaylistId>,
+    /// `None` until the playlists are read.
+    targets: Option<Vec<(PlaylistId, String)>>,
+    list: List,
+}
+
+impl AddTo {
+    pub fn new(head: String, tracks: Vec<TrackRef>, except: Option<PlaylistId>) -> Self {
+        Self { head, tracks, except, targets: None, list: List::default() }
+    }
+
+    pub fn except(&self) -> Option<PlaylistId> {
+        self.except
+    }
+
+    /// The playlists to choose from, named as the list shows them; each read of the
+    /// playlists gives them again.
+    pub fn targets(&mut self, targets: Vec<(PlaylistId, String)>) {
+        self.targets = Some(targets);
+    }
+
+    pub fn key(&mut self, key: Key, keymap: &Keymap) -> Outcome {
+        if key.code() == KeyCode::Esc {
+            return Outcome::Close;
+        }
+        let Some(action) = keymap.action(Scope::List, key) else { return Outcome::Ignored };
+        let targets = self.targets.as_deref().unwrap_or_default();
+        if action == Action::Confirm {
+            let Some((id, name)) = targets.get(self.list.selected()) else {
+                return Outcome::Ignored;
+            };
+            let tracks = self.tracks.clone();
+            return Outcome::Run(Command::AddToPlaylist { id: *id, name: name.clone(), tracks });
+        }
+        if self.list.act(action, targets.len(), |_| true) {
+            Outcome::Redraw
+        } else {
+            Outcome::Ignored
+        }
+    }
+
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, keymap: &Keymap, theme: Theme) {
+        let width = dialog_inner_width(area);
+        let head = wrapped_rows(&self.head, width);
+        let shown = self.targets.as_ref().map_or(1, |targets| targets.len().max(1));
+        let rows = head + SPACING + u16::try_from(shown).unwrap_or(u16::MAX);
+        let keys = first_key(keymap, Action::Confirm);
+        let keys = phrases(&strings::dialog_keys(keys, strings::ADD), theme);
+        let inner = window(frame, dialog(area, rows), strings::ADD_TO_PLAYLIST, keys, theme);
+        let text = Paragraph::new(self.head.clone()).style(theme.text()).wrap(Wrap { trim: false });
+        frame.render_widget(text, Rect { height: head.min(inner.height), ..inner });
+        let list = Rect {
+            y: inner.y + head + SPACING,
+            height: inner.height.saturating_sub(head + SPACING),
+            ..inner
+        };
+        let Some(targets) = &self.targets else {
+            let line = Line::styled(strings::LOOKING_UP, theme.detail());
+            frame.render_widget(line, Rect { height: 1.min(list.height), ..list });
+            return;
+        };
+        self.list.settle(targets.len(), |_| true);
+        let selected = self.list.selected();
+        let window = self.list.window(targets.len(), usize::from(list.height));
+        for (y, at) in (list.y..list.bottom()).zip(window) {
+            let style = if at == selected { theme.selected() } else { theme.text() };
+            let line = Line::styled(text::fit(&targets[at].1, list.width), style);
+            frame.render_widget(line, Rect::new(list.x, y, list.width, 1));
+        }
     }
 }
 

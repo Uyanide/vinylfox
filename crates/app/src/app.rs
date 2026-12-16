@@ -185,6 +185,12 @@ fn event_loop(
             if let Some(lost) = ui.take_candidates_request() {
                 lookup.candidates(lost);
             }
+            for request in ui.take_playlists_requests() {
+                match request {
+                    ui::PlaylistsRequest::List { seq } => lookup.playlists(seq),
+                    ui::PlaylistsRequest::Entries { seq, id } => lookup.entries(seq, id),
+                }
+            }
             dirty = false;
             shown_second = second;
             next_frame = now + FRAME_INTERVAL;
@@ -196,10 +202,20 @@ fn event_loop(
             session.tick(now);
         }
         dirty |= ui.tick(now);
+        if !matches!(event, Ok(AppEvent::Key(_) | AppEvent::Mouse(_)))
+            && let Some(command) = ui.take_command(now)
+        {
+            if execute(command, &mut session, library, store, ui, now) {
+                asked = None;
+            }
+            dirty = true;
+        }
         match event {
             Ok(AppEvent::Resize) => dirty = true,
             Ok(AppEvent::LibraryChanged { catalog, .. }) => {
                 ui.set_catalog(catalog);
+                // Smart playlists follow the library; lost tracks change their marks.
+                ui.playlists_changed();
                 // Tags of the current track and of listed ones, and the queue's length, may
                 // have changed with it.
                 asked = None;
@@ -226,6 +242,14 @@ fn event_loop(
                 ui.filtered(seq, filtered);
                 dirty = true;
             }
+            Ok(AppEvent::Playlists { seq, summaries }) => {
+                ui.playlists_listed(seq, summaries);
+                dirty = true;
+            }
+            Ok(AppEvent::Entries { seq, id, entries, total: found }) => {
+                ui.entries_read(seq, id, entries, found);
+                dirty = true;
+            }
             Ok(AppEvent::Candidates { lost, found }) => {
                 ui.candidates(lost, found);
                 dirty = true;
@@ -247,25 +271,18 @@ fn event_loop(
                     Ok(AppEvent::Mouse(mouse)) => ui.mouse(mouse, &view, now),
                     _ => unreachable!("matched above"),
                 };
+                // What the UI holds back goes first: the key may act on its result.
+                if let Some(command) = ui.take_command(now) {
+                    if execute(command, &mut session, library, store, ui, now) {
+                        asked = None;
+                    }
+                    dirty = true;
+                }
                 match outcome {
                     Outcome::Quit => return Ok(QuitReason::Key),
                     Outcome::Redraw => dirty = true,
                     Outcome::Run(command) => {
-                        let described = format!("{command:?}");
-                        let favorite = command == Command::ToggleFavorite;
-                        match action::run(command, session.as_deref_mut(), library, store) {
-                            Ok(Some(feedback)) => ui.feedback(feedback, now),
-                            Ok(None) => {}
-                            Err(err) => {
-                                tracing::warn!("{described} failed: {err:#}");
-                                ui.notify(
-                                    ui::strings::COMMAND_FAILED.to_owned(),
-                                    Tone::Attention,
-                                    now,
-                                );
-                            }
-                        }
-                        if favorite {
+                        if execute(command, &mut session, library, store, ui, now) {
                             asked = None;
                         }
                         dirty = true;
@@ -288,6 +305,32 @@ fn event_loop(
             Err(RecvTimeoutError::Disconnected) => bail!("all event sources stopped"),
         }
     }
+}
+
+/// Runs `command` and tells the UI how it went; returns whether it may have changed the
+/// current track's Favorites state, as any playlist edit may.
+fn execute(
+    command: Command,
+    session: &mut Option<&mut Session>,
+    library: &Library,
+    store: &StoreHandle,
+    ui: &mut Ui,
+    now: Instant,
+) -> bool {
+    let described = format!("{command:?}");
+    let edits = command.edits_playlists();
+    match action::run(command, session.as_deref_mut(), library, store) {
+        Ok(Some(feedback)) => ui.feedback(feedback, now),
+        Ok(None) => {}
+        Err(err) => {
+            tracing::warn!("{described} failed: {err:#}");
+            ui.notify(ui::strings::COMMAND_FAILED.to_owned(), Tone::Attention, now);
+        }
+    }
+    if edits {
+        ui.playlists_changed();
+    }
+    edits
 }
 
 /// What the pages show; details only while they are the current track's.

@@ -327,3 +327,42 @@ fn previous_restarts_a_track_well_under_way() {
     assert_eq!(current(&rig), Some(played[0].clone()), "the one before");
     quit(rig);
 }
+
+/// Acceptance: `cargo test --release --test state -- --ignored reorder_benchmark`.
+#[test]
+#[ignore = "timing bars hold in release builds only"]
+#[allow(clippy::print_stdout, reason = "reports the measured timings")]
+fn reorder_benchmark() {
+    // The Playlists page writes a run of moves once their keys rest; the write of a bound
+    // playlist rewrites the queue, a pause past this reads as a hang.
+    const PAUSE_LIMIT: Duration = Duration::from_millis(500);
+    const RUNS: u32 = 10;
+    for size in [5_000, 50_000] {
+        let library = library();
+        let tracks: Vec<_> = (0..size)
+            .map(|n| (TrackRef { provider: "remote".into(), id: n.to_string() }, None))
+            .collect();
+        let id = library
+            .store()
+            .call(move |conn| {
+                let id = playlists::create(conn, NAME, None)?;
+                playlists::add(conn, id, &tracks)?;
+                anyhow::Ok(id)
+            })
+            .unwrap()
+            .unwrap();
+        let mut rig = session(&library);
+        rig.player.play_playlist(id, None).unwrap();
+        let entry = player(&rig).queue().entries()[size / 2].id;
+        let started = std::time::Instant::now();
+        for to in (size / 2 + 1..).take(RUNS as usize) {
+            let moved = move |conn: &mut _| playlists::move_entry(conn, id, entry, to);
+            rig.player.edit_playlist(id, moved).unwrap();
+        }
+        // Each write is submitted; the next store call waits for it.
+        library.store().call(|_| ()).unwrap();
+        let each = started.elapsed() / RUNS;
+        println!("{size} entries: {each:?} a write");
+        assert!(each < PAUSE_LIMIT, "{size}: {each:?}");
+    }
+}

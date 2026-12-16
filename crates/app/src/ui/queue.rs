@@ -16,6 +16,8 @@ use crate::ui::chrome;
 use crate::ui::keys::{Action, Keymap};
 use crate::ui::layout::Column;
 use crate::ui::list::List;
+use crate::ui::local::Done;
+use crate::ui::overlay::{AddTo, Overlay};
 use crate::ui::page::Page;
 use crate::ui::strings;
 use crate::ui::table::{self, Look};
@@ -162,10 +164,30 @@ impl QueuePage {
         self.locate = true;
     }
 
-    pub fn key(&mut self, action: Action, session: Option<&Session>) -> Outcome {
+    pub fn key(&mut self, action: Action, session: Option<&Session>, rows: &Rows) -> Done {
         let Some(queue) = session.map(|session| session.player().queue()) else {
-            return Outcome::Ignored;
+            return Done::Page(Outcome::Ignored);
         };
+        if action == Action::QueueAddTo {
+            let next = self.resolve(queue);
+            let track = match self.focus {
+                Pane::NextUp => next.at(self.next_up.selected()).and_then(|row| next.track(row)),
+                Pane::Queue => queue.entries().get(self.queue.selected()).map(|e| &e.track),
+            };
+            let Some(track) = track else { return Done::Page(Outcome::Ignored) };
+            let title = rows.get(track).and_then(|row| row.info.title.clone());
+            let title = title.unwrap_or_else(|| strings::UNKNOWN_TRACK.to_owned());
+            let head = strings::adding(Some(&title), 1);
+            return Done::Open(Box::new(Overlay::AddTo(AddTo::new(
+                head,
+                vec![track.clone()],
+                None,
+            ))));
+        }
+        Done::Page(self.navigate(action, queue))
+    }
+
+    fn navigate(&mut self, action: Action, queue: &Queue) -> Outcome {
         let next = self.resolve(queue);
         let edit = |edit| Outcome::Run(Command::Queue(edit));
         match action {
@@ -288,7 +310,7 @@ impl QueuePage {
             let is_current = shown == Row::Current;
             let queued = matches!(shown, Row::Stack(_));
             let failed = is_current && current.is_some_and(|id| queue.failed(id));
-            let look = Look { current: is_current, queued, played: false, failed, selected };
+            let look = Look { current: is_current, queued, failed, selected, ..Look::default() };
             row(y, track, look);
         }
         let focused = self.focus == Pane::Queue;
@@ -303,6 +325,7 @@ impl QueuePage {
                 played: queue.passed(entry.id) && !failed,
                 failed,
                 selected: focused && at == self.queue.selected(),
+                marked: false,
             };
             row(y, &entry.track, look);
         }
@@ -316,17 +339,23 @@ impl QueuePage {
             state.push(strings::SHUFFLE);
         }
         state.extend(strings::repeat_state(queue.repeat()));
+        let add_to = hint(Action::QueueAddTo, strings::ADD_TO_PLAYLIST);
         let hints = match next.at(self.next_up.selected()) {
             Some(Row::Stack(_)) => [
                 hint(Action::Confirm, strings::ROW_PLAY),
                 hint(Action::RemoveNext, strings::ROW_REMOVE),
+                add_to.clone(),
             ],
             Some(Row::Ahead(_)) => [
                 hint(Action::Confirm, strings::ROW_PLAY),
                 hint(Action::RemoveNext, strings::ROW_SKIP),
+                add_to.clone(),
             ],
-            Some(Row::NextPass(_)) => [hint(Action::Confirm, strings::ROW_PLAY), None],
-            Some(Row::Current) | None => [None, None],
+            Some(Row::NextPass(_)) => {
+                [hint(Action::Confirm, strings::ROW_PLAY), add_to.clone(), None]
+            }
+            Some(Row::Current) => [add_to.clone(), None, None],
+            None => [None, None, None],
         };
         let title =
             Title { name: strings::NEXT_UP.to_owned(), state, focused: self.focus == Pane::NextUp };
@@ -339,10 +368,11 @@ impl QueuePage {
             _ => {}
         }
         let hints = match entries.is_empty() {
-            true => [None, None],
+            true => [None, None, None],
             false => [
                 hint(Action::Confirm, strings::ROW_PLAY),
                 hint(Action::AddNext, strings::action(Action::AddNext)),
+                add_to,
             ],
         };
         let name = strings::source(session.source());

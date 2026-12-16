@@ -3,6 +3,9 @@
 //!
 //! A one-cell gutter left of the columns marks the current row and queued ones; dividers sit
 //! between columns.
+//!
+//! A row marked for a command carries a sign before its title: it may also be the current
+//! or a queued one.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -25,6 +28,8 @@ pub struct Look {
     pub queued: bool,
     /// Done with in this pass.
     pub played: bool,
+    /// Marked for a command on several rows.
+    pub marked: bool,
     /// Could not play; shown as a mark unless the track has one of its own.
     pub failed: bool,
     /// Under the cursor.
@@ -77,8 +82,12 @@ pub fn row(
     // and a mark stands in plain text after its sign.
     let sign = if look.selected { style } else { theme.attention() };
     let mark = row.mark.map(strings::mark).or(look.failed.then_some(strings::FAILED_MARK));
+    let marked_sign = if look.selected { style } else { theme.marked() };
     let cells = columns.iter().enumerate().map(|(at, &(column, _))| match mark {
         Some(mark) if at == last => vec![Span::styled(strings::MARK_SIGN, sign), Span::raw(mark)],
+        _ if look.marked && column == Column::Title => {
+            vec![Span::styled(strings::MARKED_SIGN, marked_sign), Span::raw(cell(row, column))]
+        }
         _ => vec![Span::raw(cell(row, column))],
     });
     let backing = if look.selected { style } else { theme.detail() };

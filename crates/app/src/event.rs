@@ -16,6 +16,7 @@ use crate::library::catalog::{Catalog, Filtered};
 use crate::library::search::SearchIndex;
 use crate::nowplaying::{Candidate, Details};
 use crate::player::PlayerEvent;
+use crate::playlists::{Entry, Playlist, PlaylistId};
 use crate::refs::Total;
 use crate::rows::TrackRow;
 use crate::worker::Worker;
@@ -58,6 +59,18 @@ pub enum AppEvent {
     Candidates {
         lost: i64,
         found: Vec<Candidate>,
+    },
+    /// Every playlist with its track count, read for the `seq`-th request.
+    Playlists {
+        seq: u64,
+        summaries: Vec<(Playlist, usize)>,
+    },
+    /// A playlist's entries and length, read for the `seq`-th request.
+    Entries {
+        seq: u64,
+        id: PlaylistId,
+        entries: Vec<Entry>,
+        total: Total,
     },
     /// The saved source's total length, as of the session's `writes`-th source write.
     SourceTotal {

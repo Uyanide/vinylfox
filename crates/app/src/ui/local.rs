@@ -4,6 +4,7 @@
 //! Filtering and counting run off the main thread on the catalog; the page shows the last
 //! result and asks again whenever the filter or the catalog changes.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use ratatui::Frame;
@@ -22,7 +23,7 @@ use crate::ui::filter::FilterDialog;
 use crate::ui::keys::{Action, Keymap};
 use crate::ui::layout::Column;
 use crate::ui::list::List;
-use crate::ui::overlay::{Confirm, Overlay, Prompt, Relink, phrases};
+use crate::ui::overlay::{AddTo, Confirm, Naming, Overlay, Prompt, Relink, phrases};
 use crate::ui::strings::{self, Phrase};
 use crate::ui::table::{self, Look};
 use crate::ui::text;
@@ -48,6 +49,8 @@ pub struct LocalPage {
     candidates: Option<i64>,
     /// The library's roots as the last sync found them; `None` before the first one ends.
     roots: Option<Roots>,
+    /// Tracks selected for adding to a playlist, all in the shown result.
+    marked: HashSet<i64>,
 }
 
 /// The roots a sync found: what an empty library means depends on them.
@@ -116,6 +119,11 @@ impl LocalPage {
             return;
         }
         let tracks: Arc<[i64]> = filtered.tracks.into();
+        // A selected track the result hides would be acted on unseen.
+        if !self.marked.is_empty() {
+            let shown: HashSet<i64> = tracks.iter().copied().collect();
+            self.marked.retain(|id| shown.contains(id));
+        }
         let at = self.anchor.and_then(|id| tracks.iter().position(|&each| each == id));
         self.list.select(at.unwrap_or(0));
         self.list.settle(tracks.len(), |_| true);
@@ -154,23 +162,36 @@ impl LocalPage {
         self.catalog.as_ref().is_some_and(|catalog| catalog.len() > 0)
     }
 
-    /// The counts at the bottom: the library's tracks, and the matches while filtered.
+    /// The counts at the bottom: the library's tracks, the matches while filtered, and the
+    /// rows selected.
     pub fn counts(&self) -> Option<String> {
         let all = self.catalog.as_ref()?.len();
         if all == 0 {
             return None;
         }
-        match &self.shown {
+        let mut counts = match &self.shown {
             Some(shown) if !shown.filter.is_empty() => {
-                Some(strings::filtered_count(shown.tracks.len(), all))
+                strings::filtered_count(shown.tracks.len(), all)
             }
-            _ => Some(strings::track_count(all)),
+            _ => strings::track_count(all),
+        };
+        if !self.marked.is_empty() {
+            counts.push_str(strings::SEPARATOR);
+            counts.push_str(&strings::marked_count(self.marked.len()));
         }
+        Some(counts)
     }
 
     /// Stops picking a relink target; `false` when none was being picked.
     pub fn cancel(&mut self) -> bool {
         self.picking.take().is_some()
+    }
+
+    /// Unselects every selected track; `false` when none was.
+    pub fn unmark(&mut self) -> bool {
+        let any = !self.marked.is_empty();
+        self.marked.clear();
+        any
     }
 
     /// Takes the relink target of lost track `lost` from the cursor.
@@ -193,9 +214,9 @@ impl LocalPage {
             Action::Filter if self.listed() => {
                 Done::Open(Box::new(Overlay::Filter(FilterDialog::default())))
             }
-            Action::SaveSmart if self.listed() && !picking => {
-                Done::Open(Box::new(Overlay::Prompt(Prompt::new(self.filter.clone()))))
-            }
+            Action::SaveSmart if self.listed() && !picking => Done::Open(Box::new(
+                Overlay::Prompt(Prompt::new(Naming::Smart(Box::new(self.filter.clone())), "")),
+            )),
             Action::Confirm => {
                 let Some(id) = track else { return page(Outcome::Ignored) };
                 if let Some((from_id, from)) = self.picking.clone() {
@@ -218,9 +239,40 @@ impl LocalPage {
             Action::PushTrack => match track {
                 // Pushed, it would only be skipped with a notice when its turn comes.
                 Some(_) if !picking && unplayable(row) => Done::Refuse(strings::NOT_PUSHABLE),
-                Some(id) if !picking => page(Outcome::Run(Command::PushTrack(id))),
+                Some(id) if !picking => page(Outcome::Run(Command::PushTrack(refs::local(id)))),
                 _ => page(Outcome::Ignored),
             },
+            Action::Select => {
+                let Some(id) = track.filter(|_| !picking) else { return page(Outcome::Ignored) };
+                if !self.marked.remove(&id) {
+                    self.marked.insert(id);
+                }
+                // On to the next row, so a run of rows is selected by holding the key.
+                let len = self.shown.as_ref().map_or(0, |shown| shown.tracks.len());
+                self.list.act(Action::Down, len, |_| true);
+                self.anchor = self.under_cursor();
+                page(Outcome::Redraw)
+            }
+            Action::LocalAddTo if !picking => {
+                let Some(shown) = &self.shown else { return page(Outcome::Ignored) };
+                let tracks: Vec<i64> = match self.marked.is_empty() {
+                    true => track.into_iter().collect(),
+                    false => {
+                        shown.tracks.iter().copied().filter(|id| self.marked.contains(id)).collect()
+                    }
+                };
+                if tracks.is_empty() {
+                    return page(Outcome::Ignored);
+                }
+                let one = (tracks.len() == 1).then(|| {
+                    let row = rows.get(&refs::local(tracks[0]));
+                    row.and_then(|row| row.info.title.clone())
+                        .unwrap_or_else(|| strings::UNKNOWN_TRACK.to_owned())
+                });
+                let head = strings::adding(one.as_deref(), tracks.len());
+                let tracks = tracks.into_iter().map(refs::local).collect();
+                Done::Open(Box::new(Overlay::AddTo(AddTo::new(head, tracks, None))))
+            }
             Action::Relink => match track {
                 Some(id) if lost && !picking => {
                     self.candidates = Some(id);
@@ -228,7 +280,7 @@ impl LocalPage {
                 }
                 _ => page(Outcome::Ignored),
             },
-            Action::Filter | Action::SaveSmart => page(Outcome::Ignored),
+            Action::Filter | Action::SaveSmart | Action::LocalAddTo => page(Outcome::Ignored),
             _ => {
                 let len = self.shown.as_ref().map_or(0, |shown| shown.tracks.len());
                 if !self.list.act(action, len, |_| true) {
@@ -263,6 +315,9 @@ impl LocalPage {
                 hint(Action::PushTrack, strings::action(Action::PushTrack)),
             ],
         };
+        if self.under_cursor().is_some() {
+            hints.push(hint(Action::LocalAddTo, strings::ADD_TO_PLAYLIST));
+        }
         if outside {
             hints.push(hint(Action::Relink, strings::ROW_RELINK));
         }
@@ -405,6 +460,7 @@ impl LocalPage {
             let look = Look {
                 current: current == Some(&track),
                 selected: at == self.list.selected(),
+                marked: self.marked.contains(&shown.tracks[at]),
                 ..Look::default()
             };
             table::row(frame, rows, y, columns, found, look, theme);
@@ -418,7 +474,7 @@ fn is_lost(row: Option<&TrackRow>) -> bool {
 }
 
 /// A row whose track is known not to play: its file is gone or its format undecoded.
-fn unplayable(row: Option<&TrackRow>) -> bool {
+pub(super) fn unplayable(row: Option<&TrackRow>) -> bool {
     row.is_some_and(|row| {
         matches!(row.mark, Some(Mark::Missing | Mark::Broken | Mark::Unsupported))
     })
@@ -453,6 +509,21 @@ mod tests {
         page.filtered(first, result(&[9], &[]));
         page.filtered(second, result(&[5, 2], &[]));
         assert_eq!(page.under_cursor(), Some(2));
+    }
+
+    #[test]
+    fn selections_leave_with_their_tracks() {
+        let mut page = LocalPage::default();
+        page.set_catalog(Arc::new(Catalog::default()));
+        let seq = page.take_request().unwrap().seq;
+        page.filtered(seq, result(&[1, 2, 3], &[]));
+        page.key(Action::Select, &Rows::default());
+        page.key(Action::Select, &Rows::default());
+        assert_eq!(page.under_cursor(), Some(3), "selecting moves on");
+        page.toggle(Value::Artist("a".into()));
+        let seq = page.take_request().unwrap().seq;
+        page.filtered(seq, result(&[2, 3], &[]));
+        assert_eq!(page.marked, HashSet::from([2]), "1 is no longer shown");
     }
 
     #[test]

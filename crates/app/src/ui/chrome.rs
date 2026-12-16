@@ -32,7 +32,10 @@ fn hinted(page: Page, listed: bool, scannable: bool) -> &'static [Action] {
             (false, true) => &[Action::Rescan, Action::Quit, Action::Help],
             (false, false) => &[Action::Quit, Action::Help],
         },
-        Page::Queue | Page::Search | Page::Playlists => &[Action::Quit, Action::Help],
+        Page::Playlists => {
+            &[Action::PlaylistsSwitch, Action::CreatePlaylist, Action::Quit, Action::Help]
+        }
+        Page::Queue | Page::Search => &[Action::Quit, Action::Help],
     }
 }
 

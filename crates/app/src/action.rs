@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use provider::TrackRef;
 
 use crate::library::filter::FilterSet;
 use crate::library::{Library, lost};
-use crate::playlists::{self, Refusal};
+use crate::playlists::{self, Added, PlaylistId, Refusal};
 use crate::queue::{EntryId, Repeat, StackId};
-use crate::refs;
 use crate::session::Session;
 use crate::store::StoreHandle;
 
@@ -34,11 +34,44 @@ pub enum Command {
         start: Option<i64>,
         name: String,
     },
-    /// Queues a library track to play next.
-    PushTrack(i64),
+    /// Queues a track to play next.
+    PushTrack(TrackRef),
     SaveSmart {
         name: String,
         filter: Box<FilterSet>,
+    },
+    /// Plays a playlist from `start`, one of its entries, or from its beginning.
+    PlayPlaylist {
+        id: PlaylistId,
+        start: Option<EntryId>,
+    },
+    CreatePlaylist {
+        name: String,
+    },
+    RenamePlaylist {
+        id: PlaylistId,
+        name: String,
+    },
+    /// `name` is how the UI names it, for telling it is gone.
+    DeletePlaylist {
+        id: PlaylistId,
+        name: String,
+    },
+    /// Appends tracks to a list; `name` is how the UI names it.
+    AddToPlaylist {
+        id: PlaylistId,
+        name: String,
+        tracks: Vec<TrackRef>,
+    },
+    RemoveEntry {
+        id: PlaylistId,
+        entry: EntryId,
+    },
+    /// Moves an entry to index `to` of its list.
+    MoveEntry {
+        id: PlaylistId,
+        entry: EntryId,
+        to: usize,
     },
     /// Moves every reference of lost track `lost` to present track `to`.
     Relink {
@@ -62,6 +95,17 @@ impl fmt::Debug for Tracks {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Feedback {
     SmartSaved(String),
+    Created {
+        id: PlaylistId,
+        name: String,
+    },
+    Renamed(String),
+    Deleted(String),
+    /// What adding to the list named `name` did.
+    Added {
+        name: String,
+        added: Added,
+    },
     Refused(Refusal),
     Relinked,
     /// The lost track was relinked or removed meanwhile, or the target went.
@@ -134,22 +178,58 @@ pub(crate) fn run(
                 session.play_filter(&tracks.0, start, name);
             }
         }
-        Command::PushTrack(id) => {
+        Command::PushTrack(track) => {
             if let Some(session) = session {
-                session.push_next(refs::local(id), None);
+                session.push_next(track, None);
             }
         }
         Command::SaveSmart { name, filter } => {
             let created = store.call(move |conn| {
                 playlists::create(conn, &name, Some(&filter)).map(|_| name.trim().to_owned())
             })?;
-            return match created {
-                Ok(name) => Ok(Some(Feedback::SmartSaved(name))),
-                Err(err) => match err.downcast_ref::<Refusal>() {
-                    Some(&refusal) => Ok(Some(Feedback::Refused(refusal))),
-                    None => Err(err),
-                },
+            return told(created, Feedback::SmartSaved);
+        }
+        Command::PlayPlaylist { id, start } => {
+            if let Some(session) = session {
+                session.play_playlist(id, start)?;
+            }
+        }
+        Command::CreatePlaylist { name } => {
+            let created = store.call(move |conn| {
+                playlists::create(conn, &name, None).map(|id| (id, name.trim().to_owned()))
+            })?;
+            return told(created, |(id, name)| Feedback::Created { id, name });
+        }
+        Command::RenamePlaylist { id, name } => {
+            let renamed = match session {
+                Some(session) => session.rename_playlist(id, name),
+                None => store.call(move |conn| playlists::rename(conn, id, &name))?,
             };
+            return told(renamed, Feedback::Renamed);
+        }
+        Command::DeletePlaylist { id, name } => {
+            let deleted = match session {
+                Some(session) => session.delete_playlist(id),
+                None => store.call(move |conn| playlists::delete(conn, id))?,
+            };
+            return told(deleted.map(|()| name), Feedback::Deleted);
+        }
+        Command::AddToPlaylist { id, name, tracks } => {
+            let added = edit(session, store, id, move |conn| {
+                let tracks: Vec<_> = tracks.into_iter().map(|track| (track, None)).collect();
+                playlists::add(conn, id, &tracks)
+            });
+            return told(added, |added| Feedback::Added { name, added });
+        }
+        Command::RemoveEntry { id, entry } => {
+            let removed =
+                edit(session, store, id, move |conn| playlists::remove(conn, id, &[entry]));
+            return told(removed, |()| None);
+        }
+        Command::MoveEntry { id, entry, to } => {
+            let moved =
+                edit(session, store, id, move |conn| playlists::move_entry(conn, id, entry, to));
+            return told(moved, |_| None);
         }
         Command::Relink { lost, to } => {
             let moved = match session {
@@ -161,6 +241,54 @@ pub(crate) fn run(
         }
     }
     Ok(None)
+}
+
+impl Command {
+    /// Whether running it may change a playlist or its entries; a rescan's changes arrive
+    /// with the library's.
+    pub fn edits_playlists(&self) -> bool {
+        matches!(
+            self,
+            Command::ToggleFavorite
+                | Command::SaveSmart { .. }
+                | Command::CreatePlaylist { .. }
+                | Command::RenamePlaylist { .. }
+                | Command::DeletePlaylist { .. }
+                | Command::AddToPlaylist { .. }
+                | Command::RemoveEntry { .. }
+                | Command::MoveEntry { .. }
+                | Command::Relink { .. }
+        )
+    }
+}
+
+/// Runs a playlist change through the session, which keeps a bound queue in step; without
+/// playback, on the store alone.
+fn edit<R: Send + 'static>(
+    session: Option<&mut Session>,
+    store: &StoreHandle,
+    id: PlaylistId,
+    change: impl FnOnce(&mut rusqlite::Connection) -> Result<R> + Send + 'static,
+) -> Result<R> {
+    match session {
+        Some(session) => session.edit_playlist(id, change),
+        None => store.call(change)?,
+    }
+}
+
+/// What to tell of a playlist change: `done` of its result, or the refusal; other errors
+/// fail the command.
+fn told<T, F: Into<Option<Feedback>>>(
+    result: Result<T>,
+    done: impl FnOnce(T) -> F,
+) -> Result<Option<Feedback>> {
+    match result {
+        Ok(value) => Ok(done(value).into()),
+        Err(err) => match err.downcast_ref::<Refusal>() {
+            Some(&refusal) => Ok(Some(Feedback::Refused(refusal))),
+            None => Err(err),
+        },
+    }
 }
 
 pub fn run_playback(playback: Playback, session: &mut Session) {

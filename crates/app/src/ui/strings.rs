@@ -39,12 +39,12 @@ pub fn track_count(count: usize) -> String {
     format!("{count} 首")
 }
 
-/// The Queue page's counts: the source and its length; a length missing some durations is
-/// a lower bound.
-pub fn queue_counts(source: usize, total: Option<Total>) -> String {
-    let mut parts = vec![track_count(source)];
+/// A list's counts, the queue's source or a playlist: its length in tracks and in time; a
+/// time missing some durations is a lower bound.
+pub fn list_counts(tracks: usize, total: Option<Total>) -> String {
+    let mut parts = vec![track_count(tracks)];
     match total {
-        Some(total) if total.known == source && source > 0 => parts.push(clock(total.duration)),
+        Some(total) if total.known == tracks && tracks > 0 => parts.push(clock(total.duration)),
         Some(total) if total.known > 0 => parts.push(format!("至少 {}", clock(total.duration))),
         _ => {}
     }
@@ -96,6 +96,14 @@ pub fn action(action: Action) -> &'static str {
         Action::Filter => "筛选",
         Action::SaveSmart => "存为智能歌单",
         Action::PushTrack => "插播",
+        Action::QueueAddTo | Action::LocalAddTo | Action::EntryAddTo => ADD_TO_PLAYLIST,
+        Action::PlaylistsSwitch => "切换窗格",
+        Action::CreatePlaylist => "新建歌单",
+        Action::RenamePlaylist => "重命名歌单",
+        Action::Delete => "删除歌单, 或从歌单移出曲目",
+        Action::MoveDown => "曲目下移",
+        Action::MoveUp => "曲目上移",
+        Action::PushEntry => "插播",
         Action::Relink => "重新关联缺失的曲目",
         Action::Rescan => "重新扫描曲库",
         Action::HelpSearch => "搜索按键",
@@ -132,6 +140,7 @@ pub fn scope(scope: Scope) -> &'static str {
         Scope::Global => "全局",
         Scope::List => "列表",
         Scope::Queue => page_label(Page::Queue),
+        Scope::Playlists => page_label(Page::Playlists),
         Scope::Local => page_label(Page::Local),
         Scope::HelpOverlay => "帮助窗口",
         Scope::FilterOverlay => "筛选窗口",
@@ -260,12 +269,17 @@ pub fn repeat_state(repeat: Repeat) -> Option<&'static str> {
         Repeat::One => Some("单曲循环"),
     }
 }
-/// Row hints in the Queue page's pane titles and on the Local page's filter line, for the
-/// row under the cursor.
+/// Row hints in the Queue and Playlists pages' pane titles and on the Local page's filter
+/// line, for the row under the cursor.
 pub const ROW_PLAY: &str = "播放";
 pub const ROW_REMOVE: &str = "移出";
 pub const ROW_SKIP: &str = "跳过";
 pub const ROW_RELINK: &str = "重新关联";
+pub const ROW_RENAME: &str = "重命名";
+pub const ROW_DELETE: &str = "删除";
+pub const ROW_MOVE: &str = "移动";
+/// Joins the keys of two actions hinted as one, such as moving down and up.
+pub const KEY_JOINER: &str = "/";
 pub const QUEUE_EMPTY: &str = "队列为空";
 
 /// A piece of a sentence that names keys, styled by what it is.
@@ -315,6 +329,48 @@ pub fn source(source: Option<&Source>) -> String {
     }
 }
 
+/// A playlist by its name; Favorites is stored without one.
+pub fn playlist_name(name: Option<&str>) -> &str {
+    name.unwrap_or(FAVORITES)
+}
+/// Group labels in the Playlists page's list: the app's lists, and its smart playlists.
+pub const LOCAL_GROUP: &str = "本地";
+pub const SMART_GROUP: &str = "智能";
+pub const PLAYLIST_EMPTY: &str = "歌单为空";
+/// What an empty playlist suggests: adding tracks on `pages`, each with the key it goes to
+/// and the key it adds with; one adding key shared by all is said once.
+pub fn add_tracks_on(pages: &[(Option<String>, Page, String)]) -> Vec<Phrase> {
+    let Some((_, _, first)) = pages.first() else { return Vec::new() };
+    let shared = pages.iter().all(|(_, _, key)| key == first);
+    let press = |phrases: &mut Vec<Phrase>, key: &str| {
+        phrases.push(Phrase::Word(" 按 ".to_owned()));
+        phrases.push(Phrase::Key(key.to_owned()));
+    };
+    let mut phrases = vec![Phrase::Word("在 ".to_owned())];
+    for (at, (page_key, page, key)) in pages.iter().enumerate() {
+        if at > 0 {
+            phrases.push(Phrase::Word(" 或 ".to_owned()));
+        }
+        if let Some(page_key) = page_key {
+            phrases.push(Phrase::Key(page_key.clone()));
+            phrases.push(Phrase::Word(" ".to_owned()));
+        }
+        phrases.push(Phrase::Word(page.label().to_owned()));
+        if !shared {
+            press(&mut phrases, key);
+        }
+    }
+    if shared {
+        press(&mut phrases, first);
+    }
+    phrases.push(Phrase::Word(" 加入曲目".to_owned()));
+    phrases
+}
+/// Beside Local's counts: the rows selected.
+pub fn marked_count(count: usize) -> String {
+    format!("已选中 {count}")
+}
+
 /// A track table's column names.
 pub fn column(column: Column) -> &'static str {
     match column {
@@ -328,6 +384,8 @@ pub fn column(column: Column) -> &'static str {
 
 /// Before a track row's mark, in the attention color, so the row stands out.
 pub const MARK_SIGN: &str = "! ";
+/// Before the title of a track row marked for a command on several rows.
+pub const MARKED_SIGN: &str = "✓ ";
 /// Shown in place of the last column's value of a queue row that could not play.
 pub const FAILED_MARK: &str = "无法播放";
 /// Shown in a track row's last column, in place of its value.
@@ -447,6 +505,53 @@ pub fn smart_saved(name: &str) -> String {
 }
 pub const NAME_TAKEN: &str = "已有同名歌单";
 pub const NAME_EMPTY: &str = "名称不能为空";
+
+pub const NEW_PLAYLIST_TITLE: &str = "新建歌单";
+pub const RENAME_PLAYLIST_TITLE: &str = "重命名歌单";
+pub const CREATE: &str = "新建";
+pub const RENAME: &str = "重命名";
+pub fn created(name: &str) -> String {
+    format!("已新建歌单「{name}」")
+}
+pub fn renamed(name: &str) -> String {
+    format!("已重命名为「{name}」")
+}
+pub fn deleted(name: &str) -> String {
+    format!("已删除歌单「{name}」")
+}
+/// Asks before a playlist goes; its tracks stay in the library.
+pub fn confirm_delete(name: &str) -> String {
+    format!("删除歌单「{name}」? 曲目仍留在曲库中")
+}
+pub const ADD_TO_PLAYLIST: &str = "加入歌单";
+pub const ADD: &str = "加入";
+pub const NO_OTHER_PLAYLISTS: &str = "没有其他可加入的歌单";
+/// The picker's line on what it adds: a track by its title, several by their count.
+pub fn adding(title: Option<&str>, count: usize) -> String {
+    match title {
+        Some(title) => format!("将「{title}」加入:"),
+        None => format!("将 {count} 首曲目加入:"),
+    }
+}
+/// What adding tracks to the playlist `name` did: those added, those already in it, those
+/// gone from the library meanwhile.
+pub fn added(name: &str, added: usize, present: usize, gone: usize) -> String {
+    let mut parts = Vec::new();
+    match (added, present + gone) {
+        (0, _) => {}
+        (1, 0) => parts.push(format!("已加入「{name}」")),
+        (added, _) => parts.push(format!("已将 {added} 首加入「{name}」")),
+    }
+    match (added, present, gone) {
+        (0, 1, 0) => parts.push(format!("已在「{name}」中, 已跳过")),
+        (_, 0, _) => {}
+        (_, present, _) => parts.push(format!("{present} 首已在歌单中, 已跳过")),
+    }
+    if gone > 0 {
+        parts.push(format!("{gone} 首已不在曲库中"));
+    }
+    parts.join(", ")
+}
 
 pub const RELINK_TITLE: &str = "重新关联";
 /// The relink dialog's line on the track whose references move.

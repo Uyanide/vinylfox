@@ -8,6 +8,11 @@ pub const MIN_TERMINAL_HEIGHT: u16 = 16;
 /// Now-playing card beside every page but Play, borders included; inside its inset it
 /// holds the playback controls in two rows.
 pub const CARD_WIDTH: u16 = 30;
+/// Rows of a page's list pane beside its track table (the Playlists page's playlists);
+/// a divider with the content inset on each side sets it apart from the table.
+pub const LIST_PANE_WIDTH: u16 = 22;
+/// Cells a list pane takes beside its rows: the divider and an inset on each side of it.
+const LIST_PANE_CHROME: u16 = 2 * CONTENT_INSET + DIVIDER;
 /// Cells left of a table's columns, where the current row's mark goes.
 pub const GUTTER: u16 = 1;
 /// Cells between two table columns: the divider line, with no padding beside it.
@@ -23,11 +28,12 @@ const COLUMNS: &[ColumnSpec] = &[
     ColumnSpec { column: Column::Quality, min: 12, flex: 0 },
 ];
 /// Hidden first to last until a page fits; the title always stays.
-/// One order over card and columns keeps a wider terminal from ever showing less.
+/// One order over card, list pane and columns keeps a wider terminal from ever showing less.
 const HIDE_ORDER: &[Part] = &[
     Part::Column(Column::Quality),
     Part::Column(Column::Album),
     Part::Card,
+    Part::ListPane,
     Part::Column(Column::Duration),
     Part::Column(Column::Artist),
 ];
@@ -54,12 +60,16 @@ pub struct ColumnSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     Card,
+    /// A list pane beside the table; once hidden, the page shows one pane at a time.
+    ListPane,
     Column(Column),
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plan {
     pub card: bool,
+    /// Whether the page's list pane shows beside its table; false for pages without one.
+    pub list_pane: bool,
     /// Shown columns with their widths, in display order.
     pub columns: Vec<(Column, u16)>,
 }
@@ -68,24 +78,30 @@ pub struct Plan {
 pub const TRACK_TABLE: [Column; 5] =
     [Column::Title, Column::Artist, Column::Album, Column::Duration, Column::Quality];
 
-/// Hides parts in `HIDE_ORDER` until the page's `columns` fit `width` and its box is at
-/// least `min_box` wide, then spreads the spare width.
+/// Hides parts in `HIDE_ORDER` until the page's `columns` (and list pane, when it has one)
+/// fit `width` and its box is at least `min_box` wide.
+///
+/// The spare width goes to the columns.
 ///
 /// A title that cannot fit even alone gets what is left.
-pub fn plan(width: u16, columns: &[Column], min_box: u16) -> Plan {
+pub fn plan(width: u16, columns: &[Column], list_pane: bool, min_box: u16) -> Plan {
     let mut card = true;
+    let mut pane = list_pane;
     let mut shown: Vec<ColumnSpec> =
         COLUMNS.iter().copied().filter(|spec| columns.contains(&spec.column)).collect();
     let mut hide = HIDE_ORDER.iter();
     loop {
         let card_width = if card { CARD_WIDTH } else { 0 };
-        let room = width.saturating_sub(card_width + PAGE_BOX_CHROME);
-        let fits = needed(&shown) <= room && room + PAGE_BOX_CHROME >= min_box;
+        let box_width = width.saturating_sub(card_width);
+        let pane_width = if pane { LIST_PANE_WIDTH + LIST_PANE_CHROME } else { 0 };
+        let room = box_width.saturating_sub(PAGE_BOX_CHROME + pane_width);
+        let fits = needed(&shown) <= room && box_width >= min_box;
         let next = if fits { None } else { hide.next() };
         match next {
             Some(Part::Card) => card = false,
+            Some(Part::ListPane) => pane = false,
             Some(Part::Column(column)) => shown.retain(|spec| spec.column != *column),
-            None => return Plan { card, columns: spread(room, &shown) },
+            None => return Plan { card, list_pane: pane, columns: spread(room, &shown) },
         }
     }
 }
@@ -125,40 +141,47 @@ mod tests {
     const TABS: u16 = 48;
 
     fn parts(plan: &Plan) -> usize {
-        plan.columns.len() + usize::from(plan.card)
+        plan.columns.len() + usize::from(plan.card) + usize::from(plan.list_pane)
     }
 
     #[test]
     fn wider_never_shows_less() {
-        for min_box in [0, TABS] {
-            wider_never_shows_less_with(min_box);
+        for (min_box, list_pane) in [(0, false), (TABS, false), (TABS, true)] {
+            wider_never_shows_less_with(min_box, list_pane);
         }
     }
 
-    fn wider_never_shows_less_with(min_box: u16) {
+    fn wider_never_shows_less_with(min_box: u16, list_pane: bool) {
         let mut last = 0;
         for width in MIN_TERMINAL_WIDTH..=400 {
-            let plan = plan(width, &ALL, min_box);
+            let plan = plan(width, &ALL, list_pane, min_box);
             assert!(parts(&plan) >= last, "{width}: {plan:?}");
+            assert!(list_pane || !plan.list_pane, "{width}");
             assert_eq!(plan.columns[0].0, Column::Title, "{width}");
             let card = if plan.card { CARD_WIDTH } else { 0 };
+            let pane = if plan.list_pane { LIST_PANE_WIDTH + LIST_PANE_CHROME } else { 0 };
             let gaps = DIVIDER * (plan.columns.len() as u16 - 1);
             let used: u16 = plan.columns.iter().map(|(_, w)| w).sum::<u16>() + gaps;
-            assert_eq!(used, width - card - PAGE_BOX_CHROME, "{width}: {plan:?}");
+            assert_eq!(used, width - card - pane - PAGE_BOX_CHROME, "{width}: {plan:?}");
             last = parts(&plan);
         }
-        assert_eq!(last, ALL.len() + 1);
+        assert_eq!(last, ALL.len() + 1 + usize::from(list_pane));
     }
 
     #[test]
     fn hides_in_order() {
-        let shown = |width| {
-            let plan = plan(width, &ALL, TABS);
-            (plan.card, plan.columns.iter().map(|(column, _)| *column).collect::<Vec<_>>())
+        let shown = |width, list_pane| {
+            let plan = plan(width, &ALL, list_pane, TABS);
+            let columns = plan.columns.iter().map(|(column, _)| *column).collect::<Vec<_>>();
+            (plan.card, plan.list_pane, columns)
         };
         use Column::*;
-        assert_eq!(shown(MIN_TERMINAL_WIDTH), (false, vec![Title, Artist, Duration]));
-        assert_eq!(shown(80), (true, vec![Title, Artist, Duration]));
-        assert_eq!(shown(120), (true, vec![Title, Artist, Album, Duration, Quality]));
+        assert_eq!(shown(MIN_TERMINAL_WIDTH, false), (false, false, vec![Title, Artist, Duration]));
+        assert_eq!(shown(80, false), (true, false, vec![Title, Artist, Duration]));
+        assert_eq!(shown(120, false), (true, false, vec![Title, Artist, Album, Duration, Quality]));
+        // The card goes before the list pane.
+        assert_eq!(shown(120, true), (true, true, vec![Title, Artist, Album, Duration]));
+        assert_eq!(shown(80, true), (false, true, vec![Title, Artist, Duration]));
+        assert_eq!(shown(MIN_TERMINAL_WIDTH, true), (false, false, vec![Title, Artist, Duration]));
     }
 }

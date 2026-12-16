@@ -54,6 +54,12 @@ impl Theme {
         Style::new().fg(self.accent).add_modifier(Modifier::BOLD)
     }
 
+    /// The sign of a track row marked for a command on several rows, such as adding to a
+    /// playlist; the row keeps its own style, which says whether it plays or is queued.
+    pub fn marked(self) -> Style {
+        Style::new().fg(self.accent)
+    }
+
     /// The gutter mark of a list entry queued to play next, ahead of the play order.
     pub fn queued(self) -> Style {
         Style::new().fg(TEXT)
@@ -96,7 +102,7 @@ impl Theme {
         Style::new().fg(TEXT)
     }
 
-    /// Titles of overlays and of sections within them.
+    /// Titles of overlays and of sections within them, and a page's list sections.
     pub fn heading(self) -> Style {
         Style::new().fg(self.accent).add_modifier(Modifier::BOLD)
     }
