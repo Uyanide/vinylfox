@@ -106,6 +106,7 @@ table! {
         switch_pane: SwitchPane ["tab"],
         locate: Locate ["c"],
         add_to_playlist: QueueAddTo ["A"],
+        clear: ClearQueue ["C"],
     }
     playlists: Playlists, PlaylistsOverrides {
         switch_pane: PlaylistsSwitch ["tab"],

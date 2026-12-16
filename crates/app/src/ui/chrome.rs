@@ -23,7 +23,9 @@ fn hinted(page: Page, listed: bool, scannable: bool) -> &'static [Action] {
         // Play's controls are on the page itself.
         Page::Play => &[Action::Quit, Action::Help],
         // Row actions sit in the pane titles, beside what they act on.
-        Page::Queue if listed => &[Action::SwitchPane, Action::Locate, Action::Quit, Action::Help],
+        Page::Queue if listed => {
+            &[Action::SwitchPane, Action::Locate, Action::ClearQueue, Action::Quit, Action::Help]
+        }
         Page::Local => match (listed, scannable) {
             (true, true) => {
                 &[Action::Filter, Action::SaveSmart, Action::Rescan, Action::Quit, Action::Help]

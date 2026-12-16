@@ -93,6 +93,7 @@ pub fn action(action: Action) -> &'static str {
         Action::RemoveNext => "移出插播, 或本轮跳过",
         Action::SwitchPane => "切换窗格",
         Action::Locate => "定位当前曲目",
+        Action::ClearQueue => "清空队列",
         Action::Filter => "筛选",
         Action::SaveSmart => "存为智能歌单",
         Action::PushTrack => "插播",
@@ -579,6 +580,8 @@ pub fn picking_target(confirm: Option<String>) -> Vec<Phrase> {
     phrases
 }
 pub const CONFIRM_TITLE: &str = "确认";
+/// Asks before the queue is emptied: playback stops and the source goes with it.
+pub const CONFIRM_CLEAR_QUEUE: &str = "清空队列并停止播放? ";
 /// Asks before references move to a track picked from the list, which may be an unrelated
 /// song.
 pub fn confirm_relink(from: &str, to: &str) -> String {

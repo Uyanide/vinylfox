@@ -427,6 +427,13 @@ impl Queue {
         true
     }
 
+    /// Drops the source, the stack and the current track; repeat and shuffle stay.
+    pub fn clear(&mut self) {
+        self.replace(Vec::new(), None);
+        self.changes.stack |= self.stack.len() > 0;
+        self.stack.clear();
+    }
+
     pub fn current(&self) -> Option<&Pick> {
         self.current.as_ref()
     }
@@ -769,6 +776,21 @@ mod tests {
         assert_eq!(play(&mut queue, prev), source(3));
         assert_eq!(queue.upcoming().map(|pick| pick.origin), source(1));
         assert_eq!(queue.manual_next().map(|pick| pick.origin), source(1));
+    }
+
+    #[test]
+    fn clear_empties_everything_but_the_modes() {
+        let mut queue = playing(3);
+        queue.set_shuffle(true);
+        queue.set_repeat(Repeat::All);
+        queue.push_next(track(9));
+        queue.take_changes();
+        queue.clear();
+        assert!(queue.is_empty() && queue.current().is_none() && queue.stack().is_empty());
+        assert_eq!(queue.upcoming(), None);
+        assert!(queue.shuffle() && queue.repeat() == Repeat::All);
+        let changes = queue.take_changes();
+        assert!(changes.entries && changes.stack);
     }
 
     #[test]

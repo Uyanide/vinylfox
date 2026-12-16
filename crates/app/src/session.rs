@@ -252,6 +252,13 @@ impl Session {
         self.write(&Snapshots::new(), Some(to));
     }
 
+    /// Empties the queue, which then has no source, and stops.
+    pub fn clear_queue(&mut self) {
+        self.source = None;
+        self.player.clear();
+        self.write(&Snapshots::new(), None);
+    }
+
     pub fn stop(&mut self) {
         self.player.stop();
         self.write(&Snapshots::new(), None);

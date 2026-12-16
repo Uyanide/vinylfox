@@ -124,6 +124,8 @@ pub enum QueueEdit {
     Remove(StackId),
     /// Leaves a source entry out of this pass.
     Skip(EntryId),
+    /// Empties the queue and stops.
+    Clear,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +173,7 @@ pub(crate) fn run(
                 QueueEdit::Push(id) => session.push_entry(id),
                 QueueEdit::Remove(id) => session.remove_next(id),
                 QueueEdit::Skip(id) => session.skip(id),
+                QueueEdit::Clear => session.clear_queue(),
             }
         }
         Command::PlayFilter { tracks, start, name } => {

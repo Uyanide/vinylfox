@@ -17,7 +17,7 @@ use crate::ui::keys::{Action, Keymap};
 use crate::ui::layout::Column;
 use crate::ui::list::List;
 use crate::ui::local::Done;
-use crate::ui::overlay::{AddTo, Overlay};
+use crate::ui::overlay::{AddTo, Confirm, Overlay};
 use crate::ui::page::Page;
 use crate::ui::strings;
 use crate::ui::table::{self, Look};
@@ -168,6 +168,14 @@ impl QueuePage {
         let Some(queue) = session.map(|session| session.player().queue()) else {
             return Done::Page(Outcome::Ignored);
         };
+        if action == Action::ClearQueue {
+            if !listed(session) {
+                return Done::Page(Outcome::Ignored);
+            }
+            let message = strings::CONFIRM_CLEAR_QUEUE.to_owned();
+            let command = Command::Queue(QueueEdit::Clear);
+            return Done::Open(Box::new(Overlay::Confirm(Confirm::new(message, command))));
+        }
         if action == Action::QueueAddTo {
             let next = self.resolve(queue);
             let track = match self.focus {

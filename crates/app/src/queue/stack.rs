@@ -69,6 +69,11 @@ impl Stack {
         retarget(self.entries.iter_mut().map(|entry| &mut entry.track), from, to)
     }
 
+    /// Empties the stack; ids already given out are not given again.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }

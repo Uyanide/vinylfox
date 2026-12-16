@@ -348,6 +348,12 @@ impl Player {
         self.line_up();
     }
 
+    /// Empties the queue and stops.
+    pub fn clear(&mut self) {
+        self.queue.clear();
+        self.stop();
+    }
+
     pub fn stop(&mut self) {
         self.engine.stop();
         self.current = Current::Stopped;
