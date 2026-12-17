@@ -88,7 +88,11 @@ pub fn action(action: Action) -> &'static str {
         Action::PageDown => "下翻页",
         Action::Select => "选中/取消选中",
         Action::Confirm => "确认",
-        Action::AddNext => "插播",
+        Action::Search => "编辑",
+        Action::SwitchSource => "切换来源",
+        Action::Expand => "展开",
+        Action::SearchAddTo => ADD_TO_PLAYLIST,
+        Action::SearchNext | Action::AddNext => "插播",
         Action::RemoveNext => "移出插播, 或本轮跳过",
         Action::SwitchPane => "切换窗格",
         Action::Locate => "定位当前曲目",
@@ -139,6 +143,7 @@ pub fn scope(scope: Scope) -> &'static str {
     match scope {
         Scope::Global => "全局",
         Scope::List => "列表",
+        Scope::Search => page_label(Page::Search),
         Scope::Queue => page_label(Page::Queue),
         Scope::Playlists => page_label(Page::Playlists),
         Scope::Local => page_label(Page::Local),
@@ -326,6 +331,10 @@ pub fn source(source: Option<&Source>) -> String {
         Some(Source::Smart { name, .. }) => format!("智能歌单「{name}」"),
         Some(Source::Deleted { name }) => format!("歌单「{name}」"),
         Some(Source::Filter { name }) => format!("本地「{name}」"),
+        Some(Source::Search { name }) => format!("搜索「{name}」"),
+        Some(Source::Album { name }) => format!("专辑「{name}」"),
+        Some(Source::ArtistHotTracks { name }) => format!("艺术家「{name}」热门曲目"),
+        Some(Source::RemotePlaylist { name }) => format!("歌单「{name}」"),
         Some(Source::Unknown(_)) | None => "队列".to_owned(),
     }
 }
@@ -643,6 +652,57 @@ pub fn unreachable(count: usize) -> String {
 
 pub fn config_file(path: &str) -> String {
     format!("配置文件: {path}")
+}
+
+pub const SEARCH_ESCAPE: &str = "收起分组或返回结果";
+pub const INPUT_SWITCH: &str = "输入时切换来源";
+pub const LOCAL_SEARCH: &str = "支持拼音和拼音首字母";
+pub const NO_HITS: &str = "没有匹配的结果";
+pub const END_INPUT: &str = "结束输入";
+pub const BROWSE: &str = "浏览结果";
+pub const COLLAPSE: &str = "收起";
+pub const BACK: &str = "返回";
+pub const OPEN: &str = "打开";
+pub const RETRY: &str = " 重试";
+pub const FOLDED: &str = "已折叠";
+
+pub fn remote_search() -> String {
+    format!("输入关键词后按 {} 搜索", super::input::SUBMIT_KEY)
+}
+
+pub fn search_failure(error: &provider::Error) -> &'static str {
+    match error {
+        provider::Error::Unplayable(_) => "搜索失败: 内容不可用",
+        provider::Error::Transient(_) => "搜索失败: 服务暂时不可用",
+        provider::Error::Other(_) => "搜索失败, 原因见日志",
+    }
+}
+
+pub fn search_group(kind: provider::SearchKind) -> &'static str {
+    use provider::SearchKind::*;
+    match kind {
+        Tracks => "曲目",
+        Albums => "专辑",
+        Artists => "艺术家",
+        Playlists => "歌单",
+    }
+}
+
+pub fn search_columns(kind: provider::SearchKind, remote: bool) -> &'static [&'static str] {
+    use provider::SearchKind::*;
+    match (kind, remote) {
+        (Albums, false) => &["专辑", "专辑艺术家", "曲目"],
+        (Albums, true) => &["专辑", "专辑艺术家"],
+        (Artists, false) => &["艺术家", "", "曲目"],
+        (Artists, true) => &["艺术家"],
+        (Playlists, false) => &["歌单", "类型", "曲目"],
+        (Playlists, true) => &["歌单", "创建者", "曲目"],
+        (Tracks, _) => &[],
+    }
+}
+
+pub fn search_position(at: usize, total: usize) -> String {
+    format!("{at} / {total}")
 }
 
 #[cfg(test)]

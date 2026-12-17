@@ -197,6 +197,22 @@ impl PlaylistsPage {
         (from != to).then_some(Command::MoveEntry { id, entry, to })
     }
 
+    pub fn summaries(&self) -> &[(Playlist, usize)] {
+        self.summaries.as_deref().unwrap_or_default()
+    }
+
+    pub fn open(&mut self, id: PlaylistId) {
+        if let Some(at) = self
+            .rows()
+            .iter()
+            .position(|row| matches!(row, Row::Playlist(i) if self.id(*i) == Some(id)))
+        {
+            self.list.select(at);
+            self.anchor = Some(id);
+            self.focus = Pane::Entries;
+        }
+    }
+
     /// Puts the cursor on playlist `id` once the list holds it, in the list pane.
     pub fn select(&mut self, id: PlaylistId) {
         self.anchor = Some(id);
@@ -284,7 +300,7 @@ impl PlaylistsPage {
             }
             // Pushed, it would only be skipped with a notice when its turn comes.
             Action::PushEntry if unplayable(row) => Done::Refuse(strings::NOT_PUSHABLE),
-            Action::PushEntry => page(Outcome::Run(Command::PushTrack(entry.track))),
+            Action::PushEntry => page(Outcome::Run(Command::PushTrack(entry.track, entry.info))),
             Action::EntryAddTo => {
                 if self.targets(Some(id)).is_some_and(|targets| targets.is_empty()) {
                     return Done::Refuse(strings::NO_OTHER_PLAYLISTS);

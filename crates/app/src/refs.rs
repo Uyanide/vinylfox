@@ -23,14 +23,7 @@ const REFERENCING: &[(&str, &str)] = &[
     ("playback_state", "current_ref"),
 ];
 
-/// What a track of another provider looked like when it was referenced.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct TrackInfo {
-    pub title: Option<String>,
-    pub artists: Vec<String>,
-    pub album: Option<String>,
-    pub duration: Option<Duration>,
-}
+pub use provider::TrackInfo;
 
 /// A list's length.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

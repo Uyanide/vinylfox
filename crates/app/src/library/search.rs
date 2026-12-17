@@ -1,23 +1,38 @@
 //! In-memory search over track titles, artists and albums.
 //!
 //! Matching is [`text::contains`]: folded text, pinyin included.
-#![cfg_attr(not(test), expect(dead_code, reason = "first caller of queries is the search view"))]
 
 use std::collections::HashMap;
 
 use anyhow::Result;
 use rusqlite::Connection;
 
-use super::filter::{ORDERED_TRACKS, TRACK_ORDER};
+use super::filter::{ORDERED_TRACKS, TRACK_ORDER, Value};
 use super::index::file_stem;
 use crate::text::{self, MAX_TERM};
 
 /// Rows to index, each list in library order.
 #[derive(Debug, Default)]
 pub struct Rows {
-    pub artists: Vec<(i64, String)>,
-    pub albums: Vec<(i64, String)>,
+    pub artists: Vec<Named>,
+    pub albums: Vec<Named>,
     pub tracks: Vec<TrackRow>,
+    credits: HashMap<i64, Vec<i64>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub id: i64,
+    pub name: String,
+    pub filter: Value,
+    pub artists: Vec<String>,
+    pub count: usize,
+}
+
+impl Named {
+    fn new(id: i64, name: String, filter: Value) -> Self {
+        Self { id, name, filter, artists: Vec::new(), count: 0 }
+    }
 }
 
 #[derive(Debug)]
@@ -33,14 +48,17 @@ pub struct SearchIndex {
     artists: Vec<Entry>,
     albums: Vec<Entry>,
     tracks: Vec<TrackEntry>,
+    artist_rows: Vec<Named>,
+    album_rows: Vec<Named>,
+    album_artists: Vec<Vec<usize>>,
 }
 
-/// Matching ids, best match first, then in library order.
+/// Matching rows, best match first, then in library order.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Hits {
     pub tracks: Vec<i64>,
-    pub albums: Vec<i64>,
-    pub artists: Vec<i64>,
+    pub albums: Vec<Named>,
+    pub artists: Vec<Named>,
 }
 
 #[derive(Debug)]
@@ -71,19 +89,30 @@ impl SearchIndex {
     /// Reads every artist, album and track, the latter in library order; missing and broken
     /// tracks stay searchable.
     pub fn load(conn: &Connection) -> Result<Self> {
-        let pairs = |sql: &str| -> Result<Vec<(i64, String)>> {
-            let mut stmt = conn.prepare(sql)?;
-            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
-        };
-        let artists = pairs("SELECT id, name FROM artists ORDER BY key")?;
-        let albums = pairs(
-            "SELECT al.id, al.title FROM albums al \
+        let mut stmt = conn.prepare("SELECT id, name, key FROM artists ORDER BY key")?;
+        let artists = stmt
+            .query_map([], |row| {
+                Ok(Named::new(row.get(0)?, row.get(1)?, Value::Artist(row.get(2)?)))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut stmt = conn.prepare(
+            "SELECT al.id, al.title, al.group_key FROM albums al \
              LEFT JOIN album_artists aa ON aa.album_id = al.id AND aa.position = 0 \
              LEFT JOIN artists aar ON aar.id = aa.artist_id \
              ORDER BY aar.key NULLS LAST, al.group_key",
         )?;
-
+        let albums = stmt
+            .query_map([], |row| {
+                Ok(Named::new(row.get(0)?, row.get(1)?, Value::Album(row.get(2)?)))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut credits: HashMap<i64, Vec<i64>> = HashMap::new();
+        let mut stmt = conn
+            .prepare("SELECT album_id, artist_id FROM album_artists ORDER BY album_id, position")?;
+        for row in stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))? {
+            let (album, artist) = row?;
+            credits.entry(album).or_default().push(artist);
+        }
         let mut track_artists: HashMap<i64, Vec<i64>> = HashMap::new();
         let mut stmt = conn
             .prepare("SELECT track_id, artist_id FROM track_artists ORDER BY track_id, position")?;
@@ -108,18 +137,18 @@ impl SearchIndex {
         for track in &mut tracks {
             track.artists = track_artists.remove(&track.id).unwrap_or_default();
         }
-        Ok(Self::build(Rows { artists, albums, tracks }))
+        Ok(Self::build(Rows { artists, albums, tracks, credits }))
     }
 
-    pub fn build(rows: Rows) -> Self {
-        let entry = |(id, name): &(i64, String)| Entry { id: *id, text: text::joined(name) };
+    fn build(mut rows: Rows) -> Self {
+        let entry = |row: &Named| Entry { id: row.id, text: text::joined(&row.name) };
         let artists: Vec<Entry> = rows.artists.iter().map(entry).collect();
         let albums: Vec<Entry> = rows.albums.iter().map(entry).collect();
         let positions = |entries: &[Entry]| -> HashMap<i64, u32> {
             (0..).zip(entries).map(|(at, entry)| (entry.id, at)).collect()
         };
         let (artist_at, album_at) = (positions(&artists), positions(&albums));
-        let tracks = rows
+        let tracks: Vec<TrackEntry> = rows
             .tracks
             .into_iter()
             .map(|track| TrackEntry {
@@ -128,7 +157,42 @@ impl SearchIndex {
                 album: track.album.and_then(|id| album_at.get(&id).copied()),
             })
             .collect();
-        Self { artists, albums, tracks }
+        for track in &tracks {
+            for &at in &track.artists {
+                rows.artists[at as usize].count += 1;
+            }
+            if let Some(at) = track.album {
+                rows.albums[at as usize].count += 1;
+            }
+        }
+        let mut album_artists = Vec::new();
+        let mut counts = vec![0; artists.len()];
+        for album in &mut rows.albums {
+            let mut positions = Vec::new();
+            for id in rows.credits.get(&album.id).into_iter().flatten() {
+                let at = artist_at[id] as usize;
+                positions.push(at);
+                album.artists.push(rows.artists[at].name.clone());
+                counts[at] += album.count;
+            }
+            album_artists.push(positions);
+        }
+        for (artist, count) in rows.artists.iter_mut().zip(counts) {
+            if artist.count == 0
+                && let Value::Artist(key) = &artist.filter
+            {
+                artist.filter = Value::AlbumArtist(key.clone());
+                artist.count = count;
+            }
+        }
+        Self {
+            artists,
+            albums,
+            tracks,
+            album_artists,
+            artist_rows: rows.artists,
+            album_rows: rows.albums,
+        }
     }
 
     pub fn track_count(&self) -> usize {
@@ -150,16 +214,16 @@ impl SearchIndex {
                 .map(|term| entries.iter().map(|entry| text::contains(&entry.text, term)).collect())
                 .collect()
         };
-        let (artist_hits, album_hits) = (named(&self.artists), named(&self.albums));
+        let (artist_hits, mut album_hits) = (named(&self.artists), named(&self.albums));
 
-        let ranked = |entries: &[Entry], hits: &[Vec<bool>]| -> Vec<i64> {
-            let mut found: Vec<(Rank, i64)> = (0..entries.len())
+        let ranked = |entries: &[Entry], hits: &[Vec<bool>], rows: &[Named]| -> Vec<Named> {
+            let mut found: Vec<(Rank, usize)> = (0..entries.len())
                 .filter(|&at| hits.iter().all(|term| term[at]))
-                .map(|at| (rank(&entries[at].text, &whole), entries[at].id))
+                .map(|at| (rank(&entries[at].text, &whole), at))
                 .collect();
             // Stable, so equal ranks keep library order.
             found.sort_by_key(|(rank, _)| *rank);
-            found.into_iter().map(|(_, id)| id).collect()
+            found.into_iter().map(|(_, at)| rows[at].clone()).collect()
         };
         let mut tracks: Vec<(Rank, i64)> = self
             .tracks
@@ -174,10 +238,16 @@ impl SearchIndex {
             .map(|track| (rank(&track.entry.text, &whole), track.entry.id))
             .collect();
         tracks.sort_by_key(|(rank, _)| *rank);
+        // Only albums match their album artists. Track terms use the album title alone.
+        for (albums, artists) in album_hits.iter_mut().zip(&artist_hits) {
+            for (hit, credits) in albums.iter_mut().zip(&self.album_artists) {
+                *hit |= credits.iter().any(|&at| artists[at]);
+            }
+        }
         Hits {
             tracks: tracks.into_iter().map(|(_, id)| id).collect(),
-            albums: ranked(&self.albums, &album_hits),
-            artists: ranked(&self.artists, &artist_hits),
+            albums: ranked(&self.albums, &album_hits, &self.album_rows),
+            artists: ranked(&self.artists, &artist_hits, &self.artist_rows),
         }
     }
 }
@@ -248,8 +318,9 @@ mod tests {
     #[test]
     fn terms_match_across_fields_and_rank() {
         let rows = Rows {
-            artists: vec![(10, "周杰倫".into())],
-            albums: vec![(20, "叶惠美".into())],
+            artists: vec![Named::new(10, "周杰倫".into(), Value::Artist("周杰倫".into()))],
+            albums: vec![Named::new(20, "叶惠美".into(), Value::Album(vec![]))],
+            credits: HashMap::from([(20, vec![10])]),
             tracks: vec![
                 TrackRow { id: 1, title: "晴天 (Live)".into(), artists: vec![10], album: None },
                 TrackRow { id: 2, title: "晴天".into(), artists: vec![10], album: Some(20) },
@@ -263,7 +334,9 @@ mod tests {
         assert_eq!(index.search("yhm 晴天").tracks, [2], "album and title terms");
         assert_eq!(index.search("qingtian").tracks, [2, 1, 4], "exact, prefix, inside");
         let hits = index.search("zhou");
-        assert_eq!((hits.artists, hits.tracks), (vec![10], vec![1, 2]));
+        assert_eq!(hits.artists[0].id, 10);
+        assert_eq!(hits.tracks, [1, 2]);
+        assert_eq!(index.search("zjl yhm").albums[0].id, 20);
         assert_eq!(index.search(" ~ ").tracks, [] as [i64; 0], "nothing left to match");
     }
 

@@ -34,8 +34,13 @@ pub enum Command {
         start: Option<i64>,
         name: String,
     },
+    PlaySearch {
+        tracks: Vec<provider::SearchTrack>,
+        start: usize,
+        source: crate::state::Source,
+    },
     /// Queues a track to play next.
-    PushTrack(TrackRef),
+    PushTrack(TrackRef, Option<provider::TrackInfo>),
     SaveSmart {
         name: String,
         filter: Box<FilterSet>,
@@ -61,7 +66,7 @@ pub enum Command {
     AddToPlaylist {
         id: PlaylistId,
         name: String,
-        tracks: Vec<TrackRef>,
+        tracks: Vec<(TrackRef, Option<provider::TrackInfo>)>,
     },
     RemoveEntry {
         id: PlaylistId,
@@ -181,9 +186,14 @@ pub(crate) fn run(
                 session.play_filter(&tracks.0, start, name);
             }
         }
-        Command::PushTrack(track) => {
+        Command::PlaySearch { tracks, start, source } => {
             if let Some(session) = session {
-                session.push_next(track, None);
+                session.play_search(tracks, start, source);
+            }
+        }
+        Command::PushTrack(track, info) => {
+            if let Some(session) = session {
+                session.push_next(track, info);
             }
         }
         Command::SaveSmart { name, filter } => {
@@ -218,10 +228,7 @@ pub(crate) fn run(
             return told(deleted.map(|()| name), Feedback::Deleted);
         }
         Command::AddToPlaylist { id, name, tracks } => {
-            let added = edit(session, store, id, move |conn| {
-                let tracks: Vec<_> = tracks.into_iter().map(|track| (track, None)).collect();
-                playlists::add(conn, id, &tracks)
-            });
+            let added = edit(session, store, id, move |conn| playlists::add(conn, id, &tracks));
             return told(added, |added| Feedback::Added { name, added });
         }
         Command::RemoveEntry { id, entry } => {

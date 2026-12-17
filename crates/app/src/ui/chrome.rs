@@ -43,10 +43,7 @@ fn hinted(page: Page, listed: bool, scannable: bool) -> &'static [Action] {
 
 /// What a page box's bottom border carries besides the page's key hints.
 pub struct Footer {
-    /// Whether the page lists anything, which keys it hints at depend on.
-    pub listed: bool,
-    /// Whether the library has roots to rescan.
-    pub scannable: bool,
+    pub hints: Vec<(String, &'static str)>,
     /// Shown at the right, ahead of the hints.
     pub counts: Option<String>,
 }
@@ -114,7 +111,7 @@ pub fn page_box(
         put(frame, line, x, area.bottom() - 1, area.right());
         hints_end = x.saturating_sub(LABEL_GAP);
     }
-    box_hints(frame, area, hinted(page, footer.listed, footer.scannable), keymap, theme, hints_end);
+    box_hints(frame, area, footer.hints, theme, hints_end);
     inner
 }
 
@@ -155,7 +152,7 @@ pub fn play(
 ) -> Rect {
     tabs(frame, area, Page::Play, keymap, theme, targets);
     let right = area.right().saturating_sub(LABEL_INSET);
-    box_hints(frame, area, hinted(Page::Play, true, true), keymap, theme, right);
+    box_hints(frame, area, hints(Page::Play, true, true, keymap), theme, right);
     Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area }
 }
 
@@ -190,21 +187,30 @@ fn tabs(
     }
 }
 
-/// The key hints of `actions` on `area`'s bottom row, those that fit before `right`.
+pub fn hints(
+    page: Page,
+    listed: bool,
+    scannable: bool,
+    keymap: &Keymap,
+) -> Vec<(String, &'static str)> {
+    hinted(page, listed, scannable)
+        .iter()
+        .filter_map(|&action| {
+            keymap.keys(action).first().map(|key| (key.to_string(), strings::action(action)))
+        })
+        .collect()
+}
+
 fn box_hints(
     frame: &mut Frame,
     area: Rect,
-    actions: &[Action],
-    keymap: &Keymap,
+    items: Vec<(String, &'static str)>,
     theme: Theme,
     right: u16,
 ) {
-    let items = actions.iter().filter_map(|&action| {
-        keymap.keys(action).first().map(|key| (key.to_string(), strings::action(action)))
-    });
     let x = area.x + LABEL_INSET;
     let room = right.saturating_sub(x).saturating_sub(2 * LABEL_PADDING);
-    let spans = fitting(items, room, theme, true);
+    let spans = fitting(items.into_iter(), room, theme, true);
     if !spans.is_empty() {
         put(frame, padded(spans).style(theme.text()), x, area.bottom() - 1, right);
     }
@@ -278,4 +284,47 @@ pub fn put(frame: &mut Frame, line: Line<'_>, x: u16, y: u16, right: u16) -> u16
 
 fn width(line: &Line<'_>) -> u16 {
     u16::try_from(line.width()).unwrap_or(u16::MAX)
+}
+/// A pane's title, on a line that splits the page box above the pane: its name and state on
+/// the left, the hints for its cursor's row on the right, dimmed while out of focus.
+pub struct Title {
+    pub name: String,
+    pub state: String,
+    pub focused: bool,
+}
+
+impl Title {
+    pub fn draw(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        y: u16,
+        hints: impl Iterator<Item = (String, &'static str)>,
+        theme: Theme,
+    ) {
+        let line = split(frame, area, y, theme);
+        let (left, right) = (line.x + LABEL_INSET, line.right().saturating_sub(LABEL_INSET));
+        let style = if self.focused { theme.heading() } else { theme.text() };
+        let state = &self.state;
+        let state_width = match state.is_empty() {
+            true => 0,
+            false => GAP.saturating_add(u16::try_from(text::width(state)).unwrap_or(u16::MAX)),
+        };
+        // The name gives way first: the state is short and says what the source is.
+        let room = right.saturating_sub(left + 2 * LABEL_PADDING).saturating_sub(state_width);
+        let mut spans = vec![Span::styled(text::fit(&self.name, room), style)];
+        if !state.is_empty() {
+            spans.push(Span::raw(" ".repeat(GAP.into())));
+            spans.push(Span::styled(state.clone(), theme.detail()));
+        }
+        let end = put(frame, padded(spans), left, y, right);
+        let room = right.saturating_sub(end + LABEL_GAP + 2 * LABEL_PADDING);
+        let hints = fitting(hints, room, theme, self.focused);
+        if hints.is_empty() {
+            return;
+        }
+        let hints = padded(hints);
+        let width = u16::try_from(hints.width()).unwrap_or(0);
+        put(frame, hints, right.saturating_sub(width), y, right);
+    }
 }

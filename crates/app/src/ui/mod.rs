@@ -18,6 +18,7 @@ mod page;
 mod play;
 mod playlists;
 mod queue;
+mod search;
 pub mod strings;
 mod table;
 mod text;
@@ -36,7 +37,7 @@ use crate::library::SyncReport;
 use crate::library::catalog::{Catalog, Filtered};
 use crate::nowplaying::Candidate;
 use crate::nowplaying::Details;
-use crate::player::{Phase, ProviderNames};
+use crate::player::{Phase, Providers};
 use crate::playlists::{Entry, Playlist, PlaylistId, Refusal};
 use crate::refs::Total;
 use crate::rows::Rows;
@@ -46,7 +47,7 @@ use crate::ui::help::Help;
 use crate::ui::key::Key;
 use crate::ui::keys::{Action, Keymap, Scope};
 use crate::ui::layout::{CARD_WIDTH, MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
-use crate::ui::layout::{Column, LIBRARY_TABLE, TRACK_TABLE};
+use crate::ui::layout::{Column, SINGLE_SOURCE_TABLE, TRACK_TABLE};
 use crate::ui::local::{Done, LocalPage};
 use crate::ui::mouse::{Target, Targets};
 use crate::ui::notice::{Notices, Tone};
@@ -100,6 +101,7 @@ pub struct Ui {
     targets: Targets,
     live_bitrate: LiveBitrate,
     queue: QueuePage,
+    search: search::Search,
     playlists: PlaylistsPage,
     /// A command to run ahead of the next key's.
     queued: Option<Command>,
@@ -126,9 +128,9 @@ impl Ui {
         config: &UiConfig,
         keymap: Keymap,
         config_file: &Path,
-        providers: &ProviderNames,
+        providers: &Providers,
     ) -> Self {
-        let names = providers.values().copied().chain([strings::column(Column::Source)]);
+        let names = providers.values().map(|p| p.name()).chain([strings::column(Column::Source)]);
         let source_width = names.map(text::width).max().unwrap_or(0);
         Self {
             page: Page::Play,
@@ -145,6 +147,7 @@ impl Ui {
             targets: Targets::default(),
             live_bitrate: LiveBitrate::default(),
             queue: QueuePage::default(),
+            search: search::Search::new(providers),
             playlists: PlaylistsPage::new(),
             queued: None,
             local: LocalPage::default(),
@@ -216,6 +219,11 @@ impl Ui {
                 }
             };
         }
+        if self.page == Page::Search
+            && let Some(outcome) = self.search.fixed(key)
+        {
+            return outcome;
+        }
         if self.page == Page::Local && key.code() == crossterm::event::KeyCode::Esc {
             let changed = self.local.cancel() || self.local.unmark();
             return if changed { Outcome::Redraw } else { Outcome::Ignored };
@@ -231,6 +239,8 @@ impl Ui {
         let rows = view.rows.unwrap_or(&NO_ROWS);
         let done = if self.page == Page::Queue && matches!(scope, Scope::List | Scope::Queue) {
             self.queue.key(action, view.session, rows)
+        } else if self.page == Page::Search && matches!(scope, Scope::List | Scope::Search) {
+            self.search.key(action, rows)
         } else if self.page == Page::Playlists && matches!(scope, Scope::List | Scope::Playlists) {
             self.playlists.key(action, rows, now)
         } else if self.page == Page::Local
@@ -243,6 +253,14 @@ impl Ui {
         };
         match done {
             Done::Page(outcome) => outcome,
+            Done::Local(value) => {
+                self.local.open(value);
+                self.show(Page::Local)
+            }
+            Done::Playlist(id) => {
+                self.playlists.open(id);
+                self.show(Page::Playlists)
+            }
             Done::Open(overlay) => self.open(*overlay),
             Done::Refuse(text) => {
                 self.notify(text.to_owned(), Tone::Attention, now);
@@ -294,7 +312,8 @@ impl Ui {
             Action::PagePlaylists => self.show(Page::Playlists),
             Action::PageLocal => self.show(Page::Local),
             Action::Quit => Outcome::Quit,
-            Action::Help => self.open(Overlay::Help(Help::new(&self.config_file))),
+            Action::Help => self
+                .open(Overlay::Help(Help::new(&self.config_file, self.search.multiple_sources()))),
             Action::PlayPause => playback(Playback::PlayPause),
             Action::Next => playback(Playback::Next),
             Action::Previous => playback(Playback::Previous),
@@ -314,7 +333,12 @@ impl Ui {
                 Outcome::Run(Command::Rescan)
             }
             // The pages take their own keys before they get here.
-            Action::AddNext
+            Action::Search
+            | Action::SwitchSource
+            | Action::Expand
+            | Action::SearchNext
+            | Action::SearchAddTo
+            | Action::AddNext
             | Action::RemoveNext
             | Action::SwitchPane
             | Action::Locate
@@ -357,6 +381,7 @@ impl Ui {
     /// actions.
     pub fn paste(&mut self, text: &str) -> Outcome {
         let pasted = match &mut self.overlay {
+            None if self.page == Page::Search => self.search.paste(text),
             Some(Overlay::Help(help)) => help.paste(text),
             Some(Overlay::Filter(dialog)) => dialog.paste(text),
             Some(Overlay::Prompt(prompt)) => {
@@ -378,6 +403,20 @@ impl Ui {
         // The mouse is ignored while it is open; what was hovered no longer is.
         self.targets.point(None);
         Outcome::Redraw
+    }
+
+    pub fn set_index(&mut self, index: std::sync::Arc<crate::library::search::SearchIndex>) {
+        self.search.set_index(index);
+    }
+
+    pub fn search_requests(&mut self) -> Vec<crate::search::Request> {
+        self.search.requests(self.playlists.summaries())
+    }
+
+    pub fn searched(&mut self, reply: crate::search::Reply, now: Instant) {
+        if let Some(message) = self.search.received(reply) {
+            self.notify(message.into(), Tone::Attention, now);
+        }
     }
 
     pub fn set_catalog(&mut self, catalog: std::sync::Arc<Catalog>) {
@@ -406,6 +445,7 @@ impl Ui {
     /// Takes the playlists read by request `seq`; an open picker chooses from them.
     pub fn playlists_listed(&mut self, seq: u64, summaries: Vec<(Playlist, usize)>) {
         self.playlists.listed(seq, summaries);
+        self.search.lists_changed();
         if let Some(Overlay::AddTo(picker)) = &mut self.overlay
             && let Some(targets) = self.playlists.targets(picker.except())
         {
@@ -494,6 +534,9 @@ impl Ui {
             self.local.cancel();
         }
         self.page = page;
+        if page == Page::Search {
+            self.search.show();
+        }
         if page == Page::Queue {
             self.queue.locate();
         }
@@ -568,8 +611,11 @@ impl Ui {
         } else {
             let list_pane = self.page == Page::Playlists;
             let tabs = chrome::tabs_width(&self.keymap);
-            let columns: &[Column] =
-                if self.page == Page::Local { &LIBRARY_TABLE } else { &TRACK_TABLE };
+            let columns: &[Column] = match self.page {
+                Page::Local => &SINGLE_SOURCE_TABLE,
+                Page::Search => self.search.columns(),
+                _ => &TRACK_TABLE,
+            };
             let plan = layout::plan(area.width, columns, self.source_width, list_pane, tabs);
             let page_area = if plan.card {
                 let [card, rest] =
@@ -598,13 +644,18 @@ impl Ui {
                 }),
                 _ => None,
             };
+            let hints = if self.page == Page::Search {
+                self.search.prepare(page_area.height - 2, &self.keymap)
+            } else {
+                chrome::hints(self.page, listed, self.local.scannable(), &self.keymap)
+            };
             let inner = chrome::page_box(
                 frame,
                 page_area,
                 self.page,
                 &self.keymap,
                 self.theme,
-                chrome::Footer { listed, scannable: self.local.scannable(), counts },
+                chrome::Footer { hints, counts },
                 &mut self.targets,
             );
             let content = inner.inner(Margin::new(CONTENT_INSET, 0));
@@ -627,6 +678,16 @@ impl Ui {
                     keymap,
                     theme,
                     wanted,
+                );
+            } else if self.page == Page::Search {
+                self.search.draw(
+                    frame,
+                    content,
+                    &plan.columns,
+                    view,
+                    &self.keymap,
+                    self.theme,
+                    &mut self.wanted,
                 );
             } else if self.page == Page::Local {
                 let rows = view.rows.unwrap_or(&NO_ROWS);

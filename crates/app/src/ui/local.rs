@@ -78,6 +78,8 @@ pub struct Request {
 /// What a key did on the page: as any page's, or an overlay to open.
 pub enum Done {
     Page(Outcome),
+    Local(Value),
+    Playlist(crate::playlists::PlaylistId),
     Open(Box<Overlay>),
     /// Tells why the key did nothing.
     Refuse(&'static str),
@@ -139,6 +141,13 @@ impl LocalPage {
     pub fn choices(&self, dimension: Dimension) -> &[Choice] {
         let at = Dimension::ALL.iter().position(|&each| each == dimension).unwrap_or(0);
         self.shown.as_ref().and_then(|shown| shown.choices.get(at)).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn open(&mut self, value: Value) {
+        self.filter = FilterSet::default();
+        self.shown = None;
+        self.marked.clear();
+        self.toggle(value);
     }
 
     pub fn toggle(&mut self, value: Value) {
@@ -239,7 +248,9 @@ impl LocalPage {
             Action::PushTrack => match track {
                 // Pushed, it would only be skipped with a notice when its turn comes.
                 Some(_) if !picking && unplayable(row) => Done::Refuse(strings::NOT_PUSHABLE),
-                Some(id) if !picking => page(Outcome::Run(Command::PushTrack(refs::local(id)))),
+                Some(id) if !picking => {
+                    page(Outcome::Run(Command::PushTrack(refs::local(id), None)))
+                }
                 _ => page(Outcome::Ignored),
             },
             Action::Select => {

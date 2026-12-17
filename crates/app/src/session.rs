@@ -98,6 +98,20 @@ impl Session {
         self.start(tracks.iter().map(entry).collect(), start, Some(Source::Filter { name }));
     }
 
+    pub fn play_search(
+        &mut self,
+        tracks: Vec<provider::SearchTrack>,
+        start: usize,
+        source: Source,
+    ) {
+        // The same track can appear twice in a collection. Each position needs its own id.
+        let entries = (1..)
+            .zip(tracks)
+            .map(|(id, item)| Entry { id: EntryId(id), track: item.track, info: item.info })
+            .collect();
+        self.start(entries, Some(EntryId(start as u64 + 1)), Some(source));
+    }
+
     fn start(&mut self, entries: Vec<Entry>, start: Option<EntryId>, source: Option<Source>) {
         let (entries, snapshots) = split(entries);
         self.source = source;

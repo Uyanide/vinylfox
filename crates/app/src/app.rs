@@ -47,7 +47,7 @@ pub fn run(store: Store, db: &Path, config: &Config, config_file: &Path) -> Resu
     let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
     let providers = Providers::from([(local.id(), local)]);
     let names = player::provider_names(&providers);
-    let mut session = start_playback(&store, providers, &config.playback, &runtime, &tx);
+    let mut session = start_playback(&store, providers.clone(), &config.playback, &runtime, &tx);
     let stop = Arc::new(AtomicBool::new(false));
     let lookup_tx = tx.clone();
     let loop_tx = tx.clone();
@@ -56,7 +56,7 @@ pub fn run(store: Store, db: &Path, config: &Config, config_file: &Path) -> Resu
         .and_then(|mut tui| {
             // Input starts only once raw mode is on.
             let result = event::spawn_input(tx, Arc::clone(&stop)).and_then(|input| {
-                let mut ui = Ui::new(&config.ui, config.keymap.clone(), config_file, &names);
+                let mut ui = Ui::new(&config.ui, config.keymap.clone(), config_file, &providers);
                 let lookup = store::open_reader(db)
                     .map(|conn| Lookup::new(conn, names, runtime.handle().clone(), lookup_tx));
                 let handle = store.handle();
@@ -173,6 +173,9 @@ fn event_loop(
         let now = Instant::now();
         dirty |= animating && now >= next_frame;
         if dirty {
+            for request in ui.search_requests() {
+                lookup.search(request);
+            }
             let view =
                 view(session.as_deref(), current.as_ref(), details.as_ref(), &rows, shown_total);
             terminal::draw(tui, &mut last_frame, |frame| ui.draw(frame, &view, now))?;
@@ -213,7 +216,12 @@ fn event_loop(
         }
         match event {
             Ok(AppEvent::Resize) => dirty = true,
-            Ok(AppEvent::LibraryChanged { catalog, .. }) => {
+            Ok(AppEvent::Searched(reply)) => {
+                ui.searched(reply, now);
+                dirty = true;
+            }
+            Ok(AppEvent::LibraryChanged { catalog, index }) => {
+                ui.set_index(index);
                 ui.set_catalog(catalog);
                 // Smart playlists follow the library; lost tracks change their marks.
                 ui.playlists_changed();

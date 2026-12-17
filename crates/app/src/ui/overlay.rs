@@ -217,7 +217,7 @@ impl Prompt {
 pub struct AddTo {
     /// What is added, as the head line says it.
     head: String,
-    tracks: Vec<TrackRef>,
+    tracks: Vec<(TrackRef, Option<provider::TrackInfo>)>,
     /// The playlist the tracks are shown in, left out of the choices.
     except: Option<PlaylistId>,
     /// `None` until the playlists are read.
@@ -227,7 +227,18 @@ pub struct AddTo {
 
 impl AddTo {
     pub fn new(head: String, tracks: Vec<TrackRef>, except: Option<PlaylistId>) -> Self {
+        let tracks = tracks.into_iter().map(|track| (track, None)).collect();
         Self { head, tracks, except, targets: None, list: List::default() }
+    }
+
+    pub fn search(head: String, item: provider::SearchTrack) -> Self {
+        Self {
+            head,
+            tracks: vec![(item.track, item.info)],
+            except: None,
+            targets: None,
+            list: List::default(),
+        }
     }
 
     pub fn except(&self) -> Option<PlaylistId> {

@@ -29,6 +29,7 @@ pub struct Help {
     /// Rows the last draw had room for; paging moves by it.
     viewport: Cell<usize>,
     config_file: PathBuf,
+    multiple_sources: bool,
 }
 
 /// One row of the listing.
@@ -48,13 +49,14 @@ enum Row {
 }
 
 impl Help {
-    pub fn new(config_file: &Path) -> Self {
+    pub fn new(config_file: &Path, multiple_sources: bool) -> Self {
         Self {
             query: Input::default(),
             focused: false,
             scroll: 0,
             viewport: Cell::new(1),
             config_file: config_file.to_owned(),
+            multiple_sources,
         }
     }
 
@@ -72,7 +74,9 @@ impl Help {
         }
         let action = keymap.action(Scope::HelpOverlay, key).or(keymap.action(Scope::List, key));
         let page_rows = self.viewport.get().max(1);
-        let last = rows(page, keymap, self.query.text()).len().saturating_sub(page_rows);
+        let last = rows(page, keymap, self.query.text(), self.multiple_sources)
+            .len()
+            .saturating_sub(page_rows);
         self.scroll = match action {
             Some(Action::HelpClose) => return Outcome::Close,
             Some(Action::HelpSearch) => {
@@ -112,14 +116,14 @@ impl Help {
             table = overlay::top_line(frame, inner, line);
         }
 
-        let rows = rows(page, keymap, self.query.text());
+        let rows = rows(page, keymap, self.query.text(), self.multiple_sources);
         self.viewport.set(usize::from(table.height));
         if rows.is_empty() {
             frame.render_widget(Line::from(strings::NO_MATCHING_KEYS).style(theme.text()), table);
             return;
         }
         // Widths from every row, so columns stay put while the query changes.
-        let all = self::rows(page, keymap, "");
+        let all = self::rows(page, keymap, "", self.multiple_sources);
         let widest = |pick: fn(&Row) -> usize| all.iter().map(pick).max().unwrap_or(0);
         let keys_width = cells(widest(|row| match row {
             Row::Binding { keys, .. } => Line::from(keys.as_str()).width(),
@@ -164,7 +168,7 @@ impl Help {
 
 /// Sections in order: the current page, global, list, the other pages in page order,
 /// overlays, the fixed input keys; with a query, only matching rows and their sections.
-fn rows(page: Page, keymap: &Keymap, query: &str) -> Vec<Row> {
+fn rows(page: Page, keymap: &Keymap, query: &str, multiple_sources: bool) -> Vec<Row> {
     let current = Scope::of_page(page);
     let mut scopes: Vec<Scope> = current.into_iter().collect();
     scopes.extend([Scope::Global, Scope::List]);
@@ -186,13 +190,21 @@ fn rows(page: Page, keymap: &Keymap, query: &str) -> Vec<Row> {
     for scope in scopes {
         let mut bindings: Vec<Row> = Action::ALL
             .iter()
-            .filter(|action| action.scope() == scope)
+            .filter(|action| {
+                action.scope() == scope && (multiple_sources || **action != Action::SwitchSource)
+            })
             .map(|&action| Row::Binding {
                 keys: joined(keymap.keys(action)),
                 description: strings::action(action),
                 config_key: action.config_key(),
             })
             .collect();
+        if scope == Scope::Search {
+            bindings.push(fixed(KeyCode::Esc, strings::SEARCH_ESCAPE));
+            if multiple_sources {
+                bindings.push(fixed(KeyCode::Tab, strings::INPUT_SWITCH));
+            }
+        }
         if scope.is_overlay() {
             bindings.push(fixed(KeyCode::Esc, strings::CLOSE));
         }
@@ -253,7 +265,7 @@ mod tests {
     use super::*;
 
     fn descriptions(page: Page, query: &str) -> Vec<&'static str> {
-        rows(page, &Keymap::default(), query)
+        rows(page, &Keymap::default(), query, false)
             .into_iter()
             .filter_map(|row| match row {
                 Row::Binding { description, .. } => Some(description),
@@ -273,7 +285,7 @@ mod tests {
 
     #[test]
     fn current_page_comes_first() {
-        let rows = rows(Page::Local, &Keymap::default(), "");
+        let rows = rows(Page::Local, &Keymap::default(), "", false);
         assert!(matches!(rows[0], Row::Section { current: true, .. }));
         assert!(
             matches!(&rows[1], Row::Binding { config_key, .. } if config_key == "keybindings.local.filter")

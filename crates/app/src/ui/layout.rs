@@ -88,8 +88,8 @@ pub const TRACK_TABLE: [Column; 6] = [
     Column::Source,
     Column::Quality,
 ];
-/// The columns of a list that holds library tracks only, whose source goes without saying.
-pub const LIBRARY_TABLE: [Column; 5] =
+/// The columns of a list that holds tracks of one source named elsewhere.
+pub const SINGLE_SOURCE_TABLE: [Column; 5] =
     [Column::Title, Column::Artist, Column::Album, Column::Duration, Column::Quality];
 
 /// Hides parts in `HIDE_ORDER` until the page's `columns` (and list pane, when it has one)
@@ -171,7 +171,9 @@ mod tests {
     #[test]
     fn wider_never_shows_less() {
         for (min_box, list_pane) in [(0, false), (TABS, false), (TABS, true)] {
-            for (columns, source) in [(&ALL[..], SOURCE), (&ALL, 12), (&LIBRARY_TABLE, SOURCE)] {
+            for (columns, source) in
+                [(&ALL[..], SOURCE), (&ALL, 12), (&SINGLE_SOURCE_TABLE, SOURCE)]
+            {
                 wider_never_shows_less_with(columns, source, min_box, list_pane);
             }
         }

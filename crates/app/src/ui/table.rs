@@ -41,7 +41,13 @@ pub fn header(frame: &mut Frame, area: Rect, y: u16, columns: &[(Column, u16)], 
     let band = Rect { x: area.x + GUTTER, y, height: 1, width: area.width.saturating_sub(GUTTER) };
     frame.buffer_mut().set_style(band, theme.table_header());
     let cells = columns.iter().map(|&(column, _)| vec![Span::raw(strings::column(column))]);
-    draw(frame, area, y, columns, cells, |_| theme.table_header(), theme.header_divider());
+    draw(
+        frame,
+        area,
+        y,
+        track_cells(columns, cells, |_| theme.table_header()),
+        theme.header_divider(),
+    );
 }
 
 /// Draws `row` on `y`; a row not looked up yet stays blank.
@@ -102,7 +108,7 @@ pub fn row(
         Column::Duration | Column::Source | Column::Quality => backing,
     };
     let divider = on_bar(theme.divider());
-    draw(frame, area, y, columns, cells, column_style, divider);
+    draw(frame, area, y, track_cells(columns, cells, column_style), divider);
 }
 
 fn cell(row: &TrackRow, column: Column) -> String {
@@ -117,28 +123,78 @@ fn cell(row: &TrackRow, column: Column) -> String {
     }
 }
 
-/// Puts each cell in its column, cut to fit, with a divider after every column but the last;
-/// durations align right.
-fn draw(
+struct Cell {
+    width: u16,
+    number: bool,
+    spans: Vec<Span<'static>>,
+    style: Style,
+}
+
+fn track_cells<'a>(
+    columns: &'a [(Column, u16)],
+    cells: impl Iterator<Item = Vec<Span<'static>>> + 'a,
+    style: impl Fn(Column) -> Style + 'a,
+) -> impl Iterator<Item = Cell> + 'a {
+    columns.iter().zip(cells).map(move |(&(column, width), spans)| Cell {
+        width,
+        number: column == Column::Duration,
+        spans,
+        style: style(column),
+    })
+}
+
+pub enum Band {
+    Header,
+    Item { selected: bool },
+}
+
+/// The middle cell absorbs the album slot and its divider when the slot is visible.
+pub fn group(
     frame: &mut Frame,
     area: Rect,
     y: u16,
     columns: &[(Column, u16)],
-    cells: impl Iterator<Item = Vec<Span<'static>>>,
-    style: impl Fn(Column) -> Style,
-    divider: Style,
+    values: &[&str],
+    band: Band,
+    theme: Theme,
 ) {
+    let mut widths = [0; 3];
+    for &(column, width) in columns {
+        match column {
+            Column::Title => widths[0] = width,
+            Column::Artist => widths[1] = width,
+            Column::Album => widths[1] += DIVIDER + width,
+            Column::Duration => widths[2] = width,
+            _ => {}
+        }
+    }
+    let (style, number, divider) = match band {
+        Band::Header => (theme.table_header(), theme.table_header(), theme.header_divider()),
+        Band::Item { selected: true } => (theme.selected(), theme.selected(), theme.selected()),
+        Band::Item { selected: false } => (theme.text(), theme.detail(), theme.divider()),
+    };
+    let width = widths[..values.len()].iter().sum::<u16>() + DIVIDER * (values.len() as u16 - 1);
+    frame.buffer_mut().set_style(Rect::new(area.x + GUTTER, y, width, 1), style);
+    let cells = values.iter().zip(widths).enumerate().map(|(i, (value, width))| Cell {
+        width,
+        number: i == 2,
+        spans: vec![Span::raw((*value).to_owned())],
+        style: if i == 2 { number } else { style },
+    });
+    draw(frame, area, y, cells, divider);
+}
+
+fn draw(frame: &mut Frame, area: Rect, y: u16, cells: impl Iterator<Item = Cell>, divider: Style) {
     let mut x = area.x + GUTTER;
-    let last = columns.len().saturating_sub(1);
-    for (at, (&(column, width), cell)) in columns.iter().zip(cells).enumerate() {
+    let mut cells = cells.peekable();
+    while let Some(Cell { width, number, spans, style }) = cells.next() {
         let width = width.min(area.right().saturating_sub(x));
-        let style = style(column);
-        let cell = Line::from(text::fit_spans(cell, width)).style(style);
+        let cell = Line::from(text::fit_spans(spans, width)).style(style);
         let used = u16::try_from(cell.width()).unwrap_or(width);
-        let pad = if column == Column::Duration { width.saturating_sub(used) } else { 0 };
+        let pad = if number { width.saturating_sub(used) } else { 0 };
         frame.render_widget(cell, Rect::new(x + pad, y, used, 1));
         x = x.saturating_add(width);
-        if at == last || x >= area.right() {
+        if cells.peek().is_none() || x >= area.right() {
             break;
         }
         let line = Line::from(symbols::line::VERTICAL).style(divider);

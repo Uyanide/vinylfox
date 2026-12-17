@@ -19,6 +19,10 @@ pub trait Provider: Send + Sync {
     /// language (Simplified Chinese).
     fn name(&self) -> &'static str;
 
+    fn search(&self) -> Option<&dyn Search> {
+        None
+    }
+
     /// Resolves a track on demand; results may expire (e.g. signed URLs).
     fn resolve<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<Playback, Error>>;
 }
@@ -28,6 +32,86 @@ pub trait Provider: Send + Sync {
 pub struct TrackRef {
     pub provider: String,
     pub id: String,
+}
+
+/// What a track of another provider looked like when it was referenced.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TrackInfo {
+    pub title: Option<String>,
+    pub artists: Vec<String>,
+    pub album: Option<String>,
+    pub duration: Option<Duration>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchTrack {
+    pub track: TrackRef,
+    pub info: Option<TrackInfo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchKind {
+    Tracks,
+    Albums,
+    Artists,
+    Playlists,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Collection {
+    Album(String),
+    ArtistHotTracks(String),
+    Playlist(String),
+}
+
+#[derive(Debug)]
+pub enum SearchItems {
+    Tracks(Vec<SearchTrack>),
+    Albums(Vec<Album>),
+    Artists(Vec<Artist>),
+    Playlists(Vec<Playlist>),
+}
+
+#[derive(Debug)]
+pub struct Album {
+    pub id: String,
+    pub name: String,
+    pub artists: Vec<String>,
+}
+
+#[derive(Debug)]
+pub struct Artist {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug)]
+pub struct Playlist {
+    pub id: String,
+    pub name: String,
+    pub creator: String,
+    pub track_count: usize,
+}
+
+#[derive(Debug)]
+pub struct SearchPage {
+    pub items: SearchItems,
+    pub total: usize,
+    pub more: bool,
+}
+
+pub trait Search: Send + Sync {
+    /// One kind in platform order. The next offset advances by the number returned.
+    fn page<'a>(
+        &'a self,
+        query: &'a str,
+        kind: SearchKind,
+        offset: usize,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<SearchPage, Error>>;
+
+    fn tracks<'a>(&'a self, list: &'a Collection)
+    -> BoxFuture<'a, Result<Vec<SearchTrack>, Error>>;
 }
 
 /// How a resolved track is played.

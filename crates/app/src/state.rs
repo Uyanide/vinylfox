@@ -18,14 +18,40 @@ const DEFAULT_VOLUME: f32 = 1.0;
 pub enum Source {
     /// A list (Favorites included) the queue is bound to: its edits reach the queue.
     /// `name` is `None` for Favorites, whose name comes from the UI strings.
-    Playlist { id: PlaylistId, name: Option<String> },
+    Playlist {
+        id: PlaylistId,
+        name: Option<String>,
+    },
     /// A smart playlist's result when it was played; nothing keeps it in step.
-    Smart { id: PlaylistId, name: String },
+    Smart {
+        id: PlaylistId,
+        name: String,
+    },
     /// A list deleted while the queue played it; its entries play on.
-    Deleted { name: String },
+    Deleted {
+        name: String,
+    },
     /// Library tracks a filter set matched when played, named by the filter as the UI wrote
     /// it then; nothing keeps them in step.
-    Filter { name: String },
+    Filter {
+        name: String,
+    },
+    /// A search's track hits when played, in ranked order, named by the query; nothing keeps
+    /// them in step.
+    Search {
+        name: String,
+    },
+    /// The tracks of another provider's album, artist (their hot tracks) or playlist when
+    /// played, named by it. Snapshots: the queue is not bound to the remote list.
+    Album {
+        name: String,
+    },
+    ArtistHotTracks {
+        name: String,
+    },
+    RemotePlaylist {
+        name: String,
+    },
     /// Written by a version that knows more kinds; kept and written back as stored.
     Unknown(String),
 }
@@ -46,6 +72,18 @@ enum Stored {
     Deleted {
         name: String,
     },
+    Search {
+        name: String,
+    },
+    Album {
+        name: String,
+    },
+    ArtistHotTracks {
+        name: String,
+    },
+    RemotePlaylist {
+        name: String,
+    },
     Filter {
         name: String,
     },
@@ -56,9 +94,7 @@ impl Source {
     pub fn bound(&self) -> Option<PlaylistId> {
         match self {
             Self::Playlist { id, .. } => Some(*id),
-            Self::Smart { .. } | Self::Deleted { .. } | Self::Filter { .. } | Self::Unknown(_) => {
-                None
-            }
+            _ => None,
         }
     }
 
@@ -68,6 +104,10 @@ impl Source {
             Self::Smart { id, name } => Stored::Smart { id: id.0, name },
             Self::Deleted { name } => Stored::Deleted { name },
             Self::Filter { name } => Stored::Filter { name },
+            Self::Search { name } => Stored::Search { name },
+            Self::Album { name } => Stored::Album { name },
+            Self::ArtistHotTracks { name } => Stored::ArtistHotTracks { name },
+            Self::RemotePlaylist { name } => Stored::RemotePlaylist { name },
             Self::Unknown(raw) => return Ok(raw),
         };
         Ok(toml::to_string(&stored)?.trim_end().to_owned())
@@ -79,6 +119,10 @@ impl Source {
             Ok(Stored::Smart { id, name }) => Self::Smart { id: PlaylistId(id), name },
             Ok(Stored::Deleted { name }) => Self::Deleted { name },
             Ok(Stored::Filter { name }) => Self::Filter { name },
+            Ok(Stored::Search { name }) => Self::Search { name },
+            Ok(Stored::Album { name }) => Self::Album { name },
+            Ok(Stored::ArtistHotTracks { name }) => Self::ArtistHotTracks { name },
+            Ok(Stored::RemotePlaylist { name }) => Self::RemotePlaylist { name },
             Err(_) => Self::Unknown(text),
         }
     }

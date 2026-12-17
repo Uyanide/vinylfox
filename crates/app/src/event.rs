@@ -33,13 +33,13 @@ pub enum AppEvent {
     Quit(QuitReason),
     /// The library changed; carries what searching and browsing read of it.
     LibraryChanged {
-        #[cfg_attr(not(test), expect(dead_code, reason = "first reader is the Search page"))]
         index: Arc<SearchIndex>,
         catalog: Arc<Catalog>,
     },
     /// A sync of the library thread ended.
     Synced(SyncReport),
     Player(PlayerEvent),
+    Searched(crate::search::Reply),
     /// What the store holds about `track`, looked up for the UI.
     Details {
         track: TrackRef,

@@ -16,6 +16,7 @@ pub mod playlists;
 pub mod queue;
 mod refs;
 mod rows;
+mod search;
 pub mod session;
 mod spectrum;
 pub mod state;

@@ -1,0 +1,515 @@
+use super::*;
+use std::path::Path;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyEvent, KeyModifiers};
+use provider::{BoxFuture, Error, Playback, TrackInfo, TrackRef};
+use ratatui::{Terminal, backend::TestBackend};
+
+use crate::LocalProvider;
+use crate::event::AppEvent;
+use crate::library::catalog::Catalog;
+use crate::player::Player;
+use crate::session::Session;
+use crate::store::{self, Store};
+use crate::ui::{Page, Ui, View};
+use KeyCode::*;
+
+#[derive(Default)]
+struct Mock {
+    failed: AtomicBool,
+    opened: AtomicBool,
+    paged: AtomicBool,
+}
+
+impl Provider for Mock {
+    fn id(&self) -> &'static str {
+        "mock"
+    }
+    fn name(&self) -> &'static str {
+        "Cloud"
+    }
+    fn search(&self) -> Option<&dyn provider::Search> {
+        Some(self)
+    }
+    fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {
+        Box::pin(async {
+            Ok(Playback::Engine(provider::Source {
+                input: provider::Input::File(
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio/flac16.flac"),
+                ),
+                segment: None,
+                gain: Default::default(),
+            }))
+        })
+    }
+}
+
+fn track(i: usize) -> SearchTrack {
+    SearchTrack {
+        track: TrackRef { provider: "mock".into(), id: i.to_string() },
+        info: Some(TrackInfo { title: Some(format!("Song{i}")), ..Default::default() }),
+    }
+}
+
+impl provider::Search for Mock {
+    fn page<'a>(
+        &'a self,
+        query: &'a str,
+        kind: Kind,
+        offset: usize,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<SearchPage, Error>> {
+        Box::pin(async move {
+            assert_eq!(limit, 30);
+            if query == "empty" {
+                return Ok(SearchPage {
+                    items: SearchItems::Tracks(vec![]),
+                    total: 0,
+                    more: false,
+                });
+            }
+            assert_eq!(query, "ab");
+            let items = match kind {
+                Kind::Tracks => {
+                    if !self.failed.swap(true, Ordering::SeqCst) {
+                        return Err(Error::Transient("secret".into()));
+                    }
+                    assert!(offset == 0 || offset == 30);
+                    if offset == 30 && !self.paged.swap(true, Ordering::SeqCst) {
+                        return Err(Error::Other("secret".into()));
+                    }
+                    return Ok(SearchPage {
+                        items: SearchItems::Tracks(
+                            (offset..(offset + limit).min(32)).map(track).collect(),
+                        ),
+                        total: 32,
+                        more: offset == 0,
+                    });
+                }
+                Kind::Albums => SearchItems::Albums(vec![provider::Album {
+                    id: "album".into(),
+                    name: "Record".into(),
+                    artists: vec!["Band".into()],
+                }]),
+                Kind::Artists => SearchItems::Artists(vec![provider::Artist {
+                    id: "artist".into(),
+                    name: "Band".into(),
+                }]),
+                Kind::Playlists => SearchItems::Playlists(vec![provider::Playlist {
+                    id: "list".into(),
+                    name: "Mix".into(),
+                    creator: "DJ".into(),
+                    track_count: 99999,
+                }]),
+            };
+            Ok(SearchPage { items, total: 1, more: false })
+        })
+    }
+
+    fn tracks<'a>(
+        &'a self,
+        list: &'a Collection,
+    ) -> BoxFuture<'a, Result<Vec<SearchTrack>, Error>> {
+        Box::pin(async move {
+            if !self.opened.swap(true, Ordering::SeqCst) {
+                return Err(Error::Unplayable("secret".into()));
+            }
+            let id = match list {
+                Collection::Album(id) if id == "album" => 40,
+                Collection::ArtistHotTracks(id) if id == "artist" => 50,
+                Collection::Playlist(id) if id == "list" => 60,
+                _ => panic!("wrong collection"),
+            };
+            Ok(vec![track(id), track(id + 1)])
+        })
+    }
+}
+
+struct Fixture {
+    ui: Ui,
+    runtime: tokio::runtime::Runtime,
+    providers: Providers,
+    store: Store,
+    playlist: PlaylistId,
+    _dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new(remote: bool) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join(crate::consts::DB_FILE_NAME);
+        let mut conn = store::open(&db).unwrap();
+        conn.execute_batch(
+            "INSERT INTO roots VALUES(1,x'2f');
+            INSERT INTO artists VALUES(1,'Ab Singer','ab singer'),(2,'Ac Credits','ac credits');
+            INSERT INTO albums VALUES(1,'Ab Album',x'01'),(2,'Ac Album',x'02');
+            INSERT INTO album_artists VALUES(1,0,2);
+            INSERT INTO tracks(id,root_id,path,size,mtime_ns,status,title,album_id) VALUES
+              (1,1,x'2f31',1,0,0,'Ab Live',1),(2,1,x'2f32',1,0,0,'Ab',1),(3,1,x'2f33',1,0,0,'Ac',2);
+            INSERT INTO track_artists VALUES(1,0,1),(2,0,1);",
+        )
+        .unwrap();
+        for (id, file) in [(1, "flac16.flac"), (2, "flac24.flac"), (3, "pcm.wav")] {
+            let path =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio").join(file);
+            conn.execute(
+                "UPDATE tracks SET path=? WHERE id=?",
+                (crate::path_blob(&path).unwrap(), id),
+            )
+            .unwrap();
+        }
+        let playlist = playlists::create(&mut conn, "Ab Mix", None).unwrap();
+        playlists::create(&mut conn, "Ac Mix", Some(&Default::default())).unwrap();
+        let index = SearchIndex::load(&conn).unwrap();
+        let catalog = Catalog::load(&conn).unwrap();
+        let lists = playlists::summaries(&conn).unwrap();
+        let local: Arc<dyn Provider> =
+            Arc::new(LocalProvider::new(store::open_reader(&db).unwrap()));
+        let mut providers = Providers::from([(local.id(), local)]);
+        if remote {
+            providers.insert("mock", Arc::new(Mock::default()));
+        }
+        let mut ui = Ui::new(&Default::default(), Default::default(), Path::new(""), &providers);
+        ui.set_index(Arc::new(index));
+        ui.set_catalog(Arc::new(catalog));
+        ui.playlists_listed(0, lists);
+        let runtime =
+            tokio::runtime::Builder::new_multi_thread().worker_threads(2).build().unwrap();
+        let mut this = Self {
+            ui,
+            runtime,
+            providers,
+            store: Store::spawn(conn).unwrap(),
+            playlist,
+            _dir: dir,
+        };
+        this.key(Char('3'));
+        this
+    }
+
+    fn key(&mut self, code: KeyCode) -> Outcome {
+        self.ui.key(KeyEvent::new(code, KeyModifiers::NONE), &View::default(), Instant::now())
+    }
+
+    fn finish(&mut self) {
+        let requests = self.ui.search_requests();
+        self.deliver(requests);
+    }
+
+    /// Runs `requests` and hands their replies to the page.
+    fn deliver(&mut self, requests: Vec<Request>) {
+        let (tx, rx) = mpsc::channel();
+        let n = requests.len();
+        assert!(n > 0);
+        for request in requests {
+            request.run(self.runtime.handle(), tx.clone());
+        }
+        for _ in 0..n {
+            let AppEvent::Searched(reply) = rx.recv_timeout(Duration::from_secs(5)).unwrap() else {
+                panic!()
+            };
+            self.ui.searched(reply, Instant::now());
+        }
+        self.ui.tick(Instant::now() + Duration::from_secs(10));
+    }
+
+    fn draw(&mut self, width: u16, height: u16) -> String {
+        let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
+        term.draw(|frame| self.ui.draw(frame, &View::default(), Instant::now())).unwrap();
+        let buf = term.backend().buffer();
+        (0..height)
+            .map(|y| {
+                let mut line = String::new();
+                let mut x = 0;
+                while x < width {
+                    let symbol = buf[(x, y)].symbol();
+                    line.push_str(symbol);
+                    x += crate::ui::text::width(symbol).max(1) as u16;
+                }
+                line
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn restart(&mut self, expected: Source, ids: &[&str], selected: usize) {
+        let Outcome::Run(Command::PlaySearch { tracks, start, source }) = self.key(Enter) else {
+            panic!("expected playback")
+        };
+        assert_eq!(start, selected);
+        let restore = || {
+            let (tx, rx) = mpsc::channel();
+            let engine_tx = tx.clone();
+            let (engine, output) = engine::Engine::with_test_output(44100, move |event| {
+                let _ = engine_tx.send(crate::player::PlayerEvent::Engine(event));
+            })
+            .unwrap();
+            let player = Player::new(
+                engine,
+                self.providers.clone(),
+                self.runtime.handle().clone(),
+                Arc::new(move |event| {
+                    let _ = tx.send(event);
+                }),
+                fastrand::Rng::new(),
+            );
+            (Session::restore(player, self.store.handle()).unwrap(), output, rx)
+        };
+        let (mut session, mut output, rx) = restore();
+        session.play_search(tracks, start, source);
+        while session.player().resolving() {
+            assert!(session.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap()).is_empty());
+        }
+        output.render(1024);
+        for event in rx.try_iter() {
+            assert!(session.handle(event).is_empty());
+        }
+        assert_eq!(session.player().heard_track().unwrap().id, ids[selected]);
+        drop(session.shutdown());
+        drop(output);
+        let (restored, _output, _rx) = restore();
+        assert_eq!(restored.source(), Some(&expected));
+        assert_eq!(expected.bound(), None);
+        let queue = restored.player().queue();
+        assert_eq!(queue.entries().iter().map(|e| e.track.id.as_str()).collect::<Vec<_>>(), ids);
+        assert_eq!(queue.current().unwrap().track.id, ids[selected]);
+        if queue.current().unwrap().track.provider != LOCAL_PROVIDER {
+            let current = queue.current().unwrap().track.clone();
+            let info = self
+                .store
+                .handle()
+                .call(move |conn| refs::describe(conn, &current))
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(info.title, Some(format!("Song{}", ids[selected])));
+        }
+        drop(restored.shutdown());
+    }
+
+    fn remote() -> Self {
+        let mut f = Self::new(true);
+        f.ui.paste("ab");
+        f.finish();
+        assert!(f.draw(120, 30).contains("音质"));
+        f.key(Tab);
+        f.key(Enter);
+        assert!(f.draw(120, 30).contains("加载中"));
+        f.finish();
+        let failure = f.draw(120, 30);
+        assert!(failure.contains("服务暂时不可用") && !failure.contains("secret"), "{failure}");
+        f.key(Enter);
+        f.finish();
+        f
+    }
+}
+
+#[test]
+fn typing_filters_every_group_and_plays_ranked_snapshot() {
+    let mut f = Fixture::new(false);
+    assert_eq!(f.key(Tab), Outcome::Ignored);
+    let initial = f.draw(60, 16);
+    assert!(!initial.contains("tab") && initial.contains("支持拼音"), "{initial}");
+    for (c, counts) in [('a', [3, 2, 2, 2]), ('b', [2, 1, 1, 1])] {
+        f.key(Char(c));
+        f.finish();
+        assert_eq!(
+            f.ui.search.sources[0].groups.iter().map(Group::len).collect::<Vec<_>>(),
+            counts
+        );
+    }
+    f.key(Enter);
+    let small = f.draw(60, 16);
+    assert!(small.contains("Ab Mix") && small.contains("v 展开"), "{small}");
+    f.key(Char('v'));
+    f.key(Down);
+    assert!(f.draw(60, 16).contains("2 / 2"));
+    f.restart(Source::Search { name: "ab".into() }, &["2", "1"], 1);
+    f.store.close();
+}
+
+#[test]
+fn local_targets_replace_filters_and_select_playlist() {
+    let mut f = Fixture::new(false);
+    f.key(Char('a'));
+    f.finish();
+    f.key(Esc);
+    f.draw(120, 40);
+    for (steps, value) in [
+        (3, Value::Album(vec![1])),
+        (2, Value::Artist("ab singer".into())),
+        (1, Value::AlbumArtist("ac credits".into())),
+    ] {
+        for _ in 0..steps {
+            f.key(Down);
+        }
+        assert_eq!(f.key(Char('a')), Outcome::Ignored);
+        f.key(Enter);
+        assert_eq!(f.ui.page, Page::Local);
+        let request = f.ui.take_filter_request().unwrap();
+        let mut expected = crate::FilterSet::default();
+        expected.toggle(value);
+        assert_eq!(request.filter, expected);
+        assert_eq!(request.catalog.filter(&expected).len(), 2);
+        f.key(Char('3'));
+    }
+    f.key(Down);
+    f.key(Enter);
+    assert_eq!(f.ui.page, Page::Playlists);
+    assert!(f.ui.take_playlists_requests().iter().any(
+        |r| matches!(r, crate::ui::PlaylistsRequest::Entries { id, .. } if *id == f.playlist)
+    ));
+    f.store.close();
+}
+
+#[test]
+fn remote_switch_submit_retry_and_page() {
+    let mut f = Fixture::remote();
+    let screen = f.draw(120, 30);
+    assert!(
+        screen.contains("Cloud")
+            && screen.contains("Song0")
+            && screen.contains("99999")
+            && !screen.contains("音质"),
+        "{screen}"
+    );
+    f.key(Char('v'));
+    f.key(End);
+    assert!(f.draw(120, 30).contains("加载中"));
+    f.finish();
+    // The failed page leaves the fetched rows in place and retries past the last one.
+    let failure = f.draw(120, 30);
+    assert!(
+        failure.contains("搜索失败, 原因见日志")
+            && failure.contains("down 重试")
+            && failure.contains("Song29")
+            && !failure.contains("secret"),
+        "{failure}"
+    );
+    f.key(Up);
+    f.key(Down);
+    f.key(Down);
+    f.finish();
+    f.key(Down);
+    assert!(f.draw(120, 30).contains("31 / 32"));
+    f.key(Tab);
+    assert!(f.draw(120, 30).contains("音质"));
+    f.key(Char('/'));
+    f.key(Char('3'));
+    f.finish();
+    f.key(Tab);
+    assert!(f.draw(120, 30).contains("31 / 32"));
+    f.key(Esc);
+    f.key(Esc);
+    assert!(
+        matches!(f.key(Enter), Outcome::Run(Command::PlaySearch { start: 0, source: Source::Search { name }, tracks }) if name == "ab" && tracks.len() == 32)
+    );
+    f.store.close();
+}
+
+#[test]
+fn remote_collections_play_unbound_across_restart() {
+    let mut f = Fixture::remote();
+    f.draw(60, 16);
+    for (source, ids) in [
+        (Source::Album { name: "Record".into() }, ["40", "41"]),
+        (Source::ArtistHotTracks { name: "Band".into() }, ["50", "51"]),
+        (Source::RemotePlaylist { name: "Mix".into() }, ["60", "61"]),
+    ] {
+        f.key(Down);
+        f.key(Enter);
+        assert!(f.draw(60, 16).contains("加载中"));
+        f.finish();
+        if ids[0] == "40" {
+            let failure = f.draw(60, 16);
+            assert!(failure.contains("内容不可用") && !failure.contains("secret"));
+            f.key(Enter);
+            f.finish();
+        }
+        let screen = f.draw(120, 30);
+        assert!(screen.contains(&strings::source(Some(&source))), "{screen}");
+        f.key(Down);
+        f.restart(source, &ids, 1);
+        f.key(Esc);
+        f.draw(60, 16);
+    }
+    // Leaving a list while it loads drops its reply.
+    f.key(Enter);
+    let requests = f.ui.search_requests();
+    f.key(Esc);
+    f.deliver(requests);
+    let screen = f.draw(120, 30);
+    assert!(!screen.contains("加载中") && screen.contains("Song0"), "{screen}");
+    f.store.close();
+}
+
+#[test]
+fn latest_query_wins_and_cursor_follows_the_item() {
+    let mut f = Fixture::new(false);
+    f.key(Char('a'));
+    let Request::Local { seq, index, .. } = f.ui.search_requests().pop().unwrap() else { panic!() };
+    f.key(Char('b'));
+    f.finish();
+    f.ui.searched(Reply::Local { seq, hits: index.search("a") }, Instant::now());
+    f.key(Esc);
+    f.draw(120, 30);
+    f.key(Down);
+    f.key(Char('/'));
+    f.key(Backspace);
+    f.finish();
+    f.key(Esc);
+    f.draw(60, 16);
+    assert_eq!(f.key(Char('a')), Outcome::Run(Command::PushTrack(refs::local(1), None)));
+    f.key(Char('/'));
+    f.key(Backspace);
+    f.ui.paste("我的收藏");
+    f.finish();
+    f.key(Esc);
+    assert!(f.draw(60, 16).contains("我的收藏"));
+    f.store.close();
+}
+
+#[test]
+fn remote_empty_and_rebound_keys() {
+    let mut f = Fixture::new(true);
+    let config =
+        toml::from_str("[search]\nswitch_source='z'\nexpand=[]\nsearch='x'\n[list]\nconfirm='t'")
+            .unwrap();
+    f.ui.keymap = crate::ui::keys::Keymap::build(&config).unwrap();
+    f.key(Tab);
+    let blank = f.draw(120, 30);
+    assert!(
+        blank.contains("输入关键词后按 enter 搜索") && blank.contains("tab 切换来源"),
+        "{blank}"
+    );
+    f.ui.paste("empty");
+    f.key(Enter);
+    f.finish();
+    let empty = f.draw(120, 30);
+    assert!(
+        empty.contains("没有匹配的结果")
+            && empty.contains("x 编辑")
+            && empty.contains("z 切换来源"),
+        "{empty}"
+    );
+    f.key(Char('z'));
+    assert_eq!(f.ui.search.active, 0);
+    f.store.close();
+}
+
+#[test]
+fn search_actions_keep_the_snapshot() {
+    let mut f = Fixture::remote();
+    f.draw(120, 30);
+    assert_eq!(f.key(Char(' ')), Outcome::Ignored);
+    assert_eq!(f.key(Char('a')), Outcome::Run(Command::PushTrack(track(0).track, track(0).info)));
+    f.key(Char('A'));
+    let Outcome::Run(Command::AddToPlaylist { tracks, .. }) = f.key(Enter) else { panic!() };
+    assert_eq!(tracks, [(track(0).track, track(0).info)]);
+    f.store.close();
+}

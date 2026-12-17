@@ -101,6 +101,10 @@ impl Lookup {
 }
 
 impl Lookup {
+    pub fn search(&self, request: crate::search::Request) {
+        request.run(&self.runtime, self.tx.clone());
+    }
+
     /// Runs `filter` over `catalog` and sends `AppEvent::Filtered` tagged `seq`.
     pub fn filter(&self, catalog: Arc<Catalog>, filter: FilterSet, seq: u64) {
         let tx = self.tx.clone();

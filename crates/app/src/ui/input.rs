@@ -12,6 +12,8 @@ use crate::ui::theme::Theme;
 /// The key that submits, as [`EDIT_KEYS`] spells it.
 pub const SUBMIT_KEY: &str = "enter";
 
+pub const LEAVE_KEY: &str = "esc";
+pub const SOURCE_KEY: &str = "tab";
 pub const EDIT_KEYS: &[(&str, Edit)] = &[
     ("left", Edit::Left),
     ("right", Edit::Right),
@@ -22,7 +24,7 @@ pub const EDIT_KEYS: &[(&str, Edit)] = &[
     ("ctrl+w", Edit::DeleteWord),
     ("ctrl+u", Edit::DeleteToStart),
     (SUBMIT_KEY, Edit::Submit),
-    ("esc", Edit::Leave),
+    (LEAVE_KEY, Edit::Leave),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,7 +173,7 @@ fn edit(key: Key) -> Option<Edit> {
 
 /// `esc` is no binding a user may write, so it bypasses the spelling check.
 fn fixed_key(spelled: &str) -> Key {
-    if spelled == "esc" {
+    if spelled == LEAVE_KEY {
         return Key::from_event(KeyCode::Esc.into()).expect("esc is a key");
     }
     spelled.parse().unwrap_or_else(|err| panic!("edit key `{spelled}`: {err}"))

@@ -108,6 +108,13 @@ table! {
         add_to_playlist: QueueAddTo ["A"],
         clear: ClearQueue ["C"],
     }
+    search: Search, SearchOverrides {
+        search: Search ["/"],
+        switch_source: SwitchSource ["tab"],
+        expand: Expand ["v"],
+        add_next: SearchNext ["a"],
+        add_to_playlist: SearchAddTo ["A"],
+    }
     playlists: Playlists, PlaylistsOverrides {
         switch_pane: PlaylistsSwitch ["tab"],
         create: CreatePlaylist ["n"],
@@ -164,7 +171,8 @@ impl Scope {
             Page::Queue => Some(Self::Queue),
             Page::Playlists => Some(Self::Playlists),
             Page::Local => Some(Self::Local),
-            Page::Play | Page::Search => None,
+            Page::Search => Some(Self::Search),
+            Page::Play => None,
         }
     }
 }

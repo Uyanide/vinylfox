@@ -1,10 +1,10 @@
 //! The Queue page: 待播, what plays next in the order it plays, over the queue's source in
 //! its own order.
 
+use crate::ui::chrome::Title;
 use provider::TrackRef;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::text::Span;
 
 use crate::action::{Command, QueueEdit};
 use crate::queue::{Ahead, EntryId, Origin, Queue, SourceEntry, StackEntry, StackId};
@@ -21,8 +21,8 @@ use crate::ui::overlay::{AddTo, Confirm, Overlay};
 use crate::ui::page::Page;
 use crate::ui::strings;
 use crate::ui::table::{self, Look};
-use crate::ui::text;
-use crate::ui::theme::{GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, Theme};
+
+use crate::ui::theme::Theme;
 
 /// Upcoming rows 待播 lists after the current track: the stack first, the play order fills
 /// the rest, so a stack this long or longer shows alone.
@@ -365,8 +365,11 @@ impl QueuePage {
             Some(Row::Current) => [add_to.clone(), None, None],
             None => [None, None, None],
         };
-        let title =
-            Title { name: strings::NEXT_UP.to_owned(), state, focused: self.focus == Pane::NextUp };
+        let title = Title {
+            name: strings::NEXT_UP.to_owned(),
+            state: state.join(strings::SEPARATOR),
+            focused: self.focus == Pane::NextUp,
+        };
         title.draw(frame, area, next_title, hints.into_iter().flatten(), theme);
 
         let mut state = Vec::new();
@@ -384,7 +387,11 @@ impl QueuePage {
             ],
         };
         let name = strings::source(session.source());
-        let title = Title { name, state, focused: self.focus == Pane::Queue };
+        let title = Title {
+            name,
+            state: state.join(strings::SEPARATOR),
+            focused: self.focus == Pane::Queue,
+        };
         title.draw(frame, area, queue_title, hints.into_iter().flatten(), theme);
     }
 
@@ -424,50 +431,6 @@ impl QueuePage {
 
 fn position(entries: &[&SourceEntry], id: EntryId) -> Option<usize> {
     entries.iter().position(|entry| entry.id == id)
-}
-
-/// A pane's title, on a line that splits the page box above the pane: its name and state on
-/// the left, the hints for its cursor's row on the right, dimmed while out of focus.
-struct Title {
-    name: String,
-    state: Vec<&'static str>,
-    focused: bool,
-}
-
-impl Title {
-    fn draw(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        y: u16,
-        hints: impl Iterator<Item = (String, &'static str)>,
-        theme: Theme,
-    ) {
-        let line = chrome::split(frame, area, y, theme);
-        let (left, right) = (line.x + LABEL_INSET, line.right().saturating_sub(LABEL_INSET));
-        let style = if self.focused { theme.heading() } else { theme.text() };
-        let state = self.state.join(strings::SEPARATOR);
-        let state_width = match state.is_empty() {
-            true => 0,
-            false => GAP.saturating_add(u16::try_from(text::width(&state)).unwrap_or(u16::MAX)),
-        };
-        // The name gives way first: the state is short and says what the source is.
-        let room = right.saturating_sub(left + 2 * LABEL_PADDING).saturating_sub(state_width);
-        let mut spans = vec![Span::styled(text::fit(&self.name, room), style)];
-        if !state.is_empty() {
-            spans.push(Span::raw(" ".repeat(GAP.into())));
-            spans.push(Span::styled(state, theme.detail()));
-        }
-        let end = chrome::put(frame, chrome::padded(spans), left, y, right);
-        let room = right.saturating_sub(end + LABEL_GAP + 2 * LABEL_PADDING);
-        let hints = chrome::fitting(hints, room, theme, self.focused);
-        if hints.is_empty() {
-            return;
-        }
-        let hints = chrome::padded(hints);
-        let width = u16::try_from(hints.width()).unwrap_or(0);
-        chrome::put(frame, hints, right.saturating_sub(width), y, right);
-    }
 }
 
 #[cfg(test)]
