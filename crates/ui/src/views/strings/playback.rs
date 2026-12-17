@@ -9,7 +9,7 @@ pub fn notice(notice: &Notice) -> String {
         Notice::Unplayable { .. } => "有曲目无法播放, 原因见日志".to_owned(),
         Notice::NothingPlayable => "没有可播放的曲目, 已停止".to_owned(),
         Notice::DeviceMissing { requested } => format!("找不到输出设备 {requested}, 改用默认设备"),
-        Notice::DeviceLost { .. } => "输出设备已断开, 播放暂停".to_owned(),
+        Notice::DeviceLost { .. } => "输出设备断开, 已暂停. 继续播放将使用默认设备".to_owned(),
     }
 }
 
