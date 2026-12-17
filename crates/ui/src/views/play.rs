@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 
 use ratatui::layout::Rect;
 
-use crate::ui::theme::{CONTENT_INSET, SPACING};
+use crate::views::theme::{CONTENT_INSET, SPACING};
 
 /// Widest the column grows; wider, the lines get too long to read at a glance.
 const COLUMN_MAX: u16 = 64;

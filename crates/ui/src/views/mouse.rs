@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use ratatui::layout::{Position, Rect};
 
-use crate::ui::key::Key;
-use crate::ui::keys::Action;
+use crate::views::key::Key;
+use crate::views::keys::Action;
 
 /// How soon a second click on the same row makes a double click; both reference players use
 /// it (rmpc `shared/mouse_event.rs:10`, voicefox `main.rs:170`).

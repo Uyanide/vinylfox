@@ -11,15 +11,15 @@ use provider::TrackRef;
 use tokio::runtime::Runtime;
 
 use crate::consts::INPUT_POLL;
-use crate::library::SyncReport;
-use crate::library::catalog::{Catalog, Filtered};
-use crate::library::search::SearchIndex;
 use crate::nowplaying::{Candidate, Details, EntriesRead};
 use crate::player::PlayerEvent;
 use crate::playlists::{Playlist, PlaylistId};
 use crate::refs::Total;
 use crate::rows::TrackRow;
 use crate::worker::Worker;
+use library::SyncReport;
+use library::catalog::{Catalog, Filtered};
+use library::search::SearchIndex;
 
 #[derive(Debug)]
 pub enum AppEvent {

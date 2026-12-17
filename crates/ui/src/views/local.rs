@@ -13,24 +13,24 @@ use ratatui::text::{Line, Span};
 
 use super::{Done, track};
 use crate::action::{Command, Tracks};
-use crate::library::catalog::{Catalog, Choice, Filtered};
-use crate::library::filter::{Dimension, FilterSet, Value};
-use crate::refs;
 use crate::rows::Rows;
-use crate::ui::Outcome;
-use crate::ui::chrome::{self, Hint};
-use crate::ui::filter::FilterDialog;
-use crate::ui::input;
-use crate::ui::keys::{Action, Keymap};
-use crate::ui::layout::Column;
-use crate::ui::list::List;
-use crate::ui::mouse::{self, Target, Targets};
-use crate::ui::overlay::{AddTo, Confirm, Naming, Overlay, Prompt, Relink};
-use crate::ui::strings;
-use crate::ui::table::{self, Look};
-use crate::ui::text;
-use crate::ui::theme::{GAP, Theme};
+use crate::views::Outcome;
+use crate::views::chrome::{self, Hint};
+use crate::views::filter::FilterDialog;
+use crate::views::input;
+use crate::views::keys::{Action, Keymap};
+use crate::views::layout::Column;
+use crate::views::list::List;
+use crate::views::mouse::{self, Target, Targets};
+use crate::views::overlay::{AddTo, Confirm, Naming, Overlay, Prompt, Relink};
+use crate::views::strings;
+use crate::views::table::{self, Look};
+use crate::views::text;
+use crate::views::theme::{GAP, Theme};
+use library::catalog::{Catalog, Choice, Filtered};
+use library::filter::{Dimension, FilterSet, Value};
 use provider::TrackRef;
+use store::refs;
 
 #[derive(Default)]
 pub struct LocalPage {
@@ -160,7 +160,7 @@ impl LocalPage {
 
     /// Whether the library has tracks to list, once read.
     pub fn listed(&self) -> bool {
-        self.catalog.as_ref().is_some_and(|catalog| catalog.len() > 0)
+        self.catalog.as_ref().is_some_and(|catalog| !catalog.is_empty())
     }
 
     /// The counts at the bottom: the library's tracks, the matches while filtered, and the
@@ -386,7 +386,7 @@ impl LocalPage {
     ) {
         let Some(catalog) = &self.catalog else { return };
         let key = |action| keymap.keys(action).first().copied();
-        if catalog.len() == 0 {
+        if catalog.is_empty() {
             // Until a sync tells the roots, the empty library has no explanation yet.
             let Some(roots) = self.roots else { return };
             let (message, guide) = if roots.configured == 0 {
@@ -479,7 +479,7 @@ impl LocalPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::catalog::Name;
+    use library::catalog::Name;
 
     fn result(tracks: &[i64], artists: &[&str]) -> Filtered {
         let choice = |key: &&str| Choice {

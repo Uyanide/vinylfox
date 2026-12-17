@@ -14,26 +14,26 @@ use ratatui::text::{Line, Span};
 
 use super::track;
 use crate::action::Command;
-use crate::nowplaying::EntriesRead;
-use crate::playlists::{Entry, Kind, Playlist, PlaylistId};
-use crate::queue::{EntryId, Origin};
-use crate::refs::Total;
+use crate::rows::EntriesRead;
 use crate::rows::ROW_RETRY_DELAY;
 use crate::rows::{Rows, TrackRow};
-use crate::session::Session;
-use crate::ui::Done;
-use crate::ui::Outcome;
-use crate::ui::chrome::{self, Hint};
-use crate::ui::keys::{Action, Keymap};
-use crate::ui::layout::{Column, DIVIDER, LIST_PANE_WIDTH};
-use crate::ui::list::List;
-use crate::ui::mouse::{self, Target, Targets};
-use crate::ui::overlay::{AddTo, Confirm, Naming, Overlay, Prompt};
-use crate::ui::page::Page;
-use crate::ui::strings;
-use crate::ui::table::{self, Look};
-use crate::ui::text;
-use crate::ui::theme::{CONTENT_INSET, GAP, Theme};
+use crate::views::Done;
+use crate::views::Outcome;
+use crate::views::chrome::{self, Hint};
+use crate::views::keys::{Action, Keymap};
+use crate::views::layout::{Column, DIVIDER, LIST_PANE_WIDTH};
+use crate::views::list::List;
+use crate::views::mouse::{self, Target, Targets};
+use crate::views::overlay::{AddTo, Confirm, Naming, Overlay, Prompt};
+use crate::views::page::Page;
+use crate::views::strings;
+use crate::views::table::{self, Look};
+use crate::views::text;
+use crate::views::theme::{CONTENT_INSET, GAP, Theme};
+use ::queue::{EntryId, Origin};
+use playback::session::Session;
+use store::playlists::{Entry, Kind, Playlist, PlaylistId};
+use store::refs::Total;
 
 /// The pages an empty playlist points to, with the action that adds tracks there.
 const ADD_ON: [(Page, Action); 2] =
@@ -738,7 +738,7 @@ fn title(row: Option<&TrackRow>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::refs;
+    use store::refs;
 
     fn entries(ids: &[u64]) -> Vec<Entry> {
         let entry =

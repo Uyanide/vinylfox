@@ -8,20 +8,20 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
 use crate::action::{Command, PlaylistTracks, SmartFilter, Tracks};
-use crate::nowplaying::Candidate;
-use crate::playlists::PlaylistId;
-use crate::ui::chrome::{self, Hint};
-use crate::ui::filter::FilterDialog;
-use crate::ui::help::Help;
-use crate::ui::input::{self, Input};
-use crate::ui::key::Key;
-use crate::ui::keys::{Action, Keymap, Scope};
-use crate::ui::list::List;
-use crate::ui::mouse::{self, Target, Targets};
-use crate::ui::strings;
-use crate::ui::text;
-use crate::ui::theme::{CONTENT_INSET, GAP, LABEL_INSET, LABEL_PADDING, SPACING, Theme};
+use crate::views::chrome::{self, Hint};
+use crate::views::filter::FilterDialog;
+use crate::views::help::Help;
+use crate::views::input::{self, Input};
+use crate::views::key::Key;
+use crate::views::keys::{Action, Keymap, Scope};
+use crate::views::list::List;
+use crate::views::mouse::{self, Target, Targets};
+use crate::views::strings;
+use crate::views::text;
+use crate::views::theme::{CONTENT_INSET, GAP, LABEL_INSET, LABEL_PADDING, SPACING, Theme};
 use provider::TrackRef;
+use store::playlists::PlaylistId;
+use store::read::Candidate;
 
 /// Cells between a page-sized window and the page area's edges.
 pub const OVERLAY_MARGIN: Margin = Margin { horizontal: 2, vertical: 1 };
@@ -41,7 +41,7 @@ pub enum Overlay {
 /// What a key did while an overlay is open.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
-    Save(crate::config::Setting, crate::config::Value),
+    Save(config::Setting, config::Value),
     ListDevices,
     Close,
     Redraw,

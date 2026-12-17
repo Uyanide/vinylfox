@@ -9,15 +9,15 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use crate::ui::chrome::{self, Hint};
-use crate::ui::input::{self, EDIT_KEYS, Input};
-use crate::ui::key::Key;
-use crate::ui::keys::{Action, Keymap, Scope};
-use crate::ui::mouse::{Pane, Target, Targets};
-use crate::ui::overlay::{self, OVERLAY_MARGIN, Outcome};
-use crate::ui::page::Page;
-use crate::ui::strings;
-use crate::ui::theme::{GAP, Theme};
+use crate::views::chrome::{self, Hint};
+use crate::views::input::{self, EDIT_KEYS, Input};
+use crate::views::key::Key;
+use crate::views::keys::{Action, Keymap, Scope};
+use crate::views::mouse::{Pane, Target, Targets};
+use crate::views::overlay::{self, OVERLAY_MARGIN, Outcome};
+use crate::views::page::Page;
+use crate::views::strings;
+use crate::views::theme::{GAP, Theme};
 
 #[derive(Debug)]
 pub struct Help {

@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use crate::ui::keys::Action;
+use crate::views::keys::Action;
 
 #[derive(Debug, Default)]
 pub struct List {

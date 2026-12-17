@@ -10,12 +10,11 @@ use rusqlite::Connection;
 use tokio::runtime::Handle;
 
 use crate::event::AppEvent;
-use crate::library::catalog::Catalog;
-use crate::library::filter::FilterSet;
+use library::catalog::Catalog;
+use library::filter::FilterSet;
 
 use crate::player::ProviderNames;
 use crate::playlists::{self, PlaylistId};
-use crate::refs;
 
 pub use store::read::{Candidate, Details};
 use store::read::{candidates, details, entries};
@@ -81,8 +80,11 @@ impl Lookup {
 }
 
 impl Lookup {
-    pub fn search(&self, request: crate::search::Request) {
-        request.run(&self.runtime, self.tx.clone());
+    pub fn search(&self, request: ui::search::Request) {
+        let tx = self.tx.clone();
+        crate::search::run(request, &self.runtime, move |r| {
+            let _ = tx.send(AppEvent::Searched(r));
+        });
     }
 
     /// Runs `filter` over `catalog` and sends `AppEvent::Filtered` tagged `seq`.
@@ -143,13 +145,7 @@ impl Lookup {
     }
 }
 
-#[derive(Debug)]
-pub enum EntriesRead {
-    Found(Vec<playlists::Entry>, refs::Total),
-    Gone,
-    Failed,
-}
-
+pub use ui::rows::EntriesRead;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,7 +164,7 @@ mod tests {
             tx,
         );
         let mut rows = Rows::default();
-        let tracks = vec![refs::local(1)];
+        let tracks = vec![store::refs::local(1)];
         lookup.rows(rows.generation(), rows.ask(tracks.clone()));
         let AppEvent::Rows { generation, found, failed } = rx.recv().unwrap() else { panic!() };
         assert_eq!(failed, tracks);

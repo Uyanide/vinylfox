@@ -25,7 +25,7 @@ mod text;
 mod theme;
 mod track;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
 use crossterm::event::{KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
@@ -33,38 +33,38 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 
 use crate::action::{Command, Feedback, Playback};
-use crate::config::{Config, Setting, Value};
-use crate::library::SyncReport;
-use crate::library::catalog::{Catalog, Filtered};
-use crate::nowplaying::Candidate;
-use crate::nowplaying::Details;
-use crate::player::{Phase, Providers};
-use crate::playlists::{Playlist, PlaylistId, Refusal};
-use crate::refs::Total;
 use crate::rows::Rows;
-use crate::session::Session;
 use crate::spectrum::Spectrum;
-use crate::ui::help::Help;
-use crate::ui::key::Key;
-use crate::ui::keys::{Action, Scope};
-use crate::ui::layout::{CARD_WIDTH, MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
-use crate::ui::layout::{Column, SINGLE_SOURCE_TABLE, TRACK_TABLE};
-use crate::ui::local::LocalPage;
-use crate::ui::mouse::{Clicks, Pane, Target, Targets};
-use crate::ui::notice::{Notices, Tone};
-use crate::ui::nowplaying::{Block, LiveBitrate, Now, State};
-use crate::ui::overlay::Overlay;
-use crate::ui::page::Page;
-use crate::ui::playlists::PlaylistsPage;
-use crate::ui::queue::QueuePage;
-use crate::ui::theme::{CONTENT_INSET, Theme};
+use crate::views::help::Help;
+use crate::views::key::Key;
+use crate::views::keys::{Action, Scope};
+use crate::views::layout::{CARD_WIDTH, MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
+use crate::views::layout::{Column, SINGLE_SOURCE_TABLE, TRACK_TABLE};
+use crate::views::local::LocalPage;
+use crate::views::mouse::{Clicks, Pane, Target, Targets};
+use crate::views::notice::{Notices, Tone};
+use crate::views::nowplaying::{Block, LiveBitrate, Now, State};
+use crate::views::overlay::Overlay;
+use crate::views::page::Page;
+use crate::views::playlists::PlaylistsPage;
+use crate::views::queue::QueuePage;
+use crate::views::theme::{CONTENT_INSET, Theme};
+use config::{Config, Setting, Value};
+use library::SyncReport;
+use library::catalog::{Catalog, Filtered};
+use playback::player::{Phase, Providers};
+use playback::session::Session;
 use provider::TrackRef;
+use store::playlists::{Playlist, PlaylistId, Refusal};
+use store::read::Candidate;
+use store::read::Details;
+use store::refs::Total;
 
 /// Rows when the caller keeps none.
 static NO_ROWS: std::sync::LazyLock<Rows> = std::sync::LazyLock::new(Rows::default);
 
-pub use crate::ui::local::Request as FilterRequest;
-pub use crate::ui::playlists::Request as PlaylistsRequest;
+pub use crate::views::local::Request as FilterRequest;
+pub use crate::views::playlists::Request as PlaylistsRequest;
 
 /// What an input did: a key, a click, a paste.
 #[derive(Debug, Clone, PartialEq)]
@@ -77,19 +77,11 @@ pub enum Outcome {
     ListDevices,
 }
 
-/// What a key did on the page: as any page's, or an overlay to open.
-enum Done {
-    Page(Outcome),
-    Local(crate::library::filter::Value),
-    Playlist(crate::playlists::PlaylistId),
-    Open(Box<Overlay>),
-    /// Tells why the key did nothing.
-    Refuse(&'static str),
-}
-
+use page::Done;
 /// What the pages show, owned elsewhere.
-#[derive(Default)]
 pub struct View<'a> {
+    pub config: &'a Config,
+    pub config_file: &'a Path,
     /// `None` when playback could not start.
     pub session: Option<&'a Session>,
     /// What the store holds about the current track, once looked up.
@@ -103,12 +95,12 @@ pub struct View<'a> {
 pub struct Ui {
     page: Page,
     theme: Theme,
-    config: Config,
+    log_override: Option<&'static str>,
     startup: Vec<(Setting, Value)>,
     notices: Notices,
     /// The open overlay; while it is, only its keys, list keys and `Esc` act.
     overlay: Option<Overlay>,
-    config_file: PathBuf,
+
     /// `None` while the spectrum is off in the config.
     spectrum: Option<Bars>,
     /// What the last frame drew that a click acts on.
@@ -142,24 +134,26 @@ struct Bars {
 }
 
 impl Ui {
-    pub fn config_for_edit(&mut self) -> (&mut Config, &Path) {
-        (&mut self.config, &self.config_file)
-    }
-
-    pub fn devices(&mut self, devices: Option<Vec<engine::OutputDevice>>) {
+    pub fn devices(&mut self, config: &Config, devices: Option<Vec<engine::OutputDevice>>) {
         if let Some(Overlay::Settings(settings)) = &mut self.overlay {
-            settings.devices(&self.config, devices);
+            settings.devices(config, devices);
         }
     }
 
     /// `changed` tells whether the saved value differs from the one in effect before.
-    pub fn setting_saved(&mut self, setting: Setting, changed: bool, now: Instant) {
+    pub fn setting_saved(
+        &mut self,
+        config: &Config,
+        setting: Setting,
+        changed: bool,
+        now: Instant,
+    ) {
         if let Some(Overlay::Settings(settings)) = &mut self.overlay {
             settings.saved();
         }
         match setting {
-            Setting::Accent => self.theme = Theme::new(self.config.ui.accent),
-            Setting::Spectrum => self.spectrum = self.config.ui.spectrum.then(Bars::default),
+            Setting::Accent => self.theme = Theme::new(config.ui.accent),
+            Setting::Spectrum => self.spectrum = config.ui.spectrum.then(Bars::default),
             Setting::Roots if changed => {
                 self.notify(strings::RESCAN_STARTED.to_owned(), Tone::Plain, now);
             }
@@ -170,7 +164,7 @@ impl Ui {
         }
     }
 
-    pub fn new(config: Config, config_file: &Path, providers: &Providers) -> Self {
+    pub fn new(config: &Config, log_override: Option<&'static str>, providers: &Providers) -> Self {
         let names = providers.values().map(|p| p.name()).chain([strings::column(Column::Source)]);
         let source_width = names.map(text::width).max().unwrap_or(0);
         Self {
@@ -178,10 +172,9 @@ impl Ui {
             theme: Theme::new(config.ui.accent),
             notices: Notices::default(),
             overlay: None,
-            config_file: config_file.to_owned(),
+            log_override,
             spectrum: config.ui.spectrum.then(Bars::default),
-            startup: settings::startup(&config),
-            config,
+            startup: settings::startup(config),
             targets: Targets::default(),
             clicks: Clicks::default(),
             seeking: None,
@@ -217,7 +210,7 @@ impl Ui {
         let moving = self.page == Page::Playlists
             && self.overlay.is_none()
             && matches!(
-                self.config.keymap.action(Scope::Playlists, key),
+                view.config.keymap.action(Scope::Playlists, key),
                 Some(Action::MoveDown | Action::MoveUp)
             );
         // Anything else acts on the order shown, so it goes after the moves made.
@@ -230,13 +223,13 @@ impl Ui {
     fn dispatch(&mut self, key: Key, view: &View, now: Instant) -> Outcome {
         if let Some(overlay) = &mut self.overlay {
             let outcome = match overlay {
-                Overlay::Settings(settings) => settings.key(key, &self.config),
-                Overlay::Help(help) => help.key(key, self.page, &self.config.keymap),
-                Overlay::Filter(dialog) => dialog.key(key, &self.config.keymap, &mut self.local),
+                Overlay::Settings(settings) => settings.key(key, view.config),
+                Overlay::Help(help) => help.key(key, self.page, &view.config.keymap),
+                Overlay::Filter(dialog) => dialog.key(key, &view.config.keymap, &mut self.local),
                 Overlay::Prompt(prompt) => prompt.key(key),
-                Overlay::Confirm(confirm) => confirm.key(key, &self.config.keymap),
-                Overlay::Relink(relink) => relink.key(key, &self.config.keymap),
-                Overlay::AddTo(picker) => picker.key(key, &self.config.keymap),
+                Overlay::Confirm(confirm) => confirm.key(key, &view.config.keymap),
+                Overlay::Relink(relink) => relink.key(key, &view.config.keymap),
+                Overlay::AddTo(picker) => picker.key(key, &view.config.keymap),
             };
             return self.overlay_outcome(outcome);
         }
@@ -250,12 +243,12 @@ impl Ui {
             return if changed { Outcome::Redraw } else { Outcome::Ignored };
         }
         let page_scope = self.page.scope();
-        let action = self
+        let action = view
             .config
             .keymap
             .action(Scope::Global, key)
-            .or_else(|| page_scope.and_then(|scope| self.config.keymap.action(scope, key)))
-            .or_else(|| self.config.keymap.action(Scope::List, key));
+            .or_else(|| page_scope.and_then(|scope| view.config.keymap.action(scope, key)))
+            .or_else(|| view.config.keymap.action(Scope::List, key));
         let Some(action) = action else { return Outcome::Ignored };
         self.page_action(action, view, now)
     }
@@ -309,7 +302,7 @@ impl Ui {
         {
             self.local.key(action, rows)
         } else {
-            return self.act(action, now);
+            return self.act(action, view, now);
         };
         match done {
             Done::Page(outcome) => outcome,
@@ -328,7 +321,8 @@ impl Ui {
             }
         }
     }
-
+}
+impl Ui {
     /// Hovering marks what a click would act on; a left click acts on it. While an overlay
     /// is open, only what it draws takes or shows the pointer, as only its own keys act.
     pub fn mouse(&mut self, event: MouseEvent, view: &View, now: Instant) -> Outcome {
@@ -385,7 +379,7 @@ impl Ui {
                     Some(Target::Volume) => {
                         // The level it sets shows, not where a click would set it.
                         self.targets.point(None);
-                        self.act(if up { Action::VolumeUp } else { Action::VolumeDown }, now)
+                        self.act(if up { Action::VolumeUp } else { Action::VolumeDown }, view, now)
                     }
                     _ => unchanged,
                 }
@@ -489,13 +483,13 @@ impl Ui {
             Some(Overlay::AddTo(picker)) => picker.act(action),
             Some(Overlay::Relink(relink)) => relink.act(action),
             Some(Overlay::Filter(dialog)) => dialog.act(action, &mut self.local),
-            Some(Overlay::Help(help)) => help.act(action, self.page, &self.config.keymap),
+            Some(Overlay::Help(help)) => help.act(action, self.page, &view.config.keymap),
             _ => return Outcome::Ignored,
         };
         self.overlay_outcome(outcome)
     }
 
-    fn act(&mut self, action: Action, now: Instant) -> Outcome {
+    fn act(&mut self, action: Action, view: &View, now: Instant) -> Outcome {
         let playback = |playback| Outcome::Run(Command::Playback(playback));
         match action {
             Action::PagePlay => self.show(Page::Play),
@@ -504,9 +498,11 @@ impl Ui {
             Action::PagePlaylists => self.show(Page::Playlists),
             Action::PageLocal => self.show(Page::Local),
             Action::Quit => Outcome::Quit,
-            Action::Settings => self.open(Overlay::Settings(Default::default())),
+            Action::Settings => {
+                self.open(Overlay::Settings(settings::Settings::new(self.log_override)))
+            }
             Action::Help => self
-                .open(Overlay::Help(Help::new(&self.config_file, self.search.multiple_sources()))),
+                .open(Overlay::Help(Help::new(view.config_file, self.search.multiple_sources()))),
             Action::PlayPause => playback(Playback::PlayPause),
             Action::Next => playback(Playback::Next),
             Action::Previous => playback(Playback::Previous),
@@ -606,8 +602,9 @@ impl Ui {
         self.targets.point(None);
         Outcome::Redraw
     }
-
-    pub fn set_index(&mut self, index: std::sync::Arc<crate::library::search::SearchIndex>) {
+}
+impl Ui {
+    pub fn set_index(&mut self, index: std::sync::Arc<library::search::SearchIndex>) {
         self.search.set_index(index);
     }
 
@@ -666,7 +663,7 @@ impl Ui {
         &mut self,
         seq: u64,
         id: PlaylistId,
-        read: crate::nowplaying::EntriesRead,
+        read: crate::rows::EntriesRead,
         now: Instant,
     ) {
         self.playlists.entries_read(seq, id, read, now);
@@ -804,7 +801,8 @@ impl Ui {
         });
         playing || !bars.analysis.as_ref().is_none_or(Spectrum::is_still)
     }
-
+}
+impl Ui {
     pub fn draw(&mut self, frame: &mut Frame, view: &View, now: Instant) {
         self.targets.clear(self.overlay.is_some());
         if let Some(bars) = &mut self.spectrum {
@@ -819,8 +817,8 @@ impl Ui {
         self.live_bitrate.apply(&mut playing);
         let page_area = if self.page == Page::Play {
             let page_area =
-                chrome::play(frame, area, &self.config.keymap, self.theme, &mut self.targets);
-            let block = Block { now: &playing, keys: Some(&self.config.keymap), theme: self.theme };
+                chrome::play(frame, area, &view.config.keymap, self.theme, &mut self.targets);
+            let block = Block { now: &playing, keys: Some(&view.config.keymap), theme: self.theme };
             let spectrum = self.spectrum.is_some() && view.session.is_some();
             let areas = play::layout(page_area, spectrum, |w| block.rows(w));
             block.draw(frame, areas.block, &mut self.targets);
@@ -835,7 +833,7 @@ impl Ui {
             page_area
         } else {
             let list_pane = self.page == Page::Playlists;
-            let tabs = chrome::tabs_width(&self.config.keymap);
+            let tabs = chrome::tabs_width(&view.config.keymap);
             let columns: &[Column] = match self.page {
                 Page::Local => &SINGLE_SOURCE_TABLE,
                 Page::Search => self.search.columns(),
@@ -870,15 +868,15 @@ impl Ui {
                 _ => None,
             };
             let hints = if self.page == Page::Search {
-                self.search.prepare(page_area.height - 2, &self.config.keymap)
+                self.search.prepare(page_area.height - 2, &view.config.keymap)
             } else {
-                chrome::hints(self.page, listed, self.local.scannable(), &self.config.keymap)
+                chrome::hints(self.page, listed, self.local.scannable(), &view.config.keymap)
             };
             let inner = chrome::page_box(
                 frame,
                 page_area,
                 self.page,
-                &self.config.keymap,
+                &view.config.keymap,
                 self.theme,
                 chrome::Footer { hints, counts },
                 &mut self.targets,
@@ -886,7 +884,7 @@ impl Ui {
             let content = inner.inner(Margin::new(CONTENT_INSET, 0));
             if self.page == Page::Queue {
                 let rows = view.rows.unwrap_or(&NO_ROWS);
-                let (session, keymap, theme) = (view.session, &self.config.keymap, self.theme);
+                let (session, keymap, theme) = (view.session, &view.config.keymap, self.theme);
                 let columns = &plan.columns;
                 let wanted = &mut self.wanted;
                 let targets = &mut self.targets;
@@ -894,7 +892,7 @@ impl Ui {
                 queue.draw(frame, content, columns, session, rows, keymap, theme, wanted, targets);
             } else if self.page == Page::Playlists {
                 let rows = view.rows.unwrap_or(&NO_ROWS);
-                let (keymap, theme, wanted) = (&self.config.keymap, self.theme, &mut self.wanted);
+                let (keymap, theme, wanted) = (&view.config.keymap, self.theme, &mut self.wanted);
                 self.playlists.draw(
                     frame,
                     content,
@@ -913,7 +911,7 @@ impl Ui {
                     content,
                     &plan.columns,
                     view,
-                    &self.config.keymap,
+                    &view.config.keymap,
                     self.theme,
                     &mut self.wanted,
                     &mut self.targets,
@@ -922,7 +920,7 @@ impl Ui {
                 let rows = view.rows.unwrap_or(&NO_ROWS);
                 let current = view.session.and_then(|s| s.player().queue().current());
                 let current = current.map(|pick| &pick.track);
-                let (keymap, theme, wanted) = (&self.config.keymap, self.theme, &mut self.wanted);
+                let (keymap, theme, wanted) = (&view.config.keymap, self.theme, &mut self.wanted);
                 self.local.draw(
                     frame,
                     content,
@@ -943,28 +941,28 @@ impl Ui {
         }
         match &mut self.overlay {
             Some(Overlay::Settings(settings)) => {
-                let (config, startup) = (&self.config, &self.startup);
+                let (config, startup) = (view.config, &self.startup);
                 settings.draw(frame, page_area, config, startup, self.theme, &mut self.targets);
             }
             Some(Overlay::Help(help)) => {
-                let keymap = &self.config.keymap;
+                let keymap = &view.config.keymap;
                 help.draw(frame, page_area, self.page, keymap, self.theme, &mut self.targets);
             }
             Some(Overlay::Filter(dialog)) => {
-                let keymap = &self.config.keymap;
+                let keymap = &view.config.keymap;
                 dialog.draw(frame, page_area, &self.local, keymap, self.theme, &mut self.targets);
             }
             Some(Overlay::Prompt(prompt)) => {
                 prompt.draw(frame, page_area, self.theme, &mut self.targets);
             }
             Some(Overlay::Confirm(confirm)) => {
-                confirm.draw(frame, page_area, &self.config.keymap, self.theme, &mut self.targets);
+                confirm.draw(frame, page_area, &view.config.keymap, self.theme, &mut self.targets);
             }
             Some(Overlay::Relink(relink)) => {
-                relink.draw(frame, page_area, &self.config.keymap, self.theme, &mut self.targets);
+                relink.draw(frame, page_area, &view.config.keymap, self.theme, &mut self.targets);
             }
             Some(Overlay::AddTo(picker)) => {
-                picker.draw(frame, page_area, &self.config.keymap, self.theme, &mut self.targets);
+                picker.draw(frame, page_area, &view.config.keymap, self.theme, &mut self.targets);
             }
             None => {}
         }

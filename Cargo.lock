@@ -3202,24 +3202,13 @@ dependencies = [
  "clap",
  "crossterm",
  "dirs",
- "encoding_rs",
  "fastrand",
- "lofty",
- "notify",
  "ratatui",
- "realfft",
  "rusqlite",
- "serde",
- "serde_ignored",
- "serde_path_to_error",
  "tempfile",
  "tokio",
- "toml",
- "toml_edit",
  "tracing",
  "tracing-subscriber",
- "unicode-segmentation",
- "unicode-width",
  "vinylfox-config",
  "vinylfox-engine",
  "vinylfox-library",
@@ -3227,8 +3216,7 @@ dependencies = [
  "vinylfox-provider",
  "vinylfox-queue",
  "vinylfox-store",
- "vinylfox-text",
- "walkdir",
+ "vinylfox-ui",
 ]
 
 [[package]]
@@ -3334,6 +3322,32 @@ version = "0.1.0"
 dependencies = [
  "pinyin",
  "unicode-normalization",
+]
+
+[[package]]
+name = "vinylfox-ui"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crossterm",
+ "fastrand",
+ "ratatui",
+ "realfft",
+ "rusqlite",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
+ "unicode-segmentation",
+ "unicode-width",
+ "vinylfox-config",
+ "vinylfox-engine",
+ "vinylfox-library",
+ "vinylfox-playback",
+ "vinylfox-provider",
+ "vinylfox-queue",
+ "vinylfox-store",
+ "vinylfox-text",
 ]
 
 [[package]]

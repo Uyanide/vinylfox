@@ -1,4 +1,4 @@
-use crate::ui::strings;
+use crate::views::strings;
 
 /// The views, each switched to by its own key; Play has no frame and no card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,4 +43,14 @@ impl Page {
             Page::Local => Action::PageLocal,
         }
     }
+}
+use super::{Outcome, Overlay};
+/// What a key did on the page: as any page's, or an overlay to open.
+pub(super) enum Done {
+    Page(Outcome),
+    Local(library::filter::Value),
+    Playlist(store::playlists::PlaylistId),
+    Open(Box<Overlay>),
+    /// Tells why the key did nothing.
+    Refuse(&'static str),
 }

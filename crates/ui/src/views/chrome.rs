@@ -6,14 +6,16 @@ use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
-use crate::ui::key::Key;
-use crate::ui::keys::{Action, Keymap};
-use crate::ui::layout::{MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
-use crate::ui::mouse::{Pane, Target, Targets};
-use crate::ui::page::Page;
-use crate::ui::strings::{self, Phrase};
-use crate::ui::text;
-use crate::ui::theme::{CONTENT_INSET, GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, SPACING, Theme};
+use crate::views::key::Key;
+use crate::views::keys::{Action, Keymap};
+use crate::views::layout::{MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
+use crate::views::mouse::{Pane, Target, Targets};
+use crate::views::page::Page;
+use crate::views::strings::{self, Phrase};
+use crate::views::text;
+use crate::views::theme::{
+    CONTENT_INSET, GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, SPACING, Theme,
+};
 
 pub const GLOBAL_HINTS: [Action; 3] = [Action::Quit, Action::Settings, Action::Help];
 

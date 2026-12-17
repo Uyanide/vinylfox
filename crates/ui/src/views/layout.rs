@@ -1,6 +1,6 @@
 //! Responsive layout: which parts a page shows at a given width.
 
-use crate::ui::theme::CONTENT_INSET;
+use crate::views::theme::CONTENT_INSET;
 
 /// Below this the app draws only a "terminal too small" message.
 pub const MIN_TERMINAL_WIDTH: u16 = 60;

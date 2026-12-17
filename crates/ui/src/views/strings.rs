@@ -4,20 +4,20 @@ use std::time::Duration;
 
 use provider::{AudioQuality, Codec};
 
-use crate::library::catalog::Name;
-use crate::library::filter::{Dimension, Quality};
-use crate::library::index::Mark;
-use crate::library::index::codec_by_name;
-use crate::library::{SyncFailure, SyncStats};
-use crate::player::Notice;
-use crate::queue::Repeat;
-use crate::refs::Total;
-use crate::state::Source;
-use crate::ui::input::Edit;
-use crate::ui::key::Key;
-use crate::ui::keys::{Action, Scope};
-use crate::ui::layout::Column;
-use crate::ui::page::Page;
+use crate::views::input::Edit;
+use crate::views::key::Key;
+use crate::views::keys::{Action, Scope};
+use crate::views::layout::Column;
+use crate::views::page::Page;
+use ::queue::Repeat;
+use library::catalog::Name;
+use library::filter::{Dimension, Quality};
+use library::index::Mark;
+use library::index::codec_by_name;
+use library::{SyncFailure, SyncStats};
+use playback::player::Notice;
+use playback::state::Source;
+use store::refs::Total;
 
 pub fn page_label(page: Page) -> &'static str {
     match page {
@@ -781,8 +781,8 @@ mod tests {
 
 pub const SAVE_FAILED: &str = "设置保存失败, 原因见日志";
 pub mod settings {
-    use crate::config::{REPLAYGAIN_DB_RANGE, ReplayGainMode, Setting, Value};
-    use crate::consts::LOG_ENV_VAR;
+    use config::{REPLAYGAIN_DB_RANGE, ReplayGainMode, Setting, Value};
+
     pub const CATEGORIES: [&str; 4] = ["播放", "曲库", "界面", "日志"];
     pub const PENDING: &str = "重启后生效";
     pub const LIVE: &str = "即时生效";
@@ -837,14 +837,14 @@ pub mod settings {
             }
         }
     }
-    pub fn range(key: Setting) -> String {
+    pub fn range(key: Setting, log_override: Option<&str>) -> String {
         match key {
             Setting::Preamp | Setting::Untagged => {
                 format!("{} 至 {} dB", REPLAYGAIN_DB_RANGE.start(), REPLAYGAIN_DB_RANGE.end())
             }
             Setting::Accent => format!("{} 至 {}", u8::MIN, u8::MAX),
-            Setting::Level if std::env::var_os(LOG_ENV_VAR).is_some_and(|s| !s.is_empty()) => {
-                format!("受 {LOG_ENV_VAR} 覆盖")
+            Setting::Level if log_override.is_some() => {
+                format!("受 {} 覆盖", log_override.unwrap_or_default())
             }
             Setting::Spectrum => "开启 / 关闭".into(),
             _ => key.choices().iter().map(|v| value(key, v)).collect::<Vec<_>>().join(" / "),

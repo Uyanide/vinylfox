@@ -4,7 +4,7 @@ use ratatui::text::Span;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::ui::strings::ELLIPSIS;
+use crate::views::strings::ELLIPSIS;
 
 /// Cells `text` takes.
 pub fn width(text: &str) -> usize {

@@ -14,10 +14,10 @@ use ratatui::symbols;
 use ratatui::text::{Line, Span};
 
 use crate::rows::TrackRow;
-use crate::ui::layout::{Column, DIVIDER, GUTTER};
-use crate::ui::strings;
-use crate::ui::text;
-use crate::ui::theme::Theme;
+use crate::views::layout::{Column, DIVIDER, GUTTER};
+use crate::views::strings;
+use crate::views::text;
+use crate::views::theme::Theme;
 
 /// What a row is to the list showing it.
 #[derive(Debug, Clone, Copy, Default)]

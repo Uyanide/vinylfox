@@ -13,11 +13,8 @@ use tokio::runtime::Runtime;
 use anyhow::Result;
 
 use crate::action::{self, Command};
-use crate::config::{Config, PlaybackConfig};
 use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
 use crate::event::{self, AppEvent, QuitReason};
-use crate::library::Library;
-use crate::library::local::LocalProvider;
 use crate::nowplaying::{Details, Lookup};
 use crate::player::{self, Player, PlayerEvent, Providers};
 use crate::refs::Total;
@@ -25,8 +22,11 @@ use crate::rows::{ROW_RETRY_DELAY, Rows};
 use crate::session::Session;
 use crate::store::{self, Store, StoreHandle};
 use crate::terminal;
-use crate::ui::notice::Tone;
-use crate::ui::{self, Outcome, Ui, View};
+use config::{Config, PlaybackConfig};
+use library::Library;
+use library::local::LocalProvider;
+use ui::notice::Tone;
+use ui::{self, Outcome, Ui, View};
 
 /// Upper bound on main loop sleep; macOS media controls need regular run loop ticks.
 const LOOP_TICK: Duration = Duration::from_millis(50);
@@ -75,7 +75,13 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
         .and_then(|mut tui| {
             // Input starts only once raw mode is on.
             let result = event::spawn_input(tx, Arc::clone(&stop)).and_then(|input| {
-                let mut ui = Ui::new(config, config_file, &providers);
+                let mut ui = Ui::new(
+                    &config,
+                    std::env::var_os(crate::consts::LOG_ENV_VAR)
+                        .filter(|s| !s.is_empty())
+                        .map(|_| crate::consts::LOG_ENV_VAR),
+                    &providers,
+                );
                 let lookup = store::open_reader(db)
                     .map(|conn| Lookup::new(conn, names, runtime.handle().clone(), lookup_tx));
                 let handle = store.handle();
@@ -88,6 +94,7 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
                             })
                         },
                         &mut ui,
+                        (config, config_file),
                         (&loop_tx, &rx),
                         session.as_mut(),
                         (&library, &handle),
@@ -169,6 +176,7 @@ fn start_playback(
 fn event_loop(
     mut draw: impl FnMut(&mut Ui, &View, Instant) -> Result<()>,
     ui: &mut Ui,
+    (mut config, config_file): (Config, &Path),
     (tx, rx): (&Sender<AppEvent>, &Receiver<AppEvent>),
     mut session: Option<&mut Session>,
     (library, store): (&Library, &StoreHandle),
@@ -229,8 +237,14 @@ fn event_loop(
         let second = session.as_deref().and_then(|s| s.player().position()).map(|at| at.as_secs());
         dirty |= second != shown_second;
         let animating = {
-            let view =
-                view(session.as_deref(), current.as_ref(), details.as_ref(), &rows, shown_total);
+            let view = view(
+                (&config, config_file),
+                session.as_deref(),
+                current.as_ref(),
+                details.as_ref(),
+                &rows,
+                shown_total,
+            );
             ui.animating(&view)
         };
         let now = Instant::now();
@@ -239,8 +253,14 @@ fn event_loop(
             for request in ui.search_requests(now) {
                 lookup.search(request);
             }
-            let view =
-                view(session.as_deref(), current.as_ref(), details.as_ref(), &rows, shown_total);
+            let view = view(
+                (&config, config_file),
+                session.as_deref(),
+                current.as_ref(),
+                details.as_ref(),
+                &rows,
+                shown_total,
+            );
             if let Err(err) = draw(ui, &view, now) {
                 break Err(err);
             }
@@ -344,6 +364,7 @@ fn event_loop(
             }
             Ok(AppEvent::Key(_) | AppEvent::Mouse(_)) => {
                 let view = view(
+                    (&config, config_file),
                     session.as_deref(),
                     current.as_ref(),
                     details.as_ref(),
@@ -367,13 +388,13 @@ fn event_loop(
                         let devices = engine::devices(None)
                             .inspect_err(|err| tracing::warn!("cannot list devices: {err}"))
                             .ok();
-                        ui.devices(devices);
+                        ui.devices(&config, devices);
                         dirty = true;
                     }
                     Outcome::Save(setting, value) => {
-                        use crate::config::Setting::*;
+                        use config::Setting::*;
                         dirty = true;
-                        let (config, path) = ui.config_for_edit();
+                        let (config, path) = (&mut config, config_file);
                         let before = setting.read(config);
                         if let Err(err) = setting.save(config, path, value) {
                             tracing::error!("cannot save {}: {err:#}", setting.name());
@@ -395,7 +416,7 @@ fn event_loop(
                             }
                             Roots | Separators | Accent | Spectrum | Device | Level => {}
                         }
-                        ui.setting_saved(setting, changed, now);
+                        ui.setting_saved(config, setting, changed, now);
                     }
                     Outcome::Quit => break Ok(QuitReason::Key),
                     Outcome::Redraw => dirty = true,
@@ -458,6 +479,7 @@ fn execute(
 
 /// What the pages show; details only while they are the current track's.
 fn view<'a>(
+    (config, config_file): (&'a Config, &'a Path),
     session: Option<&'a Session>,
     current: Option<&TrackRef>,
     details: Option<&'a (TrackRef, Details)>,
@@ -465,7 +487,7 @@ fn view<'a>(
     total: Option<Total>,
 ) -> View<'a> {
     let details = details.filter(|(track, _)| Some(track) == current).map(|(_, details)| details);
-    View { session, details, rows: Some(rows), total }
+    View { config, config_file, session, details, rows: Some(rows), total }
 }
 
 /// Debug aid for "no thread outlives shutdown": expect 1 (main).
@@ -521,7 +543,7 @@ mod tests {
         }
         tx.send(AppEvent::Quit(QuitReason::Signal("test"))).unwrap();
         let (library, thread) = start_library(store.handle(), &db, &config.library, tx.clone())?;
-        let mut ui = Ui::new(config, dir.path(), &providers);
+        let mut ui = Ui::new(&config, None, &providers);
         let now = Instant::now();
         ui.playlists_listed(0, Some(summaries), now);
         ui.entries_read(
@@ -533,6 +555,7 @@ mod tests {
         let result = event_loop(
             |_, _, _| Ok(()),
             &mut ui,
+            (config, dir.path()),
             (&tx, &rx),
             None,
             (&library, &store.handle()),

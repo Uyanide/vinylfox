@@ -8,9 +8,9 @@ use ratatui::layout::{Margin, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Clear, Padding, Paragraph};
 
-use crate::player::Notice;
-use crate::ui::mouse::Targets;
-use crate::ui::theme::{POPUP_PADDING, Theme};
+use crate::views::mouse::Targets;
+use crate::views::theme::{POPUP_PADDING, Theme};
+use playback::player::Notice;
 
 const NOTICE_LIFETIME: Duration = Duration::from_secs(4);
 /// The oldest notice gives way to a new one beyond this.

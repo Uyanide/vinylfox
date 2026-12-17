@@ -8,8 +8,8 @@ use super::keys::{Action, Keymap};
 use super::overlay::{AddTo, Overlay};
 use super::{Outcome, strings};
 use crate::action::{Command, Snapshot};
-use crate::library::index::Mark;
 use crate::rows::TrackRow;
+use library::index::Mark;
 
 pub fn can_relink(row: Option<&TrackRow>) -> bool {
     matches!(row.and_then(|r| r.mark), Some(Mark::Missing | Mark::Broken | Mark::Outside))

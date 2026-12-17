@@ -6,12 +6,12 @@ use ratatui::widgets::Block;
 
 use super::*;
 use crate::rows::TrackRow;
-use crate::ui::chrome::Hint;
-use crate::ui::keys::Keymap;
-use crate::ui::mouse::{Pane, Target, Targets};
-use crate::ui::strings::Phrase;
-use crate::ui::theme::{CONTENT_INSET, GAP, LABEL_INSET, LABEL_PADDING, Theme};
-use crate::ui::{NO_ROWS, View, chrome, table};
+use crate::views::chrome::Hint;
+use crate::views::keys::Keymap;
+use crate::views::mouse::{Pane, Target, Targets};
+use crate::views::strings::Phrase;
+use crate::views::theme::{CONTENT_INSET, GAP, LABEL_INSET, LABEL_PADDING, Theme};
+use crate::views::{NO_ROWS, View, chrome, table};
 
 fn hint(keys: &Keymap, action: Action, label: &'static str) -> Option<Hint> {
     Hint::of(keys, action, label)

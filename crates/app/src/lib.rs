@@ -3,10 +3,8 @@
 pub mod action;
 mod app;
 mod cli;
-use config;
 mod consts;
 mod event;
-use library;
 mod logging;
 mod nowplaying;
 mod panic;
@@ -15,15 +13,14 @@ pub use playback::player;
 pub use queue;
 pub use store::playlists;
 use store::refs;
-mod rows;
+use ui::rows;
 mod search;
 pub use playback::session;
-mod spectrum;
+
 pub use playback::state;
 pub use store;
 mod terminal;
 
-mod ui;
 mod worker;
 
 pub use library::filter::FilterSet;

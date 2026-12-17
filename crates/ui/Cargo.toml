@@ -1,0 +1,38 @@
+[package]
+name = "vinylfox-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "ui"
+
+[dependencies]
+config.workspace = true
+playback.workspace = true
+library.workspace = true
+store.workspace = true
+queue.workspace = true
+engine.workspace = true
+provider.workspace = true
+text.workspace = true
+crossterm.workspace = true
+ratatui.workspace = true
+realfft.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+fastrand.workspace=true
+tempfile.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+rusqlite.workspace = true
+toml.workspace = true
+engine = {workspace=true, features=["test-output"]}

@@ -9,15 +9,15 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use crate::nowplaying::Details;
-use crate::player::Phase;
-use crate::queue::Repeat;
-use crate::session::Session;
-use crate::ui::chrome;
-use crate::ui::keys::{Action, Keymap};
-use crate::ui::mouse::{self, Target, Targets};
-use crate::ui::theme::{GROUP_GAP, LABEL_GAP, SPACING, Theme};
-use crate::ui::{strings, text};
+use crate::views::chrome;
+use crate::views::keys::{Action, Keymap};
+use crate::views::mouse::{self, Target, Targets};
+use crate::views::theme::{GROUP_GAP, LABEL_GAP, SPACING, Theme};
+use crate::views::{strings, text};
+use ::queue::Repeat;
+use playback::player::Phase;
+use playback::session::Session;
+use store::read::Details;
 
 /// Title; artists with album.
 const DETAIL_ROWS: u16 = 2;

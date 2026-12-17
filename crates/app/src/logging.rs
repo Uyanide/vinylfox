@@ -7,8 +7,8 @@ use std::sync::Mutex;
 use anyhow::{Context, Result};
 use tracing_subscriber::EnvFilter;
 
-use crate::config::DEFAULT_LOG_LEVEL;
 use crate::consts::LOG_ENV_VAR;
+use config::DEFAULT_LOG_LEVEL;
 
 const LOG_FILE_NAME: &str = "latest.log";
 const LOG_PREVIOUS_FILE_NAME: &str = "previous.log";

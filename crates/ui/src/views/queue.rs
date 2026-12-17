@@ -1,29 +1,29 @@
 //! The Queue page: 待播, what plays next in the order it plays, over the queue's source in
 //! its own order.
 
-use crate::ui::chrome::{Hint, Title};
+use crate::views::chrome::{Hint, Title};
 use provider::TrackRef;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
 use crate::action::{Command, QueueEdit};
-use crate::queue::{Ahead, EntryId, Origin, Queue, SourceEntry, StackEntry, StackId};
 use crate::rows::Rows;
-use crate::session::Session;
-use crate::state::Source;
-use crate::ui::Done;
-use crate::ui::Outcome;
-use crate::ui::chrome;
-use crate::ui::keys::{Action, Keymap};
-use crate::ui::layout::Column;
-use crate::ui::list::List;
-use crate::ui::mouse::{self, Target, Targets};
-use crate::ui::overlay::{AddTo, Confirm, Overlay};
-use crate::ui::page::Page;
-use crate::ui::strings;
-use crate::ui::table::{self, Look};
+use crate::views::Done;
+use crate::views::Outcome;
+use crate::views::chrome;
+use crate::views::keys::{Action, Keymap};
+use crate::views::layout::Column;
+use crate::views::list::List;
+use crate::views::mouse::{self, Target, Targets};
+use crate::views::overlay::{AddTo, Confirm, Overlay};
+use crate::views::page::Page;
+use crate::views::strings;
+use crate::views::table::{self, Look};
+use ::queue::{Ahead, EntryId, Origin, Queue, SourceEntry, StackEntry, StackId};
+use playback::session::Session;
+use playback::state::Source;
 
-use crate::ui::theme::Theme;
+use crate::views::theme::Theme;
 
 /// Upcoming rows 待播 lists after the current track: the stack first, the play order fills
 /// the rest, so a stack this long or longer shows alone.

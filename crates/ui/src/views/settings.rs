@@ -17,8 +17,8 @@ use super::overlay::{self, Outcome};
 use super::strings::{self, settings as s};
 use super::text;
 use super::theme::{GAP, Theme};
-use crate::config::{self, Config, REPLAYGAIN_DB_RANGE, Setting, Value};
 use Setting::*;
+use config::{self, Config, REPLAYGAIN_DB_RANGE, Setting, Value};
 
 /// Settings by category, in `s::CATEGORIES` order.
 const GROUPS: &[&[Setting]] =
@@ -34,6 +34,7 @@ pub fn startup(config: &Config) -> Vec<(Setting, Value)> {
 
 #[derive(Default)]
 pub struct Settings {
+    log_override: Option<&'static str>,
     category: List,
     /// The cursor among the chosen category's settings; edits keep it.
     row: List,
@@ -83,6 +84,9 @@ enum Edited {
 }
 
 impl Settings {
+    pub fn new(log_override: Option<&'static str>) -> Self {
+        Self { log_override, ..Default::default() }
+    }
     fn selected(&self) -> Setting {
         GROUPS[self.category.selected()][self.row.selected()]
     }
@@ -312,7 +316,7 @@ impl Settings {
             Line::styled(selected.name(), theme.detail()),
             Line::styled(s::info(selected).1, theme.text()),
         ];
-        let range = s::range(selected);
+        let range = s::range(selected, self.log_override);
         if !range.is_empty() {
             lines.push(Line::styled(range, theme.detail()));
         }
@@ -342,7 +346,7 @@ impl Editor {
             Draft::Number { input, kind } => match input.key(key) {
                 input::Outcome::Submit => match kind.parse(input.text()) {
                     Some(value) => return Edited::Save(value),
-                    None => self.error = Some(s::range(setting)),
+                    None => self.error = Some(s::range(setting, None)),
                 },
                 input::Outcome::Leave => return Edited::Leave,
                 input::Outcome::Changed => self.error = None,
@@ -535,7 +539,7 @@ mod tests {
     use crossterm::event::{KeyEvent, KeyModifiers};
 
     use super::*;
-    use crate::config::LogLevel;
+    use config::LogLevel;
 
     /// The dialog with the cursor on `setting`.
     fn at(setting: Setting) -> Settings {

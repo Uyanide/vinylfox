@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use crate::ui::theme::Theme;
+use crate::views::theme::Theme;
 
 /// Cells of one bar, and of the gap between two.
 const BAR_WIDTH: u16 = 2;

@@ -269,6 +269,10 @@ impl Catalog {
         Ok(catalog)
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.tracks.is_empty()
+    }
+
     pub fn len(&self) -> usize {
         self.tracks.len()
     }

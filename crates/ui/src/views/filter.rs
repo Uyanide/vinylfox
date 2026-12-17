@@ -8,20 +8,20 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use crate::library::catalog::Choice;
-use crate::library::filter::FilterSet;
-use crate::library::filter::{Dimension, Value};
-use crate::ui::chrome::Hint;
-use crate::ui::input::{self, Input};
-use crate::ui::key::Key;
-use crate::ui::keys::{Action, Keymap, Scope};
-use crate::ui::list::List;
-use crate::ui::local::LocalPage;
-use crate::ui::mouse::{self, Target, Targets};
-use crate::ui::overlay::{self, Outcome};
-use crate::ui::strings;
-use crate::ui::text as cells;
-use crate::ui::theme::{GAP, Theme};
+use crate::views::chrome::Hint;
+use crate::views::input::{self, Input};
+use crate::views::key::Key;
+use crate::views::keys::{Action, Keymap, Scope};
+use crate::views::list::List;
+use crate::views::local::LocalPage;
+use crate::views::mouse::{self, Target, Targets};
+use crate::views::overlay::{self, Outcome};
+use crate::views::strings;
+use crate::views::text as cells;
+use crate::views::theme::{GAP, Theme};
+use library::catalog::Choice;
+use library::filter::FilterSet;
+use library::filter::{Dimension, Value};
 
 /// Actions the dialog hints at on its bottom border before `esc`, most needed first, as hints
 /// that do not fit are dropped from the end: both panes are in sight.

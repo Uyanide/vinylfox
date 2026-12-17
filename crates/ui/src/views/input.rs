@@ -4,9 +4,9 @@ use crossterm::event::KeyCode;
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::ui::key::Key;
-use crate::ui::text;
-use crate::ui::theme::Theme;
+use crate::views::key::Key;
+use crate::views::text;
+use crate::views::theme::Theme;
 
 /// The fixed editing keys with what they do, as the help lists them.
 /// The key that submits, as [`EDIT_KEYS`] spells it.

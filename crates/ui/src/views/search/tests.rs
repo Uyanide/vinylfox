@@ -10,14 +10,14 @@ use crossterm::event::{KeyEvent, KeyModifiers};
 use provider::{BoxFuture, Error, Playback, TrackInfo, TrackRef};
 use ratatui::{Terminal, backend::TestBackend};
 
-use crate::LocalProvider;
-use crate::event::AppEvent;
-use crate::library::catalog::Catalog;
-use crate::player::Player;
-use crate::session::Session;
-use crate::store::{self, Store};
-use crate::ui::{Page, Ui, View};
+use library::local::LocalProvider;
+
+use crate::views::{Page, Ui, View};
 use KeyCode::*;
+use library::catalog::Catalog;
+use playback::player::Player;
+use playback::session::Session;
+use store::{self, Store};
 
 #[derive(Default)]
 struct Mock {
@@ -40,7 +40,7 @@ impl Provider for Mock {
         Box::pin(async {
             Ok(Playback::Engine(provider::Source {
                 input: provider::Input::File(
-                    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio/flac16.flac"),
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/tests/fixtures/audio/flac16.flac"),
                 ),
                 segment: None,
                 gain: Default::default(),
@@ -148,6 +148,7 @@ impl provider::Search for Mock {
 }
 
 struct Fixture {
+    config: config::Config,
     ui: Ui,
     runtime: tokio::runtime::Runtime,
     providers: Providers,
@@ -160,7 +161,7 @@ struct Fixture {
 impl Fixture {
     fn new(remote: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join(crate::consts::DB_FILE_NAME);
+        let db = dir.path().join("store.db");
         let mut conn = store::open(&db).unwrap();
         conn.execute_batch(
             "INSERT INTO roots VALUES(1,x'2f');
@@ -174,10 +175,10 @@ impl Fixture {
         .unwrap();
         for (id, file) in [(1, "flac16.flac"), (2, "flac24.flac"), (3, "pcm.wav")] {
             let path =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio").join(file);
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/tests/fixtures/audio").join(file);
             conn.execute(
                 "UPDATE tracks SET path=? WHERE id=?",
-                (crate::path_blob(&path).unwrap(), id),
+                (store::path::path_blob(&path).unwrap(), id),
             )
             .unwrap();
         }
@@ -192,13 +193,14 @@ impl Fixture {
         if remote {
             providers.insert("mock", Arc::new(Mock::default()));
         }
-        let mut ui = Ui::new(Default::default(), Path::new(""), &providers);
+        let mut ui = Ui::new(&Default::default(), None, &providers);
         ui.set_index(Arc::new(index));
         ui.set_catalog(Arc::new(catalog));
         ui.playlists_listed(0, Some(lists), Instant::now());
         let runtime =
             tokio::runtime::Builder::new_multi_thread().worker_threads(2).build().unwrap();
         let mut this = Self {
+            config: Default::default(),
             ui,
             runtime,
             providers,
@@ -212,7 +214,7 @@ impl Fixture {
     }
 
     fn key(&mut self, code: KeyCode) -> Outcome {
-        self.ui.key(KeyEvent::new(code, KeyModifiers::NONE), &View::default(), self.now)
+        self.ui.key(KeyEvent::new(code, KeyModifiers::NONE), &empty(&self.config), self.now)
     }
 
     fn finish(&mut self) {
@@ -228,12 +230,13 @@ impl Fixture {
         let n = requests.len();
         assert!(n > 0);
         for request in requests {
-            request.run(self.runtime.handle(), tx.clone());
+            let tx = tx.clone();
+            crate::runner::run(request, self.runtime.handle(), move |reply| {
+                tx.send(reply).unwrap()
+            });
         }
         for _ in 0..n {
-            let AppEvent::Searched(reply) = rx.recv_timeout(Duration::from_secs(5)).unwrap() else {
-                panic!()
-            };
+            let reply = rx.recv_timeout(Duration::from_secs(5)).unwrap();
             self.ui.searched(reply, self.now);
         }
         self.now += Duration::from_secs(10);
@@ -242,7 +245,7 @@ impl Fixture {
 
     fn draw(&mut self, width: u16, height: u16) -> String {
         let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
-        term.draw(|frame| self.ui.draw(frame, &View::default(), self.now)).unwrap();
+        term.draw(|frame| self.ui.draw(frame, &empty(&self.config), self.now)).unwrap();
         let buf = term.backend().buffer();
         (0..height)
             .map(|y| {
@@ -251,7 +254,7 @@ impl Fixture {
                 while x < width {
                     let symbol = buf[(x, y)].symbol();
                     line.push_str(symbol);
-                    x += crate::ui::text::width(symbol).max(1) as u16;
+                    x += crate::views::text::width(symbol).max(1) as u16;
                 }
                 line
             })
@@ -268,7 +271,7 @@ impl Fixture {
             let (tx, rx) = mpsc::channel();
             let engine_tx = tx.clone();
             let (engine, output) = engine::Engine::with_test_output(44100, move |event| {
-                let _ = engine_tx.send(crate::player::PlayerEvent::Engine(event));
+                let _ = engine_tx.send(playback::player::PlayerEvent::Engine(event));
             })
             .unwrap();
             let player = Player::new(
@@ -389,7 +392,7 @@ fn local_targets_replace_filters_and_select_playlist() {
         f.key(Enter);
         assert_eq!(f.ui.page, Page::Local);
         let request = f.ui.take_filter_request().unwrap();
-        let mut expected = crate::FilterSet::default();
+        let mut expected = store::filter::FilterSet::default();
         expected.toggle(value);
         assert_eq!(request.filter, expected);
         assert_eq!(request.catalog.filter(&expected).len(), 2);
@@ -399,7 +402,7 @@ fn local_targets_replace_filters_and_select_playlist() {
     f.key(Enter);
     assert_eq!(f.ui.page, Page::Playlists);
     assert!(f.ui.take_playlists_requests().iter().any(
-        |r| matches!(r, crate::ui::PlaylistsRequest::Entries { id, .. } if *id == f.playlist)
+        |r| matches!(r, crate::views::PlaylistsRequest::Entries { id, .. } if *id == f.playlist)
     ));
     f.store.close();
 }
@@ -521,7 +524,7 @@ fn remote_empty_and_rebound_keys() {
     let config =
         toml::from_str("[search]\nswitch_source='z'\nexpand=[]\nsearch='x'\n[list]\nconfirm='t'")
             .unwrap();
-    f.ui.config.keymap = crate::ui::keys::Keymap::build(&config).unwrap();
+    f.config.keymap = crate::views::keys::Keymap::build(&config).unwrap();
     f.key(Char('z'));
     let unfocused = f.draw(120, 30);
     assert!(
@@ -579,11 +582,11 @@ fn input_border_tracks_focus() {
     let mut f = Fixture::new(false);
     let corner_fg = |f: &mut Fixture| {
         let mut term = Terminal::new(TestBackend::new(60, 16)).unwrap();
-        term.draw(|frame| f.ui.draw(frame, &View::default(), Instant::now())).unwrap();
+        term.draw(|frame| f.ui.draw(frame, &empty(&f.config), Instant::now())).unwrap();
         let buf = term.backend().buffer();
         (0..60).find(|&x| buf[(x, 1)].symbol() == "┌").map(|x| buf[(x, 1)].style().fg).unwrap()
     };
-    let theme = crate::ui::theme::Theme::new(crate::config::UiConfig::default().accent);
+    let theme = crate::views::theme::Theme::new(config::UiConfig::default().accent);
     assert_eq!(corner_fg(&mut f), theme.border().fg);
     f.key(Char('/'));
     assert_eq!(corner_fg(&mut f), theme.focused_border().fg);
@@ -731,10 +734,18 @@ fn next_refuses_a_known_missing_hit() {
         track_action(Action::SearchNext, &tracks, 0, Source::Search { name: String::new() }, rows)
     };
     assert!(matches!(push(&rows), Done::Page(Outcome::Run(Command::PushTrack(..)))));
-    let row = crate::rows::TrackRow {
-        mark: Some(crate::library::index::Mark::Missing),
-        ..Default::default()
-    };
+    let row =
+        crate::rows::TrackRow { mark: Some(library::index::Mark::Missing), ..Default::default() };
     rows.insert(rows.generation(), vec![(refs::local(1), row)], vec![], Instant::now());
     assert!(matches!(push(&rows), Done::Refuse(strings::NOT_PUSHABLE)));
+}
+fn empty(config: &config::Config) -> View<'_> {
+    View {
+        config,
+        config_file: Path::new(""),
+        session: None,
+        details: None,
+        rows: None,
+        total: None,
+    }
 }

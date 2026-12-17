@@ -12,8 +12,6 @@ pub const LOCK_FILE_NAME: &str = "lock";
 pub const DB_FILE_NAME: &str = "store.db";
 pub const LOG_DIR_NAME: &str = "log";
 
-pub use store::LOCAL_PROVIDER;
-
 // Shutdown budget: together these keep quitting under 300 ms.
 /// Input thread poll timeout; bounds how long shutdown waits for that thread.
 pub const INPUT_POLL: Duration = Duration::from_millis(100);
