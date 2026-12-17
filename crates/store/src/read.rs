@@ -24,7 +24,7 @@ pub struct TrackRow {
 }
 
 /// `track` as a row shows it; a track the store no longer knows has no title.
-pub fn read(conn: &Connection, track: &TrackRef) -> Result<TrackRow> {
+pub fn track_row(conn: &Connection, track: &TrackRef) -> Result<TrackRow> {
     let info = refs::describe(conn, track)?.unwrap_or_default();
     let source = None;
     let Some(id) =

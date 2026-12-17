@@ -105,9 +105,8 @@ pub struct PlaybackConfig {
 /// Accepted ReplayGain preamp and untagged gain; beyond it a typo could blast the speakers.
 pub const REPLAYGAIN_DB_RANGE: std::ops::RangeInclusive<f32> = -20.0..=20.0;
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
-#[derive(PartialEq)]
 pub struct ReplayGainConfig {
     pub mode: ReplayGainMode,
     #[serde(deserialize_with = "gain_db")]

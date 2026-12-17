@@ -380,6 +380,49 @@ mod tests {
     use store::refs::Total;
 
     #[test]
+    fn quitting_mid_scan_joins_in_time() -> Result<()> {
+        const FILES: usize = 5000;
+        const STARTUP: Duration = Duration::from_secs(5);
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("root");
+        std::fs::create_dir(&root)?;
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio/opus.opus");
+        for index in 0..FILES {
+            std::fs::copy(&fixture, root.join(format!("{index}.opus")))?;
+        }
+        let db = dir.path().join(crate::consts::DB_FILE_NAME);
+        let store = Store::spawn(store::open(&db)?)?;
+        let config = config::LibraryConfig { roots: vec![root], ..Default::default() };
+        let (tx, _rx) = mpsc::channel();
+        let (library, worker) = start_library(store.handle(), &db, &config, tx)?;
+        let count = || {
+            store
+                .handle()
+                .call(|db| {
+                    db.query_row("SELECT count(*) FROM tracks", [], |row| {
+                        row.get::<_, u32>(0).map(|n| n as usize)
+                    })
+                })?
+                .map_err(anyhow::Error::from)
+        };
+        let startup = Instant::now();
+        while count()? == 0 {
+            assert!(startup.elapsed() < STARTUP);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
+        library.stop();
+        // Only a batch already sent may still land.
+        let indexed = count()?;
+        worker.finish(deadline);
+        assert!(Instant::now() < deadline);
+        let after = count()?;
+        assert!(after <= indexed + library::SYNC_BATCH && after < FILES, "{indexed} -> {after}");
+        store.close();
+        Ok(())
+    }
+
+    #[test]
     fn signal_writes_held_move() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = dir.path().join(crate::consts::DB_FILE_NAME);

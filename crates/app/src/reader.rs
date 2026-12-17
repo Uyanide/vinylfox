@@ -128,7 +128,7 @@ impl Read {
                 let mut failed = Vec::new();
                 let found = tracks
                     .into_iter()
-                    .filter_map(|track| match store::read::read(conn, &track) {
+                    .filter_map(|track| match store::read::track_row(conn, &track) {
                         Ok(mut row) => {
                             row.source = names.get(track.provider.as_str()).copied();
                             Some((track, row))

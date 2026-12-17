@@ -15,18 +15,21 @@ use super::catalog::Catalog;
 use super::search::SearchIndex;
 use super::{SyncFailure, SyncReport, scan};
 use store::{self, StoreHandle};
+
+/// Quiet period after the last file change before a rescan; a file still being copied waits.
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(500);
+
 #[derive(Clone)]
 pub struct Settings {
     pub roots: Vec<PathBuf>,
     pub separators: Vec<String>,
 }
+
 #[derive(Debug)]
 pub enum LibraryEvent {
     Changed { index: Arc<SearchIndex>, catalog: Arc<Catalog> },
     Synced(SyncReport),
 }
-/// Quiet period after the last file change before a rescan; a file still being copied waits.
-const WATCH_DEBOUNCE: Duration = Duration::from_millis(500);
 
 enum Request {
     Configure(Settings),
@@ -79,6 +82,7 @@ impl Library {
         let watcher_tx = tx.clone();
         Ok((Self { tx, stop }, move || thread.run(&rx, watcher_tx)))
     }
+
     pub fn configure(&self, config: &Settings) {
         let _ = self.tx.send(Request::Configure(config.clone()));
     }
@@ -360,8 +364,6 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    const JOIN_LIMIT: Duration = Duration::from_millis(150);
-    use crate::SYNC_BATCH;
     use crate::tests::{
         REFERENCED, SCENARIOS, SHEET, lost_ids, open_store, reference, rows, scenario_root,
         separators, track_ids,
@@ -620,32 +622,6 @@ mod tests {
         wait_until("change in the new root", settle, || track_ids(&handle, &root).len() == 1);
         library.stop();
         thread.join().unwrap();
-        store.close();
-    }
-
-    #[test]
-    fn quitting_mid_scan_joins_in_time() {
-        const FILES: usize = 5000;
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("root");
-        fs::create_dir(&root).unwrap();
-        for index in 0..FILES {
-            fs::copy(fixture("opus.opus"), root.join(format!("{index}.opus"))).unwrap();
-        }
-        let store = open_store(dir.path());
-        let handle = store.handle();
-        let (library, thread, _events) = spawn(&store, dir.path(), &root);
-        wait_until("first batch", STARTUP, || !track_ids(&handle, &root).is_empty());
-        let started = Instant::now();
-        library.stop();
-        // Counted after the stop request, so only a batch already sent may still land.
-        let indexed = track_ids(&handle, &root).len();
-        library.stop();
-        thread.join().unwrap();
-        let elapsed = started.elapsed();
-        assert!(elapsed < JOIN_LIMIT, "{elapsed:?}");
-        let after = track_ids(&handle, &root).len();
-        assert!(after <= indexed + SYNC_BATCH && after < FILES, "{indexed} -> {after}");
         store.close();
     }
 }

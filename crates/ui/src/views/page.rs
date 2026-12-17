@@ -1,4 +1,6 @@
+use super::{Outcome, Overlay};
 use crate::views::strings;
+use config::keys::{Action, Scope};
 
 /// The views, each switched to by its own key; Play has no frame and no card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,11 +20,7 @@ impl Page {
     pub fn label(self) -> &'static str {
         strings::page_label(self)
     }
-}
 
-use config::keys::{Action, Scope};
-impl Page {
-    /// The table of `page`'s own actions, if it has any.
     pub fn scope(self) -> Option<Scope> {
         match self {
             Page::Queue => Some(Scope::Queue),
@@ -32,9 +30,7 @@ impl Page {
             Page::Play => None,
         }
     }
-}
 
-impl Page {
     pub fn action(self) -> Action {
         match self {
             Page::Play => Action::PagePlay,
@@ -45,8 +41,6 @@ impl Page {
         }
     }
 }
-
-use super::{Outcome, Overlay};
 
 /// What a key did on the page: as any page's, or an overlay to open.
 pub(super) enum Done {

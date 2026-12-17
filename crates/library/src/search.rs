@@ -66,6 +66,7 @@ impl SearchIndex {
         self.artists.push(Entry { id, text: text::joined(name) });
         self.artist_rows.push(Named::new(id, name.into(), Value::Artist(key.into())));
     }
+
     pub(super) fn album(&mut self, id: i64, title: &str, key: &[u8], artists: &[u32]) {
         self.albums.push(Entry { id, text: text::joined(title) });
         let mut row = Named::new(id, title.into(), Value::Album(key.into()));
@@ -74,6 +75,7 @@ impl SearchIndex {
         self.album_rows.push(row);
         self.album_artists.push(artists.iter().map(|&at| at as usize).collect());
     }
+
     pub(super) fn track(&mut self, id: i64, title: &str, artists: &[u32], album: Option<u32>) {
         for &at in artists {
             self.artist_rows[at as usize].count += 1;
@@ -87,6 +89,7 @@ impl SearchIndex {
             album,
         });
     }
+
     pub(super) fn finish(&mut self) {
         let mut counts = vec![0; self.artists.len()];
         for (album, credits) in self.album_rows.iter().zip(&self.album_artists) {

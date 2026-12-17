@@ -1,6 +1,7 @@
 use library::search::{Hits, SearchIndex};
 use provider::{Collection, Error, Provider, SearchKind, SearchPage, SearchTrack};
 use std::sync::Arc;
+
 pub enum Request {
     Local { index: Arc<SearchIndex>, query: String, seq: u64 },
     Remote { provider: Arc<dyn Provider>, seq: u64, job: Job },
