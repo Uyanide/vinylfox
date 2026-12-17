@@ -95,14 +95,14 @@ pub fn action(action: Action) -> &'static str {
         Action::SearchNext | Action::AddNext => "插播",
         Action::RemoveNext => "移出插播, 或本轮跳过",
         Action::SwitchPane => "切换窗格",
-        Action::Locate => "定位当前曲目",
-        Action::ClearQueue => "清空队列",
+        Action::Locate => "定位",
+        Action::ClearQueue => "清空",
         Action::Filter => "筛选",
         Action::SaveSmart => "存为智能歌单",
         Action::PushTrack => "插播",
         Action::QueueAddTo | Action::LocalAddTo | Action::EntryAddTo => ADD_TO_PLAYLIST,
         Action::PlaylistsSwitch => "切换窗格",
-        Action::CreatePlaylist => "新建歌单",
+        Action::CreatePlaylist => "新建",
         Action::RenamePlaylist => "重命名歌单",
         Action::Delete => "删除歌单, 或从歌单移出曲目",
         Action::MoveDown => "曲目下移",
@@ -656,7 +656,7 @@ pub fn config_file(path: &str) -> String {
 
 pub const SEARCH_ESCAPE: &str = "收起分组或返回结果";
 pub const INPUT_SWITCH: &str = "输入时切换来源";
-pub const LOCAL_SEARCH: &str = "支持拼音和拼音首字母";
+pub const LOCAL_SEARCH: &str = "支持拼音和拼音首字母搜索";
 pub const NO_HITS: &str = "没有匹配的结果";
 pub const END_INPUT: &str = "结束输入";
 pub const BROWSE: &str = "浏览结果";
