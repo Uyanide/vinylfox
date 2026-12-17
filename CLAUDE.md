@@ -15,7 +15,7 @@
 - Comments and docs state the current behavior; what changed and why belongs in the commit message. Words such as "no longer", "previously", "fixed", "instead of the old ..." signal history leaking in.
 - Tests stay lean: test only behavior that can realistically break.
 - Constants with real decision value are named, never inlined. Where one lives follows from what it is, not from who uses it:
-  - Project identity and names shared across domains (data-dir files, ids written to the store): `consts.rs`.
+  - Project identity and data-dir file names: app's `consts.rs`. Names shared across crates live in the lowest crate that uses them.
   - Defaults and valid ranges of config keys: the config schema, next to their key; Settings reads them from there.
   - Default key bindings: the key table. UI text: the strings module.
   - Visual tokens (colors, spacing, text styles), named by role, never by size: the UI theme. They exist so that every view looks the same.

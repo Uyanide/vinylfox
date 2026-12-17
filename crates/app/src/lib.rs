@@ -13,7 +13,7 @@ mod panic;
 mod paths;
 pub mod player;
 pub mod playlists;
-pub mod queue;
+pub use queue;
 mod refs;
 mod rows;
 mod search;
@@ -22,7 +22,7 @@ mod spectrum;
 pub mod state;
 pub mod store;
 mod terminal;
-mod text;
+use text;
 mod ui;
 mod worker;
 

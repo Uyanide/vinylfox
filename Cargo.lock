@@ -3206,7 +3206,6 @@ dependencies = [
  "fastrand",
  "lofty",
  "notify",
- "pinyin",
  "ratatui",
  "realfft",
  "rusqlite",
@@ -3219,11 +3218,12 @@ dependencies = [
  "toml_edit",
  "tracing",
  "tracing-subscriber",
- "unicode-normalization",
  "unicode-segmentation",
  "unicode-width",
  "vinylfox-engine",
  "vinylfox-provider",
+ "vinylfox-queue",
+ "vinylfox-text",
  "walkdir",
 ]
 
@@ -3245,6 +3245,23 @@ dependencies = [
 [[package]]
 name = "vinylfox-provider"
 version = "0.1.0"
+
+[[package]]
+name = "vinylfox-queue"
+version = "0.1.0"
+dependencies = [
+ "fastrand",
+ "tracing",
+ "vinylfox-provider",
+]
+
+[[package]]
+name = "vinylfox-text"
+version = "0.1.0"
+dependencies = [
+ "pinyin",
+ "unicode-normalization",
+]
 
 [[package]]
 name = "visibility"
