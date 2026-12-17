@@ -44,6 +44,14 @@ pub enum Pane {
     SearchList,
     Picker,
     Relink,
+    /// The categories of Settings.
+    Categories,
+    /// The settings of the chosen category, down to the description under them.
+    SettingRows,
+    /// The choices of a setting's pick editor.
+    SettingPick,
+    /// The entries of a setting's list editor.
+    SettingList,
     Dimensions,
     Values,
     Help,
@@ -56,9 +64,26 @@ impl Pane {
         self == Self::Values
     }
 
+    /// Whether a second click on a row confirms it. Confirming a list editor saves the whole
+    /// list, whichever entry the clicks were on.
+    pub fn confirms(self) -> bool {
+        self != Self::SettingList
+    }
+
     /// Whether the list lies in an overlay.
     pub fn in_overlay(self) -> bool {
-        matches!(self, Self::Picker | Self::Relink | Self::Dimensions | Self::Values | Self::Help)
+        matches!(
+            self,
+            Self::Picker
+                | Self::Relink
+                | Self::Dimensions
+                | Self::Values
+                | Self::Help
+                | Self::Categories
+                | Self::SettingRows
+                | Self::SettingPick
+                | Self::SettingList
+        )
     }
 }
 

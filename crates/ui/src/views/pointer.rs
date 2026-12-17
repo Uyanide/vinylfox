@@ -104,7 +104,7 @@ impl Ui {
                 self.point(pane, Some(at), view);
                 if pane.toggles() {
                     self.list_action(pane, Action::Select, view, now)
-                } else if double {
+                } else if double && pane.confirms() {
                     self.list_action(pane, Action::Confirm, view, now)
                 } else {
                     Outcome::Redraw
@@ -136,6 +136,7 @@ impl Ui {
             (Pane::SearchGroup(_) | Pane::SearchList, _) => self.search.point(pane, at),
             (Pane::Picker, Some(Overlay::AddTo(picker))) => picker.point(at),
             (Pane::Relink, Some(Overlay::Relink(relink))) => relink.point(at),
+            (_, Some(Overlay::Settings(settings))) => settings.point(pane, at),
             (Pane::Dimensions | Pane::Values, Some(Overlay::Filter(dialog))) => {
                 dialog.point(pane, at, &self.local);
             }
@@ -163,6 +164,7 @@ impl Ui {
             Some(Overlay::AddTo(picker)) => picker.act(action),
             Some(Overlay::Relink(relink)) => relink.act(action),
             Some(Overlay::Filter(dialog)) => dialog.act(action, &mut self.local),
+            Some(Overlay::Settings(settings)) => settings.act(action, view.config),
             Some(Overlay::Help(help)) => help.act(action, self.page, &view.config.keymap),
             _ => return Outcome::Ignored,
         };
@@ -190,4 +192,63 @@ fn set_volume(area: Rect, at: Position, view: &View) -> Option<Outcome> {
     let current = Now::of(view.session, view.details).volume;
     (mouse::volume_percent(f64::from(current)) != percent)
         .then_some(Outcome::Run(Command::Playback(Playback::SetVolume { percent })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::views::settings::Settings;
+    use crossterm::event::KeyModifiers;
+
+    const WIDTH: u16 = 100;
+    const HEIGHT: u16 = 30;
+
+    #[test]
+    fn settings_double_click_saves_a_choice_but_keeps_a_list_draft() {
+        let config = Config::default();
+        let view = View {
+            config: &config,
+            config_file: "".as_ref(),
+            session: None,
+            details: None,
+            rows: None,
+            total: None,
+        };
+        let local: std::sync::Arc<dyn provider::Provider> = std::sync::Arc::new(
+            library::local::LocalProvider::new(store::open(":memory:".as_ref()).unwrap()),
+        );
+        let mut ui = Ui::new(&config, None, &[(local.id(), local)].into());
+        let mut term =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(WIDTH, HEIGHT)).unwrap();
+        let now = Instant::now();
+        for (category, editor) in [(0, Pane::SettingPick), (1, Pane::SettingList)] {
+            ui.overlay = Some(Overlay::Settings(Settings::default()));
+            let mut click = |pane, index| {
+                term.draw(|frame| ui.draw(frame, &view, now)).unwrap();
+                let at = (0..HEIGHT)
+                    .flat_map(|y| (0..WIDTH).map(move |x| Position::new(x, y)))
+                    .find(|&at| {
+                        ui.targets.at(at).is_some_and(|(_, t)| t == Target::Row(pane, index))
+                    })
+                    .unwrap();
+                let kind = MouseEventKind::Down(MouseButton::Left);
+                let event =
+                    MouseEvent { kind, column: at.x, row: at.y, modifiers: KeyModifiers::NONE };
+                ui.mouse(event, &view, now)
+            };
+            click(Pane::Categories, category);
+            click(Pane::SettingRows, 1);
+            click(Pane::SettingRows, 1);
+            assert_eq!(click(editor, 1), Outcome::Redraw);
+            let result = click(editor, 1);
+            if editor == Pane::SettingPick {
+                assert_eq!(
+                    result,
+                    Outcome::Save(Setting::Mode, Setting::Mode.choices()[1].clone())
+                );
+            } else {
+                assert_eq!(result, Outcome::Redraw);
+            }
+        }
+    }
 }

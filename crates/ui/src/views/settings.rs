@@ -12,7 +12,7 @@ use super::input::{self, Input};
 use super::key::Key;
 use super::keys::{Action, Scope};
 use super::list::List;
-use super::mouse::Targets;
+use super::mouse::{Pane, Target, Targets};
 use super::overlay::{self, Outcome};
 use super::strings::{self, settings as s};
 use super::text;
@@ -76,14 +76,6 @@ enum Number {
     Index,
 }
 
-/// What a key did to an open editor.
-enum Edited {
-    Redraw,
-    Leave,
-    Close,
-    Save(Value),
-}
-
 impl Settings {
     pub fn new(log_override: Option<&'static str>) -> Self {
         Self { log_override, ..Default::default() }
@@ -126,37 +118,88 @@ impl Settings {
 
     pub fn key(&mut self, key: Key, config: &Config) -> Outcome {
         let setting = self.selected();
-        let action = config
-            .keymap
-            .action(Scope::SettingsOverlay, key)
-            .or_else(|| config.keymap.action(Scope::List, key));
         if let Focus::Edit(editor) = &mut self.focus {
-            return match editor.key(key, action, setting) {
-                Edited::Redraw => Outcome::Redraw,
-                Edited::Leave => {
-                    self.focus = Focus::Rows;
-                    Outcome::Redraw
+            if let Some(input) = editor.input() {
+                match input.key(key) {
+                    input::Outcome::Submit => return editor.submit(setting),
+                    input::Outcome::Leave => match &mut editor.draft {
+                        Draft::List { adding, .. } => {
+                            *adding = None;
+                            editor.error = None;
+                        }
+                        _ => self.focus = Focus::Rows,
+                    },
+                    input::Outcome::Changed => editor.error = None,
+                    input::Outcome::Moved => {}
                 }
-                Edited::Close => Outcome::Close,
-                Edited::Save(value) => Outcome::Save(setting, value),
-            };
+                return Outcome::Redraw;
+            }
+            if key.code() == KeyCode::Esc {
+                self.focus = Focus::Rows;
+                return Outcome::Redraw;
+            }
         }
         if key.code() == KeyCode::Esc {
             return Outcome::Close;
         }
-        let Some(action) = action else { return Outcome::Ignored };
+        let action = config
+            .keymap
+            .action(Scope::SettingsOverlay, key)
+            .or_else(|| config.keymap.action(Scope::List, key));
+        match action {
+            Some(action) => self.act(action, config),
+            None if matches!(self.focus, Focus::Edit(_)) => Outcome::Redraw,
+            None => Outcome::Ignored,
+        }
+    }
+
+    pub fn point(&mut self, pane: Pane, at: Option<usize>) {
+        let old = self.category.selected();
+        let cursor = match (&mut self.focus, pane) {
+            (Focus::Edit(editor), pane) => match (&mut editor.draft, pane) {
+                (Draft::Pick { cursor, .. }, Pane::SettingPick)
+                | (Draft::List { cursor, adding: None, .. }, Pane::SettingList) => cursor,
+                _ => return,
+            },
+            (focus, Pane::Categories) => {
+                *focus = Focus::Categories;
+                &mut self.category
+            }
+            (focus, Pane::SettingRows) => {
+                *focus = Focus::Rows;
+                &mut self.row
+            }
+            _ => return,
+        };
+        if let Some(at) = at {
+            cursor.select(at);
+        }
+        self.moved(old);
+    }
+
+    fn moved(&mut self, old_category: usize) {
+        if old_category != self.category.selected() {
+            self.row = List::default();
+        }
+        self.waiting &= matches!(self.focus, Focus::Rows) && self.selected() == Device;
+    }
+
+    pub fn act(&mut self, action: Action, config: &Config) -> Outcome {
+        let setting = self.selected();
+        if action == Action::SettingsClose {
+            return Outcome::Close;
+        }
+        if let Focus::Edit(editor) = &mut self.focus {
+            return editor.act(action, setting);
+        }
+        let old = self.category.selected();
         let in_rows = matches!(self.focus, Focus::Rows);
         match action {
-            Action::SettingsClose => return Outcome::Close,
             Action::SettingsSwitch if in_rows => self.focus = Focus::Categories,
             Action::SettingsSwitch | Action::Confirm if !in_rows => self.focus = Focus::Rows,
             _ if !in_rows => {
-                let old = self.category.selected();
                 if !self.category.act(action, GROUPS.len(), |_| true) {
                     return Outcome::Ignored;
-                }
-                if old != self.category.selected() {
-                    self.row = List::default();
                 }
             }
             Action::Confirm => return self.open(setting, config),
@@ -173,7 +216,7 @@ impl Settings {
                 }
             }
         }
-        self.waiting &= matches!(self.focus, Focus::Rows) && self.selected() == Device;
+        self.moved(old);
         Outcome::Redraw
     }
 
@@ -249,6 +292,11 @@ impl Settings {
         let group = GROUPS[self.category.selected()];
 
         let on_categories = matches!(self.focus, Focus::Categories);
+        let editing = matches!(self.focus, Focus::Edit(_));
+        let categories = Rect { width: left.min(body.width), ..body };
+        if !editing {
+            pointer.add(categories, Target::Pane(Pane::Categories));
+        }
         for (row, i) in self.category.window(GROUPS.len(), usize::from(body.height)).enumerate() {
             let style = if i != self.category.selected() {
                 theme.text()
@@ -257,18 +305,20 @@ impl Settings {
             } else {
                 theme.heading()
             };
-            frame.render_widget(
-                Line::styled(s::CATEGORIES[i], style),
-                Rect::new(body.x, body.y + row as u16, left, 1),
-            );
+            let area = Rect { y: body.y + row as u16, height: 1, ..categories };
+            if !editing {
+                pointer.add(area, Target::Row(Pane::Categories, i));
+            }
+            frame.render_widget(Line::styled(s::CATEGORIES[i], style), area);
         }
         if right.is_empty() {
             return;
         }
         if let Focus::Edit(editor) = &mut self.focus {
-            editor.draw(frame, right, selected, theme, &self.devices);
+            editor.draw(frame, right, selected, theme, &self.devices, pointer);
             return;
         }
+        pointer.add(right, Target::Pane(Pane::SettingRows));
         let label = group.iter().map(|&key| text::width(s::info(key).0)).max().unwrap_or_default()
             as u16
             + GAP;
@@ -304,10 +354,9 @@ impl Settings {
                     if on_cursor { style } else { theme.attention() },
                 ));
             }
-            frame.render_widget(
-                Line::from(spans).style(style),
-                Rect::new(right.x, y, right.width, 1),
-            );
+            let area = Rect::new(right.x, y, right.width, 1);
+            pointer.add(area, Target::Row(Pane::SettingRows, i));
+            frame.render_widget(Line::from(spans).style(style), area);
         }
         let y = right.y + rows as u16;
         if y >= right.bottom() {
@@ -348,68 +397,52 @@ impl Editor {
         }
     }
 
-    /// While an input takes the keys, the close key types too.
-    fn key(&mut self, key: Key, action: Option<Action>, setting: Setting) -> Edited {
+    fn submit(&mut self, setting: Setting) -> Outcome {
         match &mut self.draft {
-            Draft::Number { input, kind } => match input.key(key) {
-                input::Outcome::Submit => match kind.parse(input.text()) {
-                    Some(value) => return Edited::Save(value),
-                    None => self.error = Some(s::range(setting, None)),
-                },
-                input::Outcome::Leave => return Edited::Leave,
-                input::Outcome::Changed => self.error = None,
-                input::Outcome::Moved => {}
+            Draft::Number { input, kind } => match kind.parse(input.text()) {
+                Some(value) => return Outcome::Save(setting, value),
+                None => self.error = Some(s::range(setting, None)),
             },
             Draft::List { items, cursor, adding } => {
-                if let Some(input) = adding.as_mut() {
-                    match input.key(key) {
-                        input::Outcome::Submit => match entry(setting, input.text()) {
-                            Ok(entry) => {
-                                cursor.select(items.len());
-                                items.push(entry);
-                                *adding = None;
-                                self.error = None;
-                            }
-                            Err(refused) => self.error = Some(refused.to_owned()),
-                        },
-                        input::Outcome::Leave => {
-                            *adding = None;
-                            self.error = None;
-                        }
-                        input::Outcome::Changed => self.error = None,
-                        input::Outcome::Moved => {}
+                let Some(input) = adding else { return Outcome::Ignored };
+                match entry(setting, input.text()) {
+                    Ok(entry) => {
+                        cursor.select(items.len());
+                        items.push(entry);
+                        *adding = None;
+                        self.error = None;
                     }
-                    return Edited::Redraw;
-                }
-                let action = match picked(key, action) {
-                    Ok(action) => action,
-                    Err(edited) => return edited,
-                };
-                match action {
-                    Action::Confirm => return Edited::Save(Value::List(items.clone())),
-                    Action::SettingsAdd => *adding = Some(Input::default()),
-                    Action::SettingsDelete if !items.is_empty() => {
-                        let at = cursor.selected();
-                        items.remove(at);
-                        cursor.select(at.min(items.len().saturating_sub(1)));
-                    }
-                    _ => {
-                        cursor.act(action, items.len(), |_| true);
-                    }
+                    Err(refused) => self.error = Some(refused.to_owned()),
                 }
             }
+            Draft::Pick { .. } => return Outcome::Ignored,
+        }
+        Outcome::Redraw
+    }
+
+    fn act(&mut self, action: Action, setting: Setting) -> Outcome {
+        match &mut self.draft {
+            Draft::List { items, cursor, adding } if adding.is_none() => match action {
+                Action::Confirm => return Outcome::Save(setting, Value::List(items.clone())),
+                Action::SettingsAdd => *adding = Some(Input::default()),
+                Action::SettingsDelete if !items.is_empty() => {
+                    let at = cursor.selected();
+                    items.remove(at);
+                    cursor.select(at.min(items.len().saturating_sub(1)));
+                }
+                _ => {
+                    cursor.act(action, items.len(), |_| true);
+                }
+            },
             Draft::Pick { items, cursor } => {
-                let action = match picked(key, action) {
-                    Ok(action) => action,
-                    Err(edited) => return edited,
-                };
                 if action == Action::Confirm {
-                    return Edited::Save(items[cursor.selected()].clone());
+                    return Outcome::Save(setting, items[cursor.selected()].clone());
                 }
                 cursor.act(action, items.len(), |_| true);
             }
+            _ => return Outcome::Ignored,
         }
-        Edited::Redraw
+        Outcome::Redraw
     }
 
     fn draw(
@@ -419,7 +452,16 @@ impl Editor {
         key: Setting,
         theme: Theme,
         devices: &[engine::OutputDevice],
+        pointer: &mut Targets,
     ) {
+        let pane = match self.draft {
+            Draft::Pick { .. } => Some(Pane::SettingPick),
+            Draft::List { adding: None, .. } => Some(Pane::SettingList),
+            _ => None,
+        };
+        if let Some(pane) = pane {
+            pointer.add(area, Target::Pane(pane));
+        }
         let mut line = |content: Line| {
             if area.height > 0 {
                 frame.render_widget(content, Rect { height: 1, ..area });
@@ -454,10 +496,11 @@ impl Editor {
         for (row, i) in cursor.window(labels.len(), usize::from(area.height)).enumerate() {
             let style =
                 if !typing && i == cursor.selected() { theme.selected() } else { theme.text() };
-            frame.render_widget(
-                Line::styled(text::fit_middle(&labels[i], width), style),
-                Rect::new(area.x, area.y + row as u16, width, 1),
-            );
+            let rect = Rect::new(area.x, area.y + row as u16, width, 1);
+            if let Some(pane) = pane {
+                pointer.add(rect, Target::Row(pane, i));
+            }
+            frame.render_widget(Line::styled(text::fit_middle(&labels[i], width), style), rect);
         }
     }
 }
@@ -518,18 +561,6 @@ fn entry(setting: Setting, text: &str) -> Result<String, &'static str> {
     Ok(text.to_owned())
 }
 
-/// The action of a key on a picker or list, or what the key does to the whole editor.
-fn picked(key: Key, action: Option<Action>) -> Result<Action, Edited> {
-    if key.code() == KeyCode::Esc {
-        return Err(Edited::Leave);
-    }
-    match action {
-        None => Err(Edited::Redraw),
-        Some(Action::SettingsClose) => Err(Edited::Close),
-        Some(action) => Ok(action),
-    }
-}
-
 /// A picker row; a device reads by its name and id, or as missing.
 fn choice(key: Setting, value: &Value, devices: &[engine::OutputDevice]) -> String {
     match value {
@@ -568,23 +599,53 @@ mod tests {
         settings.key(key, config)
     }
 
-    #[test]
-    fn device_listing_survives_redraw() {
-        let config = Config::default();
-        let mut settings = at(Device);
-        assert_eq!(press(&mut settings, &config, Enter), Outcome::ListDevices);
+    fn draw(settings: &mut Settings, config: &Config) -> Targets {
+        let mut targets = Targets::default();
         let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
         term.draw(|frame| {
             settings.draw(
                 frame,
                 frame.area(),
-                &config,
-                &startup(&config),
+                config,
+                &startup(config),
                 Theme::new(config.ui.accent),
-                &mut Targets::default(),
+                &mut targets,
             )
         })
         .unwrap();
+        targets
+    }
+
+    #[test]
+    fn typing_exposes_only_hints() {
+        use ratatui::layout::Position;
+        let config = Config::default();
+        for setting in [Preamp, Separators] {
+            let mut settings = at(setting);
+            settings.act(Action::Confirm, &config);
+            if setting == Separators {
+                settings.act(Action::SettingsAdd, &config);
+            }
+            let targets = draw(&mut settings, &config);
+            let mut hint = false;
+            for y in 0..24 {
+                for x in 0..80 {
+                    if let Some((_, target)) = targets.at(Position::new(x, y)) {
+                        assert!(matches!(target, Target::Hint(..)));
+                        hint = true;
+                    }
+                }
+            }
+            assert!(hint);
+        }
+    }
+
+    #[test]
+    fn device_listing_survives_redraw() {
+        let config = Config::default();
+        let mut settings = at(Device);
+        assert_eq!(press(&mut settings, &config, Enter), Outcome::ListDevices);
+        draw(&mut settings, &config);
         settings.devices(&config, Some(vec![]));
         assert!(matches!(settings.focus, Focus::Edit(_)));
     }
@@ -597,6 +658,18 @@ mod tests {
         press(&mut settings, &config, Down);
         settings.devices(&config, Some(vec![]));
         assert!(matches!(settings.focus, Focus::Rows));
+    }
+
+    #[test]
+    fn pointing_away_discards_devices_and_changing_category_resets_the_row() {
+        let config = Config::default();
+        let mut settings = at(Device);
+        assert_eq!(settings.act(Action::Confirm, &config), Outcome::ListDevices);
+        settings.point(Pane::SettingRows, Some(3));
+        settings.devices(&config, Some(vec![]));
+        assert!(matches!(settings.focus, Focus::Rows));
+        settings.point(Pane::Categories, Some(1));
+        assert_eq!(settings.selected(), Roots);
     }
 
     #[test]
