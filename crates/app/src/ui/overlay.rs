@@ -1,5 +1,5 @@
 //! Windows over the page: the help, the filter dialog and the small dialogs. While one is
-//! open, only its own keys, list keys and `Esc` act, and the mouse is ignored.
+//! open, only its own keys, list keys and `Esc` act, and only what it draws takes the pointer.
 
 use crossterm::event::KeyCode;
 use ratatui::Frame;
@@ -18,6 +18,7 @@ use crate::ui::input::{self, Input};
 use crate::ui::key::Key;
 use crate::ui::keys::{Action, Keymap, Scope};
 use crate::ui::list::List;
+use crate::ui::mouse::{self, Target, Targets};
 use crate::ui::strings::{self, Phrase};
 use crate::ui::text;
 use crate::ui::theme::{CONTENT_INSET, GAP, LABEL_INSET, LABEL_PADDING, SPACING, Theme};
@@ -287,6 +288,13 @@ impl AddTo {
         self.act(action)
     }
 
+    /// Puts the cursor on row `at`, if given.
+    pub fn point(&mut self, at: Option<usize>) {
+        if let Some(at) = at {
+            self.list.select(at);
+        }
+    }
+
     /// Runs a list action, as its key would.
     pub fn act(&mut self, action: Action) -> Outcome {
         let targets = self.targets.as_deref().unwrap_or_default();
@@ -304,7 +312,14 @@ impl AddTo {
         }
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect, keymap: &Keymap, theme: Theme) {
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        keymap: &Keymap,
+        theme: Theme,
+        pointer: &mut Targets,
+    ) {
         let width = dialog_inner_width(area);
         let head = wrapped_rows(&self.head, width);
         let shown = self.targets.as_ref().map_or(1, |targets| targets.len().max(1));
@@ -327,7 +342,9 @@ impl AddTo {
         self.list.settle(targets.len(), |_| true);
         let selected = self.list.selected();
         let window = self.list.window(targets.len(), usize::from(list.height));
+        pointer.add(list, Target::Pane(mouse::Pane::Picker));
         for (y, at) in (list.y..list.bottom()).zip(window) {
+            pointer.add(Rect { y, height: 1, ..list }, Target::Row(mouse::Pane::Picker, at));
             let style = if at == selected { theme.selected() } else { theme.text() };
             let line = Line::styled(text::fit(&targets[at].1, list.width), style);
             frame.render_widget(line, Rect::new(list.x, y, list.width, 1));
@@ -387,6 +404,15 @@ impl Relink {
         self.act(action)
     }
 
+    /// Puts the cursor on row `at`, if given and the cursor may rest there.
+    pub fn point(&mut self, at: Option<usize>) {
+        if let Some(at) = at
+            && self.rows().get(at).is_some_and(|(_, selectable)| *selectable)
+        {
+            self.list.select(at);
+        }
+    }
+
     /// Runs a list action, as its key would.
     pub fn act(&mut self, action: Action) -> Outcome {
         let rows = self.rows();
@@ -408,7 +434,14 @@ impl Relink {
         }
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, area: Rect, keymap: &Keymap, theme: Theme) {
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        keymap: &Keymap,
+        theme: Theme,
+        pointer: &mut Targets,
+    ) {
         let from = strings::relink_from(&self.title);
         let width = dialog_inner_width(area);
         let head = wrapped_rows(&from, width);
@@ -428,7 +461,9 @@ impl Relink {
         self.list.settle(lines.len(), |at| lines[at].1);
         let selected = self.list.selected();
         let window = self.list.window(lines.len(), usize::from(list.height));
+        pointer.add(list, Target::Pane(mouse::Pane::Relink));
         for (y, at) in (list.y..list.bottom()).zip(window) {
+            pointer.add(Rect { y, height: 1, ..list }, Target::Row(mouse::Pane::Relink, at));
             let (text, row) = &lines[at];
             let style = match (at == selected, row) {
                 (true, _) => theme.selected(),

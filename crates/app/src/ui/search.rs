@@ -13,6 +13,7 @@ use super::keys::Action;
 use super::layout::{Column, SINGLE_SOURCE_TABLE};
 use super::list::List;
 use super::local::Done;
+use super::mouse;
 use super::overlay::{AddTo, Overlay};
 use super::{Outcome, strings};
 use crate::action::Command;
@@ -632,6 +633,33 @@ impl Search {
             self.local_pending = Some(LocalPending::Now);
         }
         self.focused
+    }
+
+    /// Leaves the input, as `esc` there would, and puts the cursor of list `pane` on row
+    /// `at`, if given.
+    pub fn point(&mut self, pane: mouse::Pane, at: Option<usize>) {
+        if self.focused {
+            self.focused = false;
+            if self.active == 0 {
+                self.flush_local();
+            }
+        }
+        let Some(at) = at else { return };
+        let b = &mut self.sources[self.active];
+        match pane {
+            mouse::Pane::SearchGroup(i) => {
+                let Some(group) = b.groups.get_mut(i) else { return };
+                b.selected = i;
+                group.list.select(at);
+                b.more();
+            }
+            mouse::Pane::SearchList => {
+                if let Some(sub) = &mut b.sub {
+                    sub.list.select(at);
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn key(&mut self, action: Action, rows: &Rows) -> Done {

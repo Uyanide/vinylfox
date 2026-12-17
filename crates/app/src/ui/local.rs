@@ -23,6 +23,7 @@ use crate::ui::filter::FilterDialog;
 use crate::ui::keys::{Action, Keymap};
 use crate::ui::layout::Column;
 use crate::ui::list::List;
+use crate::ui::mouse::{self, Target, Targets};
 use crate::ui::overlay::{AddTo, Confirm, Naming, Overlay, Prompt, Relink, phrases};
 use crate::ui::strings;
 use crate::ui::table::{self, Look};
@@ -206,6 +207,14 @@ impl LocalPage {
     /// Takes the relink target of lost track `lost` from the cursor.
     pub fn pick_target(&mut self, lost: i64, title: String) {
         self.picking = Some((lost, title));
+    }
+
+    /// Puts the cursor on row `at`, if given.
+    pub fn point(&mut self, at: Option<usize>) {
+        if let Some(at) = at {
+            self.list.select(at);
+            self.anchor = self.under_cursor();
+        }
     }
 
     pub fn key(&mut self, action: Action, rows: &Rows) -> Done {
@@ -399,6 +408,7 @@ impl LocalPage {
         keymap: &Keymap,
         theme: Theme,
         wanted: &mut Vec<TrackRef>,
+        targets: &mut Targets,
     ) {
         let Some(catalog) = &self.catalog else { return };
         let key = |action| keymap.keys(action).first().map(ToString::to_string);
@@ -462,7 +472,9 @@ impl LocalPage {
         let rows = Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body };
         self.list.settle(shown.tracks.len(), |_| true);
         let window = self.list.window(shown.tracks.len(), usize::from(rows.height));
+        targets.add(body, Target::Pane(mouse::Pane::Local));
         for (y, at) in (rows.y..rows.bottom()).zip(window) {
+            targets.add(Rect { y, height: 1, ..rows }, Target::Row(mouse::Pane::Local, at));
             let track = refs::local(shown.tracks[at]);
             let found = known.get(&track);
             if found.is_none() {

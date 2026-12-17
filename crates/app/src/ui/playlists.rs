@@ -24,6 +24,7 @@ use crate::ui::keys::{Action, Keymap};
 use crate::ui::layout::{Column, DIVIDER, LIST_PANE_WIDTH};
 use crate::ui::list::List;
 use crate::ui::local::{Done, unplayable};
+use crate::ui::mouse::{self, Target, Targets};
 use crate::ui::overlay::{AddTo, Confirm, Naming, Overlay, Prompt};
 use crate::ui::page::Page;
 use crate::ui::strings;
@@ -240,6 +241,25 @@ impl PlaylistsPage {
         Some(strings::list_counts(shown.entries.len(), Some(shown.total)))
     }
 
+    /// Focuses `pane` and, given a row the cursor may rest on, puts its cursor there.
+    pub fn point(&mut self, pane: mouse::Pane, at: Option<usize>) {
+        self.focus = if pane == mouse::Pane::Entries { Pane::Entries } else { Pane::List };
+        let Some(at) = at else { return };
+        match self.focus {
+            Pane::List => {
+                if matches!(self.rows().get(at), Some(Row::Playlist(_))) {
+                    self.list.select(at);
+                    self.anchor = self.selected().map(|(playlist, _)| playlist.id);
+                }
+            }
+            Pane::Entries => {
+                self.entries.select(at);
+                let shown = self.current_entries();
+                self.entry_anchor = shown.and_then(|shown| shown.entries.get(at)).map(|e| e.id);
+            }
+        }
+    }
+
     pub fn key(&mut self, action: Action, rows: &Rows, now: Instant) -> Done {
         let page = Done::Page;
         let Some(playlist) = self.selected().map(|(playlist, _)| playlist.clone()) else {
@@ -354,6 +374,7 @@ impl PlaylistsPage {
         keymap: &Keymap,
         theme: Theme,
         wanted: &mut Vec<TrackRef>,
+        targets: &mut Targets,
     ) {
         if area.height < 3 || self.summaries.is_none() {
             return;
@@ -381,7 +402,8 @@ impl PlaylistsPage {
         let body = |pane: Rect| Rect { y: pane.y + 2, height: pane.height - 2, ..pane };
         if let Some(list_area) = list_area {
             self.title_line(frame, list_area, Pane::List, None, known, keymap, theme);
-            self.draw_list(frame, body(list_area), theme);
+            targets.add(list_area, Target::Pane(mouse::Pane::Playlists));
+            self.draw_list(frame, body(list_area), theme, targets);
         }
         if let Some(entries_area) = entries_area {
             let state = if bound { strings::BOUND } else { "" };
@@ -389,7 +411,9 @@ impl PlaylistsPage {
             self.title_line(frame, entries_area, Pane::Entries, name, known, keymap, theme);
             let current = current(session, bound);
             let body = body(entries_area);
-            self.draw_entries(frame, body, columns, current, known, keymap, theme, wanted);
+            targets.add(entries_area, Target::Pane(mouse::Pane::Entries));
+            let (known, keys) = (known, keymap);
+            self.draw_entries(frame, body, columns, current, known, keys, theme, wanted, targets);
         }
     }
 
@@ -484,7 +508,7 @@ impl PlaylistsPage {
         hints.into_iter().flatten()
     }
 
-    fn draw_list(&mut self, frame: &mut Frame, area: Rect, theme: Theme) {
+    fn draw_list(&mut self, frame: &mut Frame, area: Rect, theme: Theme, targets: &mut Targets) {
         let rows = self.rows();
         self.list.settle(rows.len(), |at| matches!(rows[at], Row::Playlist(_)));
         let selected = self.list.selected();
@@ -492,6 +516,7 @@ impl PlaylistsPage {
         let Some(summaries) = &self.summaries else { return };
         for (y, at) in (area.y..area.bottom()).zip(window) {
             let line = Rect { y, height: 1, ..area };
+            targets.add(line, Target::Row(mouse::Pane::Playlists, at));
             match rows[at] {
                 Row::Blank => {}
                 Row::Group(label) => {
@@ -536,6 +561,7 @@ impl PlaylistsPage {
         keymap: &Keymap,
         theme: Theme,
         wanted: &mut Vec<TrackRef>,
+        targets: &mut Targets,
     ) {
         let smart = matches!(self.selected().map(|(p, _)| &p.kind), Some(Kind::Smart(_)));
         let Some(shown) = self.current_entries() else { return };
@@ -561,6 +587,7 @@ impl PlaylistsPage {
         let window = self.entries.window(len, usize::from(rows.height));
         let Some(shown) = self.current_entries() else { return };
         for (y, at) in (rows.y..rows.bottom()).zip(window) {
+            targets.add(Rect { y, height: 1, ..rows }, Target::Row(mouse::Pane::Entries, at));
             let entry = &shown.entries[at];
             let found = known.get(&entry.track);
             if found.is_none() {

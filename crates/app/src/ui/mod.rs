@@ -50,7 +50,7 @@ use crate::ui::keys::{Action, Scope};
 use crate::ui::layout::{CARD_WIDTH, MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
 use crate::ui::layout::{Column, SINGLE_SOURCE_TABLE, TRACK_TABLE};
 use crate::ui::local::{Done, LocalPage};
-use crate::ui::mouse::{Target, Targets};
+use crate::ui::mouse::{Clicks, Pane, Target, Targets};
 use crate::ui::notice::{Notices, Tone};
 use crate::ui::nowplaying::{Block, LiveBitrate, Now, State};
 use crate::ui::overlay::Overlay;
@@ -103,6 +103,7 @@ pub struct Ui {
     spectrum: Option<Bars>,
     /// What the last frame drew that a click acts on.
     targets: Targets,
+    clicks: Clicks,
     live_bitrate: LiveBitrate,
     queue: QueuePage,
     search: search::Search,
@@ -170,6 +171,7 @@ impl Ui {
             startup: settings::startup(&config),
             config,
             targets: Targets::default(),
+            clicks: Clicks::default(),
             live_bitrate: LiveBitrate::default(),
             queue: QueuePage::default(),
             search: search::Search::new(providers),
@@ -217,35 +219,7 @@ impl Ui {
                 Overlay::Relink(relink) => relink.key(key, &self.config.keymap),
                 Overlay::AddTo(picker) => picker.key(key, &self.config.keymap),
             };
-            return match outcome {
-                overlay::Outcome::Close => {
-                    self.overlay = None;
-                    Outcome::Redraw
-                }
-                overlay::Outcome::Redraw => Outcome::Redraw,
-                overlay::Outcome::Save(setting, value) => Outcome::Save(setting, value),
-                overlay::Outcome::ListDevices => Outcome::ListDevices,
-                overlay::Outcome::Ignored => Outcome::Ignored,
-                overlay::Outcome::Run(command) => {
-                    self.overlay = None;
-                    if matches!(command, Command::Relink { .. }) {
-                        self.local.cancel();
-                    }
-                    // What was selected is added; a further addition starts afresh.
-                    if matches!(command, Command::AddToPlaylist { .. }) && self.page == Page::Local
-                    {
-                        self.local.unmark();
-                    }
-                    Outcome::Run(command)
-                }
-                overlay::Outcome::Submit(command) => Outcome::Run(command),
-                overlay::Outcome::PickTarget(lost) => {
-                    if let Some(Overlay::Relink(relink)) = self.overlay.take() {
-                        self.local.pick_target(lost, relink.into_title());
-                    }
-                    Outcome::Redraw
-                }
-            };
+            return self.overlay_outcome(outcome);
         }
         if self.page == Page::Search
             && let Some(outcome) = self.search.fixed(key, now)
@@ -265,6 +239,38 @@ impl Ui {
             .or_else(|| self.config.keymap.action(Scope::List, key));
         let Some(action) = action else { return Outcome::Ignored };
         self.page_action(action, view, now)
+    }
+
+    /// Applies what the open overlay did.
+    fn overlay_outcome(&mut self, outcome: overlay::Outcome) -> Outcome {
+        match outcome {
+            overlay::Outcome::Close => {
+                self.overlay = None;
+                Outcome::Redraw
+            }
+            overlay::Outcome::Redraw => Outcome::Redraw,
+            overlay::Outcome::Save(setting, value) => Outcome::Save(setting, value),
+            overlay::Outcome::ListDevices => Outcome::ListDevices,
+            overlay::Outcome::Ignored => Outcome::Ignored,
+            overlay::Outcome::Run(command) => {
+                self.overlay = None;
+                if matches!(command, Command::Relink { .. }) {
+                    self.local.cancel();
+                }
+                // What was selected is added; a further addition starts afresh.
+                if matches!(command, Command::AddToPlaylist { .. }) && self.page == Page::Local {
+                    self.local.unmark();
+                }
+                Outcome::Run(command)
+            }
+            overlay::Outcome::Submit(command) => Outcome::Run(command),
+            overlay::Outcome::PickTarget(lost) => {
+                if let Some(Overlay::Relink(relink)) = self.overlay.take() {
+                    self.local.pick_target(lost, relink.into_title());
+                }
+                Outcome::Redraw
+            }
+        }
     }
 
     /// Runs `action` as its key would on the page shown: list and page actions on the page,
@@ -304,12 +310,9 @@ impl Ui {
         }
     }
 
-    /// Hovering marks what a click would act on; a left click acts on it. Ignored while an
-    /// overlay is open, as keys other than its own are.
+    /// Hovering marks what a click would act on; a left click acts on it. While an overlay
+    /// is open, only what it draws takes the pointer, as only its own keys act.
     pub fn mouse(&mut self, event: MouseEvent, view: &View, now: Instant) -> Outcome {
-        if self.overlay.is_some() {
-            return Outcome::Ignored;
-        }
         self.settle();
         let at = Position::new(event.column, event.row);
         // Every report says where the pointer is, a drag's and a release's included.
@@ -317,25 +320,75 @@ impl Ui {
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 let Some((area, target)) = self.targets.at(at) else { return Outcome::Ignored };
-                let share = mouse::share(area, at.x);
-                match target {
-                    Target::Action(action) => self.act(action, now),
-                    Target::Seek => {
-                        let Some(duration) = Now::of(view.session, view.details).duration() else {
-                            return Outcome::Ignored;
-                        };
-                        let to = mouse::seek_to(duration, share);
-                        Outcome::Run(Command::Playback(Playback::SeekTo(to)))
-                    }
-                    Target::Volume => {
-                        let percent = mouse::volume_percent(share);
-                        Outcome::Run(Command::Playback(Playback::SetVolume { percent }))
-                    }
-                }
+                self.click(target, mouse::share(area, at.x), view, now)
             }
             _ if moved => Outcome::Redraw,
             _ => Outcome::Ignored,
         }
+    }
+
+    /// A left click on `target`, `share` of the way along it.
+    fn click(&mut self, target: Target, share: f64, view: &View, now: Instant) -> Outcome {
+        match target {
+            Target::Action(action) => self.page_action(action, view, now),
+            Target::Seek => {
+                let Some(duration) = Now::of(view.session, view.details).duration() else {
+                    return Outcome::Ignored;
+                };
+                let to = mouse::seek_to(duration, share);
+                Outcome::Run(Command::Playback(Playback::SeekTo(to)))
+            }
+            Target::Volume => {
+                let percent = mouse::volume_percent(share);
+                Outcome::Run(Command::Playback(Playback::SetVolume { percent }))
+            }
+            Target::Row(pane, at) => {
+                let double = self.clicks.click(target, now);
+                self.point(pane, Some(at), view);
+                if pane.toggles() {
+                    self.list_action(pane, Action::Select, view, now)
+                } else if double {
+                    self.list_action(pane, Action::Confirm, view, now)
+                } else {
+                    Outcome::Redraw
+                }
+            }
+            Target::Pane(pane) => {
+                self.point(pane, None, view);
+                Outcome::Redraw
+            }
+        }
+    }
+
+    /// Focuses the list `pane` and, given a row, puts its cursor there, as keys moving to it
+    /// would.
+    fn point(&mut self, pane: Pane, at: Option<usize>, view: &View) {
+        match (pane, &mut self.overlay) {
+            (Pane::NextUp | Pane::Queue, _) => self.queue.point(pane, at, view.session),
+            (Pane::Playlists | Pane::Entries, _) => self.playlists.point(pane, at),
+            (Pane::Local, _) => self.local.point(at),
+            (Pane::SearchGroup(_) | Pane::SearchList, _) => self.search.point(pane, at),
+            (Pane::Picker, Some(Overlay::AddTo(picker))) => picker.point(at),
+            (Pane::Relink, Some(Overlay::Relink(relink))) => relink.point(at),
+            (Pane::Dimensions | Pane::Values, Some(Overlay::Filter(dialog))) => {
+                dialog.point(pane, at, &self.local);
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs a list action on the list `pane`, where its key would.
+    fn list_action(&mut self, pane: Pane, action: Action, view: &View, now: Instant) -> Outcome {
+        if !pane.in_overlay() {
+            return self.page_action(action, view, now);
+        }
+        let outcome = match &mut self.overlay {
+            Some(Overlay::AddTo(picker)) => picker.act(action),
+            Some(Overlay::Relink(relink)) => relink.act(action),
+            Some(Overlay::Filter(dialog)) => dialog.act(action, &mut self.local),
+            _ => return Outcome::Ignored,
+        };
+        self.overlay_outcome(outcome)
     }
 
     fn act(&mut self, action: Action, now: Instant) -> Outcome {
@@ -443,7 +496,7 @@ impl Ui {
             picker.targets(targets);
         }
         self.overlay = Some(overlay);
-        // The mouse is ignored while it is open; what was hovered no longer is.
+        // Only what it draws takes the pointer; what was hovered under it no longer is.
         self.targets.point(None);
         Outcome::Redraw
     }
@@ -717,7 +770,9 @@ impl Ui {
                 let (session, keymap, theme) = (view.session, &self.config.keymap, self.theme);
                 let columns = &plan.columns;
                 let wanted = &mut self.wanted;
-                self.queue.draw(frame, content, columns, session, rows, keymap, theme, wanted);
+                let targets = &mut self.targets;
+                let queue = &mut self.queue;
+                queue.draw(frame, content, columns, session, rows, keymap, theme, wanted, targets);
             } else if self.page == Page::Playlists {
                 let rows = view.rows.unwrap_or(&NO_ROWS);
                 let (keymap, theme, wanted) = (&self.config.keymap, self.theme, &mut self.wanted);
@@ -731,6 +786,7 @@ impl Ui {
                     keymap,
                     theme,
                     wanted,
+                    &mut self.targets,
                 );
             } else if self.page == Page::Search {
                 self.search.draw(
@@ -741,6 +797,7 @@ impl Ui {
                     &self.config.keymap,
                     self.theme,
                     &mut self.wanted,
+                    &mut self.targets,
                 );
             } else if self.page == Page::Local {
                 let rows = view.rows.unwrap_or(&NO_ROWS);
@@ -756,10 +813,15 @@ impl Ui {
                     keymap,
                     theme,
                     wanted,
+                    &mut self.targets,
                 );
             }
             page_area
         };
+        // Only what the overlay draws takes the pointer, as only its keys act.
+        if self.overlay.is_some() {
+            self.targets.cover(area);
+        }
         match &mut self.overlay {
             Some(Overlay::Settings(settings)) => {
                 settings.draw(frame, page_area, &self.config, &self.startup, self.theme)
@@ -768,17 +830,18 @@ impl Ui {
                 help.draw(frame, page_area, self.page, &self.config.keymap, self.theme)
             }
             Some(Overlay::Filter(dialog)) => {
-                dialog.draw(frame, page_area, &self.local, &self.config.keymap, self.theme);
+                let keymap = &self.config.keymap;
+                dialog.draw(frame, page_area, &self.local, keymap, self.theme, &mut self.targets);
             }
             Some(Overlay::Prompt(prompt)) => prompt.draw(frame, page_area, self.theme),
             Some(Overlay::Confirm(confirm)) => {
                 confirm.draw(frame, page_area, &self.config.keymap, self.theme)
             }
             Some(Overlay::Relink(relink)) => {
-                relink.draw(frame, page_area, &self.config.keymap, self.theme);
+                relink.draw(frame, page_area, &self.config.keymap, self.theme, &mut self.targets);
             }
             Some(Overlay::AddTo(picker)) => {
-                picker.draw(frame, page_area, &self.config.keymap, self.theme);
+                picker.draw(frame, page_area, &self.config.keymap, self.theme, &mut self.targets);
             }
             None => {}
         }

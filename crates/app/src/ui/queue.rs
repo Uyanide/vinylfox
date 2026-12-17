@@ -17,6 +17,7 @@ use crate::ui::keys::{Action, Keymap};
 use crate::ui::layout::Column;
 use crate::ui::list::List;
 use crate::ui::local::Done;
+use crate::ui::mouse::{self, Target, Targets};
 use crate::ui::overlay::{AddTo, Confirm, Overlay};
 use crate::ui::page::Page;
 use crate::ui::strings;
@@ -164,6 +165,24 @@ impl QueuePage {
         self.locate = true;
     }
 
+    /// Focuses `pane` and, given a row, puts its cursor there.
+    pub fn point(&mut self, pane: mouse::Pane, at: Option<usize>, session: Option<&Session>) {
+        let Some(queue) = session.map(|session| session.player().queue()) else { return };
+        self.focus = if pane == mouse::Pane::NextUp { Pane::NextUp } else { Pane::Queue };
+        let Some(at) = at else { return };
+        match self.focus {
+            Pane::NextUp => {
+                let next = NextUp::of(queue);
+                self.next_up.select(at);
+                self.next_anchor = next.at(at).and_then(|row| next.anchor(row));
+            }
+            Pane::Queue => {
+                self.queue.select(at);
+                self.queue_anchor = queue.entries().get(at).map(|entry| entry.id);
+            }
+        }
+    }
+
     pub fn key(&mut self, action: Action, session: Option<&Session>, rows: &Rows) -> Done {
         let Some(queue) = session.map(|session| session.player().queue()) else {
             return Done::Page(Outcome::Ignored);
@@ -272,6 +291,7 @@ impl QueuePage {
         keymap: &Keymap,
         theme: Theme,
         wanted: &mut Vec<TrackRef>,
+        targets: &mut Targets,
     ) {
         let Some(session) = session.filter(|&session| listed(Some(session))) else {
             let key = |page| keymap.keys(Action::page(page)).first().map(ToString::to_string);
@@ -311,7 +331,11 @@ impl QueuePage {
         };
         let focused = self.focus == Pane::NextUp;
         let window = self.next_up.window(next.len(), usize::from(next_area.height));
+        // A pane's title line takes the pointer as its rows do.
+        let pane_area = |rows: Rect| Rect { y: rows.y - 1, height: rows.height + 1, ..rows };
+        targets.add(pane_area(next_area), Target::Pane(mouse::Pane::NextUp));
         for (y, at) in (next_area.y..next_area.bottom()).zip(window) {
+            targets.add(Rect { y, height: 1, ..area }, Target::Row(mouse::Pane::NextUp, at));
             let shown = next.row(at);
             let Some(track) = next.track(shown) else { continue };
             let selected = focused && at == self.next_up.selected();
@@ -324,7 +348,9 @@ impl QueuePage {
         let focused = self.focus == Pane::Queue;
         let entries = queue.entries();
         let window = self.queue.window(entries.len(), usize::from(queue_area.height));
+        targets.add(pane_area(queue_area), Target::Pane(mouse::Pane::Queue));
         for (y, at) in (queue_area.y..queue_area.bottom()).zip(window) {
+            targets.add(Rect { y, height: 1, ..area }, Target::Row(mouse::Pane::Queue, at));
             let entry = &entries[at];
             let failed = queue.failed(entry.id);
             let look = Look {

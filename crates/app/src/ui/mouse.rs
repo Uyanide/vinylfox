@@ -1,10 +1,14 @@
 //! What the pointer can act on: rebuilt by every draw, read by mouse events in between.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ratatui::layout::{Position, Rect};
 
 use crate::ui::keys::Action;
+
+/// How soon a second click on the same row makes a double click; both reference players use
+/// it (rmpc `shared/mouse_event.rs:10`, voicefox `main.rs:170`).
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
 /// What a click on a drawn element does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,12 +19,74 @@ pub enum Target {
     Seek,
     /// Sets the volume to where the click falls along the bar.
     Volume,
+    /// A list's row, by its index in the list: a click puts the list's cursor there.
+    Row(Pane, usize),
+    /// A list's whole area, blank rows included: a click focuses the list.
+    Pane(Pane),
+}
+
+/// A list the pointer acts on, on a page or in an overlay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    NextUp,
+    Queue,
+    Playlists,
+    Entries,
+    Local,
+    /// A group of Search's overview, by its index; also the one group a source shows alone.
+    SearchGroup(usize),
+    /// The tracks of a list opened on Search.
+    SearchList,
+    Picker,
+    Relink,
+    Dimensions,
+    Values,
+}
+
+impl Pane {
+    /// Whether a click on a row also toggles it, as `list.select` does; such a row takes no
+    /// double click.
+    pub fn toggles(self) -> bool {
+        self == Self::Values
+    }
+
+    /// Whether the list lies in an overlay.
+    pub fn in_overlay(self) -> bool {
+        matches!(self, Self::Picker | Self::Relink | Self::Dimensions | Self::Values)
+    }
 }
 
 impl Target {
+    /// Whether it shows the pointer: hovered, or with the cell under it marked. Rows do not,
+    /// as a reversed row would read as a second cursor.
+    fn shows_pointer(self) -> bool {
+        !matches!(self, Self::Row(..) | Self::Pane(_))
+    }
+
     /// Whether it marks the cell under the pointer, so moving along it redraws.
     fn tracks_pointer(self) -> bool {
         matches!(self, Self::Seek | Self::Volume)
+    }
+}
+
+/// The last click on a row, which a second one soon after on the same row makes double.
+#[derive(Debug, Default)]
+pub struct Clicks {
+    last: Option<(Target, Instant)>,
+}
+
+impl Clicks {
+    /// Takes a click on `target`; true when it completes a double click, which the next
+    /// click does not continue.
+    pub fn click(&mut self, target: Target, now: Instant) -> bool {
+        let double = self
+            .last
+            .take()
+            .is_some_and(|(last, at)| last == target && now.duration_since(at) < DOUBLE_CLICK);
+        if !double {
+            self.last = Some((target, now));
+        }
+        double
     }
 }
 
@@ -63,13 +129,18 @@ impl Targets {
         self.pointer.filter(|&at| area.contains(at)).map(|at| at.x)
     }
 
+    /// The target at `at` that shows the pointer there.
+    fn showing(&self, at: Option<Position>) -> Option<(Rect, Target)> {
+        at.and_then(|at| self.at(at)).filter(|(_, target)| target.shows_pointer())
+    }
+
     /// Moves the pointer; true when what is drawn under it changes: it rests on a different
     /// target, or on another cell of one that marks it.
     pub fn point(&mut self, at: Option<Position>) -> bool {
-        let before = self.pointer.and_then(|at| self.at(at));
+        let before = self.showing(self.pointer);
         let moved = self.pointer != at;
         self.pointer = at;
-        let after = at.and_then(|at| self.at(at));
+        let after = self.showing(at);
         before != after || (moved && after.is_some_and(|(_, target)| target.tracks_pointer()))
     }
 }
@@ -103,6 +174,19 @@ mod tests {
         assert_eq!(targets.at(Position::new(0, 0)).map(|(_, t)| t), Some(Target::Seek));
         assert_eq!(targets.at(Position::new(3, 0)).map(|(_, t)| t), Some(Target::Volume));
         assert_eq!(targets.at(Position::new(7, 0)), None);
+    }
+
+    #[test]
+    fn a_second_click_on_the_same_row_soon_after_is_double_once() {
+        let mut clicks = Clicks::default();
+        let row = |at| Target::Row(Pane::Local, at);
+        let start = Instant::now();
+        let later = |ms| start + Duration::from_millis(ms);
+        assert!(!clicks.click(row(1), start));
+        assert!(!clicks.click(row(2), later(100)), "another row");
+        assert!(clicks.click(row(2), later(200)));
+        assert!(!clicks.click(row(2), later(300)), "a third click starts afresh");
+        assert!(!clicks.click(row(2), later(300) + DOUBLE_CLICK), "too late");
     }
 
     #[test]

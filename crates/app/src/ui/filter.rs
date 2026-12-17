@@ -17,6 +17,7 @@ use crate::ui::key::Key;
 use crate::ui::keys::{Action, Keymap, Scope};
 use crate::ui::list::List;
 use crate::ui::local::LocalPage;
+use crate::ui::mouse::{self, Target, Targets};
 use crate::ui::overlay::{self, Outcome};
 use crate::ui::strings;
 use crate::ui::text as cells;
@@ -83,6 +84,33 @@ impl FilterDialog {
         self.act(action, local)
     }
 
+    /// Leaves the query, focuses `pane` and, given a row, puts its cursor there.
+    pub fn point(&mut self, pane: mouse::Pane, at: Option<usize>, local: &LocalPage) {
+        self.pin(local);
+        self.typing = false;
+        if pane == mouse::Pane::Dimensions {
+            self.focus = Pane::Dimensions;
+            if let Some(at) = at
+                && at != self.dimensions.selected()
+            {
+                self.dimensions.select(at);
+                self.afresh(local);
+            }
+        } else {
+            self.focus = Pane::Values;
+            if let Some(at) = at {
+                self.values.select(at);
+            }
+        }
+    }
+
+    /// Shows the values of the dimension under the cursor, which it moved to, afresh.
+    fn afresh(&mut self, local: &LocalPage) {
+        self.values = List::default();
+        self.query = Input::default();
+        self.pinned = Some(local.filter().clone());
+    }
+
     /// Runs a dialog or list action, as its key would.
     pub fn act(&mut self, action: Action, local: &mut LocalPage) -> Outcome {
         self.pin(local);
@@ -125,9 +153,7 @@ impl FilterDialog {
                     return Outcome::Ignored;
                 }
                 if self.dimensions.selected() != before {
-                    self.values = List::default();
-                    self.query = Input::default();
-                    self.pinned = Some(local.filter().clone());
+                    self.afresh(local);
                 }
                 Outcome::Redraw
             }
@@ -195,6 +221,7 @@ impl FilterDialog {
         local: &LocalPage,
         keymap: &Keymap,
         theme: Theme,
+        pointer: &mut Targets,
     ) {
         self.pin(local);
         let excluded = local.filter().is_excluded(self.dimension());
@@ -237,9 +264,12 @@ impl FilterDialog {
         let left_width = name_width + usize::from(GAP / 2) + count_width;
         let left_width = u16::try_from(left_width).unwrap_or(u16::MAX).min(inner.width / 3);
         self.dimensions.settle(Dimension::ALL.len(), |_| true);
+        let left = Rect { width: left_width, ..inner };
+        pointer.add(left, Target::Pane(mouse::Pane::Dimensions));
         for (y, (at, (name, count, active))) in
             (inner.y..inner.bottom()).zip(labels.iter().enumerate())
         {
+            pointer.add(Rect { y, height: 1, ..left }, Target::Row(mouse::Pane::Dimensions, at));
             let (name_style, count_style) = if at == self.dimensions.selected() {
                 let style =
                     if self.focus == Pane::Dimensions { theme.selected() } else { theme.heading() };
@@ -263,6 +293,7 @@ impl FilterDialog {
             let line = self.query.line(strings::QUERY_PROMPT, self.typing, right.width, theme);
             right = overlay::top_line(frame, right, line);
         }
+        pointer.add(right, Target::Pane(mouse::Pane::Values));
         let rows = self.rows(local);
         if rows.is_empty() {
             let line = Line::styled(cells::fit(strings::NO_CHOICES, right.width), theme.detail());
@@ -273,6 +304,7 @@ impl FilterDialog {
         let focused = self.focus == Pane::Values;
         let window = self.values.window(rows.len(), usize::from(right.height));
         for (y, at) in (right.y..right.bottom()).zip(window) {
+            pointer.add(Rect { y, height: 1, ..right }, Target::Row(mouse::Pane::Values, at));
             let row = &rows[at];
             let selected = focused && at == self.values.selected();
             let count = row.choice.count.to_string();

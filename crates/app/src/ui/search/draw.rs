@@ -7,6 +7,7 @@ use ratatui::widgets::Block;
 use super::*;
 use crate::rows::TrackRow;
 use crate::ui::keys::Keymap;
+use crate::ui::mouse::{Pane, Target, Targets};
 use crate::ui::strings::Phrase;
 use crate::ui::theme::{CONTENT_INSET, GAP, LABEL_INSET, Theme};
 use crate::ui::{NO_ROWS, View, chrome, table};
@@ -111,8 +112,10 @@ impl Search {
         keys: &Keymap,
         theme: Theme,
         wanted: &mut Vec<TrackRef>,
+        targets: &mut Targets,
     ) {
         let input = Rect { height: INPUT_HEIGHT as u16, ..area };
+        targets.add(input, Target::Action(Action::Search));
         let border = if self.focused { theme.focused_border() } else { theme.border() };
         let block = Block::bordered().border_style(border);
         let inner = block.inner(input).inner(Margin::new(CONTENT_INSET, 0));
@@ -166,12 +169,15 @@ impl Search {
             };
             let hints = ctx.row_hints(Kind::Tracks, !sub.tracks.is_empty());
             title.draw(frame, area, y, hints.into_iter(), theme);
+            let pane = Rect { y, height: area.bottom() - y, ..area };
+            targets.add(pane, Target::Pane(Pane::SearchList));
             y += 1;
             if !sub.tracks.is_empty() {
                 table::header(frame, area, y, columns, theme);
                 y += 1;
                 let range = sub.list.window(sub.tracks.len(), usize::from(area.bottom() - y));
                 for (y, i) in (y..).zip(range) {
+                    targets.add(Rect { y, height: 1, ..area }, Target::Row(Pane::SearchList, i));
                     ctx.track(frame, y, &sub.tracks[i], ctx.focused && sub.list.selected() == i);
                 }
                 return;
@@ -273,7 +279,11 @@ impl Search {
             }
             .filter(|_| full);
             let range = g.list.window(g.len(), g.height - usize::from(tail.is_some()));
+            // From the group's title line down, which takes the pointer as its rows do.
+            let pane = Rect { y: y - 2, height: g.height as u16 + 2, ..area };
+            targets.add(pane, Target::Pane(Pane::SearchGroup(i)));
             for (y, at) in (y..).zip(range) {
+                targets.add(Rect { y, height: 1, ..area }, Target::Row(Pane::SearchGroup(i), at));
                 let selected = title.focused && g.list.selected() == at;
                 match &g.rows {
                     Items::Tracks(tracks) => ctx.track(frame, y, &tracks[at], selected),
