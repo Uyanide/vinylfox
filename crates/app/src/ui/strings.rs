@@ -783,7 +783,7 @@ mod tests {
 
 pub const SAVE_FAILED: &str = "设置未保存, 请检查配置文件和写入权限";
 pub mod settings {
-    use crate::config::{REPLAYGAIN_DB_RANGE, SYSTEM, Setting, Value};
+    use crate::config::{REPLAYGAIN_DB_RANGE, ReplayGainMode, SYSTEM, Setting, Value};
     use crate::consts::LOG_ENV_VAR;
     pub const CATEGORIES: [&str; 4] = ["播放", "曲库", "界面", "日志"];
     pub const PENDING: &str = "重启后生效";
@@ -816,9 +816,12 @@ pub mod settings {
         match (key, value) {
             (Setting::Device, SYSTEM) => "跟随系统默认".into(),
             (Setting::Separators, _) => format!("「{value}」"),
-            (Setting::Mode, "track") => "单曲".into(),
-            (Setting::Mode, "album") => "专辑".into(),
-            (Setting::Mode, "off") => "关闭".into(),
+            (Setting::Mode, _) => match ReplayGainMode::parse(value) {
+                Some(ReplayGainMode::Track) => "单曲".into(),
+                Some(ReplayGainMode::Album) => "专辑".into(),
+                Some(ReplayGainMode::Off) => "关闭".into(),
+                None => value.into(),
+            },
             _ => value.into(),
         }
     }

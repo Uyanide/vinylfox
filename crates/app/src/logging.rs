@@ -28,7 +28,7 @@ fn filter_spec(env: Result<String, VarError>, config_level: Option<&str>) -> Res
     match env {
         Ok(spec) if !spec.is_empty() => Ok(spec),
         Ok(_) | Err(VarError::NotPresent) => {
-            Ok(config_level.unwrap_or(DEFAULT_LOG_LEVEL).to_owned())
+            Ok(config_level.unwrap_or(DEFAULT_LOG_LEVEL.as_str()).to_owned())
         }
         Err(err) => Err(err).with_context(|| format!("invalid {LOG_ENV_VAR}")),
     }

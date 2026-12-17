@@ -113,13 +113,36 @@ pub struct ReplayGainConfig {
     pub untagged_db: f32,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ReplayGainMode {
-    #[default]
-    Track,
-    Album,
-    Off,
+/// A config enum whose variants the file spells as the given names.
+macro_rules! named {
+    ($(#[$meta:meta])* pub enum $Enum:ident { $($(#[$attr:meta])* $Variant:ident = $name:literal,)* }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+        pub enum $Enum { $($(#[$attr])* #[serde(rename = $name)] $Variant,)* }
+
+        impl $Enum {
+            pub const NAMES: &[&str] = &[$($name,)*];
+
+            pub const fn as_str(self) -> &'static str {
+                match self { $(Self::$Variant => $name,)* }
+            }
+
+            #[allow(dead_code, reason = "only enums with UI labels parse their names")]
+            pub fn parse(name: &str) -> Option<Self> {
+                match name { $($name => Some(Self::$Variant),)* _ => None }
+            }
+        }
+    };
+}
+
+named! {
+    #[derive(Default)]
+    pub enum ReplayGainMode {
+        #[default]
+        Track = "track",
+        Album = "album",
+        Off = "off",
+    }
 }
 
 impl From<&ReplayGainConfig> for engine::ReplayGainSettings {
@@ -143,7 +166,7 @@ fn gain_db<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> 
 }
 
 /// Level when neither `log.level` nor the log env var sets one.
-pub const DEFAULT_LOG_LEVEL: &str = "info";
+pub const DEFAULT_LOG_LEVEL: LogLevel = LogLevel::Info;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -151,25 +174,13 @@ pub struct LogConfig {
     pub level: Option<LogLevel>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum LogLevel {
-    Error,
-    Warn,
-    Info,
-    Debug,
-    Trace,
-}
-
-impl LogLevel {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Error => "error",
-            Self::Warn => "warn",
-            Self::Info => "info",
-            Self::Debug => "debug",
-            Self::Trace => "trace",
-        }
+named! {
+    pub enum LogLevel {
+        Error = "error",
+        Warn = "warn",
+        Info = "info",
+        Debug = "debug",
+        Trace = "trace",
     }
 }
 

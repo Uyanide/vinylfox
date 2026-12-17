@@ -25,12 +25,7 @@ const GROUPS: &[&[Setting]] =
 const GAIN_STEP: f32 = 0.5;
 
 pub fn startup(config: &Config) -> Vec<(Setting, Value)> {
-    GROUPS
-        .iter()
-        .flat_map(|group| group.iter())
-        .filter(|k| k.restart())
-        .map(|&k| (k, k.read(config)))
-        .collect()
+    Setting::ALL.iter().filter(|k| k.restart()).map(|&k| (k, k.read(config))).collect()
 }
 
 #[derive(Default)]

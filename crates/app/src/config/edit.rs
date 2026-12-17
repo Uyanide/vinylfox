@@ -12,17 +12,42 @@ impl PlaybackConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Setting {
-    Device,
-    Mode,
-    Preamp,
-    Untagged,
-    Roots,
-    Separators,
-    Accent,
-    Spectrum,
-    Level,
+/// Declares each setting by the path of the field it lives in. Config fields carry no serde
+/// rename, so the path is also its key in the file.
+macro_rules! settings {
+    ($($Setting:ident: $first:ident $(. $rest:ident)*,)*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Setting { $($Setting,)* }
+
+        impl Setting {
+            pub const ALL: &[Self] = &[$(Self::$Setting,)*];
+
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$Setting => concat!(stringify!($first) $(, ".", stringify!($rest))*),)*
+                }
+            }
+
+            /// Moves this setting's value from `from` into `config`.
+            fn take(self, config: &mut Config, from: Config) {
+                match self {
+                    $(Self::$Setting => config.$first $(.$rest)* = from.$first $(.$rest)*,)*
+                }
+            }
+        }
+    };
+}
+
+settings! {
+    Device: playback.output_device,
+    Mode: playback.replaygain.mode,
+    Preamp: playback.replaygain.preamp_db,
+    Untagged: playback.replaygain.untagged_db,
+    Roots: library.roots,
+    Separators: library.artist_separators,
+    Accent: ui.accent,
+    Spectrum: ui.spectrum,
+    Level: log.level,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -35,28 +60,14 @@ pub enum Value {
 }
 
 impl Setting {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Device => "playback.output_device",
-            Self::Mode => "playback.replaygain.mode",
-            Self::Preamp => "playback.replaygain.preamp_db",
-            Self::Untagged => "playback.replaygain.untagged_db",
-            Self::Roots => "library.roots",
-            Self::Separators => "library.artist_separators",
-            Self::Accent => "ui.accent",
-            Self::Spectrum => "ui.spectrum",
-            Self::Level => "log.level",
-        }
-    }
-
     pub fn restart(self) -> bool {
         matches!(self, Self::Device | Self::Level)
     }
 
     pub fn choices(self) -> &'static [&'static str] {
         match self {
-            Self::Mode => &["track", "album", "off"],
-            Self::Level => &["error", "warn", "info", "debug", "trace"],
+            Self::Mode => ReplayGainMode::NAMES,
+            Self::Level => LogLevel::NAMES,
             _ => &[],
         }
     }
@@ -65,14 +76,7 @@ impl Setting {
         let gain = &config.playback.replaygain;
         match self {
             Self::Device => Value::Choice(config.playback.device().unwrap_or(SYSTEM).into()),
-            Self::Mode => Value::Choice(
-                match gain.mode {
-                    ReplayGainMode::Track => "track",
-                    ReplayGainMode::Album => "album",
-                    ReplayGainMode::Off => "off",
-                }
-                .into(),
-            ),
+            Self::Mode => Value::Choice(gain.mode.as_str().into()),
             Self::Preamp => Value::Gain(gain.preamp_db),
             Self::Untagged => Value::Gain(gain.untagged_db),
             Self::Roots => {
@@ -82,7 +86,7 @@ impl Setting {
             Self::Accent => Value::Index(config.ui.accent),
             Self::Spectrum => Value::Toggle(config.ui.spectrum),
             Self::Level => {
-                Value::Choice(config.log.level.map_or(DEFAULT_LOG_LEVEL, LogLevel::as_str).into())
+                Value::Choice(config.log.level.unwrap_or(DEFAULT_LOG_LEVEL).as_str().into())
             }
         }
     }
@@ -165,21 +169,7 @@ impl Setting {
         }
         tmp.write_all(text.as_bytes())?;
         tmp.persist(target)?;
-        let gain = &mut config.playback.replaygain;
-        let new = updated.playback.replaygain;
-        match self {
-            Self::Device => config.playback.output_device = updated.playback.output_device,
-            Self::Mode => gain.mode = new.mode,
-            Self::Preamp => gain.preamp_db = new.preamp_db,
-            Self::Untagged => gain.untagged_db = new.untagged_db,
-            Self::Roots => config.library.roots = updated.library.roots,
-            Self::Separators => {
-                config.library.artist_separators = updated.library.artist_separators
-            }
-            Self::Accent => config.ui.accent = updated.ui.accent,
-            Self::Spectrum => config.ui.spectrum = updated.ui.spectrum,
-            Self::Level => config.log.level = updated.log.level,
-        }
+        self.take(config, updated);
         Ok(())
     }
 }
@@ -211,6 +201,18 @@ fn remove_entry(array: &mut Array, at: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_setting_saves_to_a_key_the_schema_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let mut config = Config::default();
+        for &setting in Setting::ALL {
+            setting.save(&mut config, &file, setting.read(&Config::default())).unwrap();
+        }
+        let loaded = parse(&fs::read_to_string(&file).unwrap(), &file).unwrap();
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
     #[test]
     fn editing_a_multiline_array_preserves_comments_after_commas() {
         let dir = tempfile::tempdir().unwrap();
