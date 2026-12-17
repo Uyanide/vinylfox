@@ -46,8 +46,11 @@ pub struct Notices {
 }
 
 impl Notices {
-    /// The oldest notice gives way once `NOTICE_MAX_SHOWN` are up.
+    /// The oldest notice gives way once `NOTICE_MAX_SHOWN` are up; a repeat of a shown notice
+    /// replaces it as the newest.
     pub fn push(&mut self, text: String, tone: Tone, now: Instant) {
+        // Requests failing together would otherwise fill the stack with one text.
+        self.shown.retain(|(shown, was, _)| *shown != text || *was != tone);
         if self.shown.len() == NOTICE_MAX_SHOWN {
             self.shown.pop_front();
         }
@@ -90,5 +93,22 @@ impl Notices {
             frame.render_widget(Paragraph::new(line).block(block), rect);
             y += HEIGHT;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repeat_replaces_its_earlier_copy() {
+        let now = Instant::now();
+        let mut notices = Notices::default();
+        notices.push("other".into(), Tone::Plain, now);
+        for _ in 0..NOTICE_MAX_SHOWN {
+            notices.push("failed".into(), Tone::Attention, now);
+        }
+        let texts: Vec<_> = notices.shown.iter().map(|(text, ..)| text.as_str()).collect();
+        assert_eq!(texts, ["other", "failed"]);
     }
 }
