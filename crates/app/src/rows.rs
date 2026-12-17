@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 use crate::consts::LOCAL_PROVIDER;
 use crate::library::index::{self, Mark};
+use crate::player::ProviderNames;
 use crate::refs::{self, TrackInfo};
 
 /// Rows kept at most; past it the cache starts over, as the rows on screen come back at once.
@@ -68,18 +69,21 @@ impl Rows {
 pub struct TrackRow {
     /// A title of `None` is a track the store no longer knows.
     pub info: TrackInfo,
+    /// Its provider's name; `None` for a provider this build does not have.
+    pub source: Option<&'static str>,
     /// Known for library tracks only.
     pub quality: Option<AudioQuality>,
     pub mark: Option<Mark>,
 }
 
 /// `track` as a row shows it; a track the store no longer knows has no title.
-pub fn read(conn: &Connection, track: &TrackRef) -> Result<TrackRow> {
+pub fn read(conn: &Connection, names: &ProviderNames, track: &TrackRef) -> Result<TrackRow> {
     let info = refs::describe(conn, track)?.unwrap_or_default();
+    let source = names.get(track.provider.as_str()).copied();
     let Some(id) =
         (track.provider == LOCAL_PROVIDER).then(|| track.id.parse::<i64>().ok()).flatten()
     else {
-        return Ok(TrackRow { info, quality: None, mark: None });
+        return Ok(TrackRow { info, source, quality: None, mark: None });
     };
     let row = conn
         .prepare_cached(
@@ -105,5 +109,5 @@ pub fn read(conn: &Connection, track: &TrackRef) -> Result<TrackRow> {
         })
         .optional()?;
     let (quality, mark) = row.unwrap_or_default();
-    Ok(TrackRow { info, quality, mark })
+    Ok(TrackRow { info, source, quality, mark })
 }

@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use provider::{AudioQuality, Codec};
 
-use crate::consts::LOCAL_PROVIDER;
 use crate::library::SyncStats;
 use crate::library::catalog::Name;
 use crate::library::filter::{Dimension, Quality};
@@ -193,9 +192,10 @@ pub fn repeat(repeat: Repeat) -> &'static str {
     }
 }
 
-/// Where the current track comes from, by its provider's name.
-pub fn provider(name: &str) -> String {
-    if name == LOCAL_PROVIDER { "本地".to_owned() } else { name.to_owned() }
+/// Where a track comes from: its provider's name, `None` for a provider this build does not
+/// have.
+pub fn provider(name: Option<&'static str>) -> &'static str {
+    name.unwrap_or("未知来源")
 }
 
 /// A volume (`0.0..=1.0`) as a percent, right-aligned in three cells so the bar keeps its
@@ -379,6 +379,7 @@ pub fn column(column: Column) -> &'static str {
         Column::Artist => "艺术家",
         Column::Album => "专辑",
         Column::Duration => "时长",
+        Column::Source => "来源",
         Column::Quality => "音质",
     }
 }

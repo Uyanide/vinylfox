@@ -13,13 +13,17 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// An audio source provider; optional capabilities are separate traits.
 pub trait Provider: Send + Sync {
     /// Stable identity, stored in track refs; never shown to users.
+    fn id(&self) -> &'static str;
+
+    /// What the UI calls this provider wherever it names a track's source, in the UI's
+    /// language (Simplified Chinese).
     fn name(&self) -> &'static str;
 
     /// Resolves a track on demand; results may expire (e.g. signed URLs).
     fn resolve<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<Playback, Error>>;
 }
 
-/// External reference to a track: `(provider_name, track_id)`.
+/// External reference to a track: `(provider_id, track_id)`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TrackRef {
     pub provider: String,
@@ -151,8 +155,12 @@ mod tests {
     struct Mock;
 
     impl Provider for Mock {
-        fn name(&self) -> &'static str {
+        fn id(&self) -> &'static str {
             "mock"
+        }
+
+        fn name(&self) -> &'static str {
+            "模拟"
         }
 
         fn resolve<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {

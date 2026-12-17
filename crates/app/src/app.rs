@@ -19,7 +19,7 @@ use crate::event::{self, AppEvent, QuitReason};
 use crate::library::Library;
 use crate::library::local::LocalProvider;
 use crate::nowplaying::{Details, Lookup};
-use crate::player::{Player, PlayerEvent, Providers};
+use crate::player::{self, Player, PlayerEvent, Providers};
 use crate::refs::Total;
 use crate::rows::Rows;
 use crate::session::Session;
@@ -44,7 +44,10 @@ pub fn run(store: Store, db: &Path, config: &Config, config_file: &Path) -> Resu
         .enable_all()
         .build()?;
     let library = Library::spawn(store.handle(), db, &config.library, tx.clone())?;
-    let mut session = start_playback(&store, db, &config.playback, &runtime, &tx);
+    let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
+    let providers = Providers::from([(local.id(), local)]);
+    let names = player::provider_names(&providers);
+    let mut session = start_playback(&store, providers, &config.playback, &runtime, &tx);
     let stop = Arc::new(AtomicBool::new(false));
     let lookup_tx = tx.clone();
     let loop_tx = tx.clone();
@@ -53,9 +56,9 @@ pub fn run(store: Store, db: &Path, config: &Config, config_file: &Path) -> Resu
         .and_then(|mut tui| {
             // Input starts only once raw mode is on.
             let result = event::spawn_input(tx, Arc::clone(&stop)).and_then(|input| {
-                let mut ui = Ui::new(&config.ui, config.keymap.clone(), config_file);
+                let mut ui = Ui::new(&config.ui, config.keymap.clone(), config_file, &names);
                 let lookup = store::open_reader(db)
-                    .map(|conn| Lookup::new(conn, runtime.handle().clone(), lookup_tx));
+                    .map(|conn| Lookup::new(conn, names, runtime.handle().clone(), lookup_tx));
                 let handle = store.handle();
                 let result = lookup.and_then(|lookup| {
                     event_loop(
@@ -96,7 +99,7 @@ pub fn run(store: Store, db: &Path, config: &Config, config_file: &Path) -> Resu
 /// an engine the app runs without playback and leaves that state alone.
 fn start_playback(
     store: &Store,
-    db: &Path,
+    providers: Providers,
     config: &PlaybackConfig,
     runtime: &Runtime,
     tx: &mpsc::Sender<AppEvent>,
@@ -107,8 +110,6 @@ fn start_playback(
             let _ = engine_tx.send(AppEvent::Player(PlayerEvent::Engine(event)));
         })?;
         engine.set_replaygain((&config.replaygain).into());
-        let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
-        let providers = Providers::from([(local.name(), local)]);
         let feed_tx = tx.clone();
         let feed = Arc::new(move |event| {
             let _ = feed_tx.send(AppEvent::Player(event));

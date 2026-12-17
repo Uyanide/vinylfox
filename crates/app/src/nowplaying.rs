@@ -15,6 +15,7 @@ use crate::library::catalog::Catalog;
 use crate::library::filter::FilterSet;
 use crate::library::index::blob_path;
 use crate::library::lost;
+use crate::player::ProviderNames;
 use crate::playlists::{self, PlaylistId};
 use crate::refs::{self, TrackInfo};
 use crate::rows;
@@ -41,6 +42,7 @@ pub struct Candidate {
 pub struct Lookup {
     /// A read-only connection.
     conn: Arc<Mutex<Connection>>,
+    names: Arc<ProviderNames>,
     runtime: Handle,
     tx: Sender<AppEvent>,
     /// The latest entries read asked for; one waiting behind it on the connection is
@@ -49,9 +51,14 @@ pub struct Lookup {
 }
 
 impl Lookup {
-    pub fn new(conn: Connection, runtime: Handle, tx: Sender<AppEvent>) -> Self {
-        let conn = Arc::new(Mutex::new(conn));
-        Self { conn, runtime, tx, entries_seq: Arc::default() }
+    pub fn new(
+        conn: Connection,
+        names: ProviderNames,
+        runtime: Handle,
+        tx: Sender<AppEvent>,
+    ) -> Self {
+        let (conn, names) = (Arc::new(Mutex::new(conn)), Arc::new(names));
+        Self { conn, names, runtime, tx, entries_seq: Arc::default() }
     }
 
     /// Sends `AppEvent::Details` for `track` when done; a failed read is logged and sends
@@ -75,11 +82,12 @@ impl Lookup {
     /// its track out.
     pub fn rows(&self, generation: u64, tracks: Vec<TrackRef>) {
         let (conn, tx) = (Arc::clone(&self.conn), self.tx.clone());
+        let names = Arc::clone(&self.names);
         self.runtime.spawn_blocking(move || {
             let conn = conn.lock().unwrap_or_else(PoisonError::into_inner);
             let found = tracks
                 .into_iter()
-                .filter_map(|track| match rows::read(&conn, &track) {
+                .filter_map(|track| match rows::read(&conn, &names, &track) {
                     Ok(row) => Some((track, row)),
                     Err(err) => {
                         tracing::warn!("cannot read the row of {track:?}: {err:#}");

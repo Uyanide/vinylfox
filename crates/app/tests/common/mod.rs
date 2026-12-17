@@ -172,7 +172,7 @@ impl Rig {
             .enable_all()
             .build()
             .unwrap();
-        let providers = Providers::from([(provider.name(), provider)]);
+        let providers = Providers::from([(provider.id(), provider)]);
         let tx = Mutex::new(tx);
         let feed = Arc::new(move |event| {
             let _ = tx.lock().unwrap().send(event);
@@ -338,8 +338,12 @@ impl Scripted {
 }
 
 impl Provider for Scripted {
-    fn name(&self) -> &'static str {
+    fn id(&self) -> &'static str {
         "script"
+    }
+
+    fn name(&self) -> &'static str {
+        "脚本"
     }
 
     fn resolve<'a>(

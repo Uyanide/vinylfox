@@ -36,7 +36,7 @@ use crate::library::SyncReport;
 use crate::library::catalog::{Catalog, Filtered};
 use crate::nowplaying::Candidate;
 use crate::nowplaying::Details;
-use crate::player::Phase;
+use crate::player::{Phase, ProviderNames};
 use crate::playlists::{Entry, Playlist, PlaylistId, Refusal};
 use crate::refs::Total;
 use crate::rows::Rows;
@@ -45,8 +45,8 @@ use crate::spectrum::Spectrum;
 use crate::ui::help::Help;
 use crate::ui::key::Key;
 use crate::ui::keys::{Action, Keymap, Scope};
-use crate::ui::layout::TRACK_TABLE;
 use crate::ui::layout::{CARD_WIDTH, MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
+use crate::ui::layout::{Column, LIBRARY_TABLE, TRACK_TABLE};
 use crate::ui::local::{Done, LocalPage};
 use crate::ui::mouse::{Target, Targets};
 use crate::ui::notice::{Notices, Tone};
@@ -108,6 +108,8 @@ pub struct Ui {
     unreachable: usize,
     /// Tracks the last frame listed without a known row.
     wanted: Vec<TrackRef>,
+    /// Cells the source column needs: its name or the widest provider name.
+    source_width: u16,
 }
 
 /// The spectrum's analysis and the buffer the engine fills for it.
@@ -120,7 +122,14 @@ struct Bars {
 }
 
 impl Ui {
-    pub fn new(config: &UiConfig, keymap: Keymap, config_file: &Path) -> Self {
+    pub fn new(
+        config: &UiConfig,
+        keymap: Keymap,
+        config_file: &Path,
+        providers: &ProviderNames,
+    ) -> Self {
+        let names = providers.values().copied().chain([strings::column(Column::Source)]);
+        let source_width = names.map(text::width).max().unwrap_or(0);
         Self {
             page: Page::Play,
             theme: Theme::new(config.accent),
@@ -141,6 +150,7 @@ impl Ui {
             local: LocalPage::default(),
             unreachable: 0,
             wanted: Vec::new(),
+            source_width: u16::try_from(source_width).unwrap_or(u16::MAX),
         }
     }
 
@@ -558,7 +568,9 @@ impl Ui {
         } else {
             let list_pane = self.page == Page::Playlists;
             let tabs = chrome::tabs_width(&self.keymap);
-            let plan = layout::plan(area.width, &TRACK_TABLE, list_pane, tabs);
+            let columns: &[Column] =
+                if self.page == Page::Local { &LIBRARY_TABLE } else { &TRACK_TABLE };
+            let plan = layout::plan(area.width, columns, self.source_width, list_pane, tabs);
             let page_area = if plan.card {
                 let [card, rest] =
                     Layout::horizontal([Constraint::Length(CARD_WIDTH), Constraint::Fill(1)])

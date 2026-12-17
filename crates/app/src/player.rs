@@ -11,7 +11,14 @@ use tokio::runtime::Handle;
 
 use crate::queue::{Changes, EntryId, Origin, Pick, Queue, Repeat, SourceEntry, StackId};
 
+/// The providers this build has, by id.
 pub type Providers = HashMap<&'static str, Arc<dyn Provider>>;
+/// Their names as the UI shows them, by id.
+pub type ProviderNames = HashMap<&'static str, &'static str>;
+
+pub fn provider_names(providers: &Providers) -> ProviderNames {
+    providers.iter().map(|(&id, provider)| (id, provider.name())).collect()
+}
 
 /// Feeds resolve results back to the loop that calls `Player::handle`.
 pub type Feed = Arc<dyn Fn(PlayerEvent) + Send + Sync>;
@@ -384,6 +391,11 @@ impl Player {
 
     pub fn queue(&self) -> &Queue {
         &self.queue
+    }
+
+    /// The name of the provider `id`; `None` for one this build does not have.
+    pub fn provider_name(&self, id: &str) -> Option<&'static str> {
+        self.providers.get(id).map(|provider| provider.name())
     }
 
     /// Whether a resolve result is still to come.

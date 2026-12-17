@@ -79,8 +79,14 @@ impl Row {
 }
 
 impl Provider for LocalProvider {
-    fn name(&self) -> &'static str {
+    fn id(&self) -> &'static str {
         LOCAL_PROVIDER
+    }
+
+    // The provider's own name, as out-of-tree providers carry theirs, so it stays out of the
+    // UI strings module.
+    fn name(&self) -> &'static str {
+        "本地"
     }
 
     fn resolve<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {

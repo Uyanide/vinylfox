@@ -71,7 +71,7 @@ pub struct Track {
     pub quality: Option<AudioQuality>,
     /// Live, of what was just heard.
     pub bitrate: Option<u32>,
-    pub provider: String,
+    pub provider: &'static str,
 }
 
 /// The live bitrate as the time row shows it: taken again whenever the shown second
@@ -120,7 +120,7 @@ impl Now {
                     .or_else(|| stored.and_then(|info| info.duration)),
                 quality: heard.and_then(|info| info.quality),
                 bitrate: player.bitrate(),
-                provider: strings::provider(&pick.track.provider),
+                provider: strings::provider(player.provider_name(&pick.track.provider)),
             }
         });
         Self {
@@ -245,7 +245,7 @@ impl Block<'_> {
             (_, Some(quality)) => Some(strings::quality(quality)),
             (_, None) => None,
         };
-        let caption: Vec<String> = quality.into_iter().chain([track.provider.clone()]).collect();
+        let caption: Vec<&str> = quality.as_deref().into_iter().chain([track.provider]).collect();
         Line::styled(text::fit(&caption.join(strings::SEPARATOR), width), self.theme.detail())
     }
 
@@ -514,7 +514,7 @@ mod tests {
             duration: None,
             quality: None,
             bitrate: None,
-            provider: String::new(),
+            provider: "",
         }
     }
 }

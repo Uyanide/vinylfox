@@ -95,7 +95,7 @@ pub fn row(
     let column_style = |column| match column {
         _ if marked == Some(column) => style,
         Column::Title | Column::Artist | Column::Album => style,
-        Column::Duration | Column::Quality => backing,
+        Column::Duration | Column::Source | Column::Quality => backing,
     };
     let divider = if look.selected { style } else { theme.divider() };
     draw(frame, area, y, columns, cells, column_style, divider);
@@ -108,6 +108,7 @@ fn cell(row: &TrackRow, column: Column) -> String {
         Column::Artist => info.artists.join(strings::ARTIST_JOINER),
         Column::Album => info.album.clone().unwrap_or_default(),
         Column::Duration => info.duration.map(strings::clock).unwrap_or_default(),
+        Column::Source => strings::provider(row.source).to_owned(),
         Column::Quality => row.quality.as_ref().map(strings::quality).unwrap_or_default(),
     }
 }
