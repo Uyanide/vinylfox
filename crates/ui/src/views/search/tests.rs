@@ -58,6 +58,10 @@ fn track(i: usize) -> SearchTrack {
 }
 
 impl provider::Search for Mock {
+    fn kinds(&self) -> &[Kind] {
+        &[Kind::Tracks, Kind::Albums, Kind::Artists, Kind::Playlists]
+    }
+
     fn page<'a>(
         &'a self,
         query: &'a str,
@@ -67,15 +71,9 @@ impl provider::Search for Mock {
     ) -> BoxFuture<'a, Result<SearchPage, Error>> {
         Box::pin(async move {
             assert_eq!(limit, 30);
-            if query == "empty" {
-                return Ok(SearchPage {
-                    items: SearchItems::Tracks(vec![]),
-                    total: 0,
-                    more: false,
-                });
-            }
-            if query == "only" {
+            if matches!(query, "empty" | "only") {
                 let items = match kind {
+                    Kind::Tracks if query == "empty" => SearchItems::Tracks(vec![]),
                     Kind::Tracks => {
                         return Ok(SearchPage {
                             items: SearchItems::Tracks(

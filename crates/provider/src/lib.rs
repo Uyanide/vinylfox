@@ -72,6 +72,17 @@ pub enum SearchItems {
     Playlists(Vec<Playlist>),
 }
 
+impl SearchItems {
+    pub fn kind(&self) -> SearchKind {
+        match self {
+            Self::Tracks(_) => SearchKind::Tracks,
+            Self::Albums(_) => SearchKind::Albums,
+            Self::Artists(_) => SearchKind::Artists,
+            Self::Playlists(_) => SearchKind::Playlists,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Album {
     pub id: String,
@@ -101,7 +112,11 @@ pub struct SearchPage {
 }
 
 pub trait Search: Send + Sync {
+    /// The kinds accepted by `page`, in any order.
+    fn kinds(&self) -> &[SearchKind];
+
     /// One kind in platform order. The next offset advances by the number returned.
+    /// Even an empty page must carry the requested kind.
     fn page<'a>(
         &'a self,
         query: &'a str,
