@@ -444,8 +444,7 @@ fn event_loop(
     result
 }
 
-/// Runs `command` and tells the UI how it went; returns whether it may have changed the
-/// current track's Favorites state, as any playlist edit may.
+/// Returns whether the current track details need refreshing.
 fn execute(
     mut command: Command,
     session: &mut Session,
@@ -454,19 +453,22 @@ fn execute(
     ui: &mut Ui,
     now: Instant,
 ) -> bool {
-    let edits = command.edits_playlists();
     match action::run(&mut command, session, library, store) {
-        Ok(Some(feedback)) => ui.feedback(feedback, now),
-        Ok(None) => {}
+        Ok(effects) => {
+            if let Some(feedback) = effects.feedback {
+                ui.feedback(feedback, now);
+            }
+            if effects.playlists_changed {
+                ui.playlists_changed();
+            }
+            effects.details_changed
+        }
         Err(err) => {
             tracing::warn!("{command:?} failed: {err:#}");
             ui.notify(ui::strings::COMMAND_FAILED.to_owned(), Tone::Attention, now);
+            false
         }
     }
-    if edits {
-        ui.playlists_changed();
-    }
-    edits
 }
 
 /// What the pages show; details only while they are the current track's.

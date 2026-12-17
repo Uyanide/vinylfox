@@ -164,22 +164,3 @@ pub enum Playback {
     /// Off, all, one, then off again.
     CycleRepeat,
 }
-
-impl Command {
-    /// Whether running it may change a playlist or its entries; a rescan's changes arrive
-    /// with the library's.
-    pub fn edits_playlists(&self) -> bool {
-        matches!(
-            self,
-            Command::ToggleFavorite
-                | Command::SaveSmart { .. }
-                | Command::CreatePlaylist { .. }
-                | Command::RenamePlaylist { .. }
-                | Command::DeletePlaylist { .. }
-                | Command::AddToPlaylist { .. }
-                | Command::RemoveEntry { .. }
-                | Command::MoveEntry { .. }
-                | Command::Relink { .. }
-        )
-    }
-}

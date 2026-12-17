@@ -240,23 +240,24 @@ pub fn add(
 }
 
 /// Removes entries, and the lost tracks only they kept.
-pub fn remove(conn: &mut Connection, id: PlaylistId, entries: &[EntryId]) -> Result<()> {
+pub fn remove(conn: &mut Connection, id: PlaylistId, entries: &[EntryId]) -> Result<bool> {
     let tx = conn.transaction()?;
     if matches!(kind_of(&tx, id)?, Kind::Smart(_)) {
         return Err(Refusal::WrongKind.into());
     }
+    let mut removed = 0;
     for entry in entries {
-        tx.execute(
+        removed += tx.execute(
             "DELETE FROM playlist_entries WHERE id = ?1 AND playlist_id = ?2",
             [entry_row(*entry), id.0],
         )?;
     }
     crate::release(&tx)?;
     tx.commit()?;
-    Ok(())
+    Ok(removed != 0)
 }
 
-/// Moves an entry to index `to` (clamped to the end); `false` when it is not in the playlist.
+/// Moves an entry to index `to` (clamped to the end); `true` if its position changed.
 pub fn move_entry(
     conn: &mut Connection,
     id: PlaylistId,
@@ -277,6 +278,9 @@ pub fn move_entry(
     let row = entry_row(entry);
     let Some(from) = order.iter().position(|&(id, _)| id == row) else { return Ok(false) };
     let to = to.min(order.len() - 1);
+    if from == to {
+        return Ok(false);
+    }
     // Only the entries between the two places move; they keep the positions that span holds,
     // which may have gaps where entries were removed.
     let span = from.min(to)..=from.max(to);
