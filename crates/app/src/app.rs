@@ -95,7 +95,7 @@ pub fn run(store: Store, db: &Path, config: &Config, config_file: &Path) -> Resu
     result.map(|_| ())
 }
 
-/// Starts the engine on the default device and restores the saved playback state; without
+/// Starts the engine on the configured device and restores the saved playback state; without
 /// an engine the app runs without playback and leaves that state alone.
 fn start_playback(
     store: &Store,
@@ -106,9 +106,12 @@ fn start_playback(
 ) -> Option<Session> {
     let start = || -> Result<Session> {
         let engine_tx = tx.clone();
-        let engine = Engine::start(&OutputConfig::default(), move |event| {
-            let _ = engine_tx.send(AppEvent::Player(PlayerEvent::Engine(event)));
-        })?;
+        let engine = Engine::start(
+            &OutputConfig { device: config.device().map(str::to_owned), ..Default::default() },
+            move |event| {
+                let _ = engine_tx.send(AppEvent::Player(PlayerEvent::Engine(event)));
+            },
+        )?;
         engine.set_replaygain((&config.replaygain).into());
         let feed_tx = tx.clone();
         let feed = Arc::new(move |event| {

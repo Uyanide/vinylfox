@@ -1,4 +1,7 @@
-//! Config file schema and loading; read once at startup.
+//! Configuration schema and validation shared by startup and interactive edits.
+
+mod edit;
+pub use edit::{SYSTEM, Setting, Value};
 
 use std::fs;
 use std::io;
@@ -98,11 +101,12 @@ fn separators<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>,
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct PlaybackConfig {
+    pub output_device: Option<String>,
     pub replaygain: ReplayGainConfig,
 }
 
 /// Accepted ReplayGain preamp and untagged gain; beyond it a typo could blast the speakers.
-const REPLAYGAIN_DB_RANGE: std::ops::RangeInclusive<f32> = -20.0..=20.0;
+pub const REPLAYGAIN_DB_RANGE: std::ops::RangeInclusive<f32> = -20.0..=20.0;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
