@@ -562,7 +562,7 @@ impl Search {
     }
 
     pub fn show(&mut self) {
-        self.focused = self.input.text().is_empty();
+        self.focused = false;
         if self.active == 0 {
             self.flush_local();
         }

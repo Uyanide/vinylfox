@@ -316,6 +316,7 @@ impl Fixture {
 
     fn remote() -> Self {
         let mut f = Self::new(true);
+        f.key(Char('/'));
         f.ui.paste("ab");
         f.finish();
         assert!(f.draw(120, 30).contains("音质"));
@@ -336,7 +337,20 @@ fn typing_filters_every_group_and_plays_ranked_snapshot() {
     let mut f = Fixture::new(false);
     assert_eq!(f.key(Tab), Outcome::Ignored);
     let initial = f.draw(60, 16);
-    assert!(!initial.contains("tab") && initial.contains("支持拼音"), "{initial}");
+    assert!(
+        !initial.contains("tab")
+            && initial.contains("没有搜索结果")
+            && initial.contains("按 / 开始搜索"),
+        "{initial}"
+    );
+    // Switching past Search never traps navigation keys in the input.
+    f.key(Char('4'));
+    assert_eq!(f.ui.page, Page::Playlists);
+    f.key(Char('3'));
+    assert_eq!(f.ui.page, Page::Search);
+    f.key(Char('/'));
+    let focused = f.draw(60, 16);
+    assert!(focused.contains("没有搜索结果") && !focused.contains("按 / 开始搜索"), "{focused}");
     for (c, counts) in [('a', [3, 2, 2, 2]), ('b', [2, 1, 1, 1])] {
         f.key(Char(c));
         f.finish();
@@ -358,6 +372,7 @@ fn typing_filters_every_group_and_plays_ranked_snapshot() {
 #[test]
 fn local_targets_replace_filters_and_select_playlist() {
     let mut f = Fixture::new(false);
+    f.key(Char('/'));
     f.key(Char('a'));
     f.finish();
     f.key(Esc);
@@ -473,6 +488,7 @@ fn remote_collections_play_unbound_across_restart() {
 #[test]
 fn latest_query_wins_and_cursor_follows_the_item() {
     let mut f = Fixture::new(false);
+    f.key(Char('/'));
     f.key(Char('a'));
     f.now += LOCAL_DEBOUNCE;
     let Request::Local { seq, index, .. } = f.ui.search_requests(f.now).pop().unwrap() else {
@@ -506,18 +522,31 @@ fn remote_empty_and_rebound_keys() {
         toml::from_str("[search]\nswitch_source='z'\nexpand=[]\nsearch='x'\n[list]\nconfirm='t'")
             .unwrap();
     f.ui.keymap = crate::ui::keys::Keymap::build(&config).unwrap();
-    f.key(Tab);
+    f.key(Char('z'));
+    let unfocused = f.draw(120, 30);
+    assert!(
+        unfocused.contains("没有搜索结果")
+            && unfocused.contains("按 x 开始搜索")
+            && unfocused.contains("z 切换来源"),
+        "{unfocused}"
+    );
+    f.key(Char('x'));
     let blank = f.draw(120, 30);
     assert!(
-        blank.contains("输入关键词后按 enter 搜索") && blank.contains("tab 切换来源"),
+        blank.contains("没有搜索结果")
+            && blank.contains("输入关键词后按 enter 搜索")
+            && blank.contains("tab 切换来源"),
         "{blank}"
     );
     f.ui.paste("empty");
+    let typed = f.draw(120, 30);
+    assert!(typed.contains("按 enter 搜索"), "{typed}");
     f.key(Enter);
     f.finish();
     let empty = f.draw(120, 30);
     assert!(
         empty.contains("没有匹配的结果")
+            && empty.contains("按 x 修改关键词")
             && empty.contains("x 编辑")
             && empty.contains("z 切换来源"),
         "{empty}"
@@ -549,17 +578,18 @@ fn input_border_tracks_focus() {
         (0..60).find(|&x| buf[(x, 1)].symbol() == "┌").map(|x| buf[(x, 1)].style().fg).unwrap()
     };
     let theme = crate::ui::theme::Theme::new(crate::config::UiConfig::default().accent);
-    assert_eq!(corner_fg(&mut f), theme.focused_border().fg);
-    f.key(Esc);
     assert_eq!(corner_fg(&mut f), theme.border().fg);
     f.key(Char('/'));
     assert_eq!(corner_fg(&mut f), theme.focused_border().fg);
+    f.key(Esc);
+    assert_eq!(corner_fg(&mut f), theme.border().fg);
     f.store.close();
 }
 
 #[test]
 fn local_debounce_coalesces_typing_and_waits_for_local_source() {
     let mut f = Fixture::new(true);
+    f.key(Char('/'));
     f.key(Char('a'));
     assert!(f.ui.search_requests(f.now).is_empty());
     f.now += LOCAL_DEBOUNCE / 2;
@@ -596,6 +626,7 @@ fn local_debounce_coalesces_typing_and_waits_for_local_source() {
 fn remote_submit_hints_and_unchanged_enter() {
     let mut f = Fixture::new(true);
     let footer = |f: &mut Fixture| f.draw(120, 30).lines().last().unwrap().to_owned();
+    f.key(Char('/'));
     f.key(Tab);
     let blank = footer(&mut f);
     assert!(!blank.contains("enter 搜索") && !blank.contains("enter 浏览结果"), "{blank}");
@@ -633,6 +664,7 @@ fn remote_submit_hints_and_unchanged_enter() {
 #[test]
 fn expand_key_toggles_group_collapse() {
     let mut f = Fixture::new(false);
+    f.key(Char('/'));
     f.key(Char('a'));
     f.finish();
     f.key(Enter);

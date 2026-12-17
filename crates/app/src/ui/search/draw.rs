@@ -200,16 +200,28 @@ impl Search {
             return;
         }
         if b.groups.is_empty() {
-            let message = if b.query.is_empty() {
-                if self.active == 0 {
-                    strings::LOCAL_SEARCH.to_owned()
+            let search_key = keys.keys(Action::Search).first().map(ToString::to_string);
+            let query = self.input.text().trim();
+            let (message, guide) = if b.query.is_empty() {
+                let guide = if !self.focused {
+                    strings::start_search(search_key)
+                } else if self.active != 0 {
+                    strings::remote_search(!query.is_empty())
                 } else {
-                    strings::remote_search()
-                }
+                    Vec::new()
+                };
+                (strings::SEARCH_EMPTY, guide)
             } else {
-                strings::NO_HITS.to_owned()
+                let guide = if !self.focused {
+                    strings::edit_search(search_key)
+                } else if self.active != 0 && !query.is_empty() && b.should_submit(query) {
+                    strings::remote_search(true)
+                } else {
+                    Vec::new()
+                };
+                (strings::NO_HITS, guide)
             };
-            chrome::empty(frame, rest, &message, &[], theme);
+            chrome::empty(frame, rest, message, &guide, theme);
             return;
         }
         let full = b.full();
