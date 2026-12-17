@@ -69,7 +69,7 @@ use store::refs::Total;
 static NO_ROWS: std::sync::LazyLock<Rows> = std::sync::LazyLock::new(Rows::default);
 
 pub use crate::views::local::Request as FilterRequest;
-pub use crate::views::playlists::Request as PlaylistsRequest;
+pub use crate::views::playlists::{EntriesRead, Request as PlaylistsRequest};
 
 /// What an input did: a key, a click, a paste.
 #[derive(Debug, Clone, PartialEq)]

@@ -14,7 +14,6 @@ use ratatui::text::{Line, Span};
 
 use super::track;
 use crate::action::Command;
-use crate::rows::EntriesRead;
 use crate::rows::ROW_RETRY_DELAY;
 use crate::rows::{Rows, TrackRow};
 use crate::views::Done;
@@ -113,6 +112,14 @@ enum Row {
 pub enum Request {
     List { seq: u64 },
     Entries { seq: u64, id: PlaylistId },
+}
+
+/// How a [`Request::Entries`] read ended: a playlist deleted meanwhile is `Gone`.
+#[derive(Debug)]
+pub enum EntriesRead {
+    Found(Vec<Entry>, Total),
+    Gone,
+    Failed,
 }
 
 impl PlaylistsPage {

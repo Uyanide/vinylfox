@@ -15,6 +15,7 @@ use store::playlists::{self, PlaylistId};
 pub use store::read::{Candidate, Details};
 use store::read::{candidates, details, entries};
 use tokio::runtime::Handle;
+pub use ui::EntriesRead;
 
 #[derive(Default)]
 struct Latest {
@@ -179,7 +180,6 @@ impl Read {
     }
 }
 
-pub use ui::rows::EntriesRead;
 #[cfg(test)]
 mod tests {
     use super::*;

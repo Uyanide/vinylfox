@@ -84,10 +84,3 @@ impl Rows {
         self.generation += 1;
     }
 }
-use store::{playlists, refs};
-#[derive(Debug)]
-pub enum EntriesRead {
-    Found(Vec<playlists::Entry>, refs::Total),
-    Gone,
-    Failed,
-}

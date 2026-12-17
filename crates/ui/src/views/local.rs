@@ -302,6 +302,10 @@ impl LocalPage {
         }
     }
 
+    /// Keys for the row under the cursor: a missing or broken one is relinked, an
+    /// unsupported one has none that helps, any other is played or queued.
+    ///
+    /// A track outside the library plays while its file is there, and relinks too.
     fn row_hints(&self, known: &Rows, keymap: &Keymap) -> impl Iterator<Item = Hint> {
         let hint = |action, label| Hint::of(keymap, action, label);
         let mut hints = Vec::new();

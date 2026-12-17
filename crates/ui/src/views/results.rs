@@ -58,13 +58,7 @@ impl Ui {
         }
     }
 
-    pub fn entries_read(
-        &mut self,
-        seq: u64,
-        id: PlaylistId,
-        read: crate::rows::EntriesRead,
-        now: Instant,
-    ) {
+    pub fn entries_read(&mut self, seq: u64, id: PlaylistId, read: EntriesRead, now: Instant) {
         self.playlists.entries_read(seq, id, read, now);
     }
 
