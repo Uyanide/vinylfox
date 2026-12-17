@@ -44,8 +44,10 @@ impl Request {
             }
             Self::Remote { provider, seq, job } => {
                 runtime.spawn(async move {
-                    let Some(search) = provider.search() else { return };
-                    let result = job.fetch(search).await;
+                    let result = match provider.search() {
+                        Some(search) => job.fetch(search).await,
+                        None => Err(Error::Other("search unavailable".into())),
+                    };
                     if let Err(err) = &result {
                         tracing::warn!(provider = provider.id(), "search failed: {err}");
                     }

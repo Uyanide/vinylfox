@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::Result;
 use provider::TrackRef;
 
-use crate::library::filter::FilterSet;
+use crate::library::filter::{Dimension, FilterSet};
 use crate::library::{Library, lost};
 use crate::playlists::{self, Added, PlaylistId, Refusal};
 use crate::queue::{EntryId, Repeat, StackId};
@@ -30,20 +30,20 @@ pub enum Command {
     Queue(QueueEdit),
     /// Plays library tracks a filter matched, from `start`; `name` words the filter.
     PlayFilter {
-        tracks: Tracks,
+        tracks: Tracks<Arc<[i64]>>,
         start: Option<i64>,
         name: String,
     },
     PlaySearch {
-        tracks: Vec<provider::SearchTrack>,
+        tracks: Tracks<Vec<provider::SearchTrack>>,
         start: usize,
         source: crate::state::Source,
     },
     /// Queues a track to play next.
-    PushTrack(TrackRef, Option<provider::TrackInfo>),
+    PushTrack(TrackRef, Option<Snapshot>),
     SaveSmart {
         name: String,
-        filter: Box<FilterSet>,
+        filter: SmartFilter,
     },
     /// Plays a playlist from `start`, one of its entries, or from its beginning.
     PlayPlaylist {
@@ -66,7 +66,7 @@ pub enum Command {
     AddToPlaylist {
         id: PlaylistId,
         name: String,
-        tracks: Vec<(TrackRef, Option<provider::TrackInfo>)>,
+        tracks: Tracks<PlaylistTracks>,
     },
     RemoveEntry {
         id: PlaylistId,
@@ -85,12 +85,37 @@ pub enum Command {
     },
 }
 
-/// Library track ids, shared with the list that shows them.
 #[derive(Clone, PartialEq)]
-pub struct Tracks(pub Arc<[i64]>);
+pub struct Snapshot(pub provider::TrackInfo);
 
-/// By count: a log line naming every track of a large library says nothing.
-impl fmt::Debug for Tracks {
+impl fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Snapshot")
+            .field("title", &self.0.title)
+            .field("artists", &self.0.artists.len())
+            .finish()
+    }
+}
+
+pub type PlaylistTracks = Arc<[(TrackRef, Option<provider::TrackInfo>)]>;
+
+#[derive(Clone, PartialEq)]
+pub struct SmartFilter(pub Arc<FilterSet>);
+
+impl fmt::Debug for SmartFilter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut summary = f.debug_map();
+        for dimension in Dimension::ALL {
+            summary.entry(&dimension, &self.0.count(dimension));
+        }
+        summary.entry(&"excluded", &self.0.excluded.len()).finish()
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Tracks<T>(pub T);
+
+impl<T: std::ops::Deref<Target = [Item]>, Item> fmt::Debug for Tracks<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} tracks", self.0.len())
     }
@@ -153,7 +178,7 @@ pub enum Playback {
 
 /// Runs `command`; those on playback or the current track do nothing without a session.
 pub(crate) fn run(
-    command: Command,
+    command: &mut Command,
     session: Option<&mut Session>,
     library: &Library,
     store: &StoreHandle,
@@ -161,7 +186,7 @@ pub(crate) fn run(
     match command {
         Command::Playback(playback) => {
             if let Some(session) = session {
-                run_playback(playback, session);
+                run_playback(*playback, session);
             }
         }
         Command::Rescan => library.rescan(),
@@ -172,7 +197,7 @@ pub(crate) fn run(
         }
         Command::Queue(edit) => {
             let Some(session) = session else { return Ok(None) };
-            match edit {
+            match *edit {
                 QueueEdit::Pick(id) => session.pick(id),
                 QueueEdit::PlayNow(id) => session.play_next_now(id),
                 QueueEdit::Push(id) => session.push_entry(id),
@@ -183,20 +208,21 @@ pub(crate) fn run(
         }
         Command::PlayFilter { tracks, start, name } => {
             if let Some(session) = session {
-                session.play_filter(&tracks.0, start, name);
+                session.play_filter(&tracks.0, *start, std::mem::take(name));
             }
         }
         Command::PlaySearch { tracks, start, source } => {
             if let Some(session) = session {
-                session.play_search(tracks, start, source);
+                session.play_search(std::mem::take(&mut tracks.0), *start, source.clone());
             }
         }
         Command::PushTrack(track, info) => {
             if let Some(session) = session {
-                session.push_next(track, info);
+                session.push_next(track.clone(), info.take().map(|snapshot| snapshot.0));
             }
         }
         Command::SaveSmart { name, filter } => {
+            let (name, filter) = (name.clone(), Arc::clone(&filter.0));
             let created = store.call(move |conn| {
                 playlists::create(conn, &name, Some(&filter)).map(|_| name.trim().to_owned())
             })?;
@@ -204,16 +230,18 @@ pub(crate) fn run(
         }
         Command::PlayPlaylist { id, start } => {
             if let Some(session) = session {
-                session.play_playlist(id, start)?;
+                session.play_playlist(*id, *start)?;
             }
         }
         Command::CreatePlaylist { name } => {
+            let name = name.clone();
             let created = store.call(move |conn| {
                 playlists::create(conn, &name, None).map(|id| (id, name.trim().to_owned()))
             })?;
             return told(created, |(id, name)| Feedback::Created { id, name });
         }
         Command::RenamePlaylist { id, name } => {
+            let (id, name) = (*id, name.clone());
             let renamed = match session {
                 Some(session) => session.rename_playlist(id, name),
                 None => store.call(move |conn| playlists::rename(conn, id, &name))?,
@@ -221,6 +249,7 @@ pub(crate) fn run(
             return told(renamed, Feedback::Renamed);
         }
         Command::DeletePlaylist { id, name } => {
+            let (id, name) = (*id, name.clone());
             let deleted = match session {
                 Some(session) => session.delete_playlist(id),
                 None => store.call(move |conn| playlists::delete(conn, id))?,
@@ -228,20 +257,24 @@ pub(crate) fn run(
             return told(deleted.map(|()| name), Feedback::Deleted);
         }
         Command::AddToPlaylist { id, name, tracks } => {
+            let (id, name, tracks) = (*id, name.clone(), Arc::clone(&tracks.0));
             let added = edit(session, store, id, move |conn| playlists::add(conn, id, &tracks));
             return told(added, |added| Feedback::Added { name, added });
         }
         Command::RemoveEntry { id, entry } => {
+            let (id, entry) = (*id, *entry);
             let removed =
                 edit(session, store, id, move |conn| playlists::remove(conn, id, &[entry]));
             return told(removed, |()| None);
         }
         Command::MoveEntry { id, entry, to } => {
+            let (id, entry, to) = (*id, *entry, *to);
             let moved =
                 edit(session, store, id, move |conn| playlists::move_entry(conn, id, entry, to));
             return told(moved, |_| None);
         }
         Command::Relink { lost, to } => {
+            let (lost, to) = (*lost, *to);
             let moved = match session {
                 Some(session) => session.relink(lost, to)?,
                 None => store.call(move |conn| lost::relink(conn, lost, to))??,

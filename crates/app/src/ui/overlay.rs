@@ -7,8 +7,7 @@ use ratatui::layout::{Margin, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
-use crate::action::Command;
-use crate::library::filter::FilterSet;
+use crate::action::{Command, PlaylistTracks, SmartFilter, Tracks};
 use crate::nowplaying::Candidate;
 use crate::playlists::PlaylistId;
 use crate::ui::chrome::{self, Hint};
@@ -215,7 +214,7 @@ pub struct Prompt {
 #[derive(Debug, Clone)]
 pub enum Naming {
     /// A smart playlist saved from this filter set.
-    Smart(Box<FilterSet>),
+    Smart(SmartFilter),
     /// A new list.
     Create,
     Rename(PlaylistId),
@@ -268,7 +267,7 @@ impl Prompt {
 pub struct AddTo {
     /// What is added, as the head line says it.
     head: String,
-    tracks: Vec<(TrackRef, Option<provider::TrackInfo>)>,
+    tracks: PlaylistTracks,
     /// The playlist the tracks are shown in, left out of the choices.
     except: Option<PlaylistId>,
     /// `None` until the playlists are read.
@@ -285,7 +284,7 @@ impl AddTo {
     pub fn search(head: String, item: provider::SearchTrack) -> Self {
         Self {
             head,
-            tracks: vec![(item.track, item.info)],
+            tracks: [(item.track, item.info)].into(),
             except: None,
             targets: None,
             list: List::default(),
@@ -324,7 +323,7 @@ impl AddTo {
             let Some((id, name)) = targets.get(self.list.selected()) else {
                 return Outcome::Ignored;
             };
-            let tracks = self.tracks.clone();
+            let tracks = Tracks(self.tracks.clone());
             return Outcome::Run(Command::AddToPlaylist { id: *id, name: name.clone(), tracks });
         }
         if self.list.act(action, targets.len(), |_| true) {
@@ -379,14 +378,13 @@ impl AddTo {
 pub struct Relink {
     lost: i64,
     title: String,
-    /// `None` until looked up.
-    candidates: Option<Vec<Candidate>>,
+    candidates: Result<Vec<Candidate>, &'static str>,
     list: List,
 }
 
 impl Relink {
     pub fn new(lost: i64, title: String) -> Self {
-        Self { lost, title, candidates: None, list: List::default() }
+        Self { lost, title, candidates: Err(strings::LOOKING_UP), list: List::default() }
     }
 
     pub fn into_title(self) -> String {
@@ -397,8 +395,8 @@ impl Relink {
         self.lost
     }
 
-    pub fn found(&mut self, candidates: Vec<Candidate>) {
-        self.candidates = Some(candidates);
+    pub fn found(&mut self, candidates: Option<Vec<Candidate>>) {
+        self.candidates = candidates.ok_or(strings::READ_FAILED);
         // The rows under the cursor changed: start at the first candidate, not at what took
         // the cursor's place.
         self.list.select(0);
@@ -408,9 +406,9 @@ impl Relink {
     /// while there are none, then the row that picks from the list.
     fn rows(&self) -> Vec<(String, bool)> {
         let mut rows: Vec<(String, bool)> = match &self.candidates {
-            None => vec![(strings::LOOKING_UP.to_owned(), false)],
-            Some(found) if found.is_empty() => vec![(strings::NO_CANDIDATES.to_owned(), false)],
-            Some(found) => {
+            Err(note) => vec![((*note).to_owned(), false)],
+            Ok(found) if found.is_empty() => vec![(strings::NO_CANDIDATES.to_owned(), false)],
+            Ok(found) => {
                 found.iter().map(|c| (strings::candidate(&c.path, c.cue_track), true)).collect()
             }
         };
@@ -511,8 +509,12 @@ mod tests {
         let press = |relink: &mut Relink, key: &str| relink.key(key.parse().unwrap(), &keymap);
         // The note while looking up takes no cursor: picking from the list is the only row.
         assert!(matches!(press(&mut relink, "enter"), Outcome::PickTarget(1)));
+        relink.found(None);
+        assert_eq!(relink.rows()[0].0, strings::READ_FAILED);
+        relink.found(Some(Vec::new()));
+        assert_eq!(relink.rows()[0].0, strings::NO_CANDIDATES);
         let candidate = |id| Candidate { id, path: String::new(), cue_track: None };
-        relink.found(vec![candidate(7), candidate(8)]);
+        relink.found(Some(vec![candidate(7), candidate(8)]));
         assert!(matches!(press(&mut relink, "down"), Outcome::Redraw));
         assert!(matches!(
             press(&mut relink, "enter"),

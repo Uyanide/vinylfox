@@ -195,7 +195,7 @@ impl Fixture {
         let mut ui = Ui::new(Default::default(), Path::new(""), &providers);
         ui.set_index(Arc::new(index));
         ui.set_catalog(Arc::new(catalog));
-        ui.playlists_listed(0, lists);
+        ui.playlists_listed(0, Some(lists), Instant::now());
         let runtime =
             tokio::runtime::Builder::new_multi_thread().worker_threads(2).build().unwrap();
         let mut this = Self {
@@ -283,7 +283,7 @@ impl Fixture {
             (Session::restore(player, self.store.handle()).unwrap(), output, rx)
         };
         let (mut session, mut output, rx) = restore();
-        session.play_search(tracks, start, source);
+        session.play_search(tracks.0, start, source);
         while session.player().resolving() {
             assert!(session.handle(rx.recv_timeout(Duration::from_secs(5)).unwrap()).is_empty());
         }
@@ -444,7 +444,7 @@ fn remote_switch_submit_retry_and_page() {
     f.key(Esc);
     f.key(Esc);
     assert!(
-        matches!(f.key(Enter), Outcome::Run(Command::PlaySearch { start: 0, source: Source::Search { name }, tracks }) if name == "ab" && tracks.len() == 32)
+        matches!(f.key(Enter), Outcome::Run(Command::PlaySearch { start: 0, source: Source::Search { name }, tracks }) if name == "ab" && tracks.0.len() == 32)
     );
     f.store.close();
 }
@@ -561,10 +561,16 @@ fn search_actions_keep_the_snapshot() {
     let mut f = Fixture::remote();
     f.draw(120, 30);
     assert_eq!(f.key(Char(' ')), Outcome::Ignored);
-    assert_eq!(f.key(Char('a')), Outcome::Run(Command::PushTrack(track(0).track, track(0).info)));
+    assert_eq!(
+        f.key(Char('a')),
+        Outcome::Run(Command::PushTrack(
+            track(0).track,
+            track(0).info.map(crate::action::Snapshot)
+        ))
+    );
     f.key(Char('A'));
     let Outcome::Run(Command::AddToPlaylist { tracks, .. }) = f.key(Enter) else { panic!() };
-    assert_eq!(tracks, [(track(0).track, track(0).info)]);
+    assert_eq!(&*tracks.0, &[(track(0).track, track(0).info)]);
     f.store.close();
 }
 
@@ -715,4 +721,20 @@ fn truncated_groups_and_single_group_paging() {
     f.key(Down);
     assert!(f.draw(120, 30).contains("31 / 32"));
     f.store.close();
+}
+
+#[test]
+fn next_refuses_a_known_missing_hit() {
+    let tracks = [SearchTrack { track: refs::local(1), info: None }];
+    let mut rows = Rows::default();
+    let push = |rows: &Rows| {
+        track_action(Action::SearchNext, &tracks, 0, Source::Search { name: String::new() }, rows)
+    };
+    assert!(matches!(push(&rows), Done::Page(Outcome::Run(Command::PushTrack(..)))));
+    let row = crate::rows::TrackRow {
+        mark: Some(crate::library::index::Mark::Missing),
+        ..Default::default()
+    };
+    rows.insert(rows.generation(), vec![(refs::local(1), row)], vec![], Instant::now());
+    assert!(matches!(push(&rows), Done::Refuse(strings::NOT_PUSHABLE)));
 }

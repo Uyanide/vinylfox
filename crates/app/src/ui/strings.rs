@@ -584,6 +584,7 @@ pub fn relink_from(title: &str) -> String {
     format!("将「{title}」的引用关联到:")
 }
 pub const LOOKING_UP: &str = "查找中";
+pub const READ_FAILED: &str = "读取失败";
 pub const NO_CANDIDATES: &str = "没有大小与标签都相同的曲目";
 /// A relink candidate by its file, a CUE track with its number.
 pub fn candidate(path: &str, cue_track: Option<u32>) -> String {

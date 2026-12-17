@@ -343,14 +343,14 @@ impl Session {
 
     /// Hands the saved source's total length to `done` on the store thread, after every
     /// write made so far.
-    pub fn total(&self, done: impl FnOnce(refs::Total) + Send + 'static) {
-        let submitted = self.store.submit(move |conn| match state::total(conn) {
-            Ok(total) => done(total),
-            Err(err) => tracing::warn!("cannot sum the queue's durations: {err:#}"),
-        });
-        if let Err(err) = submitted {
-            tracing::warn!("cannot sum the queue's durations: {err:#}");
-        }
+    pub fn total(&self, done: impl FnOnce(Option<refs::Total>) + Send + 'static) -> Result<()> {
+        self.store.submit(move |conn| {
+            done(
+                state::total(conn)
+                    .inspect_err(|err| tracing::warn!("cannot sum the queue's durations: {err:#}"))
+                    .ok(),
+            );
+        })
     }
 
     /// Writes at once when a list changed; the rest waits for the next coalesced write.

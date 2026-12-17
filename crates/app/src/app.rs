@@ -10,7 +10,7 @@ use engine::{Engine, OutputConfig};
 use provider::{Provider, TrackRef};
 use tokio::runtime::Runtime;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 use crate::action::{self, Command};
 use crate::config::{Config, PlaybackConfig};
@@ -21,10 +21,10 @@ use crate::library::local::LocalProvider;
 use crate::nowplaying::{Details, Lookup};
 use crate::player::{self, Player, PlayerEvent, Providers};
 use crate::refs::Total;
-use crate::rows::Rows;
+use crate::rows::{ROW_RETRY_DELAY, Rows};
 use crate::session::Session;
 use crate::store::{self, Store, StoreHandle};
-use crate::terminal::{self, Tui};
+use crate::terminal;
 use crate::ui::notice::Tone;
 use crate::ui::{self, Outcome, Ui, View};
 
@@ -61,8 +61,13 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
                     .map(|conn| Lookup::new(conn, names, runtime.handle().clone(), lookup_tx));
                 let handle = store.handle();
                 let result = lookup.and_then(|lookup| {
+                    let mut last_frame = None;
                     event_loop(
-                        &mut tui,
+                        |ui, view, now| {
+                            terminal::draw(&mut tui, &mut last_frame, |frame| {
+                                ui.draw(frame, view, now)
+                            })
+                        },
                         &mut ui,
                         (&loop_tx, &rx),
                         session.as_mut(),
@@ -125,7 +130,7 @@ fn start_playback(
 }
 
 fn event_loop(
-    tui: &mut Tui,
+    mut draw: impl FnMut(&mut Ui, &View, Instant) -> Result<()>,
     ui: &mut Ui,
     (tx, rx): (&Sender<AppEvent>, &Receiver<AppEvent>),
     mut session: Option<&mut Session>,
@@ -133,30 +138,48 @@ fn event_loop(
     lookup: &Lookup,
 ) -> Result<QuitReason> {
     let mut dirty = true;
-    let mut last_frame = None;
     let mut next_frame = Instant::now();
     // The track whose details were asked for, and those of the current one once known.
     let mut asked: Option<TrackRef> = None;
+    let mut details_seq = 0;
+    let mut details_retry = None;
+    let mut total_retry = None;
     let mut details: Option<(TrackRef, Details)> = None;
     let mut rows = Rows::default();
     // The source's total, with the source write it counts, and the last write asked about.
     let mut total: Option<(u64, Total)> = None;
     let mut asked_total: Option<u64> = None;
     let mut shown_second = None;
-    loop {
+    let result = loop {
+        let now = Instant::now();
+        dirty |= rows.retry_due(now);
+        if details_retry.take_if(|at| *at <= now).is_some() {
+            asked = None;
+        }
+        if total_retry.take_if(|at| *at <= now).is_some() {
+            asked_total = None;
+        }
         let current = session.as_deref().and_then(|s| s.player().queue().current());
         let current = current.map(|pick| pick.track.clone());
-        if current.is_some() && current != asked {
-            lookup.request(current.clone().expect("checked"));
+        if current != asked {
+            details_retry = None;
+            details_seq += 1;
+            if let Some(track) = &current {
+                lookup.request(details_seq, track.clone());
+            }
         }
         asked.clone_from(&current);
         if let Some(session) = session.as_deref()
             && Some(session.source_writes()) != asked_total
         {
             let (writes, tx) = (session.source_writes(), tx.clone());
-            session.total(move |total| {
+            total_retry = None;
+            if let Err(err) = session.total(move |total| {
                 let _ = tx.send(AppEvent::SourceTotal { writes, total });
-            });
+            }) {
+                tracing::warn!("cannot request the queue's durations: {err:#}");
+                total_retry = Some(now + ROW_RETRY_DELAY);
+            }
             asked_total = Some(writes);
         }
         let source_writes = session.as_deref().map(Session::source_writes);
@@ -181,7 +204,9 @@ fn event_loop(
             }
             let view =
                 view(session.as_deref(), current.as_ref(), details.as_ref(), &rows, shown_total);
-            terminal::draw(tui, &mut last_frame, |frame| ui.draw(frame, &view, now))?;
+            if let Err(err) = draw(ui, &view, now) {
+                break Err(err);
+            }
             let wanted = rows.ask(ui.take_wanted());
             if !wanted.is_empty() {
                 lookup.rows(rows.generation(), wanted);
@@ -210,7 +235,7 @@ fn event_loop(
         }
         dirty |= ui.tick(now);
         if !matches!(event, Ok(AppEvent::Key(_) | AppEvent::Mouse(_)))
-            && let Some(command) = ui.take_command(now)
+            && let Some(command) = ui.take_command(Some(now))
         {
             if execute(command, &mut session, library, store, ui, now) {
                 asked = None;
@@ -235,15 +260,25 @@ fn event_loop(
                 rows.clear();
                 dirty = true;
             }
-            Ok(AppEvent::Details { track, details: found }) => {
-                if current.as_ref() == Some(&track) {
-                    details = Some((track, found));
-                    dirty = true;
+            Ok(AppEvent::Details { seq, track, details: found }) => {
+                if seq == details_seq && current.as_ref() == Some(&track) {
+                    if let Some(found) = found {
+                        details = Some((track, found));
+                        dirty = true;
+                    } else {
+                        details_retry = Some(now + ROW_RETRY_DELAY);
+                    }
                 }
             }
             Ok(AppEvent::SourceTotal { writes, total: found }) => {
-                total = Some((writes, found));
-                dirty = true;
+                if Some(writes) == asked_total {
+                    if let Some(found) = found {
+                        total = Some((writes, found));
+                        dirty = true;
+                    } else {
+                        total_retry = Some(now + ROW_RETRY_DELAY);
+                    }
+                }
             }
             Ok(AppEvent::Synced(report)) => {
                 // The roots it found decide what an empty Local page says.
@@ -255,19 +290,19 @@ fn event_loop(
                 dirty = true;
             }
             Ok(AppEvent::Playlists { seq, summaries }) => {
-                ui.playlists_listed(seq, summaries);
+                ui.playlists_listed(seq, summaries, now);
                 dirty = true;
             }
-            Ok(AppEvent::Entries { seq, id, entries, total: found }) => {
-                ui.entries_read(seq, id, entries, found);
+            Ok(AppEvent::Entries { seq, id, read }) => {
+                ui.entries_read(seq, id, read, now);
                 dirty = true;
             }
             Ok(AppEvent::Candidates { lost, found }) => {
                 ui.candidates(lost, found);
                 dirty = true;
             }
-            Ok(AppEvent::Rows { generation, found }) => {
-                rows.insert(generation, found);
+            Ok(AppEvent::Rows { generation, found, failed }) => {
+                rows.insert(generation, found, failed, now);
                 dirty = true;
             }
             Ok(AppEvent::Key(_) | AppEvent::Mouse(_)) => {
@@ -284,7 +319,7 @@ fn event_loop(
                     _ => unreachable!("matched above"),
                 };
                 // What the UI holds back goes first: the key may act on its result.
-                if let Some(command) = ui.take_command(now) {
+                if let Some(command) = ui.take_command(Some(now)) {
                     if execute(command, &mut session, library, store, ui, now) {
                         asked = None;
                     }
@@ -323,7 +358,7 @@ fn event_loop(
                         }
                         ui.setting_saved(setting, changed, now);
                     }
-                    Outcome::Quit => return Ok(QuitReason::Key),
+                    Outcome::Quit => break Ok(QuitReason::Key),
                     Outcome::Redraw => dirty = true,
                     Outcome::Run(command) => {
                         if execute(command, &mut session, library, store, ui, now) {
@@ -345,29 +380,34 @@ fn event_loop(
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
-            Ok(AppEvent::Quit(reason)) => return Ok(reason),
-            Err(RecvTimeoutError::Disconnected) => bail!("all event sources stopped"),
+            Ok(AppEvent::Quit(reason)) => break Ok(reason),
+            Err(RecvTimeoutError::Disconnected) => {
+                break Err(anyhow::anyhow!("all event sources stopped"));
+            }
         }
+    };
+    while let Some(command) = ui.take_command(None) {
+        execute(command, &mut session, library, store, ui, Instant::now());
     }
+    result
 }
 
 /// Runs `command` and tells the UI how it went; returns whether it may have changed the
 /// current track's Favorites state, as any playlist edit may.
 fn execute(
-    command: Command,
+    mut command: Command,
     session: &mut Option<&mut Session>,
     library: &Library,
     store: &StoreHandle,
     ui: &mut Ui,
     now: Instant,
 ) -> bool {
-    let described = format!("{command:?}");
     let edits = command.edits_playlists();
-    match action::run(command, session.as_deref_mut(), library, store) {
+    match action::run(&mut command, session.as_deref_mut(), library, store) {
         Ok(Some(feedback)) => ui.feedback(feedback, now),
         Ok(None) => {}
         Err(err) => {
-            tracing::warn!("{described} failed: {err:#}");
+            tracing::warn!("{command:?} failed: {err:#}");
             ui.notify(ui::strings::COMMAND_FAILED.to_owned(), Tone::Attention, now);
         }
     }
@@ -402,5 +442,69 @@ fn log_thread_count() {
             tracing::debug!(?names, "threads left at shutdown");
         }
         Err(err) => tracing::debug!("cannot count threads: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::playlists;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    #[test]
+    fn signal_writes_held_move() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join(crate::consts::DB_FILE_NAME);
+        let mut conn = store::open(&db)?;
+        let id = playlists::favorites(&conn)?;
+        let track = |id: &str| TrackRef { provider: "remote".into(), id: id.into() };
+        playlists::add(&mut conn, id, &[(track("a"), None), (track("b"), None)])?;
+        let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(&db)?));
+        let providers = Providers::from([(local.id(), local)]);
+        let config = Config::default();
+        let summaries = playlists::summaries(&conn)?;
+        let entries = playlists::entries(&conn, id)?;
+        let store = Store::spawn(conn)?;
+        let (tx, rx) = mpsc::channel();
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let lookup = Lookup::new(
+            store::open_reader(&db)?,
+            player::provider_names(&providers),
+            runtime.handle().clone(),
+            tx.clone(),
+        );
+        for key in [
+            KeyCode::Char('4').into(),
+            KeyCode::Tab.into(),
+            KeyEvent::new(KeyCode::Char('J'), KeyModifiers::SHIFT),
+        ] {
+            tx.send(AppEvent::Key(key)).unwrap();
+        }
+        tx.send(AppEvent::Quit(QuitReason::Signal("test"))).unwrap();
+        let library = Library::spawn(store.handle(), &db, &config.library, tx.clone())?;
+        let mut ui = Ui::new(config, dir.path(), &providers);
+        let now = Instant::now();
+        ui.playlists_listed(0, Some(summaries), now);
+        ui.entries_read(
+            0,
+            id,
+            crate::nowplaying::EntriesRead::Found(entries, Total::default()),
+            now,
+        );
+        let result = event_loop(
+            |_, _, _| Ok(()),
+            &mut ui,
+            (&tx, &rx),
+            None,
+            (&library, &store.handle()),
+            &lookup,
+        );
+        library.stop();
+        library.finish();
+        result?;
+        let entries = store.handle().call(move |conn| playlists::entries(conn, id))??;
+        store.close();
+        assert_eq!(entries[0].track, track("b"));
+        Ok(())
     }
 }

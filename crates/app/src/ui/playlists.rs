@@ -12,18 +12,21 @@ use ratatui::layout::Rect;
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
 
+use super::track;
 use crate::action::Command;
+use crate::nowplaying::EntriesRead;
 use crate::playlists::{Entry, Kind, Playlist, PlaylistId};
 use crate::queue::{EntryId, Origin};
 use crate::refs::Total;
+use crate::rows::ROW_RETRY_DELAY;
 use crate::rows::{Rows, TrackRow};
 use crate::session::Session;
+use crate::ui::Done;
 use crate::ui::Outcome;
 use crate::ui::chrome::{self, Hint};
 use crate::ui::keys::{Action, Keymap};
 use crate::ui::layout::{Column, DIVIDER, LIST_PANE_WIDTH};
 use crate::ui::list::List;
-use crate::ui::local::{Done, unplayable};
 use crate::ui::mouse::{self, Target, Targets};
 use crate::ui::overlay::{AddTo, Confirm, Naming, Overlay, Prompt};
 use crate::ui::page::Page;
@@ -52,6 +55,7 @@ pub struct PlaylistsPage {
     /// Numbers the reads of the list; only the latest one's result is taken.
     list_seq: u64,
     list_stale: bool,
+    list_retry: Option<Instant>,
     shown: Option<Shown>,
     entries: List,
     /// The entry under the cursor, which the cursor follows across reads and moves.
@@ -60,6 +64,7 @@ pub struct PlaylistsPage {
     /// The playlist whose entries were last asked for; asked again when the cursor leaves it.
     asked: Option<PlaylistId>,
     entries_stale: bool,
+    entries_retry: Option<Instant>,
     /// Moves shown but not yet written.
     ///
     /// A bound playlist's write rewrites the queue, which a held key would repeat.
@@ -121,11 +126,20 @@ impl PlaylistsPage {
         self.entries_stale = true;
     }
 
+    pub fn retry_due(&mut self, now: Instant) -> bool {
+        let list = self.list_retry.take_if(|at| *at <= now).is_some();
+        let entries = self.entries_retry.take_if(|at| *at <= now).is_some();
+        self.list_stale |= list;
+        self.entries_stale |= entries;
+        list || entries
+    }
+
     /// The reads to run, once per change; the entries only while `shown`, the list always,
     /// as the playlist picker lists from it.
     pub fn take_requests(&mut self, shown: bool) -> Vec<Request> {
         let mut requests = Vec::new();
         if std::mem::take(&mut self.list_stale) {
+            self.list_retry = None;
             self.list_seq += 1;
             requests.push(Request::List { seq: self.list_seq });
         }
@@ -136,6 +150,7 @@ impl PlaylistsPage {
             && self.pending.is_none()
             && (self.entries_stale || self.asked != Some(id))
         {
+            self.entries_retry = None;
             self.entries_stale = false;
             self.asked = Some(id);
             self.entries_seq += 1;
@@ -145,10 +160,19 @@ impl PlaylistsPage {
     }
 
     /// Takes the playlists read by request `seq` when it is the latest.
-    pub fn listed(&mut self, seq: u64, summaries: Vec<(Playlist, usize)>) {
+    pub fn listed(
+        &mut self,
+        seq: u64,
+        summaries: Option<Vec<(Playlist, usize)>>,
+        now: Instant,
+    ) -> bool {
         if seq != self.list_seq {
-            return;
+            return false;
         }
+        let Some(summaries) = summaries else {
+            self.list_retry = Some(now + ROW_RETRY_DELAY);
+            return false;
+        };
         self.summaries = Some(summaries);
         let rows = self.rows();
         let at = self.anchor.and_then(|id| {
@@ -163,13 +187,22 @@ impl PlaylistsPage {
         if self.anchor.is_none() {
             self.focus = Pane::List;
         }
+        true
     }
 
     /// Takes the entries read by request `seq` when it is the latest.
-    pub fn entries_read(&mut self, seq: u64, id: PlaylistId, entries: Vec<Entry>, total: Total) {
+    pub fn entries_read(&mut self, seq: u64, id: PlaylistId, read: EntriesRead, now: Instant) {
         if seq != self.entries_seq || self.pending.is_some() {
             return;
         }
+        let (entries, total) = match read {
+            EntriesRead::Found(entries, total) => (entries, total),
+            EntriesRead::Failed => {
+                self.entries_retry = Some(now + ROW_RETRY_DELAY);
+                return;
+            }
+            EntriesRead::Gone => return,
+        };
         if self.shown.as_ref().is_some_and(|shown| shown.id == id) {
             let anchor = self.entry_anchor;
             if let Some(at) = anchor.and_then(|anchor| entries.iter().position(|e| e.id == anchor))
@@ -221,15 +254,18 @@ impl PlaylistsPage {
         self.list_stale = true;
     }
 
+    fn writable_targets(&self, except: Option<PlaylistId>) -> impl Iterator<Item = &Playlist> {
+        self.summaries().iter().map(|(playlist, _)| playlist).filter(move |playlist| {
+            !matches!(playlist.kind, Kind::Smart(_)) && Some(playlist.id) != except
+        })
+    }
+
     /// The playlists that take entries, named as the list shows them, but `except`; `None`
     /// until the list is read.
     pub fn targets(&self, except: Option<PlaylistId>) -> Option<Vec<(PlaylistId, String)>> {
-        let summaries = self.summaries.as_ref()?;
-        let targets = summaries
-            .iter()
-            .map(|(playlist, _)| playlist)
-            .filter(|playlist| !matches!(playlist.kind, Kind::Smart(_)))
-            .filter(|playlist| Some(playlist.id) != except)
+        self.summaries.as_ref()?;
+        let targets = self
+            .writable_targets(except)
             .map(|playlist| (playlist.id, name(playlist).to_owned()))
             .collect();
         Some(targets)
@@ -316,15 +352,13 @@ impl PlaylistsPage {
             Action::Confirm => {
                 page(Outcome::Run(Command::PlayPlaylist { id, start: Some(entry.id) }))
             }
-            // Pushed, it would only be skipped with a notice when its turn comes.
-            Action::PushEntry if unplayable(row) => Done::Refuse(strings::NOT_PUSHABLE),
-            Action::PushEntry => page(Outcome::Run(Command::PushTrack(entry.track, entry.info))),
+            Action::PushEntry => track::push(row, entry.track, entry.info),
             Action::EntryAddTo => {
-                if self.targets(Some(id)).is_some_and(|targets| targets.is_empty()) {
+                if self.writable_targets(Some(id)).next().is_none() {
                     return Done::Refuse(strings::NO_OTHER_PLAYLISTS);
                 }
                 let head = strings::adding(Some(&title(row)), 1);
-                Done::Open(Box::new(Overlay::AddTo(AddTo::new(head, vec![entry.track], Some(id)))))
+                track::add(AddTo::new(head, vec![entry.track], Some(id)))
             }
             Action::Delete if list && !self.removed => {
                 self.removed = true;
@@ -498,10 +532,12 @@ impl PlaylistsPage {
                         hints.push(Some(Hint { keys, label: strings::ROW_MOVE }));
                     }
                 }
-                if !unplayable(known.get(&entry.track)) {
-                    hints.push(hint(Action::PushEntry, strings::action(Action::PushEntry)));
-                }
-                hints.push(hint(Action::EntryAddTo, strings::ADD_TO_PLAYLIST));
+                hints.extend(track::hints(
+                    known.get(&entry.track),
+                    keymap,
+                    Action::PushEntry,
+                    self.writable_targets(Some(playlist.id)).next().map(|_| Action::EntryAddTo),
+                ));
             }
         }
         hints.into_iter().flatten()
@@ -715,13 +751,42 @@ mod tests {
     }
 
     #[test]
+    fn only_failed_reads_retry() {
+        let mut page = PlaylistsPage::new();
+        let now = Instant::now();
+        let Request::List { seq } = page.take_requests(true).remove(0) else { panic!() };
+        page.listed(seq, None, now);
+        assert!(page.take_requests(true).is_empty());
+        let later = now + ROW_RETRY_DELAY;
+        assert!(page.retry_due(later));
+        let Request::List { seq } = page.take_requests(true).remove(0) else { panic!() };
+        let list = Playlist { id: PlaylistId(7), name: None, kind: Kind::Favorites };
+        page.listed(seq, Some(vec![(list, 1)]), later);
+        let Request::Entries { seq, id } = page.take_requests(true).remove(0) else { panic!() };
+        page.entries_read(seq, id, EntriesRead::Failed, later);
+        assert!(!page.retry_due(later));
+        assert!(page.take_requests(true).is_empty());
+        let retry = later + ROW_RETRY_DELAY;
+        assert!(page.retry_due(retry));
+        let Request::Entries { seq, id } = page.take_requests(true).remove(0) else { panic!() };
+        page.entries_read(seq, id, EntriesRead::Gone, retry);
+        assert!(!page.retry_due(retry + ROW_RETRY_DELAY));
+        assert!(page.take_requests(true).is_empty());
+    }
+
+    #[test]
     fn held_moves_make_one_write() {
         let mut page = PlaylistsPage::new();
         let list = Playlist { id: PlaylistId(7), name: Some("l".into()), kind: Kind::Normal };
         let Request::List { seq } = page.take_requests(true).remove(0) else { panic!() };
-        page.listed(seq, vec![(list, 3)]);
+        page.listed(seq, Some(vec![(list, 3)]), Instant::now());
         let Request::Entries { seq, id } = page.take_requests(true).remove(0) else { panic!() };
-        page.entries_read(seq, id, entries(&[1, 2, 3]), Total::default());
+        page.entries_read(
+            seq,
+            id,
+            EntriesRead::Found(entries(&[1, 2, 3]), Total::default()),
+            Instant::now(),
+        );
         page.key(Action::PlaylistsSwitch, &Rows::default(), Instant::now());
         let start = Instant::now();
         page.key(Action::MoveDown, &Rows::default(), start);

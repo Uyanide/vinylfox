@@ -11,12 +11,12 @@ use crate::queue::{Ahead, EntryId, Origin, Queue, SourceEntry, StackEntry, Stack
 use crate::rows::Rows;
 use crate::session::Session;
 use crate::state::Source;
+use crate::ui::Done;
 use crate::ui::Outcome;
 use crate::ui::chrome;
 use crate::ui::keys::{Action, Keymap};
 use crate::ui::layout::Column;
 use crate::ui::list::List;
-use crate::ui::local::Done;
 use crate::ui::mouse::{self, Target, Targets};
 use crate::ui::overlay::{AddTo, Confirm, Overlay};
 use crate::ui::page::Page;

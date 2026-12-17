@@ -11,12 +11,12 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
+use super::{Done, track};
 use crate::action::{Command, Tracks};
 use crate::library::catalog::{Catalog, Choice, Filtered};
 use crate::library::filter::{Dimension, FilterSet, Value};
-use crate::library::index::Mark;
 use crate::refs;
-use crate::rows::{Rows, TrackRow};
+use crate::rows::Rows;
 use crate::ui::Outcome;
 use crate::ui::chrome::{self, Hint};
 use crate::ui::filter::FilterDialog;
@@ -75,16 +75,6 @@ pub struct Request {
     pub catalog: Arc<Catalog>,
     pub filter: FilterSet,
     pub seq: u64,
-}
-
-/// What a key did on the page: as any page's, or an overlay to open.
-pub enum Done {
-    Page(Outcome),
-    Local(Value),
-    Playlist(crate::playlists::PlaylistId),
-    Open(Box<Overlay>),
-    /// Tells why the key did nothing.
-    Refuse(&'static str),
 }
 
 impl LocalPage {
@@ -222,7 +212,7 @@ impl LocalPage {
         let page = Done::Page;
         let track = self.under_cursor();
         let row = track.and_then(|id| rows.get(&refs::local(id)));
-        let lost = is_lost(row);
+        let lost = track::can_relink(row);
         let title = || {
             row.and_then(|row| row.info.title.clone())
                 .unwrap_or_else(|| strings::UNKNOWN_TRACK.to_owned())
@@ -233,9 +223,12 @@ impl LocalPage {
             Action::Filter if self.listed() => {
                 Done::Open(Box::new(Overlay::Filter(FilterDialog::default())))
             }
-            Action::SaveSmart if self.listed() && !picking => Done::Open(Box::new(
-                Overlay::Prompt(Prompt::new(Naming::Smart(Box::new(self.filter.clone())), "")),
-            )),
+            Action::SaveSmart if self.listed() && !picking => {
+                Done::Open(Box::new(Overlay::Prompt(Prompt::new(
+                    Naming::Smart(crate::action::SmartFilter(Arc::new(self.filter.clone()))),
+                    "",
+                ))))
+            }
             Action::Confirm => {
                 let Some(id) = track else { return page(Outcome::Ignored) };
                 if let Some((from_id, from)) = self.picking.clone() {
@@ -256,11 +249,7 @@ impl LocalPage {
                 }))
             }
             Action::PushTrack => match track {
-                // Pushed, it would only be skipped with a notice when its turn comes.
-                Some(_) if !picking && unplayable(row) => Done::Refuse(strings::NOT_PUSHABLE),
-                Some(id) if !picking => {
-                    page(Outcome::Run(Command::PushTrack(refs::local(id), None)))
-                }
+                Some(id) if !picking => track::push(row, refs::local(id), None),
                 _ => page(Outcome::Ignored),
             },
             Action::Select => {
@@ -292,7 +281,7 @@ impl LocalPage {
                 });
                 let head = strings::adding(one.as_deref(), tracks.len());
                 let tracks = tracks.into_iter().map(refs::local).collect();
-                Done::Open(Box::new(Overlay::AddTo(AddTo::new(head, tracks, None))))
+                track::add(AddTo::new(head, tracks, None))
             }
             Action::Relink => match track {
                 Some(id) if lost && !picking => {
@@ -313,30 +302,18 @@ impl LocalPage {
         }
     }
 
-    /// Keys for the row under the cursor: a missing or broken one is relinked, an
-    /// unsupported one has none that helps, any other is played or queued.
-    ///
-    /// A track outside the library plays while its file is there, and relinks too.
     fn row_hints(&self, known: &Rows, keymap: &Keymap) -> impl Iterator<Item = Hint> {
         let hint = |action, label| Hint::of(keymap, action, label);
-        let row = self.under_cursor().and_then(|id| known.get(&refs::local(id)));
-        let outside = row.is_some_and(|row| row.mark == Some(Mark::Outside));
-        let mut hints = match self.under_cursor() {
-            None => Vec::new(),
-            Some(_) if is_lost(row) && !outside => {
-                vec![hint(Action::Relink, strings::ROW_RELINK)]
+        let mut hints = Vec::new();
+        if let Some(id) = self.under_cursor() {
+            let row = known.get(&refs::local(id));
+            if track::can_push(row) {
+                hints.push(hint(Action::Confirm, strings::ROW_PLAY));
             }
-            Some(_) if unplayable(row) => Vec::new(),
-            Some(_) => vec![
-                hint(Action::Confirm, strings::ROW_PLAY),
-                hint(Action::PushTrack, strings::action(Action::PushTrack)),
-            ],
-        };
-        if self.under_cursor().is_some() {
-            hints.push(hint(Action::LocalAddTo, strings::ADD_TO_PLAYLIST));
-        }
-        if outside {
-            hints.push(hint(Action::Relink, strings::ROW_RELINK));
+            hints.extend(track::hints(row, keymap, Action::PushTrack, Some(Action::LocalAddTo)));
+            if track::can_relink(row) {
+                hints.push(hint(Action::Relink, strings::ROW_RELINK));
+            }
         }
         hints.into_iter().flatten()
     }
@@ -497,18 +474,6 @@ impl LocalPage {
             table::row(frame, rows, y, columns, found, look, theme);
         }
     }
-}
-
-/// A lost row, which can be relinked but not take references.
-fn is_lost(row: Option<&TrackRow>) -> bool {
-    row.is_some_and(|row| matches!(row.mark, Some(Mark::Missing | Mark::Broken | Mark::Outside)))
-}
-
-/// A row whose track is known not to play: its file is gone or its format undecoded.
-pub(super) fn unplayable(row: Option<&TrackRow>) -> bool {
-    row.is_some_and(|row| {
-        matches!(row.mark, Some(Mark::Missing | Mark::Broken | Mark::Unsupported))
-    })
 }
 
 #[cfg(test)]

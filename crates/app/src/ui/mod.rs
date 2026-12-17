@@ -24,6 +24,7 @@ pub mod strings;
 mod table;
 mod text;
 mod theme;
+mod track;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -39,7 +40,7 @@ use crate::library::catalog::{Catalog, Filtered};
 use crate::nowplaying::Candidate;
 use crate::nowplaying::Details;
 use crate::player::{Phase, Providers};
-use crate::playlists::{Entry, Playlist, PlaylistId, Refusal};
+use crate::playlists::{Playlist, PlaylistId, Refusal};
 use crate::refs::Total;
 use crate::rows::Rows;
 use crate::session::Session;
@@ -49,7 +50,7 @@ use crate::ui::key::Key;
 use crate::ui::keys::{Action, Scope};
 use crate::ui::layout::{CARD_WIDTH, MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
 use crate::ui::layout::{Column, SINGLE_SOURCE_TABLE, TRACK_TABLE};
-use crate::ui::local::{Done, LocalPage};
+use crate::ui::local::LocalPage;
 use crate::ui::mouse::{Clicks, Pane, Target, Targets};
 use crate::ui::notice::{Notices, Tone};
 use crate::ui::nowplaying::{Block, LiveBitrate, Now, State};
@@ -75,6 +76,16 @@ pub enum Outcome {
     Run(Command),
     Save(Setting, Value),
     ListDevices,
+}
+
+/// What a key did on the page: as any page's, or an overlay to open.
+enum Done {
+    Page(Outcome),
+    Local(crate::library::filter::Value),
+    Playlist(crate::playlists::PlaylistId),
+    Open(Box<Overlay>),
+    /// Tells why the key did nothing.
+    Refuse(&'static str),
 }
 
 /// What the pages show, owned elsewhere.
@@ -635,8 +646,15 @@ impl Ui {
     }
 
     /// Takes the playlists read by request `seq`; an open picker chooses from them.
-    pub fn playlists_listed(&mut self, seq: u64, summaries: Vec<(Playlist, usize)>) {
-        self.playlists.listed(seq, summaries);
+    pub fn playlists_listed(
+        &mut self,
+        seq: u64,
+        summaries: Option<Vec<(Playlist, usize)>>,
+        now: Instant,
+    ) {
+        if !self.playlists.listed(seq, summaries, now) {
+            return;
+        }
         self.search.lists_changed();
         if let Some(Overlay::AddTo(picker)) = &mut self.overlay
             && let Some(targets) = self.playlists.targets(picker.except())
@@ -645,8 +663,14 @@ impl Ui {
         }
     }
 
-    pub fn entries_read(&mut self, seq: u64, id: PlaylistId, entries: Vec<Entry>, total: Total) {
-        self.playlists.entries_read(seq, id, entries, total);
+    pub fn entries_read(
+        &mut self,
+        seq: u64,
+        id: PlaylistId,
+        read: crate::nowplaying::EntriesRead,
+        now: Instant,
+    ) {
+        self.playlists.entries_read(seq, id, read, now);
     }
 
     /// The lost track whose relink candidates to look up, once.
@@ -655,7 +679,7 @@ impl Ui {
     }
 
     /// Hands found relink candidates to the dialog waiting for them.
-    pub fn candidates(&mut self, lost: i64, found: Vec<Candidate>) {
+    pub fn candidates(&mut self, lost: i64, found: Option<Vec<Candidate>>) {
         if let Some(Overlay::Relink(relink)) = &mut self.overlay
             && relink.lost() == lost
         {
@@ -755,13 +779,13 @@ impl Ui {
     pub fn tick(&mut self, now: Instant) -> bool {
         let expired = self.notices.expire(now);
         let settled = self.page == Page::Search && self.search.tick(now);
-        expired || settled
+        self.playlists.retry_due(now) || expired || settled
     }
 
     /// A command the UI runs on its own, before what the next key or click returns: the
-    /// write of entry moves once their keys rest.
-    pub fn take_command(&mut self, now: Instant) -> Option<Command> {
-        self.queued.take().or_else(|| self.playlists.settle(Some(now)))
+    /// write of entry moves once their keys rest, or immediately on shutdown (`None`).
+    pub fn take_command(&mut self, now: Option<Instant>) -> Option<Command> {
+        self.queued.take().or_else(|| self.playlists.settle(now))
     }
 
     /// Queues the write of the entry moves shown, at once.

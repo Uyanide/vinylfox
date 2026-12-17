@@ -1,6 +1,7 @@
 //! What a track list shows of each track, read from the store.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use provider::{AudioQuality, TrackRef};
@@ -11,6 +12,8 @@ use crate::library::index::{self, Mark};
 use crate::player::ProviderNames;
 use crate::refs::{self, TrackInfo};
 
+pub const ROW_RETRY_DELAY: Duration = Duration::from_secs(1);
+
 /// Rows kept at most; past it the cache starts over, as the rows on screen come back at once.
 const ROW_CACHE_LIMIT: usize = 4096;
 
@@ -19,6 +22,7 @@ const ROW_CACHE_LIMIT: usize = 4096;
 pub struct Rows {
     known: HashMap<TrackRef, TrackRow>,
     asked: HashSet<TrackRef>,
+    failed: HashMap<TrackRef, Instant>,
     /// Counts the times every row was forgotten; rows looked up before the last time are
     /// stale.
     generation: u64,
@@ -29,12 +33,25 @@ impl Rows {
         self.known.get(track)
     }
 
-    /// Those of `tracks` neither known nor asked for, now counted as asked.
+    /// Claims uncached tracks that are ready for a read.
     pub fn ask(&mut self, tracks: Vec<TrackRef>) -> Vec<TrackRef> {
         tracks
             .into_iter()
-            .filter(|track| !self.known.contains_key(track) && self.asked.insert(track.clone()))
+            .filter(|track| {
+                !self.failed.contains_key(track)
+                    && !self.known.contains_key(track)
+                    && self.asked.insert(track.clone())
+            })
             .collect()
+    }
+
+    pub fn retry_due(&mut self, now: Instant) -> bool {
+        if self.failed.is_empty() {
+            return false;
+        }
+        let before = self.failed.len();
+        self.failed.retain(|_, deadline| *deadline > now);
+        before != self.failed.len()
     }
 
     /// What a lookup of rows asked for now hands back to `insert`.
@@ -43,12 +60,22 @@ impl Rows {
     }
 
     /// Takes rows looked up in `generation`; those of an older one are dropped.
-    pub fn insert(&mut self, generation: u64, found: Vec<(TrackRef, TrackRow)>) {
+    pub fn insert(
+        &mut self,
+        generation: u64,
+        found: Vec<(TrackRef, TrackRow)>,
+        failed: Vec<TrackRef>,
+        now: Instant,
+    ) {
         if generation != self.generation {
             return;
         }
         if self.known.len() + found.len() > ROW_CACHE_LIMIT {
             self.known.clear();
+        }
+        for track in failed {
+            self.asked.remove(&track);
+            self.failed.insert(track, now + ROW_RETRY_DELAY);
         }
         for (track, row) in found {
             self.asked.remove(&track);
@@ -60,6 +87,7 @@ impl Rows {
     pub fn clear(&mut self) {
         self.known.clear();
         self.asked.clear();
+        self.failed.clear();
         self.generation += 1;
     }
 }

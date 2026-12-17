@@ -14,9 +14,9 @@ use crate::consts::INPUT_POLL;
 use crate::library::SyncReport;
 use crate::library::catalog::{Catalog, Filtered};
 use crate::library::search::SearchIndex;
-use crate::nowplaying::{Candidate, Details};
+use crate::nowplaying::{Candidate, Details, EntriesRead};
 use crate::player::PlayerEvent;
-use crate::playlists::{Entry, Playlist, PlaylistId};
+use crate::playlists::{Playlist, PlaylistId};
 use crate::refs::Total;
 use crate::rows::TrackRow;
 use crate::worker::Worker;
@@ -43,12 +43,14 @@ pub enum AppEvent {
     /// What the store holds about `track`, looked up for the UI.
     Details {
         track: TrackRef,
-        details: Details,
+        seq: u64,
+        details: Option<Details>,
     },
     /// Rows of tracks a list drew, looked up for the UI in the rows' `generation`.
     Rows {
         generation: u64,
         found: Vec<(TrackRef, TrackRow)>,
+        failed: Vec<TrackRef>,
     },
     /// What a filter set selects in the catalog the `seq`-th request ran on.
     Filtered {
@@ -58,24 +60,23 @@ pub enum AppEvent {
     /// Present tracks the lost track `lost` may have become, with their paths.
     Candidates {
         lost: i64,
-        found: Vec<Candidate>,
+        found: Option<Vec<Candidate>>,
     },
     /// Every playlist with its track count, read for the `seq`-th request.
     Playlists {
         seq: u64,
-        summaries: Vec<(Playlist, usize)>,
+        summaries: Option<Vec<(Playlist, usize)>>,
     },
     /// A playlist's entries and length, read for the `seq`-th request.
     Entries {
         seq: u64,
         id: PlaylistId,
-        entries: Vec<Entry>,
-        total: Total,
+        read: EntriesRead,
     },
     /// The saved source's total length, as of the session's `writes`-th source write.
     SourceTotal {
         writes: u64,
-        total: Total,
+        total: Option<Total>,
     },
 }
 

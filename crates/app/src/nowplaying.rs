@@ -61,41 +61,37 @@ impl Lookup {
         Self { conn, names, runtime, tx, entries_seq: Arc::default() }
     }
 
-    /// Sends `AppEvent::Details` for `track` when done; a failed read is logged and sends
-    /// nothing.
-    pub fn request(&self, track: TrackRef) {
+    pub fn request(&self, seq: u64, track: TrackRef) {
         let (conn, tx) = (Arc::clone(&self.conn), self.tx.clone());
         self.runtime.spawn_blocking(move || {
             let conn = conn.lock().unwrap_or_else(PoisonError::into_inner);
-            match details(&conn, &track) {
-                Ok(details) => {
-                    let _ = tx.send(AppEvent::Details { track, details });
-                }
-                Err(err) => tracing::warn!("cannot read details of {track:?}: {err:#}"),
-            }
+            let details = details(&conn, &track)
+                .inspect_err(|err| tracing::warn!("cannot read details of {track:?}: {err:#}"))
+                .ok();
+            let _ = tx.send(AppEvent::Details { seq, track, details });
         });
     }
 }
 
 impl Lookup {
-    /// Sends `AppEvent::Rows` for `tracks` when done; a failed read is logged and leaves
-    /// its track out.
     pub fn rows(&self, generation: u64, tracks: Vec<TrackRef>) {
         let (conn, tx) = (Arc::clone(&self.conn), self.tx.clone());
         let names = Arc::clone(&self.names);
         self.runtime.spawn_blocking(move || {
             let conn = conn.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut failed = Vec::new();
             let found = tracks
                 .into_iter()
                 .filter_map(|track| match rows::read(&conn, &names, &track) {
                     Ok(row) => Some((track, row)),
                     Err(err) => {
                         tracing::warn!("cannot read the row of {track:?}: {err:#}");
+                        failed.push(track);
                         None
                     }
                 })
                 .collect();
-            let _ = tx.send(AppEvent::Rows { generation, found });
+            let _ = tx.send(AppEvent::Rows { generation, found, failed });
         });
     }
 }
@@ -113,37 +109,32 @@ impl Lookup {
         });
     }
 
-    /// Sends `AppEvent::Candidates` for lost track `lost`; a failed read sends none found.
     pub fn candidates(&self, lost: i64) {
         let (conn, tx) = (Arc::clone(&self.conn), self.tx.clone());
         self.runtime.spawn_blocking(move || {
             let conn = conn.lock().unwrap_or_else(PoisonError::into_inner);
-            let found = candidates(&conn, lost).unwrap_or_else(|err| {
-                tracing::warn!("cannot find relink candidates of {lost}: {err:#}");
-                Vec::new()
-            });
+            let found = candidates(&conn, lost)
+                .inspect_err(|err| {
+                    tracing::warn!("cannot find relink candidates of {lost}: {err:#}");
+                })
+                .ok();
             let _ = tx.send(AppEvent::Candidates { lost, found });
         });
     }
 }
 
 impl Lookup {
-    /// Sends `AppEvent::Playlists` tagged `seq`; a failed read is logged and sends nothing.
     pub fn playlists(&self, seq: u64) {
         let (conn, tx) = (Arc::clone(&self.conn), self.tx.clone());
         self.runtime.spawn_blocking(move || {
             let conn = conn.lock().unwrap_or_else(PoisonError::into_inner);
-            match playlists::summaries(&conn) {
-                Ok(summaries) => {
-                    let _ = tx.send(AppEvent::Playlists { seq, summaries });
-                }
-                Err(err) => tracing::warn!("cannot read the playlists: {err:#}"),
-            }
+            let summaries = playlists::summaries(&conn)
+                .inspect_err(|err| tracing::warn!("cannot read the playlists: {err:#}"))
+                .ok();
+            let _ = tx.send(AppEvent::Playlists { seq, summaries });
         });
     }
 
-    /// Sends `AppEvent::Entries` of playlist `id` tagged `seq`; a failed read, such as of a
-    /// playlist deleted meanwhile, is logged and sends nothing.
     pub fn entries(&self, seq: u64, id: PlaylistId) {
         let (conn, tx) = (Arc::clone(&self.conn), self.tx.clone());
         let latest = Arc::clone(&self.entries_seq);
@@ -153,14 +144,26 @@ impl Lookup {
             if latest.load(Ordering::Relaxed) != seq {
                 return;
             }
-            match entries(&conn, id) {
-                Ok((entries, total)) => {
-                    let _ = tx.send(AppEvent::Entries { seq, id, entries, total });
+            let read = match entries(&conn, id) {
+                Ok((entries, total)) => EntriesRead::Found(entries, total),
+                Err(err) if err.downcast_ref() == Some(&playlists::Refusal::NoSuchPlaylist) => {
+                    EntriesRead::Gone
                 }
-                Err(err) => tracing::warn!("cannot read the entries of {id:?}: {err:#}"),
-            }
+                Err(err) => {
+                    tracing::warn!("cannot read the entries of {id:?}: {err:#}");
+                    EntriesRead::Failed
+                }
+            };
+            let _ = tx.send(AppEvent::Entries { seq, id, read });
         });
     }
+}
+
+#[derive(Debug)]
+pub enum EntriesRead {
+    Found(Vec<playlists::Entry>, refs::Total),
+    Gone,
+    Failed,
 }
 
 /// The entries of playlist `id` with their total, read in one snapshot so the total counts
@@ -195,4 +198,35 @@ fn details(conn: &Connection, track: &TrackRef) -> Result<Details> {
         info: refs::describe(conn, track)?,
         favorite: playlists::is_favorite(conn, track)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rows::{ROW_RETRY_DELAY, Rows};
+    use std::time::Instant;
+
+    #[test]
+    fn failed_row_waits_before_retry() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        // An empty database has no tracks table.
+        let lookup = Lookup::new(
+            Connection::open_in_memory().unwrap(),
+            ProviderNames::default(),
+            runtime.handle().clone(),
+            tx,
+        );
+        let mut rows = Rows::default();
+        let tracks = vec![refs::local(1)];
+        lookup.rows(rows.generation(), rows.ask(tracks.clone()));
+        let AppEvent::Rows { generation, found, failed } = rx.recv().unwrap() else { panic!() };
+        assert_eq!(failed, tracks);
+        let now = Instant::now();
+        rows.insert(generation, found, failed, now);
+        assert!(!rows.retry_due(now));
+        assert!(rows.ask(tracks.clone()).is_empty());
+        assert!(rows.retry_due(now + ROW_RETRY_DELAY));
+        assert_eq!(rows.ask(tracks.clone()), tracks);
+    }
 }

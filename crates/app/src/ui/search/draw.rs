@@ -174,7 +174,7 @@ impl Search {
                 focused: ctx.focused,
                 pane: Pane::SearchList,
             };
-            let hints = ctx.row_hints(Kind::Tracks, !sub.tracks.is_empty());
+            let hints = ctx.row_hints(Kind::Tracks, true, sub.tracks.get(sub.list.selected()));
             title.draw(frame, area, y, hints.into_iter(), theme, targets);
             y += 1;
             if !sub.tracks.is_empty() {
@@ -258,7 +258,11 @@ impl Search {
                 focused: selected && ctx.focused,
                 pane: Pane::SearchGroup(i),
             };
-            let hints = ctx.row_hints(g.kind, selected).into_iter();
+            let item = match &g.rows {
+                Items::Tracks(tracks) => tracks.get(g.list.selected()),
+                Items::Named(_) => None,
+            };
+            let hints = ctx.row_hints(g.kind, selected, item).into_iter();
             title.draw(frame, area, y, hints, theme, targets);
             y += 1;
             if g.height == 0 {
@@ -341,21 +345,21 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
-    fn row_hints(&self, kind: Kind, selected: bool) -> Vec<Hint> {
+    fn row_hints(&self, kind: Kind, selected: bool, item: Option<&SearchTrack>) -> Vec<Hint> {
         if !self.focused || !selected {
             return Vec::new();
         }
         if kind != Kind::Tracks {
             return hint(self.keys, Action::Confirm, strings::OPEN).into_iter().collect();
         }
-        [
-            hint(self.keys, Action::Confirm, strings::ROW_PLAY),
-            hint(self.keys, Action::SearchNext, strings::action(Action::SearchNext)),
-            hint(self.keys, Action::SearchAddTo, strings::ADD_TO_PLAYLIST),
-        ]
-        .into_iter()
-        .flatten()
-        .collect()
+        let Some(item) = item else { return Vec::new() };
+        let row = self.rows.get(&item.track);
+        let actions = track::hints(row, self.keys, Action::SearchNext, Some(Action::SearchAddTo));
+        [hint(self.keys, Action::Confirm, strings::ROW_PLAY)]
+            .into_iter()
+            .chain(actions)
+            .flatten()
+            .collect()
     }
 
     fn track(&mut self, frame: &mut Frame, y: u16, item: &SearchTrack, selected: bool) {

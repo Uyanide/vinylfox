@@ -7,14 +7,15 @@ use provider::{Collection, Provider, SearchItems, SearchKind as Kind, SearchPage
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::Done;
 use super::input::{self, Input};
 use super::key::Key;
 use super::keys::Action;
 use super::layout::{Column, SINGLE_SOURCE_TABLE};
 use super::list::List;
-use super::local::Done;
 use super::mouse;
-use super::overlay::{AddTo, Overlay};
+use super::overlay::AddTo;
+use super::track;
 use super::{Outcome, strings};
 use crate::action::Command;
 use crate::consts::LOCAL_PROVIDER;
@@ -512,12 +513,12 @@ fn track_action(
     let Some(item) = tracks.get(at) else { return Done::Page(Outcome::Ignored) };
     match action {
         Action::Confirm => Done::Page(Outcome::Run(Command::PlaySearch {
-            tracks: tracks.to_vec(),
+            tracks: crate::action::Tracks(tracks.to_vec()),
             start: at,
             source,
         })),
         Action::SearchNext => {
-            Done::Page(Outcome::Run(Command::PushTrack(item.track.clone(), item.info.clone())))
+            track::push(rows.get(&item.track), item.track.clone(), item.info.clone())
         }
         Action::SearchAddTo => {
             let title = item
@@ -527,7 +528,7 @@ fn track_action(
                 .and_then(|info| info.title.as_deref())
                 .unwrap_or(strings::UNKNOWN_TRACK);
             let picker = AddTo::search(strings::adding(Some(title), 1), item.clone());
-            Done::Open(Box::new(Overlay::AddTo(picker)))
+            track::add(picker)
         }
         _ => Done::Page(Outcome::Ignored),
     }
