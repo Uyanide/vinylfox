@@ -15,8 +15,8 @@ use anyhow::Result;
 use crate::action::{self, Command};
 use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
 use crate::event::{self, AppEvent, QuitReason};
-use crate::nowplaying::{Details, Lookup};
 use crate::player::{self, Player, PlayerEvent, Providers};
+use crate::reader::{Details, Lookup};
 use crate::refs::Total;
 use crate::rows::{ROW_RETRY_DELAY, Rows};
 use crate::session::Session;
@@ -65,6 +65,7 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
     let stop = Arc::new(AtomicBool::new(false));
     let mut session = None;
     let mut input = None;
+    let mut reader = None;
     let mut terminal = None;
     let result = (|| {
         let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
@@ -89,8 +90,9 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
             &providers,
         );
 
-        let lookup =
-            Lookup::new(store::open_reader(db)?, names, runtime.handle().clone(), tx.clone());
+        let (lookup, worker) =
+            Lookup::spawn(store::open_reader(db)?, names, runtime.handle().clone(), tx.clone())?;
+        reader = Some(worker);
         let handle = store.handle();
         let mut last_frame = None;
         event_loop(
@@ -113,6 +115,9 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
         terminal::release(tui);
     }
     thread.finish(deadline);
+    if let Some(reader) = reader {
+        reader.finish(deadline);
+    }
     // Dropping the player stops the engine.
     drop(session.map(Session::shutdown));
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
@@ -205,9 +210,7 @@ fn event_loop(
         if current != asked {
             details_retry = None;
             details_seq += 1;
-            if let Some(track) = &current {
-                lookup.request(details_seq, track.clone());
-            }
+            lookup.request(details_seq, current.clone());
         }
         asked.clone_from(&current);
         if Some(session.source_writes()) != asked_total {
@@ -517,12 +520,12 @@ mod tests {
         let store = Store::spawn(conn)?;
         let (tx, rx) = mpsc::channel();
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
-        let lookup = Lookup::new(
+        let (lookup, reader) = Lookup::spawn(
             store::open_reader(&db)?,
             player::provider_names(&providers),
             runtime.handle().clone(),
             tx.clone(),
-        );
+        )?;
         for key in [
             KeyCode::Char('4').into(),
             KeyCode::Tab.into(),
@@ -535,12 +538,7 @@ mod tests {
         let mut ui = Ui::new(&config, None, &providers);
         let now = Instant::now();
         ui.playlists_listed(0, Some(summaries), now);
-        ui.entries_read(
-            0,
-            id,
-            crate::nowplaying::EntriesRead::Found(entries, Total::default()),
-            now,
-        );
+        ui.entries_read(0, id, crate::reader::EntriesRead::Found(entries, Total::default()), now);
         let result = event_loop(
             |_, _, _| Ok(()),
             &mut ui,
@@ -560,7 +558,10 @@ mod tests {
             &lookup,
         );
         library.stop();
-        thread.finish(Instant::now() + THREAD_JOIN_TIMEOUT);
+        drop(lookup);
+        let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
+        thread.finish(deadline);
+        reader.finish(deadline);
         result?;
         let entries = store.handle().call(move |conn| playlists::entries(conn, id))??;
         store.close();

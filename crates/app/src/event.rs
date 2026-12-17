@@ -11,9 +11,9 @@ use provider::TrackRef;
 use tokio::runtime::Runtime;
 
 use crate::consts::INPUT_POLL;
-use crate::nowplaying::{Candidate, Details, EntriesRead};
 use crate::player::PlayerEvent;
 use crate::playlists::{Playlist, PlaylistId};
+use crate::reader::{Candidate, Details, EntriesRead};
 use crate::refs::Total;
 use crate::rows::TrackRow;
 use crate::worker::Worker;
