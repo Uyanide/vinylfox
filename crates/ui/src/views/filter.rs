@@ -20,8 +20,8 @@ use crate::views::strings;
 use crate::views::text as cells;
 use crate::views::theme::{GAP, Theme};
 use library::catalog::Choice;
-use library::filter::FilterSet;
-use library::filter::{Dimension, Value};
+use store::filter::FilterSet;
+use store::filter::{Dimension, Value};
 
 /// Actions the dialog hints at on its bottom border before `esc`, most needed first, as hints
 /// that do not fit are dropped from the end: both panes are in sight.

@@ -2,8 +2,8 @@
 
 pub mod catalog;
 pub mod cue;
-pub use store::filter;
-pub use store::index;
+use store::filter;
+use store::index;
 pub mod local;
 #[cfg(test)]
 mod lost_tests;

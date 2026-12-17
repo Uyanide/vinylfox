@@ -245,11 +245,11 @@ impl Quality {
 /// artist, album, disc, track, path; missing values last.
 ///
 /// Group keys start with the folded album title, so they sort as titles do.
-pub const ORDERED_TRACKS: &str = "FROM tracks t \
+pub(crate) const ORDERED_TRACKS: &str = "FROM tracks t \
     LEFT JOIN albums al ON al.id = t.album_id \
     LEFT JOIN album_artists aa ON aa.album_id = t.album_id AND aa.position = 0 \
     LEFT JOIN artists aar ON aar.id = aa.artist_id";
-pub const TRACK_ORDER: &str = "ORDER BY aar.key NULLS LAST, al.group_key NULLS LAST, \
+pub(crate) const TRACK_ORDER: &str = "ORDER BY aar.key NULLS LAST, al.group_key NULLS LAST, \
     t.disc NULLS LAST, t.track_no NULLS LAST, t.path, t.cue_track";
 
 /// Ids of the tracks matching `filter`, in library order.

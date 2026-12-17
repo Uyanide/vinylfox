@@ -23,11 +23,11 @@ mod terminal;
 
 mod worker;
 
-pub use library::filter::FilterSet;
-pub use library::index::path_blob;
 pub use library::local::LocalProvider;
 pub use library::sync;
 pub use refs::TrackInfo;
+pub use store::filter::FilterSet;
+pub use store::index::path_blob;
 
 use std::process::ExitCode;
 

@@ -7,7 +7,7 @@ use std::time::Duration;
 use provider::TrackRef;
 
 use ::queue::{EntryId, StackId};
-use library::filter::{Dimension, FilterSet};
+use store::filter::{Dimension, FilterSet};
 use store::playlists::{Added, PlaylistId, Refusal};
 
 #[derive(Debug, Clone, PartialEq)]

@@ -1,5 +1,6 @@
 //! SQLite store: one write connection, schema migrations keyed by `user_version`.
 
+pub mod browse;
 pub mod filter;
 pub mod index;
 pub mod lost;

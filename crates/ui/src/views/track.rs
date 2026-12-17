@@ -9,7 +9,7 @@ use super::overlay::{AddTo, Overlay};
 use super::{Outcome, strings};
 use crate::action::{Command, Snapshot};
 use crate::rows::TrackRow;
-use library::index::Mark;
+use store::index::Mark;
 
 pub fn can_relink(row: Option<&TrackRow>) -> bool {
     matches!(row.and_then(|r| r.mark), Some(Mark::Missing | Mark::Broken | Mark::Outside))

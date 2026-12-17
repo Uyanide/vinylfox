@@ -9,11 +9,10 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use rusqlite::Connection;
 
-use super::filter::{
-    self, Dimension, FilterSet, ORDERED_TRACKS, Quality, State, TRACK_ORDER, Value,
-};
-use super::index::{Mark, blob_path, path_blob};
+use super::filter::{self, Dimension, FilterSet, Quality, State, Value};
+use super::index::{blob_path, path_blob};
 use super::search::SearchIndex;
+use store::browse;
 
 #[derive(Debug, Default)]
 pub struct Catalog {
@@ -112,6 +111,7 @@ fn intern<T: Ord>(choices: &mut BTreeMap<T, u32>, value: T) -> u32 {
     let next = position(choices.len());
     *choices.entry(value).or_insert(next)
 }
+
 fn sorted<T>(choices: BTreeMap<T, u32>, values: &mut Vec<T>) -> Vec<u32> {
     let mut order = vec![0; choices.len()];
     for (value, at) in choices {
@@ -120,6 +120,7 @@ fn sorted<T>(choices: BTreeMap<T, u32>, values: &mut Vec<T>) -> Vec<u32> {
     }
     order
 }
+
 impl Catalog {
     /// Reads every track in library order with what the dimensions need.
     pub fn load(conn: &Connection) -> Result<(SearchIndex, Self)> {
@@ -127,10 +128,7 @@ impl Catalog {
         let mut catalog = Self::default();
 
         let mut artist_at = HashMap::new();
-        let mut stmt = conn.prepare("SELECT id, key, name FROM artists ORDER BY key")?;
-        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-        for row in rows {
-            let (id, key, name): (i64, String, String) = row?;
+        for (id, key, name) in browse::artists(conn)? {
             artist_at.insert(id, position(catalog.artists.len()));
             search.artist(id, &name, &key);
             catalog.artists.push(Named { key, name });
@@ -138,24 +136,13 @@ impl Catalog {
         catalog.artist_order = (0..position(catalog.artists.len())).collect();
 
         let mut album_artists: HashMap<i64, Vec<u32>> = HashMap::new();
-        let mut stmt = conn
-            .prepare("SELECT album_id, artist_id FROM album_artists ORDER BY album_id, position")?;
-        for row in stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))? {
-            let (album, artist): (i64, i64) = row?;
+        for (album, artist) in browse::album_artists(conn)? {
             if let Some(&at) = artist_at.get(&artist) {
                 album_artists.entry(album).or_default().push(at);
             }
         }
         let mut album_at = HashMap::new();
-        let mut stmt = conn.prepare(
-            "SELECT al.id, al.group_key, al.title FROM albums al \
-             LEFT JOIN album_artists aa ON aa.album_id = al.id AND aa.position = 0 \
-             LEFT JOIN artists aar ON aar.id = aa.artist_id \
-             ORDER BY aar.key NULLS LAST, al.group_key",
-        )?;
-        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-        for row in rows {
-            let (id, key, title): (i64, Vec<u8>, String) = row?;
+        for (id, key, title) in browse::albums(conn)? {
             album_at.insert(id, position(catalog.albums.len()));
             let artists: Box<[u32]> = album_artists.remove(&id).unwrap_or_default().into();
             search.album(id, &title, &key, &artists);
@@ -164,66 +151,18 @@ impl Catalog {
         catalog.album_order = (0..position(catalog.albums.len())).collect();
 
         let mut track_artists: HashMap<i64, Vec<u32>> = HashMap::new();
-        let mut stmt = conn
-            .prepare("SELECT track_id, artist_id FROM track_artists ORDER BY track_id, position")?;
-        for row in stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))? {
-            let (track, artist): (i64, i64) = row?;
+        for (track, artist) in browse::track_artists(conn)? {
             if let Some(&at) = artist_at.get(&artist) {
                 track_artists.entry(track).or_default().push(at);
             }
         }
 
-        let roots: Vec<Vec<u8>> = conn
-            .prepare("SELECT DISTINCT r.path FROM roots r JOIN tracks t ON t.root_id = r.id")?
-            .query_map([], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-
+        let roots = browse::roots(conn)?;
         let mut directories: HashMap<Vec<u8>, u32> = HashMap::new();
         let mut formats: BTreeMap<String, u32> = BTreeMap::new();
         let mut qualities: BTreeMap<Quality, u32> = BTreeMap::new();
-        struct Read {
-            title: Option<String>,
-            id: i64,
-            path: Vec<u8>,
-            root: Vec<u8>,
-            album: Option<i64>,
-            format: Option<String>,
-            quality: Option<Quality>,
-            state: State,
-        }
-        let sql = format!(
-            "SELECT t.id, t.path, r.path, t.album_id, t.codec, t.lossless, t.bitrate_kbps, \
-             t.bits, t.sample_rate, t.lost, t.status,t.title {ORDERED_TRACKS} JOIN roots r ON r.id = t.root_id {TRACK_ORDER}"
-        );
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map([], |row| {
-            let codec: Option<String> = row.get(4)?;
-            let lossless: Option<bool> = row.get(5)?;
-            let sample_rate: Option<u32> = row.get(8)?;
-            let quality = match (codec.clone(), lossless, sample_rate) {
-                (Some(codec), Some(true), Some(sample_rate)) => {
-                    Some(Quality::Lossless { codec, bits: row.get(7)?, sample_rate })
-                }
-                (Some(codec), Some(false), _) => Some(Quality::Lossy {
-                    codec,
-                    bitrate_kbps: row.get::<_, Option<u32>>(6)?.map(filter::snap),
-                }),
-                _ => None,
-            };
-            Ok(Read {
-                title: row.get(11)?,
-                id: row.get(0)?,
-                path: row.get(1)?,
-                root: row.get(2)?,
-                album: row.get(3)?,
-                format: codec,
-                quality,
-                state: State::of(Mark::of(row.get(9)?, row.get(10)?)),
-            })
-        })?;
         let mut tracks = Vec::new();
-        for track in rows {
-            let track = track?;
+        browse::tracks(conn, |track| {
             let root = blob_path(track.root);
             let file = blob_path(track.path.clone());
             let mut dirs = Vec::new();
@@ -259,7 +198,8 @@ impl Catalog {
                     State::ALL.iter().position(|&each| each == track.state).unwrap_or(0),
                 ),
             });
-        }
+            Ok(())
+        })?;
         search.finish();
         let format_order = sorted(formats, &mut catalog.formats);
         let quality_order = sorted(qualities, &mut catalog.qualities);

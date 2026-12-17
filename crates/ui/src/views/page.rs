@@ -19,6 +19,7 @@ impl Page {
         strings::page_label(self)
     }
 }
+
 use config::keys::{Action, Scope};
 impl Page {
     /// The table of `page`'s own actions, if it has any.
@@ -44,11 +45,13 @@ impl Page {
         }
     }
 }
+
 use super::{Outcome, Overlay};
+
 /// What a key did on the page: as any page's, or an overlay to open.
 pub(super) enum Done {
     Page(Outcome),
-    Local(library::filter::Value),
+    Local(store::filter::Value),
     Playlist(store::playlists::PlaylistId),
     Open(Box<Overlay>),
     /// Tells why the key did nothing.

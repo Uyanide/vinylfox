@@ -28,8 +28,8 @@ use crate::views::table::{self, Look};
 use crate::views::text;
 use crate::views::theme::{GAP, Theme};
 use library::catalog::{Catalog, Choice, Filtered};
-use library::filter::{Dimension, FilterSet, Value};
 use provider::TrackRef;
+use store::filter::{Dimension, FilterSet, Value};
 use store::refs;
 
 #[derive(Default)]

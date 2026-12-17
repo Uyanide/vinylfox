@@ -7,8 +7,10 @@ use crate::{
     refs::{self, TrackInfo},
 };
 use anyhow::Result;
-use provider::{AudioQuality, TrackRef};
+use provider::{AudioQuality, Gain, ReplayGain, Segment, TrackRef};
 use rusqlite::{Connection, OptionalExtension};
+use std::time::Duration;
+
 /// One track as a list row shows it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TrackRow {
@@ -56,6 +58,7 @@ pub fn read(conn: &Connection, track: &TrackRef) -> Result<TrackRow> {
     let (quality, mark) = row.unwrap_or_default();
     Ok(TrackRow { info, source, quality, mark })
 }
+
 /// The stored side of a track: its tags or snapshot, and whether it is a favorite.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Details {
@@ -106,4 +109,42 @@ pub fn details(conn: &Connection, track: &TrackRef) -> Result<Details> {
         info: refs::describe(conn, track)?,
         favorite: playlists::is_favorite(conn, track)?,
     })
+}
+
+pub struct Audio {
+    pub path: Vec<u8>,
+    pub status: i64,
+    pub segment: Option<Segment>,
+    pub gain: ReplayGain,
+}
+
+impl Audio {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let ms = |index| -> rusqlite::Result<Option<Duration>> {
+            let value: Option<i64> = row.get(index)?;
+            Ok(value.map(|ms| Duration::from_millis(u64::try_from(ms).unwrap_or(0))))
+        };
+        let gain = |db, peak| -> rusqlite::Result<Option<Gain>> {
+            let db: Option<f32> = row.get(db)?;
+            let peak: Option<f32> = row.get(peak)?;
+            Ok(db.map(|db| Gain { db, peak }))
+        };
+        let end = ms(3)?;
+        Ok(Self {
+            path: row.get(0)?,
+            status: row.get(1)?,
+            segment: ms(2)?.map(|start| Segment { start, end }),
+            gain: ReplayGain { track: gain(4, 5)?, album: gain(6, 7)? },
+        })
+    }
+}
+
+pub fn audio(conn: &Connection, id: i64) -> rusqlite::Result<Option<Audio>> {
+    conn.query_row(
+        "SELECT path, status, start_ms, end_ms, rg_track_gain, rg_track_peak, \
+                 rg_album_gain, rg_album_peak FROM tracks WHERE id = ?1",
+        [id],
+        Audio::read,
+    )
+    .optional()
 }

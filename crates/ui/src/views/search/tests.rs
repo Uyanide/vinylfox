@@ -736,10 +736,11 @@ fn next_refuses_a_known_missing_hit() {
     };
     assert!(matches!(push(&rows), Done::Page(Outcome::Run(Command::PushTrack(..)))));
     let row =
-        crate::rows::TrackRow { mark: Some(library::index::Mark::Missing), ..Default::default() };
+        crate::rows::TrackRow { mark: Some(store::index::Mark::Missing), ..Default::default() };
     rows.insert(rows.generation(), vec![(refs::local(1), row)], vec![], Instant::now());
     assert!(matches!(push(&rows), Done::Refuse(strings::NOT_PUSHABLE)));
 }
+
 fn empty(config: &config::Config) -> View<'_> {
     View {
         config,

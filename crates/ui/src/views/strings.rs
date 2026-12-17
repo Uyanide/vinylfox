@@ -11,12 +11,12 @@ use crate::views::layout::Column;
 use crate::views::page::Page;
 use ::queue::Repeat;
 use library::catalog::Name;
-use library::filter::{Dimension, Quality};
-use library::index::Mark;
-use library::index::codec_by_name;
 use library::{SyncFailure, SyncStats};
 use playback::player::Notice;
 use playback::state::Source;
+use store::filter::{Dimension, Quality};
+use store::index::Mark;
+use store::index::codec_by_name;
 use store::refs::Total;
 
 pub fn page_label(page: Page) -> &'static str {
@@ -283,6 +283,7 @@ pub fn repeat_state(repeat: Repeat) -> Option<&'static str> {
         Repeat::One => Some("单曲循环"),
     }
 }
+
 /// Row hints in the Queue and Playlists pages' pane titles and on the Local page's filter
 /// line, for the row under the cursor.
 pub const ROW_PLAY: &str = "播放";
@@ -325,6 +326,7 @@ pub fn choose_tracks(pages: &[(Option<Key>, Page)]) -> Vec<Phrase> {
     phrases.push(Phrase::Word(" 选择曲目播放".to_owned()));
     phrases
 }
+
 /// The queue pane over a source with no entries, while 待播 still lists something.
 pub const SOURCE_EMPTY: &str = "没有曲目";
 /// Favorites, stored without a name.
@@ -354,6 +356,7 @@ pub fn source(source: Option<&Source>) -> String {
 pub fn playlist_name(name: Option<&str>) -> &str {
     name.unwrap_or(FAVORITES)
 }
+
 /// Group labels in the Playlists page's list: the app's lists, and its smart playlists.
 pub const LOCAL_GROUP: &str = "本地";
 pub const SMART_GROUP: &str = "智能";
@@ -387,6 +390,7 @@ pub fn add_tracks_on(pages: &[(Option<Key>, Page, Key)]) -> Vec<Phrase> {
     phrases.push(Phrase::Word(" 加入曲目".to_owned()));
     phrases
 }
+
 /// Beside Local's counts: the rows selected.
 pub fn marked_count(count: usize) -> String {
     format!("已选中 {count}")
@@ -483,14 +487,17 @@ pub fn filter_part(dimension: Dimension, excluded: bool, values: &[String]) -> (
         format!("{excluded}{}", values.join(VALUE_JOINER)),
     )
 }
+
 /// Counts of a filtered list: the matches of the library's tracks.
 pub fn filtered_count(matched: usize, all: usize) -> String {
     format!("{matched} / {all} 首")
 }
+
 pub const NO_ROOTS: &str = "未配置曲库目录";
 pub fn add_roots(key: Option<Key>) -> Vec<Phrase> {
     press(key, "打开设置, 添加曲库目录")
 }
+
 pub const ROOTS_OFFLINE: &str = "曲库目录都无法访问";
 pub const LIBRARY_EMPTY: &str = "曲库目录里没有可播放的曲目";
 pub const MOUNTED: &str = "确认目录已挂载后";
@@ -503,16 +510,19 @@ pub fn rescan_when(when: &str, key: Option<Key>) -> Vec<Phrase> {
     }
     phrases
 }
+
 pub const NO_MATCHES: &str = "没有符合筛选的曲目";
 /// Tells to press `key` for `what`; an unbound key leaves nothing to tell.
 fn press(key: Option<Key>, what: &str) -> Vec<Phrase> {
     let Some(key) = key else { return Vec::new() };
     vec![Phrase::Word("按 ".to_owned()), Phrase::Key(key), Phrase::Word(format!(" {what}"))]
 }
+
 /// What a filter without matches suggests: changing it.
 pub fn change_filter(key: Option<Key>) -> Vec<Phrase> {
     press(key, "修改筛选")
 }
+
 pub const FILTER_TITLE: &str = "筛选";
 pub const NO_CHOICES: &str = "没有可选的值";
 /// A chosen value's mark in the filter dialog, a checkbox.
@@ -528,6 +538,7 @@ pub const PLAYLIST_NAME_PROMPT: &str = "名称: ";
 pub fn smart_saved(name: &str) -> String {
     format!("已保存智能歌单「{name}」")
 }
+
 pub const NAME_TAKEN: &str = "已有同名歌单";
 pub const NAME_EMPTY: &str = "名称不能为空";
 
@@ -538,16 +549,20 @@ pub const RENAME: &str = "重命名";
 pub fn created(name: &str) -> String {
     format!("已新建歌单「{name}」")
 }
+
 pub fn renamed(name: &str) -> String {
     format!("已重命名为「{name}」")
 }
+
 pub fn deleted(name: &str) -> String {
     format!("已删除歌单「{name}」")
 }
+
 /// Asks before a playlist goes; its tracks stay in the library.
 pub fn confirm_delete(name: &str) -> String {
     format!("删除歌单「{name}」? 曲目仍留在曲库中")
 }
+
 pub const ADD_TO_PLAYLIST: &str = "加入歌单";
 pub const ADD: &str = "加入";
 pub const NO_OTHER_PLAYLISTS: &str = "没有其他可加入的歌单";
@@ -558,6 +573,7 @@ pub fn adding(title: Option<&str>, count: usize) -> String {
         None => format!("将 {count} 首曲目加入:"),
     }
 }
+
 /// What adding tracks to the playlist `name` did: those added, those already in it, those
 /// gone from the library meanwhile.
 pub fn added(name: &str, added: usize, present: usize, gone: usize) -> String {
@@ -583,6 +599,7 @@ pub const RELINK_TITLE: &str = "重新关联";
 pub fn relink_from(title: &str) -> String {
     format!("将「{title}」的引用关联到:")
 }
+
 pub const LOOKING_UP: &str = "查找中";
 pub const READ_FAILED: &str = "读取失败";
 pub const NO_CANDIDATES: &str = "没有大小与标签都相同的曲目";
@@ -593,6 +610,7 @@ pub fn candidate(path: &str, cue_track: Option<u32>) -> String {
         None => path.to_owned(),
     }
 }
+
 pub const TARGET_NOT_PRESENT: &str = "缺失或损坏的曲目不能作为关联目标";
 pub const NOT_PUSHABLE: &str = "这首曲目无法播放, 不能插播";
 pub const PICK_OTHER: &str = "从列表选择其他曲目";
@@ -606,6 +624,7 @@ pub const CONFIRM_CLEAR_QUEUE: &str = "清空队列并停止播放? ";
 pub fn confirm_relink(from: &str, to: &str) -> String {
     format!("将「{from}」的所有引用改为「{to}」?")
 }
+
 pub const CONFIRM: &str = "确认";
 pub const SAVE: &str = "保存";
 pub const CHOOSE: &str = "选择";

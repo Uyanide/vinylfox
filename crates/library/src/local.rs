@@ -2,11 +2,14 @@
 //!
 //! Row ids survive relocation, while paths do not.
 
+#[cfg(test)]
+use provider::{Gain, ReplayGain, Segment};
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
 use std::time::Duration;
 
-use provider::{BoxFuture, Error, Gain, Input, Playback, Provider, ReplayGain, Segment, Source};
-use rusqlite::{Connection, OptionalExtension};
+use provider::{BoxFuture, Error, Input, Playback, Provider, Source};
+use rusqlite::Connection;
 
 use super::index::{Status, blob_path};
 use store::LOCAL_PROVIDER;
@@ -25,23 +28,15 @@ impl LocalProvider {
         let id: i64 =
             track_id.parse().map_err(|_| Error::Unplayable(format!("bad track id {track_id}")))?;
         let conn = conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let row = conn
-            .query_row(
-                "SELECT path, status, start_ms, end_ms, rg_track_gain, rg_track_peak, \
-                 rg_album_gain, rg_album_peak FROM tracks WHERE id = ?1",
-                [id],
-                |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?, Row::read(row)?)),
-            )
-            .optional()
-            .map_err(|err| Error::Other(err.into()))?;
+        let row = store::read::audio(&conn, id).map_err(|err| Error::Other(err.into()))?;
         drop(conn);
-        let Some((path, status, row)) = row else {
+        let Some(row) = row else {
             return Err(Error::Unplayable("no longer in the library".into()));
         };
-        if status == Status::Unsupported as i64 {
+        if row.status == Status::Unsupported as i64 {
             return Err(Error::Unplayable("unsupported format".into()));
         }
-        let path = blob_path(path);
+        let path = blob_path(row.path);
         // Unreadable tags do not mean undecodable audio; the engine decides on open.
         if !path.is_file() {
             return Err(Error::Unplayable(format!("{} is missing", path.display())));
@@ -51,30 +46,6 @@ impl LocalProvider {
             segment: row.segment,
             gain: row.gain,
         }))
-    }
-}
-
-struct Row {
-    segment: Option<Segment>,
-    gain: ReplayGain,
-}
-
-impl Row {
-    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
-        let ms = |index| -> rusqlite::Result<Option<Duration>> {
-            let value: Option<i64> = row.get(index)?;
-            Ok(value.map(|ms| Duration::from_millis(u64::try_from(ms).unwrap_or(0))))
-        };
-        let gain = |db, peak| -> rusqlite::Result<Option<Gain>> {
-            let db: Option<f32> = row.get(db)?;
-            let peak: Option<f32> = row.get(peak)?;
-            Ok(db.map(|db| Gain { db, peak }))
-        };
-        let end = ms(3)?;
-        Ok(Self {
-            segment: ms(2)?.map(|start| Segment { start, end }),
-            gain: ReplayGain { track: gain(4, 5)?, album: gain(6, 7)? },
-        })
     }
 }
 

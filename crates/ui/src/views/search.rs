@@ -20,11 +20,11 @@ use super::{Outcome, strings};
 use crate::action::Command;
 use crate::rows::Rows;
 use crate::search::{Job, Reply, Request, Response};
-use library::filter::Value;
 use library::search::{Hits, Named, SearchIndex};
 use playback::player::Providers;
 use playback::state::Source;
 use store::LOCAL_PROVIDER;
+use store::filter::Value;
 use store::playlists::{self, Playlist, PlaylistId};
 use store::refs;
 

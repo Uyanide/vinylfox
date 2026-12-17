@@ -13,13 +13,14 @@ use tokio::runtime::Handle;
 
 use crate::event::AppEvent;
 use library::catalog::Catalog;
-use library::filter::FilterSet;
+use store::filter::FilterSet;
 
 use crate::player::ProviderNames;
 use crate::playlists::{self, PlaylistId};
 
 pub use store::read::{Candidate, Details};
 use store::read::{candidates, details, entries};
+
 #[derive(Default)]
 struct Latest {
     details: AtomicU64,
@@ -112,6 +113,7 @@ impl Lookup {
         });
     }
 }
+
 impl Read {
     fn run(self, conn: &Connection, names: &ProviderNames, latest: &Latest) -> Option<AppEvent> {
         Some(match self {
@@ -175,6 +177,7 @@ impl Read {
         })
     }
 }
+
 pub use ui::rows::EntriesRead;
 #[cfg(test)]
 mod tests {
