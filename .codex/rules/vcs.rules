@@ -1,0 +1,7 @@
+prefix_rule(pattern=["git", "push"], decision="forbidden")
+prefix_rule(pattern=["jj", "git", "push"], decision="forbidden")
+prefix_rule(pattern=["jj", ["bookmark", "b"], ["set", "s", "move", "m"]], decision="forbidden")
+prefix_rule(pattern=["git", "branch", ["-f", "--force"]], decision="forbidden")
+prefix_rule(pattern=["git", "update-ref"], decision="forbidden")
+prefix_rule(pattern=["git", "checkout", "-B"], decision="forbidden")
+prefix_rule(pattern=["git", "switch", "-C"], decision="forbidden")
