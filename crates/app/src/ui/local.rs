@@ -472,7 +472,8 @@ impl LocalPage {
         let rows = Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body };
         self.list.settle(shown.tracks.len(), |_| true);
         let window = self.list.window(shown.tracks.len(), usize::from(rows.height));
-        targets.add(body, Target::Pane(mouse::Pane::Local));
+        // From the filter line down, which takes the pointer as the rows do.
+        targets.add(area, Target::Pane(mouse::Pane::Local));
         for (y, at) in (rows.y..rows.bottom()).zip(window) {
             targets.add(Rect { y, height: 1, ..rows }, Target::Row(mouse::Pane::Local, at));
             let track = refs::local(shown.tracks[at]);

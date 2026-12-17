@@ -104,6 +104,8 @@ pub struct Ui {
     /// What the last frame drew that a click acts on.
     targets: Targets,
     clicks: Clicks,
+    /// The track playing when the progress bar was pressed; the seek on release is for it.
+    seeking: Option<TrackRef>,
     live_bitrate: LiveBitrate,
     queue: QueuePage,
     search: search::Search,
@@ -172,6 +174,7 @@ impl Ui {
             config,
             targets: Targets::default(),
             clicks: Clicks::default(),
+            seeking: None,
             live_bitrate: LiveBitrate::default(),
             queue: QueuePage::default(),
             search: search::Search::new(providers),
@@ -202,6 +205,7 @@ impl Ui {
             self.settle();
         }
         let unhovered = self.targets.point(None);
+        self.clicks.forget();
         match self.dispatch(key, view, now) {
             Outcome::Ignored if unhovered => Outcome::Redraw,
             outcome => outcome,
@@ -311,33 +315,45 @@ impl Ui {
     }
 
     /// Hovering marks what a click would act on; a left click acts on it. While an overlay
-    /// is open, only what it draws takes the pointer, as only its own keys act.
+    /// is open, only what it draws takes the pointer, as only its own keys act, and nothing
+    /// shows hover.
     pub fn mouse(&mut self, event: MouseEvent, view: &View, now: Instant) -> Outcome {
         self.settle();
         let at = Position::new(event.column, event.row);
-        // Every report says where the pointer is, a drag's and a release's included.
-        let moved = self.targets.point(Some(at));
+        // Every report says where the pointer is, a drag's and a release's included. Under
+        // an overlay, elements drawn beside it would still show it.
+        let moved = self.overlay.is_none() && self.targets.point(Some(at));
+        let unchanged = if moved { Outcome::Redraw } else { Outcome::Ignored };
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 // A bar still held lost its release, as when the button went up outside the
                 // window.
-                self.targets.release();
-                let Some((area, target)) = self.targets.at(at) else { return Outcome::Ignored };
+                let released = self.targets.release().is_some();
+                let Some((area, target)) = self.targets.at(at) else {
+                    self.clicks.forget();
+                    return if released { Outcome::Redraw } else { unchanged };
+                };
                 self.click(area, target, at, view, now)
             }
             // Some terminals report plain motion while the button is held.
             MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Moved
-                if let Some((area, Target::Volume)) = self.targets.grabbed() =>
+                if let Some((area, Target::Volume)) = self.targets.held() =>
             {
-                set_volume(area, at, view).unwrap_or(Outcome::Redraw)
+                set_volume(area, at, view).unwrap_or(unchanged)
             }
-            MouseEventKind::Up(MouseButton::Left)
-                if let Some((area, target)) = self.targets.release() =>
-            {
-                let seek = (target == Target::Seek).then(|| seek(area, at, view)).flatten();
-                seek.unwrap_or(Outcome::Redraw)
+            MouseEventKind::Up(MouseButton::Left) if let Some(held) = self.targets.release() => {
+                let seeking = self.seeking.take();
+                let done = match held {
+                    (area, Target::Seek) if seeking.as_ref() == current(view) => {
+                        seek(area, at, view)
+                    }
+                    (area, Target::Volume) => set_volume(area, at, view),
+                    _ => None,
+                };
+                done.unwrap_or(Outcome::Redraw)
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                self.clicks.forget();
                 let up = event.kind == MouseEventKind::ScrollUp;
                 match self.targets.at(at).map(|(_, target)| target) {
                     Some(Target::Row(pane, _) | Target::Pane(pane)) => {
@@ -349,39 +365,42 @@ impl Ui {
                         self.targets.point(None);
                         self.act(if up { Action::VolumeUp } else { Action::VolumeDown }, now)
                     }
-                    _ if moved => Outcome::Redraw,
-                    _ => Outcome::Ignored,
+                    _ => unchanged,
                 }
             }
-            _ if moved => Outcome::Redraw,
-            _ => Outcome::Ignored,
+            _ => unchanged,
         }
     }
 
-    /// A left press at `at` on `target`, drawn in `area`.
+    /// A left press at `pressed` on `target`, drawn in `area`.
     ///
     /// A bar is held until the release: the volume follows the pointer, the seek waits for
-    /// the release, as each seek drops what is buffered.
+    /// the release, as each seek drops what is buffered, and is dropped when another track
+    /// plays by then.
     fn click(
         &mut self,
         area: Rect,
         target: Target,
-        at: Position,
+        pressed: Position,
         view: &View,
         now: Instant,
     ) -> Outcome {
+        if !matches!(target, Target::Row(..)) {
+            self.clicks.forget();
+        }
         match target {
             Target::Action(action) => self.page_action(action, view, now),
             Target::Seek => {
                 if Now::of(view.session, view.details).duration().is_none() {
                     return Outcome::Ignored;
                 }
-                self.targets.grab(area, target);
+                self.targets.grab(target);
+                self.seeking = current(view).cloned();
                 Outcome::Redraw
             }
             Target::Volume => {
-                self.targets.grab(area, target);
-                set_volume(area, at, view).unwrap_or(Outcome::Redraw)
+                self.targets.grab(target);
+                set_volume(area, pressed, view).unwrap_or(Outcome::Redraw)
             }
             Target::Row(pane, at) => {
                 let double = self.clicks.click(target, now);
@@ -549,7 +568,9 @@ impl Ui {
             picker.targets(targets);
         }
         self.overlay = Some(overlay);
-        // Only what it draws takes the pointer; what was hovered under it no longer is.
+        // Only what it draws takes the pointer; what was hovered or held under it no longer
+        // is.
+        self.targets.release();
         self.targets.point(None);
         Outcome::Redraw
     }
@@ -901,6 +922,11 @@ impl Ui {
         }
         self.notices.draw(frame, page_area, self.theme, &mut self.targets);
     }
+}
+
+/// The track playing.
+fn current<'a>(view: &View<'a>) -> Option<&'a TrackRef> {
+    view.session.and_then(|session| session.player().queue().current()).map(|pick| &pick.track)
 }
 
 /// The seek to where `at` falls along the progress bar drawn in `area`; `None` without a

@@ -91,6 +91,12 @@ impl Clicks {
         }
         double
     }
+
+    /// Ends a double click begun: any other input comes between, and may have changed what
+    /// the row shows.
+    pub fn forget(&mut self) {
+        self.last = None;
+    }
 }
 
 #[derive(Debug, Default)]
@@ -99,9 +105,8 @@ pub struct Targets {
     drawn: Vec<(Rect, Option<Target>)>,
     /// Where the pointer was last seen, if over the terminal.
     pointer: Option<Position>,
-    /// The bar a press grabbed, where it was drawn then, until the release; it follows the
-    /// pointer wherever it goes.
-    grab: Option<(Rect, Target)>,
+    /// The bar a press grabbed, until the release; it follows the pointer wherever it goes.
+    grab: Option<Target>,
 }
 
 impl Targets {
@@ -136,26 +141,36 @@ impl Targets {
     pub fn pointer_x(&self, area: Rect, target: Target) -> Option<u16> {
         let at = self.pointer?;
         match self.grab {
-            Some((_, grabbed)) if grabbed == target => {
-                Some(at.x.clamp(area.x, area.right().saturating_sub(1)))
-            }
+            Some(grabbed) if grabbed == target => Some(nearest(area, at.x)),
             Some(_) => None,
             None => area.contains(at).then_some(at.x),
         }
     }
 
-    /// Holds the bar `target` drawn in `area` until `release`.
-    pub fn grab(&mut self, area: Rect, target: Target) {
-        self.grab = Some((area, target));
+    /// Holds the bar `target` until `release`.
+    pub fn grab(&mut self, target: Target) {
+        self.grab = Some(target);
     }
 
-    /// The bar held, with the area it was drawn in.
-    pub fn grabbed(&self) -> Option<(Rect, Target)> {
-        self.grab
+    /// The bar held, with where the last frame drew it: the frame shown is what the pointer
+    /// acts on, a resize included. `None` while it holds none, or the frame drew no such bar.
+    pub fn held(&self) -> Option<(Rect, Target)> {
+        let target = self.grab?;
+        let &(area, _) = self.drawn.iter().rev().find(|(_, drawn)| *drawn == Some(target))?;
+        Some((area, target))
     }
 
+    /// Lets go of the bar held, giving it as `held` does.
     pub fn release(&mut self) -> Option<(Rect, Target)> {
-        self.grab.take()
+        let held = self.held();
+        self.grab = None;
+        held
+    }
+
+    /// The column of the held bar the pointer marks.
+    fn held_x(&self) -> Option<u16> {
+        let (area, _) = self.held()?;
+        self.pointer.map(|at| nearest(area, at.x))
     }
 
     /// The target at `at` that shows the pointer there.
@@ -164,15 +179,25 @@ impl Targets {
     }
 
     /// Moves the pointer; true when what is drawn under it changes: it rests on a different
-    /// target, or on another cell of one that marks it or while it holds a bar.
+    /// target, or on another cell of one that marks it, or while it holds a bar, marks another
+    /// cell of that one, the only thing that shows the pointer then.
     pub fn point(&mut self, at: Option<Position>) -> bool {
+        if self.grab.is_some() {
+            let before = self.held_x();
+            self.pointer = at;
+            return self.held_x() != before;
+        }
         let before = self.showing(self.pointer);
         let moved = self.pointer != at;
         self.pointer = at;
         let after = self.showing(at);
-        let marks = after.is_some_and(|(_, target)| target.tracks_pointer()) || self.grab.is_some();
-        before != after || (moved && marks)
+        before != after || (moved && after.is_some_and(|(_, target)| target.tracks_pointer()))
     }
+}
+
+/// The column of `area` nearest to `x`.
+fn nearest(area: Rect, x: u16) -> u16 {
+    x.clamp(area.x, area.right().saturating_sub(1))
 }
 
 /// Where `x` falls along `area`, from 0.0 on its first cell to 1.0 on its last.
@@ -225,11 +250,12 @@ mod tests {
         let (seek, volume) = (Rect::new(2, 0, 5, 1), Rect::new(0, 1, 10, 1));
         targets.add(seek, Target::Seek);
         targets.add(volume, Target::Volume);
-        targets.grab(seek, Target::Seek);
+        targets.grab(Target::Seek);
         targets.point(Some(Position::new(9, 3)));
         assert_eq!(targets.pointer_x(seek, Target::Seek), Some(6));
         assert_eq!(targets.pointer_x(volume, Target::Volume), None, "only the held bar");
-        assert!(targets.point(Some(Position::new(0, 3))), "moving while holding redraws");
+        assert!(!targets.point(Some(Position::new(8, 0))), "the marked cell stays at the end");
+        assert!(targets.point(Some(Position::new(0, 3))));
         assert_eq!(targets.pointer_x(seek, Target::Seek), Some(2));
     }
 

@@ -404,11 +404,9 @@ impl Relink {
         self.act(action)
     }
 
-    /// Puts the cursor on row `at`, if given and the cursor may rest there.
+    /// Puts the cursor on row `at`, if given.
     pub fn point(&mut self, at: Option<usize>) {
-        if let Some(at) = at
-            && self.rows().get(at).is_some_and(|(_, selectable)| *selectable)
-        {
+        if let Some(at) = at {
             self.list.select(at);
         }
     }
@@ -463,8 +461,12 @@ impl Relink {
         let window = self.list.window(lines.len(), usize::from(list.height));
         pointer.add(list, Target::Pane(mouse::Pane::Relink));
         for (y, at) in (list.y..list.bottom()).zip(window) {
-            pointer.add(Rect { y, height: 1, ..list }, Target::Row(mouse::Pane::Relink, at));
             let (text, row) = &lines[at];
+            // A note takes no cursor, so no click: a double click there would confirm another
+            // row, the one under the cursor.
+            if *row {
+                pointer.add(Rect { y, height: 1, ..list }, Target::Row(mouse::Pane::Relink, at));
+            }
             let style = match (at == selected, row) {
                 (true, _) => theme.selected(),
                 (false, true) => theme.text(),

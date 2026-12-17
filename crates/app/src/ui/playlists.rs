@@ -241,16 +241,14 @@ impl PlaylistsPage {
         Some(strings::list_counts(shown.entries.len(), Some(shown.total)))
     }
 
-    /// Focuses `pane` and, given a row the cursor may rest on, puts its cursor there.
+    /// Focuses `pane` and, given a row, puts its cursor there.
     pub fn point(&mut self, pane: mouse::Pane, at: Option<usize>) {
         self.focus = if pane == mouse::Pane::Entries { Pane::Entries } else { Pane::List };
         let Some(at) = at else { return };
         match self.focus {
             Pane::List => {
-                if matches!(self.rows().get(at), Some(Row::Playlist(_))) {
-                    self.list.select(at);
-                    self.anchor = self.selected().map(|(playlist, _)| playlist.id);
-                }
+                self.list.select(at);
+                self.anchor = self.selected().map(|(playlist, _)| playlist.id);
             }
             Pane::Entries => {
                 self.entries.select(at);
@@ -516,13 +514,15 @@ impl PlaylistsPage {
         let Some(summaries) = &self.summaries else { return };
         for (y, at) in (area.y..area.bottom()).zip(window) {
             let line = Rect { y, height: 1, ..area };
-            targets.add(line, Target::Row(mouse::Pane::Playlists, at));
             match rows[at] {
                 Row::Blank => {}
                 Row::Group(label) => {
                     frame.render_widget(Line::styled(label, theme.heading()), line);
                 }
                 Row::Playlist(i) => {
+                    // Only a playlist takes the cursor, so only it takes a click: a double
+                    // click on a heading would open the playlist under the cursor.
+                    targets.add(line, Target::Row(mouse::Pane::Playlists, at));
                     let (playlist, count) = &summaries[i];
                     let style = match (at == selected, self.focus) {
                         (true, Pane::List) => theme.selected(),

@@ -635,8 +635,8 @@ impl Search {
         self.focused
     }
 
-    /// Leaves the input, as `esc` there would, and puts the cursor of list `pane` on row
-    /// `at`, if given.
+    /// Leaves the input, as `esc` there would, focuses list `pane` and, given a row, puts
+    /// its cursor there.
     pub fn point(&mut self, pane: mouse::Pane, at: Option<usize>) {
         if self.focused {
             self.focused = false;
@@ -644,16 +644,17 @@ impl Search {
                 self.flush_local();
             }
         }
-        let Some(at) = at else { return };
         let b = &mut self.sources[self.active];
-        match pane {
-            mouse::Pane::SearchGroup(i) => {
+        match (pane, at) {
+            (mouse::Pane::SearchGroup(i), at) => {
                 let Some(group) = b.groups.get_mut(i) else { return };
                 b.selected = i;
-                group.list.select(at);
-                b.more();
+                if let Some(at) = at {
+                    group.list.select(at);
+                    b.more();
+                }
             }
-            mouse::Pane::SearchList => {
+            (mouse::Pane::SearchList, Some(at)) => {
                 if let Some(sub) = &mut b.sub {
                     sub.list.select(at);
                 }

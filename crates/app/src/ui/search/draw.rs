@@ -280,7 +280,8 @@ impl Search {
             .filter(|_| full);
             let range = g.list.window(g.len(), g.height - usize::from(tail.is_some()));
             // From the group's title line down, which takes the pointer as its rows do.
-            let pane = Rect { y: y - 2, height: g.height as u16 + 2, ..area };
+            let chrome = GROUP_CHROME as u16;
+            let pane = Rect { y: y - chrome, height: g.height as u16 + chrome, ..area };
             targets.add(pane, Target::Pane(Pane::SearchGroup(i)));
             for (y, at) in (y..).zip(range) {
                 targets.add(Rect { y, height: 1, ..area }, Target::Row(Pane::SearchGroup(i), at));
