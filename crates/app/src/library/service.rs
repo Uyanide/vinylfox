@@ -14,7 +14,7 @@ use rusqlite::hooks::Action;
 
 use super::catalog::Catalog;
 use super::search::SearchIndex;
-use super::{SyncReport, scan};
+use super::{SyncFailure, SyncReport, scan};
 use crate::config::LibraryConfig;
 use crate::consts::THREAD_JOIN_TIMEOUT;
 use crate::event::AppEvent;
@@ -134,21 +134,27 @@ impl LibraryThread {
         let mut publish_due = false;
         let mut due = Due::Sync { manual: false };
         loop {
+            let mut configured = false;
             if let Some(config) = pending.take() {
                 if self.roots != config.roots {
                     self.roots = config.roots;
                     watcher = watch();
                     sync_due = true;
+                    configured = true;
                 }
-                split_due |= self.separators != config.artist_separators;
-                self.separators = config.artist_separators;
+                if self.separators != config.artist_separators {
+                    self.separators = config.artist_separators;
+                    split_due = true;
+                    configured = true;
+                }
             }
-            let manual = matches!(due, Due::Sync { manual: true });
+            let manual = configured || matches!(due, Due::Sync { manual: true });
             sync_due |= matches!(due, Due::Sync { .. });
             if sync_due && let Some(watcher) = &mut watcher {
                 watch_roots(watcher, &self.roots);
             }
-            let mut report = None;
+            let mut outcome = None;
+            let mut regrouped = false;
             if split_due {
                 let rules = self.separators.clone();
                 match self
@@ -159,10 +165,11 @@ impl LibraryThread {
                     Ok(rebuilt) => {
                         split_due = false;
                         publish_due |= rebuilt;
+                        regrouped = rebuilt;
                     }
                     Err(err) => {
                         tracing::error!("artist indexing failed: {err:#}");
-                        report = Some(SyncReport { manual, roots: self.roots.len(), stats: None });
+                        outcome = Some(Err(SyncFailure::Regroup));
                     }
                 }
             }
@@ -172,7 +179,7 @@ impl LibraryThread {
             }
             if sync_due && !split_due {
                 let started = Instant::now();
-                let stats =
+                let synced =
                     match super::sync(&self.store, &self.roots, &self.separators, &self.stop) {
                         Ok(Some(stats)) => {
                             tracing::info!(?stats, elapsed = ?started.elapsed(), "library synced");
@@ -180,16 +187,16 @@ impl LibraryThread {
                             sync_due = false;
                             publish_due |=
                                 stats.read + stats.removed + stats.lost + stats.relocated > 0;
-                            Some(stats)
+                            Ok(Some(stats))
                         }
                         Ok(None) => return,
                         Err(err) => {
                             publish_due = true;
                             tracing::error!("library sync failed: {err:#}");
-                            None
+                            Err(SyncFailure::Scan)
                         }
                     };
-                report = Some(SyncReport { manual, roots: self.roots.len(), stats });
+                outcome = Some(synced);
             }
             // Cleared before the index is read, so a deletion after that flags the next one.
             if self.deleted.swap(false, Ordering::Relaxed) {
@@ -200,12 +207,17 @@ impl LibraryThread {
             if publish_due {
                 publish_due = !self.publish();
                 if publish_due {
-                    report = Some(SyncReport { manual, roots: self.roots.len(), stats: None });
+                    outcome = Some(Err(SyncFailure::Read));
                 }
+            }
+            if regrouped && outcome.is_none() {
+                outcome = Some(Ok(None));
             }
             // After the index and catalog, so the UI reads the report against the library it
             // describes.
-            if let Some(report) = report {
+            if let Some(outcome) = outcome {
+                let roots = self.roots.len();
+                let report = SyncReport { manual, roots, regrouped, outcome };
                 let _ = self.events.send(AppEvent::Synced(report));
             }
             match wait(rx, &mut pending) {
@@ -479,11 +491,14 @@ mod tests {
         settings.artist_separators.clear();
         library.configure(&settings);
         assert!(matches!(next(), AppEvent::LibraryChanged { .. }));
+        let regrouped = SyncReport { manual: true, roots: 1, regrouped: true, outcome: Ok(None) };
+        assert!(matches!(next(), AppEvent::Synced(report) if report == regrouped));
         settings.roots.clear();
         library.configure(&settings);
         let AppEvent::LibraryChanged { index, .. } = next() else { panic!("expected empty index") };
         assert_eq!(index.track_count(), 0);
-        assert!(matches!(next(), AppEvent::Synced(SyncReport { roots: 0, stats: Some(_), .. })));
+        let scanned = |r: &SyncReport| r.manual && r.roots == 0 && matches!(r.outcome, Ok(Some(_)));
+        assert!(matches!(next(), AppEvent::Synced(report) if scanned(&report)));
         library.finish();
         store.close();
     }

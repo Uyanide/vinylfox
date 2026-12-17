@@ -139,13 +139,20 @@ impl Ui {
         }
     }
 
-    pub fn setting_saved(&mut self, setting: Setting) {
+    /// `changed` tells whether the saved value differs from the one in effect before.
+    pub fn setting_saved(&mut self, setting: Setting, changed: bool, now: Instant) {
         if let Some(Overlay::Settings(settings)) = &mut self.overlay {
             settings.saved();
         }
         match setting {
             Setting::Accent => self.theme = Theme::new(self.config.ui.accent),
             Setting::Spectrum => self.spectrum = self.config.ui.spectrum.then(Bars::default),
+            Setting::Roots if changed => {
+                self.notify(strings::RESCAN_STARTED.to_owned(), Tone::Plain, now);
+            }
+            Setting::Separators if changed => {
+                self.notify(strings::REGROUP_STARTED.to_owned(), Tone::Plain, now);
+            }
             _ => {}
         }
     }
@@ -501,15 +508,22 @@ impl Ui {
         }
     }
 
-    /// Takes in how a sync ended, and tells it: a failure always, a rescan the user asked
-    /// for with what it found, unreadable entries when there are more than the last sync found.
+    /// Takes in how a sync ended, and tells it: a failure always, work the user asked for
+    /// with what it did, unreadable entries when there are more than the last sync found.
     pub fn synced(&mut self, report: &SyncReport, now: Instant) {
-        let offline = report.stats.as_ref().map(|stats| stats.offline_roots);
-        self.local.set_roots(report.roots, offline);
-        let Some(stats) = &report.stats else {
-            self.notify(strings::SCAN_FAILED.to_owned(), Tone::Attention, now);
-            return;
+        let stats = match &report.outcome {
+            Ok(stats) => stats.as_ref(),
+            Err(failure) => {
+                self.local.set_roots(report.roots, None);
+                self.notify(strings::sync_failed(*failure).to_owned(), Tone::Attention, now);
+                return;
+            }
         };
+        self.local.set_roots(report.roots, stats.map(|stats| stats.offline_roots));
+        if report.manual && report.regrouped {
+            self.notify(strings::REGROUPED.to_owned(), Tone::Plain, now);
+        }
+        let Some(stats) = stats else { return };
         if report.manual {
             self.notify(strings::scan_done(stats), Tone::Plain, now);
         }

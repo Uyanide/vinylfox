@@ -43,13 +43,25 @@ pub struct SyncStats {
 /// How a sync of the library thread ended, for the UI to tell.
 #[derive(Debug, PartialEq, Eq)]
 pub struct SyncReport {
-    /// Asked for by the user, not set off by startup or a file change.
+    /// Asked for by the user (a rescan or a library setting), not set off by startup or a
+    /// file change.
     pub manual: bool,
     /// Roots the library is configured with: none tells an unset library from one where
     /// nothing was found.
     pub roots: usize,
-    /// `None` when the sync failed; the reason went to the log.
-    pub stats: Option<SyncStats>,
+    /// Artist links and album groups were rebuilt from stored tags.
+    pub regrouped: bool,
+    /// What a scan found, `None` when only regrouping ran; the step that failed otherwise,
+    /// whose reason went to the log.
+    pub outcome: Result<Option<SyncStats>, SyncFailure>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncFailure {
+    Regroup,
+    Scan,
+    /// Reading the updated library for the UI.
+    Read,
 }
 
 /// Brings the index up to date with the files under `roots`; `None` once `stop` is set.

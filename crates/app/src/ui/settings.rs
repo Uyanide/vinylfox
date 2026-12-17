@@ -507,7 +507,7 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         let Outcome::Save(setting, value) = key(&mut ui, Enter) else { panic!("expected retry") };
         setting.save(&mut ui.config, &file, value).unwrap();
-        ui.setting_saved(setting);
+        ui.setting_saved(setting, true, Instant::now());
         assert_eq!(ui.config.library.artist_separators.last().unwrap(), " with ,");
     }
 }

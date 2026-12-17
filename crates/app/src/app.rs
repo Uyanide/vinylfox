@@ -302,13 +302,15 @@ fn event_loop(
                         use crate::config::Setting::*;
                         dirty = true;
                         let (config, path) = ui.config_for_edit();
+                        let before = setting.read(config);
                         if let Err(err) = setting.save(config, path, value) {
                             tracing::error!("cannot save {}: {err:#}", setting.name());
                             ui.notify(ui::strings::SAVE_FAILED.into(), Tone::Attention, now);
                             continue;
                         }
+                        let changed = setting.read(config) != before;
                         match setting {
-                            Roots | Separators => library.configure(&config.library),
+                            Roots | Separators if changed => library.configure(&config.library),
                             Mode | Preamp | Untagged => {
                                 if let Some(session) = session.as_deref() {
                                     session
@@ -317,9 +319,9 @@ fn event_loop(
                                         .set_replaygain((&config.playback.replaygain).into());
                                 }
                             }
-                            Accent | Spectrum | Device | Level => {}
+                            Roots | Separators | Accent | Spectrum | Device | Level => {}
                         }
-                        ui.setting_saved(setting);
+                        ui.setting_saved(setting, changed, now);
                     }
                     Outcome::Quit => return Ok(QuitReason::Key),
                     Outcome::Redraw => dirty = true,

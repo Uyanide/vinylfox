@@ -8,7 +8,7 @@ use crate::library::catalog::Name;
 use crate::library::filter::{Dimension, Quality};
 use crate::library::index::Mark;
 use crate::library::index::codec_by_name;
-use crate::library::SyncStats;
+use crate::library::{SyncFailure, SyncStats};
 use crate::player::Notice;
 use crate::queue::Repeat;
 use crate::refs::Total;
@@ -632,7 +632,15 @@ pub const CLOSE: &str = "关闭";
 pub const NO_MATCHING_KEYS: &str = "没有匹配的按键";
 pub const RESCAN_STARTED: &str = "开始重新扫描曲库";
 pub const NO_ROOTS_TO_SCAN: &str = "未配置曲库目录, 无法扫描";
-pub const SCAN_FAILED: &str = "曲库扫描失败, 原因见日志";
+pub const REGROUP_STARTED: &str = "开始重新拆分艺人";
+pub const REGROUPED: &str = "艺人拆分完成";
+pub fn sync_failed(failure: SyncFailure) -> &'static str {
+    match failure {
+        SyncFailure::Regroup => "艺人拆分失败, 原因见日志",
+        SyncFailure::Scan => "曲库扫描失败, 原因见日志",
+        SyncFailure::Read => "曲库读取失败, 原因见日志",
+    }
+}
 
 /// What a rescan found: the counts that are not zero.
 pub fn scan_done(stats: &SyncStats) -> String {

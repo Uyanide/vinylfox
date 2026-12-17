@@ -91,7 +91,7 @@ impl LocalPage {
         self.stale = true;
     }
 
-    /// `offline` is `None` when the sync failed before walking them; the last count stays.
+    /// `offline` is `None` when no walk of them finished; the last count stays.
     pub fn set_roots(&mut self, configured: usize, offline: Option<usize>) {
         let last = self.roots.map_or(0, |roots| roots.offline);
         self.roots = Some(Roots { configured, offline: offline.unwrap_or(last) });
