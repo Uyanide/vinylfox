@@ -61,26 +61,24 @@ impl Library {
     /// A fresh search index and catalog go to `events` at start, after every sync that
     /// changed rows and after track rows were deleted; every sync's report follows them.
     pub fn prepare<F: Fn(LibraryEvent) -> bool + Send + 'static>(
-        store: StoreHandle,
+        conn: &mut rusqlite::Connection,
         db: &Path,
         config: &Settings,
         events: F,
-    ) -> Result<(Self, impl FnOnce() + Send + 'static + use<F>)> {
+    ) -> Result<(Self, impl FnOnce(StoreHandle) + Send + 'static + use<F>)> {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let deleted = Arc::new(AtomicBool::new(false));
-        watch_deletions(&store, Arc::clone(&deleted), tx.clone())?;
-        let thread = LibraryThread {
-            store,
-            db: db.to_owned(),
-            events: Box::new(events),
-            roots: config.roots.clone(),
-            separators: config.separators.clone(),
-            stop: Arc::clone(&stop),
-            deleted,
-        };
+        watch_deletions(conn, Arc::clone(&deleted), tx.clone())?;
+        let db = db.to_owned();
+        let roots = config.roots.clone();
+        let separators = config.separators.clone();
         let watcher_tx = tx.clone();
-        Ok((Self { tx, stop }, move || thread.run(&rx, watcher_tx)))
+        let library = Self { tx, stop: stop.clone() };
+        Ok((library, move |store| {
+            LibraryThread { store, db, events: Box::new(events), roots, separators, stop, deleted }
+                .run(&rx, watcher_tx)
+        }))
     }
 
     pub fn configure(&self, config: &Settings) {
@@ -297,21 +295,19 @@ fn watch_roots(watcher: &mut RecommendedWatcher, roots: &[PathBuf]) {
 /// Tells the library thread about track rows deleted on the store's write connection, whose
 /// one update hook this takes.
 fn watch_deletions(
-    store: &StoreHandle,
+    conn: &mut rusqlite::Connection,
     deleted: Arc<AtomicBool>,
     tx: Sender<Request>,
 ) -> Result<()> {
-    store.call(move |conn| {
-        conn.update_hook(Some(move |action, _: &str, table: &str, _| {
-            // One request until the thread clears the flag, however many rows go.
-            if action == Action::SQLITE_DELETE
-                && table == "tracks"
-                && !deleted.swap(true, Ordering::Relaxed)
-            {
-                let _ = tx.send(Request::Deleted);
-            }
-        }))
-    })??;
+    conn.update_hook(Some(move |action, _: &str, table: &str, _| {
+        // One request until the thread clears the flag, however many rows go.
+        if action == Action::SQLITE_DELETE
+            && table == "tracks"
+            && !deleted.swap(true, Ordering::Relaxed)
+        {
+            let _ = tx.send(Request::Deleted);
+        }
+    }))?;
     Ok(())
 }
 
@@ -383,12 +379,17 @@ mod tests {
         root: &Path,
     ) -> (Library, std::thread::JoinHandle<()>, Receiver<LibraryEvent>) {
         let (tx, rx) = mpsc::channel();
-        let (library, task) =
-            Library::prepare(store.handle(), &dir.join("store.db"), &config(root), move |event| {
-                tx.send(event).is_ok()
+        let db = dir.join("store.db");
+        let settings = config(root);
+        let (library, task) = store
+            .handle()
+            .call(move |conn| {
+                Library::prepare(conn, &db, &settings, move |event| tx.send(event).is_ok())
             })
+            .unwrap()
             .unwrap();
-        (library, std::thread::spawn(task), rx)
+        let handle = store.handle();
+        (library, std::thread::spawn(move || task(handle)), rx)
     }
 
     /// Polls `done` until it holds; panics after `timeout`.

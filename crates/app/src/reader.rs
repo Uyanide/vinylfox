@@ -100,6 +100,16 @@ impl Lookup {
         let _ = self.jobs.send(Read::Entries(seq, id));
     }
 
+    pub fn devices(&self, seq: u64) {
+        let tx = self.tx.clone();
+        self.runtime.spawn_blocking(move || {
+            let devices = engine::devices(None)
+                .inspect_err(|err| tracing::warn!("cannot list devices: {err}"))
+                .ok();
+            let _ = tx.send(AppEvent::Devices(seq, devices));
+        });
+    }
+
     pub fn search(&self, request: ui::search::Request) {
         let tx = self.tx.clone();
         ui::search::run(request, &self.runtime, move |r| {

@@ -41,6 +41,7 @@ pub struct Settings {
     focus: Focus,
     /// The last listing of output devices, which names the ids the config holds.
     devices: Vec<engine::OutputDevice>,
+    pub(super) waiting: bool,
 }
 
 #[derive(Default)]
@@ -94,6 +95,9 @@ impl Settings {
     /// Opens the device picker; `devices` is `None` when they could not be listed. A pinned
     /// device missing from them stays in the picker.
     pub fn devices(&mut self, config: &Config, devices: Option<Vec<engine::OutputDevice>>) {
+        if !std::mem::take(&mut self.waiting) {
+            return;
+        }
         let error = devices.is_none().then(|| s::DEVICES_FAILED.to_owned());
         self.devices = devices.unwrap_or_default();
         let mut items = vec![Value::Device(None)];
@@ -169,6 +173,7 @@ impl Settings {
                 }
             }
         }
+        self.waiting &= matches!(self.focus, Focus::Rows) && self.selected() == Device;
         Outcome::Redraw
     }
 
@@ -177,7 +182,10 @@ impl Settings {
         let draft = match setting.read(config) {
             Value::Toggle(on) => return Outcome::Save(setting, Value::Toggle(!on)),
             // The application lists the devices, then hands them to `devices`.
-            Value::Device(_) => return Outcome::ListDevices,
+            Value::Device(_) => {
+                self.waiting = true;
+                return Outcome::ListDevices;
+            }
             Value::List(items) => Draft::List { items, cursor: List::default(), adding: None },
             Value::Gain(db) => number(Number::Gain, &db.to_string()),
             Value::Index(index) => number(Number::Index, &index.to_string()),
@@ -558,6 +566,37 @@ mod tests {
     fn press(settings: &mut Settings, config: &Config, code: KeyCode) -> Outcome {
         let key = Key::from_event(KeyEvent::new(code, KeyModifiers::NONE)).unwrap();
         settings.key(key, config)
+    }
+
+    #[test]
+    fn device_listing_survives_redraw() {
+        let config = Config::default();
+        let mut settings = at(Device);
+        assert_eq!(press(&mut settings, &config, Enter), Outcome::ListDevices);
+        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        term.draw(|frame| {
+            settings.draw(
+                frame,
+                frame.area(),
+                &config,
+                &startup(&config),
+                Theme::new(config.ui.accent),
+                &mut Targets::default(),
+            )
+        })
+        .unwrap();
+        settings.devices(&config, Some(vec![]));
+        assert!(matches!(settings.focus, Focus::Edit(_)));
+    }
+
+    #[test]
+    fn leaving_device_row_discards_listing() {
+        let config = Config::default();
+        let mut settings = at(Device);
+        assert_eq!(press(&mut settings, &config, Enter), Outcome::ListDevices);
+        press(&mut settings, &config, Down);
+        settings.devices(&config, Some(vec![]));
+        assert!(matches!(settings.focus, Focus::Rows));
     }
 
     #[test]

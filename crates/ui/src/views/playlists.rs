@@ -66,8 +66,9 @@ pub struct PlaylistsPage {
     entries_retry: Option<Instant>,
     /// Moves shown but not yet written.
     ///
-    /// A bound playlist's write rewrites the queue, which a held key would repeat.
+    /// Each bound edit also reads the full playlist to reconcile the queue.
     pending: Option<Pending>,
+    edits: Vec<PlaylistId>,
     /// An entry was removed and the entries are not read since: the next removal or move
     /// waits for the read, as the indices shown are those before the removal.
     removed: bool,
@@ -133,6 +134,22 @@ impl PlaylistsPage {
         self.entries_stale = true;
     }
 
+    pub fn edit_started(&mut self, id: PlaylistId) {
+        self.edits.push(id);
+        if self.asked == Some(id) {
+            self.entries_seq += 1;
+        }
+    }
+
+    pub fn edit_finished(&mut self, id: PlaylistId) {
+        if let Some(at) = self.edits.iter().position(|&editing| editing == id) {
+            self.edits.swap_remove(at);
+        }
+        if self.asked == Some(id) {
+            self.entries_stale = true;
+        }
+    }
+
     pub fn retry_due(&mut self, now: Instant) -> bool {
         let list = self.list_retry.take_if(|at| *at <= now).is_some();
         let entries = self.entries_retry.take_if(|at| *at <= now).is_some();
@@ -155,6 +172,7 @@ impl PlaylistsPage {
         if let Some(id) = selected
             && shown
             && self.pending.is_none()
+            && !self.edits.contains(&id)
             && (self.entries_stale || self.asked != Some(id))
         {
             self.entries_retry = None;
@@ -199,7 +217,7 @@ impl PlaylistsPage {
 
     /// Takes the entries read by request `seq` when it is the latest.
     pub fn entries_read(&mut self, seq: u64, id: PlaylistId, read: EntriesRead, now: Instant) {
-        if seq != self.entries_seq || self.pending.is_some() {
+        if seq != self.entries_seq || self.pending.is_some() || self.edits.contains(&id) {
             return;
         }
         let (entries, total) = match read {
@@ -804,6 +822,16 @@ mod tests {
         assert_eq!(page.settle(Some(start)), None, "keys not yet at rest");
         let write = page.settle(Some(start + MOVE_SETTLE));
         assert_eq!(write, Some(Command::MoveEntry { id, entry: EntryId(1), to: 2 }));
+        page.edit_started(id);
+        page.entries_read(
+            seq,
+            id,
+            EntriesRead::Found(entries(&[1, 2, 3]), Total::default()),
+            start,
+        );
+        assert_eq!(order(&page), [2, 3, 1]);
+        assert!(page.take_requests(true).is_empty());
+        page.edit_finished(id);
         assert!(matches!(page.take_requests(true)[..], [Request::Entries { .. }]), "read again");
     }
 }

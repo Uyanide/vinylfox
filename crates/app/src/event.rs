@@ -23,6 +23,8 @@ use ui::rows::TrackRow;
 
 #[derive(Debug)]
 pub enum AppEvent {
+    Stored(Box<Result<crate::action::Reply>>),
+    Devices(u64, Option<Vec<engine::OutputDevice>>),
     Key(KeyEvent),
     /// Pointer moves and clicks; motion arrives without a button held too.
     Mouse(MouseEvent),

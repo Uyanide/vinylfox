@@ -252,13 +252,18 @@ impl Player {
         self.heard_position()?.bitrate_kbps
     }
 
+    pub(crate) fn heard_token(&self) -> Option<Token> {
+        match &self.current {
+            Current::Running(Running { heard: Some(heard), .. }) => Some(heard.token),
+            _ => None,
+        }
+    }
+
     /// The engine's position while it is in the heard track; just past a gapless change it is
     /// in the next one before its `Started` arrives.
     fn heard_position(&self) -> Option<engine::Position> {
-        let Current::Running(Running { heard: Some(heard), .. }) = &self.current else {
-            return None;
-        };
-        self.engine.as_ref()?.position().filter(|position| position.token == heard.token)
+        let token = self.heard_token()?;
+        self.engine.as_ref()?.position().filter(|position| position.token == token)
     }
 
     /// What the engine measured on opening the current track, once it is heard.

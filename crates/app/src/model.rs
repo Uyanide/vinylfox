@@ -53,7 +53,7 @@ impl Model {
             self.asked = current.cloned();
             lookup.request(self.details_seq, self.asked.clone());
         }
-        if Some(session.source_writes()) != self.asked_total {
+        if !session.relinking() && Some(session.source_writes()) != self.asked_total {
             let (writes, tx) = (session.source_writes(), tx.clone());
             self.total_retry = None;
             if let Err(err) = session.total(move |total| {
@@ -116,7 +116,7 @@ impl Model {
             .map(|(_, value)| value);
         let duration = self
             .total
-            .filter(|(writes, _)| *writes == session.source_writes())
+            .filter(|(writes, _)| !session.relinking() && *writes == session.source_writes())
             .map(|(_, value)| value);
         View {
             config,

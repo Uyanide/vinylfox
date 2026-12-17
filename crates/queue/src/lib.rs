@@ -175,6 +175,12 @@ impl Queue {
     }
 
     pub fn state(&self) -> QueueState {
+        QueueState { entries: self.entries.clone(), ..self.state_without_entries() }
+    }
+
+    /// The cursors and deck still refer to the full source. Incremental saves can
+    /// retain its stored entries or supply them directly from a bound playlist.
+    pub fn state_without_entries(&self) -> QueueState {
         let current = self.current.as_ref().map(|pick| Current {
             track: pick.track.clone(),
             entry: match pick.origin {
@@ -183,7 +189,7 @@ impl Queue {
             },
         });
         QueueState {
-            entries: self.entries.clone(),
+            entries: Vec::new(),
             cursor: self.cursor,
             detached: self.detached,
             current,

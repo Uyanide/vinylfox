@@ -52,13 +52,13 @@ fn run(cli: Cli) -> Result<()> {
     panic::install();
     tracing::info!(data_dir = %paths.data_dir.display(), "started");
     let db = paths.data_dir.join(DB_FILE_NAME);
-    let store = store::Store::spawn(store::open(&db)?)?;
+    let conn = store::open(&db)?;
 
     #[cfg(debug_assertions)]
     if cli.debug_panic {
         spawn_debug_panic();
     }
-    app::run(store, &db, loaded.config, &paths.config_file)
+    app::run(conn, &db, loaded.config, &paths.config_file)
 }
 
 #[cfg(debug_assertions)]

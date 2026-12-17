@@ -1,15 +1,19 @@
+use crate::event::AppEvent;
 use anyhow::Result;
 use library::Library;
 use playback::session::Session;
-use queue::Repeat;
-use std::sync::Arc;
-use std::time::Duration;
-use store::{
-    StoreHandle,
-    playlists::{self, Refusal},
-};
+use provider::TrackRef;
+use queue::{EntryId, Repeat};
+use rusqlite::Connection;
+use std::collections::VecDeque;
+use std::sync::{Arc, mpsc::Sender};
+use std::time::{Duration, Instant};
+use store::playlists::{self, Entry, Playlist, PlaylistId, Refusal};
+use store::{StoreHandle, lost, refs};
 pub use ui::action::*;
 
+/// Delay before rereading a bound playlist after its edit committed.
+const PLAYLIST_RETRY_DELAY: Duration = Duration::from_secs(1);
 /// Distance one seek step moves.
 const SEEK_STEP: Duration = Duration::from_secs(5);
 /// Volume change per step, on the `0.0..=1.0` scale.
@@ -32,114 +36,321 @@ impl Effects {
         Self { playlists_changed: changed, details_changed: changed && favorites, feedback: None }
     }
 }
-pub(crate) fn run(
-    command: &mut Command,
-    session: &mut Session,
-    library: &Library,
-    store: &StoreHandle,
-) -> Result<Effects> {
-    match command {
-        Command::Playback(playback) => {
-            run_playback(*playback, session);
-        }
-        Command::Rescan => library.rescan(),
-        Command::ToggleFavorite => {
-            let Some(pick) = session.player().queue().current() else {
-                return Ok(Effects::default());
-            };
-            session.toggle_favorite(pick.track.clone())?;
-            return Ok(Effects::membership(true, true));
-        }
-        Command::Queue(edit) => match *edit {
-            QueueEdit::Pick(id) => session.pick(id),
-            QueueEdit::PlayNow(id) => session.play_next_now(id),
-            QueueEdit::Push(id) => session.push_entry(id),
-            QueueEdit::Remove(id) => session.remove_next(id),
-            QueueEdit::Skip(id) => session.skip(id),
-            QueueEdit::Clear => session.clear_queue(),
-        },
-        Command::PlayFilter { tracks, start, name } => {
-            session.play_filter(&tracks.0, *start, std::mem::take(name));
-        }
-        Command::PlaySearch { tracks, start, source } => {
-            session.play_search(std::mem::take(&mut tracks.0), *start, source.clone());
-        }
-        Command::PushTrack(track, info) => {
-            session.push_next(track.clone(), info.take().map(|snapshot| snapshot.0));
-        }
-        Command::SaveSmart { name, filter } => {
-            let (name, filter) = (name.clone(), Arc::clone(&filter.0));
-            let created = store.call(move |conn| {
-                playlists::create(conn, &name, Some(&filter)).map(|_| name.trim().to_owned())
-            })?;
-            return told(created, |name| Effects::playlists(Feedback::SmartSaved(name)));
-        }
-        Command::PlayPlaylist { id, start } => {
-            session.play_playlist(*id, *start)?;
-        }
-        Command::CreatePlaylist { name } => {
-            let name = name.clone();
-            let created = store.call(move |conn| {
-                playlists::create(conn, &name, None).map(|id| (id, name.trim().to_owned()))
-            })?;
-            return told(created, |(id, name)| Effects::playlists(Feedback::Created { id, name }));
-        }
-        Command::RenamePlaylist { id, name } => {
-            let (id, name) = (*id, name.clone());
-            let renamed = session.rename_playlist(id, name);
-            return told(renamed, |name| Effects::playlists(Feedback::Renamed(name)));
-        }
-        Command::DeletePlaylist { id, name } => {
-            let (id, name) = (*id, name.clone());
-            let deleted = session.delete_playlist(id);
-            return told(deleted.map(|()| name), |name| {
-                Effects::playlists(Feedback::Deleted(name))
-            });
-        }
-        Command::AddToPlaylist { id, name, tracks } => {
-            let (id, name, tracks) = (*id, name.clone(), Arc::clone(&tracks.0));
-            let added = session.edit_playlist(id, move |conn| {
-                let favorites = playlists::favorites(conn)? == id;
-                Ok((playlists::add(conn, id, &tracks)?, favorites))
-            });
-            return told(added, |(added, favorites)| Effects {
-                feedback: Some(Feedback::Added { name, added }),
-                ..Effects::membership(added.added > 0, favorites)
-            });
-        }
-        Command::RemoveEntry { id, entry } => {
-            let (id, entry) = (*id, *entry);
-            let removed = session.edit_playlist(id, move |conn| {
-                let favorites = playlists::favorites(conn)? == id;
-                Ok(Effects::membership(playlists::remove(conn, id, &[entry])?, favorites))
-            });
-            return told(removed, |effects| effects);
-        }
-        Command::MoveEntry { id, entry, to } => {
-            let (id, entry, to) = (*id, *entry, *to);
-            let moved =
-                session.edit_playlist(id, move |conn| playlists::move_entry(conn, id, entry, to));
-            return told(moved, |changed| Effects::membership(changed, false));
-        }
-        Command::Relink { lost, to } => {
-            let (lost, to) = (*lost, *to);
-            let moved = session.relink(lost, to)?;
-            let feedback = if moved { Feedback::Relinked } else { Feedback::RelinkRefused };
-            return Ok(Effects { feedback: Some(feedback), ..Effects::membership(moved, true) });
-        }
-    }
-    Ok(Effects::default())
+
+enum Job {
+    Play(PlaylistId, Option<EntryId>),
+    Create(String, Option<SmartFilter>),
+    Rename(PlaylistId, String),
+    Delete(PlaylistId, String),
+    Add(PlaylistId, String, PlaylistTracks),
+    Remove(PlaylistId, EntryId),
+    Move(PlaylistId, EntryId, usize),
+    Toggle(TrackRef),
+    Relink(i64, i64),
+    Refresh(PlaylistId),
 }
 
-fn told<T>(result: Result<T>, done: impl FnOnce(T) -> Effects) -> Result<Effects> {
-    match result {
-        Ok(value) => Ok(done(value)),
-        Err(err) => match err.downcast_ref::<Refusal>() {
-            Some(&refusal) => {
-                Ok(Effects { feedback: Some(Feedback::Refused(refusal)), ..Effects::default() })
+type Refresh = Option<(PlaylistId, Result<Vec<Entry>>)>;
+
+#[derive(Debug)]
+pub(crate) enum Reply {
+    Done(Feedback),
+    Start(Playlist, Vec<Entry>, Option<EntryId>),
+    Renamed(PlaylistId, String),
+    Deleted(PlaylistId, String),
+    Edited(Effects, Refresh),
+    Relinked(Option<(i64, i64)>, Refresh),
+}
+
+impl Job {
+    fn retarget(&mut self, from: &TrackRef, to: &TrackRef) {
+        match self {
+            Self::Toggle(track) if track == from => *track = to.clone(),
+            Self::Add(_, _, tracks) if tracks.iter().any(|(t, _)| t == from) => {
+                for (track, info) in Arc::make_mut(tracks) {
+                    if track == from {
+                        *track = to.clone();
+                        *info = None;
+                    }
+                }
             }
-            None => Err(err),
-        },
+            _ => {}
+        }
+    }
+
+    fn run(self, db: &mut Connection, bound: Option<PlaylistId>) -> Result<Reply> {
+        let (effects, affected) = match self {
+            Self::Play(id, start) => {
+                return Ok(Reply::Start(
+                    playlists::get(db, id)?,
+                    playlists::entries(db, id)?,
+                    start,
+                ));
+            }
+            Self::Create(name, filter) => {
+                let id = playlists::create(db, &name, filter.as_ref().map(|f| f.0.as_ref()))?;
+                let name = name.trim().to_owned();
+                return Ok(Reply::Done(if filter.is_some() {
+                    Feedback::SmartSaved(name)
+                } else {
+                    Feedback::Created { id, name }
+                }));
+            }
+            Self::Rename(id, name) => {
+                return Ok(Reply::Renamed(id, playlists::rename(db, id, &name)?));
+            }
+            Self::Delete(id, name) => {
+                playlists::delete(db, id)?;
+                return Ok(Reply::Deleted(id, name));
+            }
+            Self::Add(id, name, tracks) => {
+                let favorites = playlists::favorites(db)? == id;
+                let added = playlists::add(db, id, &tracks)?;
+                (
+                    Effects {
+                        feedback: Some(Feedback::Added { name, added }),
+                        ..Effects::membership(added.added > 0, favorites)
+                    },
+                    Some(id),
+                )
+            }
+            Self::Remove(id, entry) => {
+                let favorites = playlists::favorites(db)? == id;
+                (Effects::membership(playlists::remove(db, id, &[entry])?, favorites), Some(id))
+            }
+            Self::Move(id, entry, to) => {
+                (Effects::membership(playlists::move_entry(db, id, entry, to)?, false), Some(id))
+            }
+            Self::Toggle(track) => {
+                let id = playlists::favorites(db)?;
+                let on = !playlists::is_favorite(db, &track)?;
+                playlists::set_favorite(db, &track, None, on)?;
+                (Effects::membership(true, true), Some(id))
+            }
+            Self::Relink(from, to) => {
+                let moved = lost::relink(db, from, to)?;
+                let refresh = bound.filter(|_| moved).map(|id| (id, playlists::entries(db, id)));
+                return Ok(Reply::Relinked(moved.then_some((from, to)), refresh));
+            }
+            Self::Refresh(id) => {
+                return Ok(Reply::Edited(
+                    Effects::default(),
+                    Some((id, playlists::entries(db, id))),
+                ));
+            }
+        };
+        // The mutation committed. A failed read can be retried independently.
+        let refresh = bound
+            .filter(|_| effects.playlists_changed && bound == affected)
+            .map(|id| (id, playlists::entries(db, id)));
+        Ok(Reply::Edited(effects, refresh))
+    }
+}
+
+enum Pending {
+    Start { cancelled: bool },
+    Edit(PlaylistId),
+    Other,
+}
+
+/// Only the head can establish a binding. A different source chosen while an edit
+/// runs can break that binding, but cannot rebind the same list before the reply.
+#[derive(Default)]
+pub(crate) struct Commands {
+    queue: VecDeque<Job>,
+    pending: Option<Pending>,
+    retry: Option<(PlaylistId, Instant)>,
+}
+
+impl Commands {
+    pub fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn cancel_start(&mut self) {
+        self.queue.retain(|job| !matches!(job, Job::Play(..)));
+        if let Some(Pending::Start { cancelled }) = &mut self.pending {
+            *cancelled = true;
+        }
+    }
+
+    pub fn run(
+        &mut self,
+        command: Command,
+        session: &mut Session,
+        library: &Library,
+        ui: &mut ui::Ui,
+    ) {
+        if matches!(
+            command,
+            Command::PlayPlaylist { .. }
+                | Command::PlayFilter { .. }
+                | Command::PlaySearch { .. }
+                | Command::Queue(QueueEdit::Pick(_) | QueueEdit::PlayNow(_) | QueueEdit::Clear)
+                | Command::Playback(
+                    Playback::PlayPause
+                        | Playback::Next
+                        | Playback::Previous
+                        | Playback::SeekBackward
+                        | Playback::SeekForward
+                        | Playback::SeekTo(_)
+                )
+        ) {
+            self.cancel_start();
+        }
+        let job = match command {
+            Command::Playback(playback) => return run_playback(playback, session),
+            Command::Rescan => return library.rescan(),
+            Command::ToggleFavorite => {
+                let Some(pick) = session.player().queue().current() else { return };
+                Job::Toggle(pick.track.clone())
+            }
+            Command::Queue(edit) => {
+                return match edit {
+                    QueueEdit::Pick(id) => session.pick(id),
+                    QueueEdit::PlayNow(id) => session.play_next_now(id),
+                    QueueEdit::Push(id) => session.push_entry(id),
+                    QueueEdit::Remove(id) => session.remove_next(id),
+                    QueueEdit::Skip(id) => session.skip(id),
+                    QueueEdit::Clear => session.clear_queue(),
+                };
+            }
+            Command::PlayFilter { tracks, start, name } => {
+                return session.play_filter(&tracks.0, start, name);
+            }
+            Command::PlaySearch { tracks, start, source } => {
+                return session.play_search(tracks.0, start, source);
+            }
+            Command::PushTrack(track, info) => {
+                session.push_next(track, info.map(|s| s.0));
+                return;
+            }
+            Command::SaveSmart { name, filter } => Job::Create(name, Some(filter)),
+            Command::CreatePlaylist { name } => Job::Create(name, None),
+            Command::PlayPlaylist { id, start } => Job::Play(id, start),
+            Command::RenamePlaylist { id, name } => Job::Rename(id, name),
+            Command::DeletePlaylist { id, name } => Job::Delete(id, name),
+            Command::AddToPlaylist { id, name, tracks } => Job::Add(id, name, tracks.0),
+            Command::RemoveEntry { id, entry } => Job::Remove(id, entry),
+            Command::MoveEntry { id, entry, to } => Job::Move(id, entry, to),
+            Command::Relink { lost, to } => Job::Relink(lost, to),
+        };
+        if let Job::Move(id, ..) | Job::Remove(id, ..) = job {
+            ui.edit_started(id);
+        }
+        self.queue.push_back(job);
+    }
+
+    pub fn dispatch(
+        &mut self,
+        session: &mut Session,
+        store: &StoreHandle,
+        tx: &Sender<AppEvent>,
+        now: Instant,
+    ) {
+        if self.busy() {
+            return;
+        }
+        let bound = session.bound();
+        let job = if let Some(job) = self.queue.pop_front() {
+            job
+        } else if let Some((id, _)) = self.retry.take_if(|(_, at)| *at <= now)
+            && bound == Some(id)
+        {
+            Job::Refresh(id)
+        } else {
+            return;
+        };
+        self.pending = Some(match job {
+            Job::Play(..) => Pending::Start { cancelled: false },
+            Job::Relink(..) => {
+                session.begin_relink();
+                Pending::Other
+            }
+            Job::Move(id, ..) | Job::Remove(id, ..) => Pending::Edit(id),
+            _ => Pending::Other,
+        });
+        let events = tx.clone();
+        if let Err(err) = store.submit(move |db| {
+            let _ = events.send(AppEvent::Stored(Box::new(job.run(db, bound))));
+        }) {
+            let _ = tx.send(AppEvent::Stored(Box::new(Err(err))));
+        }
+    }
+
+    pub fn complete(
+        &mut self,
+        result: Result<Reply>,
+        session: &mut Session,
+        ui: Option<&mut ui::Ui>,
+        now: Instant,
+    ) -> Result<Effects> {
+        match self.pending.take().expect("one reply per command") {
+            Pending::Start { cancelled: true } => return Ok(Effects::default()),
+            Pending::Edit(id) => {
+                if let Some(ui) = ui {
+                    ui.edit_finished(id);
+                }
+            }
+            _ => {}
+        }
+        Ok(match result {
+            Err(err) => {
+                if session.relinking() {
+                    session.finish_relink(None);
+                }
+                let Some(&refusal) = err.downcast_ref::<Refusal>() else { return Err(err) };
+                Effects { feedback: Some(Feedback::Refused(refusal)), ..Effects::default() }
+            }
+            Ok(Reply::Start(list, entries, start)) => {
+                session.start_playlist(list, entries, start);
+                self.retry = None;
+                Effects::default()
+            }
+            Ok(Reply::Done(feedback)) => Effects::playlists(feedback),
+            Ok(Reply::Renamed(id, name)) => {
+                session.renamed(id, &name);
+                Effects::playlists(Feedback::Renamed(name))
+            }
+            Ok(Reply::Deleted(id, name)) => {
+                session.deleted(id);
+                Effects::playlists(Feedback::Deleted(name))
+            }
+            Ok(Reply::Edited(effects, read)) => {
+                self.refresh(session, read, now);
+                effects
+            }
+            Ok(Reply::Relinked(moved, read)) => {
+                if let Some((from, to)) = moved {
+                    let (old, new) = (refs::local(from), refs::local(to));
+                    for job in &mut self.queue {
+                        job.retarget(&old, &new);
+                    }
+                    self.refresh(session, read, now);
+                }
+                session.finish_relink(moved);
+                let feedback =
+                    if moved.is_some() { Feedback::Relinked } else { Feedback::RelinkRefused };
+                Effects { feedback: Some(feedback), ..Effects::membership(moved.is_some(), true) }
+            }
+        })
+    }
+
+    fn refresh(&mut self, session: &mut Session, read: Refresh, now: Instant) {
+        if let Some((id, result)) = read
+            && session.bound() == Some(id)
+        {
+            match result {
+                Ok(entries) => {
+                    self.retry = None;
+                    session.refresh_playlist(id, entries);
+                }
+                Err(err) => {
+                    tracing::warn!("cannot refresh bound playlist {id:?}: {err:#}");
+                    self.retry = Some((id, now + PLAYLIST_RETRY_DELAY));
+                }
+            }
+        }
     }
 }
 
@@ -198,8 +409,8 @@ mod tests {
     use playback::player::Player;
 
     #[test]
-    fn only_applied_edits_refresh_views() -> Result<()> {
-        let mut db = rusqlite::Connection::open_in_memory()?;
+    fn playlist_start_and_edits_follow_the_live_binding() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
         store::migrate(&mut db, store::MIGRATIONS)?;
         let id = playlists::favorites(&db)?;
         let store = store::Store::spawn(db)?;
@@ -213,10 +424,75 @@ mod tests {
             fastrand::Rng::new(),
         );
         let mut session = Session::restore(player, handle.clone())?;
+        let mut commands = Commands::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let finish = |commands: &mut Commands, session: &mut Session| -> Result<()> {
+            let AppEvent::Stored(reply) = rx.recv_timeout(Duration::from_secs(2))? else {
+                panic!()
+            };
+            commands.complete(*reply, session, None, Instant::now())?;
+            Ok(())
+        };
+        let add = |name: &str| {
+            Job::Add(
+                id,
+                String::new(),
+                Arc::from([(TrackRef { provider: "remote".into(), id: name.into() }, None)]),
+            )
+        };
+        commands.queue.extend([Job::Play(id, None), add("a"), add("b")]);
+        for _ in 0..2 {
+            commands.dispatch(&mut session, &handle, &tx, Instant::now());
+            finish(&mut commands, &mut session)?;
+        }
+        assert_eq!(session.player().queue().entries().len(), 1);
+        commands.dispatch(&mut session, &handle, &tx, Instant::now());
+        session.clear_queue();
+        finish(&mut commands, &mut session)?;
+        assert!(session.player().queue().is_empty());
+        assert_eq!(handle.call(move |db| playlists::entries(db, id))??.len(), 2);
+        commands.queue.push_back(Job::Play(id, None));
+        commands.dispatch(&mut session, &handle, &tx, Instant::now());
+        commands.cancel_start();
+        finish(&mut commands, &mut session)?;
+        assert!(session.bound().is_none());
+        store.close();
+        Ok(())
+    }
+
+    #[test]
+    fn only_applied_edits_refresh_views() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        store::migrate(&mut db, store::MIGRATIONS)?;
+        let id = playlists::favorites(&db)?;
         let settings = library::Settings { roots: vec![], separators: vec![] };
         let (library, _task) =
-            Library::prepare(handle.clone(), std::path::Path::new(""), &settings, |_| true)?;
-        let mut execute = |mut command| run(&mut command, &mut session, &library, &handle);
+            Library::prepare(&mut db, std::path::Path::new(""), &settings, |_| true)?;
+        let store = store::Store::spawn(db)?;
+        let handle = store.handle();
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let player = Player::new(
+            None,
+            Default::default(),
+            runtime.handle().clone(),
+            Arc::new(|_| panic!()),
+            fastrand::Rng::new(),
+        );
+        let mut session = Session::restore(player, handle.clone())?;
+        let mut commands = Commands::default();
+        let local: Arc<dyn provider::Provider> =
+            Arc::new(library::local::LocalProvider::new(Connection::open_in_memory()?));
+        let providers = playback::player::Providers::from([(local.id(), local)]);
+        let mut ui = ui::Ui::new(&config::Config::default(), None, &providers);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut execute = |command| {
+            commands.run(command, &mut session, &library, &mut ui);
+            commands.dispatch(&mut session, &handle, &tx, Instant::now());
+            let AppEvent::Stored(reply) = rx.recv_timeout(Duration::from_secs(2)).unwrap() else {
+                panic!()
+            };
+            commands.complete(*reply, &mut session, Some(&mut ui), Instant::now())
+        };
         let created = execute(Command::CreatePlaylist { name: "list".into() })?;
         assert!(created.playlists_changed && !created.details_changed);
         let refused = execute(Command::DeletePlaylist { id, name: String::new() })?;

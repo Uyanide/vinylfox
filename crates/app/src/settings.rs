@@ -22,12 +22,6 @@ pub fn replaygain(config: &config::ReplayGainConfig) -> engine::ReplayGainSettin
     }
 }
 
-pub fn devices(ui: &mut Ui, config: &Config) {
-    let devices =
-        engine::devices(None).inspect_err(|err| tracing::warn!("cannot list devices: {err}")).ok();
-    ui.devices(config, devices);
-}
-
 pub fn save(
     (config, path): (&mut Config, &Path),
     setting: Setting,

@@ -102,6 +102,26 @@ fn restart_restores_paused_with_everything_in_place() {
 }
 
 #[test]
+fn seek_during_relink_survives_a_due_tick() {
+    let library = library();
+    let mut rig = session(&library);
+    rig.player.play_snapshot(snapshot(tracks(&library, &["3.flac", "2.flac"])), None);
+    rig.render(CHUNK);
+    let to = Duration::from_millis(100);
+    rig.player.begin_relink();
+    rig.player.seek(to);
+    rig.player.tick(std::time::Instant::now() + Duration::from_secs(60));
+    rig.player.finish_relink(None);
+    let saved = || library.store().call(|db| state::load(db)).unwrap().unwrap().position;
+    assert_eq!(saved(), to);
+    rig.player.begin_relink();
+    rig.player.seek(to);
+    rig.player.next();
+    rig.player.finish_relink(None);
+    assert_eq!(saved(), Duration::ZERO);
+}
+
+#[test]
 fn seek_before_a_restored_track_starts_moves_its_start() {
     let library = library();
     let mut rig = session(&library);
@@ -235,13 +255,19 @@ fn relinking_a_queued_track_moves_the_queue() {
     rig.player.stop();
     library.remove("1.flac");
     let (from, to) = (gone.id.parse().unwrap(), other.id.parse().unwrap());
-    assert!(rig.player.relink(from, to).unwrap());
+    rig.player.begin_relink();
+    assert!(library.store().call(move |db| store::lost::relink(db, from, to)).unwrap().unwrap());
+    // The writer has committed, but the main loop still sees the old track.
+    rig.player.push_next(gone, None);
+    rig.player.finish_relink(Some((from, to)));
     let named = |rig: &Rig<Session>| -> Vec<TrackRef> {
         player(rig).queue().state().entries.into_iter().map(|entry| entry.track).collect()
     };
     assert_eq!(named(&rig), [other.clone(), other.clone()]);
     quit(rig);
-    assert_eq!(named(&session(&library)), [other.clone(), other]);
+    let restored = session(&library);
+    assert_eq!(player(&restored).queue().state().stack, std::slice::from_ref(&other));
+    assert_eq!(named(&restored), [other.clone(), other]);
 }
 
 #[test]
@@ -333,8 +359,7 @@ fn previous_restarts_a_track_well_under_way() {
 #[ignore = "timing bars hold in release builds only"]
 #[allow(clippy::print_stdout, reason = "reports the measured timings")]
 fn reorder_benchmark() {
-    // The Playlists page writes a run of moves once their keys rest; the write of a bound
-    // playlist rewrites the queue, a pause past this reads as a hang.
+    // Each run includes both the playlist edit and persistence of the bound queue.
     const PAUSE_LIMIT: Duration = Duration::from_millis(500);
     const RUNS: u32 = 10;
     for size in [5_000, 50_000] {

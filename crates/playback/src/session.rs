@@ -4,6 +4,9 @@
 //! List changes are written at once; position and cursors at most every
 //! `STATE_FLUSH_INTERVAL`, and on pause, seek, stop and shutdown.
 
+#[cfg(any(test, feature = "test-support"))]
+mod blocking;
+
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -14,8 +17,7 @@ use provider::TrackRef;
 use queue::{Changes, EntryId, Queue, Repeat, SourceEntry, StackId};
 use rusqlite::Connection;
 use store::StoreHandle;
-use store::lost;
-use store::playlists::{self, Entry, Kind, PlaylistId};
+use store::playlists::{self, Entry, Kind, Playlist, PlaylistId};
 use store::refs::{self, TrackInfo};
 
 /// Longest a change of position or cursor waits to be written; what `kill -9` can lose.
@@ -24,7 +26,46 @@ const STATE_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 /// Snapshots of tracks of other providers, stored with their refs on first write.
 type Snapshots = HashMap<TrackRef, TrackInfo>;
 
+pub struct Restore {
+    saved: Saved,
+    unreadable: bool,
+}
+
+impl Restore {
+    pub fn load(conn: &Connection) -> Self {
+        match Self::read(conn) {
+            Ok(saved) => Self { saved, unreadable: false },
+            Err(err) => {
+                tracing::warn!("cannot read the saved playback state, starting afresh: {err:#}");
+                Self { saved: Saved::default(), unreadable: true }
+            }
+        }
+    }
+
+    fn read(conn: &Connection) -> Result<Saved> {
+        let mut saved = state::load(conn)?;
+        if let Some(Source::Playlist { id, name }) = &mut saved.source {
+            match playlists::get(conn, *id) {
+                Ok(list) => *name = list.name,
+                Err(error) if error.downcast_ref() == Some(&playlists::Refusal::NoSuchPlaylist) => {
+                    saved.source = Some(Source::Deleted { name: name.take().unwrap_or_default() })
+                }
+                Err(error) => tracing::warn!("cannot verify playlist binding: {error:#}"),
+            }
+        }
+        Ok(saved)
+    }
+}
+
+#[derive(Default)]
+struct Deferred {
+    playlist: Option<PlaylistId>,
+    snapshots: Snapshots,
+    seek: Option<(engine::Token, Duration)>,
+}
+
 pub struct Session {
+    deferred: Option<Deferred>,
     player: Player,
     store: StoreHandle,
     source: Option<Source>,
@@ -38,31 +79,8 @@ pub struct Session {
 }
 
 impl Session {
-    /// Restores the saved state into `player`, paused; a store that never saved has nothing
-    /// to restore, and one that cannot be read restores the defaults.
-    pub fn restore(mut player: Player, store: StoreHandle) -> Result<Self> {
-        let (saved, unreadable) = match store.call(|conn| {
-            let mut saved = state::load(conn)?;
-            if let Some(Source::Playlist { id, name }) = &mut saved.source {
-                match playlists::get(conn, *id) {
-                    Ok(list) => *name = list.name,
-                    Err(error)
-                        if error.downcast_ref() == Some(&playlists::Refusal::NoSuchPlaylist) =>
-                    {
-                        saved.source =
-                            Some(Source::Deleted { name: name.take().unwrap_or_default() })
-                    }
-                    Err(error) => tracing::warn!("cannot verify playlist binding: {error:#}"),
-                }
-            }
-            anyhow::Ok(saved)
-        })? {
-            Ok(saved) => (saved, false),
-            Err(err) => {
-                tracing::warn!("cannot read the saved playback state, starting afresh: {err:#}");
-                (Saved::default(), true)
-            }
-        };
+    pub fn from_saved(mut player: Player, store: StoreHandle, data: Restore) -> Self {
+        let Restore { saved, unreadable } = data;
         if let Some(engine) = player.engine() {
             engine.set_volume(saved.volume);
         }
@@ -72,7 +90,8 @@ impl Session {
             queue.mark_all_changed();
         }
         player.restore(queue, saved.position);
-        Ok(Self {
+        Self {
+            deferred: None,
             player,
             store,
             source: saved.source,
@@ -80,21 +99,23 @@ impl Session {
             flushed: Instant::now(),
             dirty: false,
             source_writes: 1,
-        })
+        }
     }
 
-    /// Plays a playlist: a list (Favorites included) binds the queue, so its edits reach it;
-    /// a smart playlist plays as a snapshot.
-    pub fn play_playlist(&mut self, id: PlaylistId, start: Option<EntryId>) -> Result<()> {
-        let (playlist, entries) = self.store.call(move |conn| {
-            anyhow::Ok((playlists::get(conn, id)?, playlists::entries(conn, id)?))
-        })??;
+    pub fn start_playlist(
+        &mut self,
+        playlist: Playlist,
+        entries: Vec<Entry>,
+        start: Option<EntryId>,
+    ) {
+        let id = playlist.id;
         let source = match playlist.kind {
             Kind::Smart(_) => Source::Smart { id, name: playlist.name.unwrap_or_default() },
             Kind::Favorites | Kind::Normal => Source::Playlist { id, name: playlist.name },
         };
-        self.start(entries, start, Some(source));
-        Ok(())
+        self.source = Some(source);
+        self.player.play_source(playlist_source(entries), start);
+        self.write_source();
     }
 
     /// Plays entries nothing keeps in step, from no source the header can name.
@@ -136,80 +157,50 @@ impl Session {
         self.write(&snapshots, None);
     }
 
-    /// Runs a playlist change; when it is the bound playlist, its new entries reach the queue.
-    pub fn edit_playlist<R: Send + 'static>(
-        &mut self,
-        id: PlaylistId,
-        edit: impl FnOnce(&mut Connection) -> Result<R> + Send + 'static,
-    ) -> Result<R> {
-        let bound = self.bound() == Some(id);
-        let (result, entries) = self.store.call(move |conn| {
-            let result = edit(conn)?;
-            let entries = bound.then(|| playlists::entries(conn, id)).transpose()?;
-            anyhow::Ok((result, entries))
-        })??;
-        if let Some(entries) = entries {
-            let (source, snapshots) = split(entries);
-            self.player.update_source(source);
-            self.save_changes(&snapshots);
+    pub fn refresh_playlist(&mut self, id: PlaylistId, entries: Vec<Entry>) {
+        if self.bound() == Some(id) {
+            self.player.update_source(playlist_source(entries));
+            self.write_source();
         }
-        Ok(result)
     }
 
-    /// Likes `track` if it is not in Favorites, else unlikes it; returns whether it is in now.
-    pub fn toggle_favorite(&mut self, track: TrackRef) -> Result<bool> {
-        let favorites = self.store.call(|conn| playlists::favorites(conn))??;
-        self.edit_playlist(favorites, move |conn| {
-            let on = !playlists::is_favorite(conn, &track)?;
-            playlists::set_favorite(conn, &track, None, on)?;
-            Ok(on)
-        })
-    }
-
-    /// Renames a playlist; when it is the bound one, the queue's source takes the new name.
-    pub fn rename_playlist(&mut self, id: PlaylistId, name: String) -> Result<String> {
-        let name = self.store.call(move |conn| playlists::rename(conn, id, &name))??;
+    pub fn renamed(&mut self, id: PlaylistId, name: &str) {
         if let Some(Source::Playlist { id: bound, name: shown }) = &mut self.source
             && *bound == id
         {
-            *shown = Some(name.clone());
+            *shown = Some(name.to_owned());
             self.write(&Snapshots::new(), None);
         }
-        Ok(name)
     }
 
-    /// Deletes a playlist; when it is the bound one, the queue plays on unbound under its name.
-    pub fn delete_playlist(&mut self, id: PlaylistId) -> Result<()> {
-        self.store.call(move |conn| playlists::delete(conn, id))??;
+    pub fn deleted(&mut self, id: PlaylistId) {
         if let Some(Source::Playlist { id: bound, name }) = &self.source
             && *bound == id
         {
             self.source = Some(Source::Deleted { name: name.clone().unwrap_or_default() });
             self.write(&Snapshots::new(), None);
         }
-        Ok(())
     }
 
-    /// Moves every reference of lost library track `lost` to `to`, the queue's included; the
-    /// bound playlist's entries reach the queue, as it may have lost one.
-    pub fn relink(&mut self, lost: i64, to: i64) -> Result<bool> {
-        let bound = self.bound();
-        let (moved, entries) = self.store.call(move |conn| {
-            let moved = lost::relink(conn, lost, to)?;
-            let entries =
-                bound.filter(|_| moved).map(|id| playlists::entries(conn, id)).transpose()?;
-            anyhow::Ok((moved, entries))
-        })??;
-        if !moved {
-            return Ok(false);
+    /// Saving an old track id after the store has retargeted it would drop its references.
+    pub fn begin_relink(&mut self) {
+        debug_assert!(self.deferred.is_none());
+        self.deferred = Some(Deferred::default());
+    }
+
+    pub fn relinking(&self) -> bool {
+        self.deferred.is_some()
+    }
+
+    pub fn finish_relink(&mut self, moved: Option<(i64, i64)>) {
+        if let Some((lost, to)) = moved {
+            self.player.retarget(&refs::local(lost), &refs::local(to));
         }
-        self.player.retarget(&refs::local(lost), &refs::local(to));
-        let (source, snapshots) = entries.map(split).unzip();
-        if let Some(source) = source {
-            self.player.update_source(source);
-        }
-        self.write(&snapshots.unwrap_or_default(), None);
-        Ok(true)
+        let deferred = self.deferred.take().expect("relink started");
+        let position = deferred
+            .seek
+            .and_then(|(token, to)| (self.player.heard_token() == Some(token)).then_some(to));
+        self.persist(&deferred.snapshots, position, deferred.playlist);
     }
 
     pub fn push_next(&mut self, track: TrackRef, info: Option<TrackInfo>) -> StackId {
@@ -339,13 +330,10 @@ impl Session {
         }
     }
 
-    /// Writes the final state and waits for it; dropping the player stops the engine.
+    /// Store::close drains this final write before releasing the connection.
     pub fn shutdown(mut self) -> Player {
-        let write = self.build(&Snapshots::new(), None);
-        match self.store.call(move |conn| state::save(conn, &write)) {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) | Err(err) => tracing::warn!("cannot save playback state: {err:#}"),
-        }
+        debug_assert!(!self.relinking());
+        self.write(&Snapshots::new(), None);
         self.player
     }
 
@@ -357,7 +345,7 @@ impl Session {
         self.source.as_ref()
     }
 
-    fn bound(&self) -> Option<PlaylistId> {
+    pub fn bound(&self) -> Option<PlaylistId> {
         self.source.as_ref().and_then(Source::bound)
     }
 
@@ -388,10 +376,39 @@ impl Session {
         }
     }
 
+    /// Only a fresh playlist read can supply the saved entries directly. A restored
+    /// binding can carry a different snapshot if an edit committed before a crash.
+    fn write_source(&mut self) {
+        let bound = self.bound();
+        if let Some(deferred) = &mut self.deferred {
+            deferred.playlist = bound;
+            return;
+        }
+        self.persist(&Snapshots::new(), None, bound);
+    }
+
     fn write(&mut self, snapshots: &Snapshots, position: Option<Duration>) {
-        let write = self.build(snapshots, position);
+        if let Some(deferred) = &mut self.deferred {
+            deferred.snapshots.extend(snapshots.clone());
+            // Loading and parked tracks already carry their target in Player. A
+            // heard track can change before the engine reports the seek.
+            if let Some(to) = position {
+                deferred.seek = self.player.heard_token().map(|token| (token, to));
+            }
+            return;
+        }
+        self.persist(snapshots, position, None);
+    }
+
+    fn persist(
+        &mut self,
+        snapshots: &Snapshots,
+        position: Option<Duration>,
+        playlist: Option<PlaylistId>,
+    ) {
+        let write = self.build(snapshots, position, playlist.is_some());
         let submitted = self.store.submit(move |conn| {
-            if let Err(err) = state::save(conn, &write) {
+            if let Err(err) = state::persist(conn, &write, playlist) {
                 tracing::warn!("cannot save playback state: {err:#}");
             }
         });
@@ -403,16 +420,22 @@ impl Session {
     }
 
     /// The state to write, with the lists that changed since the last one.
-    fn build(&mut self, snapshots: &Snapshots, position: Option<Duration>) -> Write {
+    fn build(
+        &mut self,
+        snapshots: &Snapshots,
+        position: Option<Duration>,
+        copy_playlist: bool,
+    ) -> Write {
         let changes = self.player.take_changes();
         self.source_writes += u64::from(changes.entries);
-        let state = self.player.queue().state();
+        let queue = self.player.queue();
+        let state = queue.state_without_entries();
         let info = |track: &TrackRef| snapshots.get(track).cloned();
         let (deck_cursor, deck_detached) =
             state.deck.as_ref().map_or((None, false), |deck| (deck.cursor, deck.detached));
         Write {
-            entries: changes.entries.then(|| {
-                state.entries.iter().map(|entry| (entry.clone(), info(&entry.track))).collect()
+            entries: (changes.entries && !copy_playlist).then(|| {
+                queue.entries().iter().map(|entry| (entry.clone(), info(&entry.track))).collect()
             }),
             stack: changes
                 .stack
@@ -434,6 +457,10 @@ impl Session {
             source: self.source.clone(),
         }
     }
+}
+
+fn playlist_source(entries: Vec<Entry>) -> Vec<SourceEntry> {
+    entries.into_iter().map(|entry| SourceEntry { id: entry.id, track: entry.track }).collect()
 }
 
 /// Source entries and the snapshots that came with them.

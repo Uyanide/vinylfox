@@ -12,6 +12,9 @@ workspace = true
 [lib]
 name = "playback"
 
+[features]
+test-support = []
+
 [dependencies]
 engine.workspace = true
 provider.workspace = true

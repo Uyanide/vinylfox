@@ -1,6 +1,6 @@
 //! Main loop and ordered shutdown.
 
-use crate::action::{self, Command};
+use crate::action::Commands;
 use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
 use crate::event::{self, AppEvent, QuitReason};
 use crate::reader::Lookup;
@@ -11,7 +11,7 @@ use engine::{Engine, OutputConfig};
 use library::Library;
 use library::local::LocalProvider;
 use playback::player::{self, Player, PlayerEvent, Providers};
-use playback::session::Session;
+use playback::session::{Restore, Session};
 use provider::Provider;
 use std::path::Path;
 use std::sync::Arc;
@@ -30,13 +30,16 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const RUNTIME_WORKERS: usize = 2;
 
 fn start_library(
-    store: StoreHandle,
+    mut conn: rusqlite::Connection,
     db: &Path,
     config: &config::LibraryConfig,
     tx: Sender<AppEvent>,
-) -> Result<(Library, crate::worker::Worker)> {
-    let (library, task) =
-        Library::prepare(store, db, &crate::settings::library_settings(config), move |event| {
+) -> Result<(Store, Library, crate::worker::Worker)> {
+    let (library, task) = Library::prepare(
+        &mut conn,
+        db,
+        &crate::settings::library_settings(config),
+        move |event| {
             tx.send(match event {
                 library::LibraryEvent::Changed { index, catalog } => {
                     AppEvent::LibraryChanged { index, catalog }
@@ -44,19 +47,29 @@ fn start_library(
                 library::LibraryEvent::Synced(report) => AppEvent::Synced(report),
             })
             .is_ok()
-        })?;
-    Ok((library, crate::worker::Worker::spawn("library", task)?))
+        },
+    )?;
+    let store = Store::spawn(conn)?;
+    let handle = store.handle();
+    Ok((store, library, crate::worker::Worker::spawn("library", move || task(handle))?))
 }
 
-pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Result<()> {
+pub fn run(
+    conn: rusqlite::Connection,
+    db: &Path,
+    config: Config,
+    config_file: &Path,
+) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(RUNTIME_WORKERS)
         .thread_name("tokio")
         .enable_all()
         .build()?;
-    let (library, thread) = start_library(store.handle(), db, &config.library, tx.clone())?;
+    let saved = Restore::load(&conn);
+    let (store, library, thread) = start_library(conn, db, &config.library, tx.clone())?;
     let stop = Arc::new(AtomicBool::new(false));
+    let mut commands = Commands::default();
     let mut session = None;
     let mut input = None;
     let mut reader = None;
@@ -67,11 +80,12 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
         let names = player::provider_names(&providers);
         let active = session.insert(start_playback(
             &store,
+            saved,
             providers.clone(),
             &config.playback,
             &runtime,
             &tx,
-        )?);
+        ));
 
         event::spawn_signals(&runtime, tx.clone())?;
         let tui = terminal.insert(terminal::enter()?);
@@ -95,18 +109,23 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
             (config, config_file),
             (&tx, &rx),
             active,
-            (&library, &handle),
+            (&library, &handle, &mut commands),
             &lookup,
         )
     })();
-    let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
+    let quitting = Instant::now();
     stop.store(true, Ordering::SeqCst);
     library.stop();
-    if let Some(input) = input {
-        input.finish(deadline);
-    }
     if let Some(tui) = terminal {
         terminal::release(tui);
+    }
+    terminal::restore();
+    if let Some(active) = &mut session {
+        drain(&mut commands, active, &store.handle(), &tx, &rx);
+    }
+    let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
+    if let Some(input) = input {
+        input.finish(deadline);
     }
     thread.finish(deadline);
     if let Some(reader) = reader {
@@ -115,8 +134,10 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
     // Dropping the player stops the engine.
     drop(session.map(Session::shutdown));
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
-    terminal::restore();
     store.close();
+    if quitting.elapsed() > crate::consts::QUIT_BUDGET {
+        tracing::warn!(elapsed = ?quitting.elapsed(), "shutdown exceeded its budget");
+    }
     match &result {
         Ok(reason) => tracing::info!("quit: {reason}"),
         Err(err) => tracing::error!("{err:#}"),
@@ -128,11 +149,12 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
 
 fn start_playback(
     store: &Store,
+    saved: Restore,
     providers: Providers,
     config: &PlaybackConfig,
     runtime: &Runtime,
     tx: &mpsc::Sender<AppEvent>,
-) -> Result<Session> {
+) -> Session {
     let engine_tx = tx.clone();
     let engine = Engine::start(
         &OutputConfig { device: config.device().map(str::to_owned), ..Default::default() },
@@ -151,7 +173,7 @@ fn start_playback(
     });
     let player =
         Player::new(engine, providers, runtime.handle().clone(), feed, fastrand::Rng::new());
-    Session::restore(player, store.handle())
+    Session::from_saved(player, store.handle(), saved)
 }
 
 fn event_loop(
@@ -160,15 +182,18 @@ fn event_loop(
     (mut config, config_file): (Config, &Path),
     (tx, rx): (&Sender<AppEvent>, &Receiver<AppEvent>),
     session: &mut Session,
-    (library, store): (&Library, &StoreHandle),
+    (library, store, commands): (&Library, &StoreHandle, &mut Commands),
     lookup: &Lookup,
 ) -> Result<QuitReason> {
     let mut dirty = true;
     let mut next_frame = Instant::now();
     let mut model = crate::model::Model::default();
     let mut shown_second = None;
+    let mut device_seq = 0;
+    let mut listing = false;
     let result = loop {
         let now = Instant::now();
+        commands.dispatch(session, store, tx, now);
         dirty |= model.rows.retry_due(now);
         model.refresh(session, lookup, tx, now);
         let second = session.player().position().map(|at| at.as_secs());
@@ -215,13 +240,42 @@ fn event_loop(
         if !matches!(event, Ok(AppEvent::Key(_) | AppEvent::Mouse(_)))
             && let Some(command) = ui.take_command(Some(now))
         {
-            if execute(command, session, library, store, ui, now) {
-                model.invalidate_details();
-            }
+            commands.run(command, session, library, ui);
             dirty = true;
         }
         match event {
             Ok(AppEvent::Resize) => dirty = true,
+            Ok(AppEvent::Stored(reply)) => {
+                match commands.complete(*reply, session, Some(ui), now) {
+                    Ok(effects) => {
+                        if let Some(feedback) = effects.feedback {
+                            ui.feedback(feedback, now);
+                        }
+                        if effects.playlists_changed {
+                            ui.playlists_changed();
+                        }
+                        if effects.details_changed {
+                            model.invalidate_details();
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!("store command failed: {err:#}");
+                        ui.notify(ui::strings::COMMAND_FAILED.to_owned(), Tone::Attention, now);
+                    }
+                }
+                dirty = true;
+            }
+            Ok(AppEvent::Devices(seq, devices)) => {
+                if seq == device_seq {
+                    listing = false;
+                    ui.devices(&config, devices);
+                    dirty = true;
+                } else if ui.waiting_for_devices() {
+                    lookup.devices(device_seq);
+                } else {
+                    listing = false;
+                }
+            }
             Ok(AppEvent::Searched(reply)) => {
                 ui.searched(reply, now);
                 dirty = true;
@@ -274,14 +328,16 @@ fn event_loop(
                 };
                 // What the UI holds back goes first: the key may act on its result.
                 if let Some(command) = ui.take_command(Some(now)) {
-                    if execute(command, session, library, store, ui, now) {
-                        model.invalidate_details();
-                    }
+                    commands.run(command, session, library, ui);
                     dirty = true;
                 }
                 match outcome {
                     Outcome::ListDevices => {
-                        crate::settings::devices(ui, &config);
+                        device_seq += 1;
+                        if !listing {
+                            listing = true;
+                            lookup.devices(device_seq);
+                        }
                         dirty = true;
                     }
                     Outcome::Save(setting, value) => {
@@ -299,9 +355,7 @@ fn event_loop(
                     Outcome::Quit => break Ok(QuitReason::Key),
                     Outcome::Redraw => dirty = true,
                     Outcome::Run(command) => {
-                        if execute(command, session, library, store, ui, now) {
-                            model.invalidate_details();
-                        }
+                        commands.run(command, session, library, ui);
                         dirty = true;
                     }
                     Outcome::Ignored => {}
@@ -323,34 +377,31 @@ fn event_loop(
         }
     };
     while let Some(command) = ui.take_command(None) {
-        execute(command, session, library, store, ui, Instant::now());
+        commands.run(command, session, library, ui);
     }
     result
 }
 
-/// Returns whether the current track details need refreshing.
-fn execute(
-    mut command: Command,
+fn drain(
+    commands: &mut Commands,
     session: &mut Session,
-    library: &Library,
     store: &StoreHandle,
-    ui: &mut Ui,
-    now: Instant,
-) -> bool {
-    match action::run(&mut command, session, library, store) {
-        Ok(effects) => {
-            if let Some(feedback) = effects.feedback {
-                ui.feedback(feedback, now);
-            }
-            if effects.playlists_changed {
-                ui.playlists_changed();
-            }
-            effects.details_changed
+    tx: &Sender<AppEvent>,
+    rx: &Receiver<AppEvent>,
+) {
+    commands.cancel_start();
+    loop {
+        commands.dispatch(session, store, tx, Instant::now());
+        if !commands.busy() {
+            break;
         }
-        Err(err) => {
-            tracing::warn!("{command:?} failed: {err:#}");
-            ui.notify(ui::strings::COMMAND_FAILED.to_owned(), Tone::Attention, now);
-            false
+        while let Ok(event) = rx.recv() {
+            if let AppEvent::Stored(reply) = event {
+                if let Err(err) = commands.complete(*reply, session, None, Instant::now()) {
+                    tracing::warn!("store command failed during shutdown: {err:#}");
+                }
+                break;
+            }
         }
     }
 }
@@ -391,10 +442,10 @@ mod tests {
             std::fs::copy(&fixture, root.join(format!("{index}.opus")))?;
         }
         let db = dir.path().join(crate::consts::DB_FILE_NAME);
-        let store = Store::spawn(store::open(&db)?)?;
+        let conn = store::open(&db)?;
         let config = config::LibraryConfig { roots: vec![root], ..Default::default() };
         let (tx, _rx) = mpsc::channel();
-        let (library, worker) = start_library(store.handle(), &db, &config, tx)?;
+        let (store, library, worker) = start_library(conn, &db, &config, tx)?;
         let count = || {
             store
                 .handle()
@@ -410,7 +461,8 @@ mod tests {
             assert!(startup.elapsed() < STARTUP);
             std::thread::sleep(Duration::from_millis(1));
         }
-        let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
+        let quitting = Instant::now();
+        let deadline = quitting + THREAD_JOIN_TIMEOUT;
         library.stop();
         // Only a batch already sent may still land.
         let indexed = count()?;
@@ -419,23 +471,28 @@ mod tests {
         let after = count()?;
         assert!(after <= indexed + library::SYNC_BATCH && after < FILES, "{indexed} -> {after}");
         store.close();
+        assert!(quitting.elapsed() < crate::consts::QUIT_BUDGET);
         Ok(())
     }
 
     #[test]
-    fn signal_writes_held_move() -> Result<()> {
+    fn blocked_writer_allows_redraw_and_signal_drains_both_moves() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let db = dir.path().join(crate::consts::DB_FILE_NAME);
         let mut conn = store::open(&db)?;
         let id = playlists::favorites(&conn)?;
         let track = |id: &str| TrackRef { provider: "remote".into(), id: id.into() };
-        playlists::add(&mut conn, id, &[(track("a"), None), (track("b"), None)])?;
+        playlists::add(
+            &mut conn,
+            id,
+            &[(track("a"), None), (track("b"), None), (track("c"), None)],
+        )?;
         let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(&db)?));
         let providers = Providers::from([(local.id(), local)]);
         let config = Config::default();
         let summaries = playlists::summaries(&conn)?;
         let entries = playlists::entries(&conn, id)?;
-        let store = Store::spawn(conn)?;
+
         let (tx, rx) = mpsc::channel();
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         let (lookup, reader) = Lookup::spawn(
@@ -448,21 +505,98 @@ mod tests {
             KeyCode::Char('4').into(),
             KeyCode::Tab.into(),
             KeyEvent::new(KeyCode::Char('J'), KeyModifiers::SHIFT),
+            KeyCode::Down.into(),
+            KeyEvent::new(KeyCode::Char('K'), KeyModifiers::SHIFT),
         ] {
             tx.send(AppEvent::Key(key)).unwrap();
         }
         tx.send(AppEvent::Quit(QuitReason::Signal("test"))).unwrap();
-        let (library, thread) = start_library(store.handle(), &db, &config.library, tx.clone())?;
+        let (store, library, thread) = start_library(conn, &db, &config.library, tx.clone())?;
         let mut ui = Ui::new(&config, None, &providers);
         let now = Instant::now();
         ui.playlists_listed(0, Some(summaries), now);
         ui.entries_read(0, id, crate::reader::EntriesRead::Found(entries, Total::default()), now);
+        let mut commands = Commands::default();
+        let mut session = Session::restore(
+            Player::new(
+                None,
+                providers,
+                runtime.handle().clone(),
+                Arc::new(|_| panic!()),
+                fastrand::Rng::new(),
+            ),
+            store.handle(),
+        )?;
+        session.play_playlist(id, None)?;
+        let (release, gate) = mpsc::channel();
+        let (ready, blocked) = mpsc::channel();
+        store.handle().submit(move |_| {
+            ready.send(()).unwrap();
+            let _ = gate.recv_timeout(Duration::from_secs(5));
+        })?;
+        blocked.recv()?;
+        let mut draws = 0;
         let result = event_loop(
-            |_, _, _| Ok(()),
+            |ui, _, now| {
+                draws += 1;
+                // The next loop tick must expire this notice even with a write in flight.
+                ui.notify("expired".into(), Tone::Plain, now - Duration::from_secs(60));
+                Ok(())
+            },
             &mut ui,
             (config, dir.path()),
             (&tx, &rx),
-            &mut Session::restore(
+            &mut session,
+            (&library, &store.handle(), &mut commands),
+            &lookup,
+        );
+        assert!(commands.busy());
+        assert!(draws >= 6);
+        assert!(!ui.tick(Instant::now()));
+        let quitting = Instant::now();
+        release.send(())?;
+        library.stop();
+        drop(lookup);
+        drain(&mut commands, &mut session, &store.handle(), &tx, &rx);
+        let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
+        thread.finish(deadline);
+        reader.finish(deadline);
+        result?;
+        drop(session.shutdown());
+        store.close();
+        assert!(quitting.elapsed() < crate::consts::QUIT_BUDGET);
+        let db = store::open_reader(&db)?;
+        let entries = playlists::entries(&db, id)?;
+        assert_eq!(
+            entries.iter().map(|e| &e.track).collect::<Vec<_>>(),
+            [&track("b"), &track("c"), &track("a")]
+        );
+        let saved = playback::state::load(&db)?;
+        assert!(saved.queue.entries.iter().map(|e| e.id).eq(entries.iter().map(|e| e.id)));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "timing bars hold in release builds only"]
+    #[allow(clippy::print_stdout, reason = "reports shutdown times")]
+    fn quit_during_bound_move() -> Result<()> {
+        for size in [5000, 50000] {
+            let dir = tempfile::tempdir()?;
+            let db = dir.path().join(crate::consts::DB_FILE_NAME);
+            let mut conn = store::open(&db)?;
+            let id = playlists::favorites(&conn)?;
+            let tracks: Vec<_> = (0..size)
+                .map(|n| (TrackRef { provider: "remote".into(), id: n.to_string() }, None))
+                .collect();
+            playlists::add(&mut conn, id, &tracks)?;
+            let (tx, rx) = mpsc::channel();
+            let config = Config::default();
+            let (store, library, thread) = start_library(conn, &db, &config.library, tx.clone())?;
+            let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+            let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(&db)?));
+            let providers = Providers::from([(local.id(), local)]);
+            let mut ui = Ui::new(&config, None, &providers);
+            let mut session = Session::restore(
                 Player::new(
                     None,
                     providers,
@@ -471,19 +605,54 @@ mod tests {
                     fastrand::Rng::new(),
                 ),
                 store.handle(),
-            )?,
-            (&library, &store.handle()),
-            &lookup,
-        );
-        library.stop();
-        drop(lookup);
-        let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
-        thread.finish(deadline);
-        reader.finish(deadline);
-        result?;
-        let entries = store.handle().call(move |conn| playlists::entries(conn, id))??;
-        store.close();
-        assert_eq!(entries[0].track, track("b"));
+            )?;
+            session.play_playlist(id, None)?;
+            store.handle().call(|_| ())?;
+            let entry = session.player().queue().entries()[size / 2].id;
+            let mut commands = Commands::default();
+            let handle = store.handle();
+            let submit = |commands: &mut Commands, session: &mut Session, ui: &mut Ui, to| {
+                commands.run(
+                    crate::action::Command::MoveEntry { id, entry, to },
+                    session,
+                    &library,
+                    ui,
+                );
+                commands.dispatch(session, &handle, &tx, Instant::now());
+            };
+            // Time applying a ready reply separately from waiting for the writer.
+            let mut apply = [Duration::ZERO; 10];
+            for (i, elapsed) in apply.iter_mut().enumerate() {
+                let to = size / 2 + (i + 1) % 2;
+                submit(&mut commands, &mut session, &mut ui, to);
+                let reply = loop {
+                    if let AppEvent::Stored(reply) = rx.recv()? {
+                        break reply;
+                    }
+                };
+                let now = Instant::now();
+                let effects = commands.complete(*reply, &mut session, Some(&mut ui), now)?;
+                *elapsed = now.elapsed();
+                assert!(effects.playlists_changed);
+                assert_eq!(session.player().queue().entries()[to].id, entry);
+            }
+            handle.call(|_| ())?;
+            submit(&mut commands, &mut session, &mut ui, size / 2 + 1);
+            let quitting = Instant::now();
+            library.stop();
+            drain(&mut commands, &mut session, &store.handle(), &tx, &rx);
+            thread.finish(Instant::now() + THREAD_JOIN_TIMEOUT);
+            drop(session.shutdown());
+            runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
+            store.close();
+            let elapsed = quitting.elapsed();
+            let mean = apply.iter().sum::<Duration>() / u32::try_from(apply.len())?;
+            let max = apply.iter().max().unwrap();
+            println!("{size} entries: apply mean {mean:?}, max {max:?}, shutdown {elapsed:?}");
+            let saved = playback::state::load(&store::open_reader(&db)?)?;
+            assert_eq!(saved.queue.entries[size / 2 + 1].id, entry);
+            assert!(elapsed < crate::consts::QUIT_BUDGET);
+        }
         Ok(())
     }
 }

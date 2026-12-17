@@ -30,6 +30,14 @@ impl Ui {
         self.local.filtered(seq, filtered);
     }
 
+    pub fn edit_started(&mut self, id: PlaylistId) {
+        self.playlists.edit_started(id);
+    }
+
+    pub fn edit_finished(&mut self, id: PlaylistId) {
+        self.playlists.edit_finished(id);
+    }
+
     /// The playlist reads the Playlists page asks for, once per change.
     pub fn take_playlists_requests(&mut self) -> Vec<PlaylistsRequest> {
         self.playlists.take_requests(self.page == Page::Playlists)

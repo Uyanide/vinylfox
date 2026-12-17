@@ -199,8 +199,32 @@ pub fn load(conn: &Connection) -> Result<Saved> {
 ///
 /// A track whose ref cannot be kept (a library track already gone) is left out.
 pub fn save(conn: &mut Connection, write: &Write) -> Result<()> {
+    persist(conn, write, None)
+}
+
+pub(crate) fn persist(
+    conn: &mut Connection,
+    write: &Write,
+    playlist: Option<PlaylistId>,
+) -> Result<()> {
     let tx = conn.transaction()?;
-    if let Some(entries) = &write.entries {
+    if let Some(id) = playlist {
+        // The writer receives this save before the next playlist command. Reuse its
+        // refs, closing gaps left by removals and touching only changed positions.
+        tx.execute(
+            "INSERT INTO queue_entries (position, entry_id, ref_id) \
+             SELECT row_number() OVER (ORDER BY position) - 1, id, ref_id \
+             FROM playlist_entries WHERE playlist_id = ?1 \
+             ON CONFLICT(position) DO UPDATE SET entry_id = excluded.entry_id, ref_id = excluded.ref_id \
+             WHERE entry_id != excluded.entry_id OR ref_id != excluded.ref_id",
+            [id.0],
+        )?;
+        tx.execute(
+            "DELETE FROM queue_entries WHERE position >= \
+             (SELECT count(*) FROM playlist_entries WHERE playlist_id = ?1)",
+            [id.0],
+        )?;
+    } else if let Some(entries) = &write.entries {
         tx.execute("DELETE FROM queue_entries", [])?;
         let mut insert = tx.prepare(
             "INSERT INTO queue_entries (position, entry_id, ref_id) VALUES (?1, ?2, ?3)",

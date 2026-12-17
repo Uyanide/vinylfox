@@ -138,6 +138,10 @@ struct Bars {
 }
 
 impl Ui {
+    pub fn waiting_for_devices(&self) -> bool {
+        matches!(&self.overlay, Some(Overlay::Settings(settings)) if settings.waiting)
+    }
+
     pub fn devices(&mut self, config: &Config, devices: Option<Vec<engine::OutputDevice>>) {
         if let Some(Overlay::Settings(settings)) = &mut self.overlay {
             settings.devices(config, devices);

@@ -12,11 +12,11 @@ pub const LOCK_FILE_NAME: &str = "lock";
 pub const DB_FILE_NAME: &str = "store.db";
 pub const LOG_DIR_NAME: &str = "log";
 
-// Shutdown budget: together these keep quitting under 300 ms.
+/// Report overruns through store close. Pending writes drain even past this budget.
+pub const QUIT_BUDGET: Duration = Duration::from_millis(300);
 /// Input thread poll timeout; bounds how long shutdown waits for that thread.
 pub const INPUT_POLL: Duration = Duration::from_millis(100);
-/// Wait for worker threads, counted from the stop request; one `INPUT_POLL` plus slack.
+/// Shared join window after draining commands. Allow one `INPUT_POLL` plus slack.
 pub const THREAD_JOIN_TIMEOUT: Duration = Duration::from_millis(150);
-/// Grace period for tokio tasks; with `THREAD_JOIN_TIMEOUT`, leaves about 50 ms of the 300 ms
-/// quit bar for the final playback save and the engine's threads.
+/// Grace period for runtime tasks while the writer finishes the final save.
 pub const RUNTIME_SHUTDOWN: Duration = Duration::from_millis(100);
