@@ -177,7 +177,9 @@ impl LibraryThread {
                 publish_due = !self.publish();
                 first = false;
             }
-            if sync_due && !split_due {
+            // A failed regrouping retries at the next wake; the sync links what it reads by the
+            // current rules, which the retry then rewrites along with the rest.
+            if sync_due {
                 let started = Instant::now();
                 let synced =
                     match super::sync(&self.store, &self.roots, &self.separators, &self.stop) {
@@ -196,7 +198,10 @@ impl LibraryThread {
                             Err(SyncFailure::Scan)
                         }
                     };
-                outcome = Some(synced);
+                // A regrouping failure outweighs the scan's findings: it persists until fixed.
+                if outcome.is_none() {
+                    outcome = Some(synced);
+                }
             }
             // Cleared before the index is read, so a deletion after that flags the next one.
             if self.deleted.swap(false, Ordering::Relaxed) {
@@ -499,6 +504,32 @@ mod tests {
         assert_eq!(index.track_count(), 0);
         let scanned = |r: &SyncReport| r.manual && r.roots == 0 && matches!(r.outcome, Ok(Some(_)));
         assert!(matches!(next(), AppEvent::Synced(report) if scanned(&report)));
+        library.finish();
+        store.close();
+    }
+
+    #[test]
+    fn a_failing_regroup_leaves_syncs_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = scenario_root(dir.path());
+        let store = open_store(dir.path());
+        let handle = store.handle();
+        let (library, events) = spawn(&store, dir.path(), &root);
+        let next = || events.recv_timeout(STARTUP).unwrap();
+        while !matches!(next(), AppEvent::Synced(_)) {}
+        let before = track_ids(&handle, &root).len();
+        handle
+            .call(|conn| conn.execute("UPDATE tracks SET raw_artists = 'not toml'", []))
+            .unwrap()
+            .unwrap();
+        let mut settings = config(&root);
+        settings.artist_separators.clear();
+        library.configure(&settings);
+        let failed = |r: &SyncReport| r.outcome == Err(SyncFailure::Regroup);
+        while !matches!(next(), AppEvent::Synced(report) if failed(&report)) {}
+        fs::copy(fixture("flac16.flac"), root.join("new.flac")).unwrap();
+        library.rescan();
+        wait_until("rescan", STARTUP, || track_ids(&handle, &root).len() == before + 1);
         library.finish();
         store.close();
     }
