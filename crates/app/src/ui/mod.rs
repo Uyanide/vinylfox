@@ -322,6 +322,22 @@ impl Ui {
                 let Some((area, target)) = self.targets.at(at) else { return Outcome::Ignored };
                 self.click(target, mouse::share(area, at.x), view, now)
             }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let up = event.kind == MouseEventKind::ScrollUp;
+                match self.targets.at(at).map(|(_, target)| target) {
+                    Some(Target::Row(pane, _) | Target::Pane(pane)) => {
+                        let action = if up { Action::Up } else { Action::Down };
+                        self.wheel(pane, action, view, now)
+                    }
+                    Some(Target::Volume) => {
+                        // The level it sets shows, not where a click would set it.
+                        self.targets.point(None);
+                        self.act(if up { Action::VolumeUp } else { Action::VolumeDown }, now)
+                    }
+                    _ if moved => Outcome::Redraw,
+                    _ => Outcome::Ignored,
+                }
+            }
             _ if moved => Outcome::Redraw,
             _ => Outcome::Ignored,
         }
@@ -377,6 +393,17 @@ impl Ui {
         }
     }
 
+    /// A wheel notch over the list `pane`: focuses it and moves its cursor by `action`
+    /// `WHEEL_ROWS` times, as that many key presses would.
+    fn wheel(&mut self, pane: Pane, action: Action, view: &View, now: Instant) -> Outcome {
+        self.point(pane, None, view);
+        // A cursor move only ever redraws, or asks for the next page of a Search group.
+        for _ in 0..mouse::WHEEL_ROWS {
+            self.list_action(pane, action, view, now);
+        }
+        Outcome::Redraw
+    }
+
     /// Runs a list action on the list `pane`, where its key would.
     fn list_action(&mut self, pane: Pane, action: Action, view: &View, now: Instant) -> Outcome {
         if !pane.in_overlay() {
@@ -386,6 +413,7 @@ impl Ui {
             Some(Overlay::AddTo(picker)) => picker.act(action),
             Some(Overlay::Relink(relink)) => relink.act(action),
             Some(Overlay::Filter(dialog)) => dialog.act(action, &mut self.local),
+            Some(Overlay::Help(help)) => help.act(action, self.page, &self.config.keymap),
             _ => return Outcome::Ignored,
         };
         self.overlay_outcome(outcome)
@@ -827,7 +855,8 @@ impl Ui {
                 settings.draw(frame, page_area, &self.config, &self.startup, self.theme)
             }
             Some(Overlay::Help(help)) => {
-                help.draw(frame, page_area, self.page, &self.config.keymap, self.theme)
+                let keymap = &self.config.keymap;
+                help.draw(frame, page_area, self.page, keymap, self.theme, &mut self.targets);
             }
             Some(Overlay::Filter(dialog)) => {
                 let keymap = &self.config.keymap;

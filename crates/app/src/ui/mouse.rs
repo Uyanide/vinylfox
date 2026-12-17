@@ -9,6 +9,8 @@ use crate::ui::keys::Action;
 /// How soon a second click on the same row makes a double click; both reference players use
 /// it (rmpc `shared/mouse_event.rs:10`, voicefox `main.rs:170`).
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+/// Rows a list's cursor moves per wheel notch, as voicefox's default.
+pub const WHEEL_ROWS: usize = 3;
 
 /// What a click on a drawn element does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,7 @@ pub enum Pane {
     Relink,
     Dimensions,
     Values,
+    Help,
 }
 
 impl Pane {
@@ -52,7 +55,7 @@ impl Pane {
 
     /// Whether the list lies in an overlay.
     pub fn in_overlay(self) -> bool {
-        matches!(self, Self::Picker | Self::Relink | Self::Dimensions | Self::Values)
+        matches!(self, Self::Picker | Self::Relink | Self::Dimensions | Self::Values | Self::Help)
     }
 }
 

@@ -14,6 +14,7 @@ use crate::ui::chrome;
 use crate::ui::input::{self, EDIT_KEYS, Input};
 use crate::ui::key::Key;
 use crate::ui::keys::{Action, Keymap, Scope};
+use crate::ui::mouse::{Pane, Target, Targets};
 use crate::ui::overlay::{self, OVERLAY_MARGIN, Outcome};
 use crate::ui::page::Page;
 use crate::ui::strings;
@@ -112,7 +113,15 @@ impl Help {
     }
 
     /// Draws the overlay inside `area`, the page area.
-    pub fn draw(&self, frame: &mut Frame, area: Rect, page: Page, keymap: &Keymap, theme: Theme) {
+    pub fn draw(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        page: Page,
+        keymap: &Keymap,
+        theme: Theme,
+        pointer: &mut Targets,
+    ) {
         // `esc` leads, so a long path is what the border cuts.
         let mut footer = chrome::fitting(
             [(input::LEAVE_KEY.to_owned(), strings::CLOSE)].into_iter(),
@@ -135,6 +144,7 @@ impl Help {
 
         let rows = rows(page, keymap, self.query.text(), self.multiple_sources);
         self.viewport.set(usize::from(table.height));
+        pointer.add(table, Target::Pane(Pane::Help));
         if rows.is_empty() {
             frame.render_widget(Line::from(strings::NO_MATCHING_KEYS).style(theme.text()), table);
             return;
