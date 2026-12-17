@@ -322,7 +322,6 @@ impl Ui {
     /// Hovering marks what a click would act on; a left click acts on it. While an overlay
     /// is open, only what it draws takes or shows the pointer, as only its own keys act.
     pub fn mouse(&mut self, event: MouseEvent, view: &View, now: Instant) -> Outcome {
-        self.settle();
         let at = Position::new(event.column, event.row);
         // Every report says where the pointer is, a drag's and a release's included.
         let moved = self.targets.point(Some(at));
@@ -336,7 +335,16 @@ impl Ui {
                     self.clicks.forget();
                     return if released { Outcome::Redraw } else { unchanged };
                 };
-                self.click(area, target, at, view, now)
+                // What acts on the order shown goes after the moves made; a hint's key
+                // decides that itself, as a key does, so clicked moves batch as pressed ones.
+                if !matches!(target, Target::Hint(..)) {
+                    self.settle();
+                }
+                match self.click(area, target, at, view, now) {
+                    Outcome::Ignored if released => Outcome::Redraw,
+                    Outcome::Ignored => unchanged,
+                    outcome => outcome,
+                }
             }
             // Some terminals report plain motion while the button is held.
             MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Moved
@@ -356,6 +364,7 @@ impl Ui {
                 done.unwrap_or(Outcome::Redraw)
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                self.settle();
                 self.clicks.forget();
                 let up = event.kind == MouseEventKind::ScrollUp;
                 match self.targets.at(at).map(|(_, target)| target) {

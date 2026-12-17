@@ -571,14 +571,14 @@ impl PlaylistsPage {
             let (message, guide) = if smart {
                 (strings::NO_MATCHES, Vec::new())
             } else {
-                let key = |action| keymap.keys(action).first().map(ToString::to_string);
+                let key = |action| keymap.keys(action).first().copied();
                 let pages: Vec<_> = ADD_ON
                     .iter()
                     .filter_map(|&(page, add)| Some((key(Action::page(page)), page, key(add)?)))
                     .collect();
                 (strings::PLAYLIST_EMPTY, strings::add_tracks_on(&pages))
             };
-            chrome::empty(frame, area, message, &guide, theme);
+            chrome::empty(frame, area, message, &guide, theme, targets);
             return;
         }
         table::header(frame, area, area.y, columns, theme);

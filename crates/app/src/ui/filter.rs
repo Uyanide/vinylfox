@@ -226,10 +226,13 @@ impl FilterDialog {
     ) {
         self.pin(local);
         let excluded = local.filter().is_excluded(self.dimension());
-        let hints = HINTED
-            .into_iter()
-            .filter_map(|action| Hint::of(keymap, action, strings::filter_hint(action, excluded)))
-            .chain([Hint::new(input::fixed_key(input::LEAVE_KEY), strings::CLOSE)]);
+        // While the query takes keys, they type: the dialog's own keys are not hinted.
+        let actions = if self.typing { &[][..] } else { &HINTED[..] };
+        let leave = if self.typing { strings::END_INPUT } else { strings::CLOSE };
+        let hints = actions
+            .iter()
+            .filter_map(|&action| Hint::of(keymap, action, strings::filter_hint(action, excluded)))
+            .chain([Hint::new(input::fixed_key(input::LEAVE_KEY), leave)]);
         let title = strings::FILTER_TITLE;
         let inner = overlay::hinted_window(frame, area, title, hints, theme, pointer);
         if inner.height == 0 {

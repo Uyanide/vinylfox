@@ -14,6 +14,7 @@ use crate::queue::Repeat;
 use crate::refs::Total;
 use crate::state::Source;
 use crate::ui::input::Edit;
+use crate::ui::key::Key;
 use crate::ui::keys::{Action, Scope};
 use crate::ui::layout::Column;
 use crate::ui::page::Page;
@@ -299,11 +300,14 @@ pub const QUEUE_EMPTY: &str = "队列为空";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phrase {
     Word(String),
-    Key(String),
+    /// A key that acts where the sentence is shown: a click on it presses it.
+    Key(Key),
+    /// A key the sentence tells to press elsewhere, on another page; here it is only text.
+    Elsewhere(Key),
 }
 
 /// What the empty queue suggests: choosing tracks on `pages`, each by its key when bound.
-pub fn choose_tracks(pages: &[(Option<String>, Page)]) -> Vec<Phrase> {
+pub fn choose_tracks(pages: &[(Option<Key>, Page)]) -> Vec<Phrase> {
     let mut phrases = vec![Phrase::Word("从 ".to_owned())];
     for (at, (key, page)) in pages.iter().enumerate() {
         let joiner = match at {
@@ -313,7 +317,7 @@ pub fn choose_tracks(pages: &[(Option<String>, Page)]) -> Vec<Phrase> {
         };
         phrases.push(Phrase::Word(joiner.to_owned()));
         if let Some(key) = key {
-            phrases.push(Phrase::Key(key.clone()));
+            phrases.push(Phrase::Key(*key));
             phrases.push(Phrase::Word(" ".to_owned()));
         }
         phrases.push(Phrase::Word(page.label().to_owned()));
@@ -356,12 +360,12 @@ pub const SMART_GROUP: &str = "智能";
 pub const PLAYLIST_EMPTY: &str = "歌单为空";
 /// What an empty playlist suggests: adding tracks on `pages`, each with the key it goes to
 /// and the key it adds with; one adding key shared by all is said once.
-pub fn add_tracks_on(pages: &[(Option<String>, Page, String)]) -> Vec<Phrase> {
-    let Some((_, _, first)) = pages.first() else { return Vec::new() };
-    let shared = pages.iter().all(|(_, _, key)| key == first);
-    let press = |phrases: &mut Vec<Phrase>, key: &str| {
+pub fn add_tracks_on(pages: &[(Option<Key>, Page, Key)]) -> Vec<Phrase> {
+    let Some(&(_, _, first)) = pages.first() else { return Vec::new() };
+    let shared = pages.iter().all(|&(_, _, key)| key == first);
+    let press = |phrases: &mut Vec<Phrase>, key: Key| {
         phrases.push(Phrase::Word(" 按 ".to_owned()));
-        phrases.push(Phrase::Key(key.to_owned()));
+        phrases.push(Phrase::Elsewhere(key));
     };
     let mut phrases = vec![Phrase::Word("在 ".to_owned())];
     for (at, (page_key, page, key)) in pages.iter().enumerate() {
@@ -369,12 +373,12 @@ pub fn add_tracks_on(pages: &[(Option<String>, Page, String)]) -> Vec<Phrase> {
             phrases.push(Phrase::Word(" 或 ".to_owned()));
         }
         if let Some(page_key) = page_key {
-            phrases.push(Phrase::Key(page_key.clone()));
+            phrases.push(Phrase::Key(*page_key));
             phrases.push(Phrase::Word(" ".to_owned()));
         }
         phrases.push(Phrase::Word(page.label().to_owned()));
         if !shared {
-            press(&mut phrases, key);
+            press(&mut phrases, *key);
         }
     }
     if shared {
@@ -484,7 +488,7 @@ pub fn filtered_count(matched: usize, all: usize) -> String {
     format!("{matched} / {all} 首")
 }
 pub const NO_ROOTS: &str = "未配置曲库目录";
-pub fn add_roots(key: Option<String>) -> Vec<Phrase> {
+pub fn add_roots(key: Option<Key>) -> Vec<Phrase> {
     press(key, "打开设置, 添加曲库目录")
 }
 pub const ROOTS_OFFLINE: &str = "曲库目录都无法访问";
@@ -492,7 +496,7 @@ pub const LIBRARY_EMPTY: &str = "曲库目录里没有可播放的曲目";
 pub const MOUNTED: &str = "确认目录已挂载后";
 pub const FILES_ADDED: &str = "放入音频文件后";
 /// What an empty library suggests: a rescan after `when`.
-pub fn rescan_when(when: &str, key: Option<String>) -> Vec<Phrase> {
+pub fn rescan_when(when: &str, key: Option<Key>) -> Vec<Phrase> {
     let mut phrases = press(key, "重新扫描");
     if !phrases.is_empty() {
         phrases.insert(0, Phrase::Word(when.to_owned()));
@@ -501,12 +505,12 @@ pub fn rescan_when(when: &str, key: Option<String>) -> Vec<Phrase> {
 }
 pub const NO_MATCHES: &str = "没有符合筛选的曲目";
 /// Tells to press `key` for `what`; an unbound key leaves nothing to tell.
-fn press(key: Option<String>, what: &str) -> Vec<Phrase> {
+fn press(key: Option<Key>, what: &str) -> Vec<Phrase> {
     let Some(key) = key else { return Vec::new() };
     vec![Phrase::Word("按 ".to_owned()), Phrase::Key(key), Phrase::Word(format!(" {what}"))]
 }
 /// What a filter without matches suggests: changing it.
-pub fn change_filter(key: Option<String>) -> Vec<Phrase> {
+pub fn change_filter(key: Option<Key>) -> Vec<Phrase> {
     press(key, "修改筛选")
 }
 pub const FILTER_TITLE: &str = "筛选";
@@ -669,16 +673,16 @@ pub const OPEN: &str = "打开";
 pub const RETRY: &str = "重试";
 pub const FOLDED: &str = "已折叠";
 
-pub fn start_search(key: Option<String>) -> Vec<Phrase> {
+pub fn start_search(key: Option<Key>) -> Vec<Phrase> {
     press(key, "开始搜索")
 }
 
-pub fn edit_search(key: Option<String>) -> Vec<Phrase> {
+pub fn edit_search(key: Option<Key>) -> Vec<Phrase> {
     press(key, "修改关键词")
 }
 
 pub fn remote_search(has_query: bool) -> Vec<Phrase> {
-    let mut phrases = press(Some(super::input::SUBMIT_KEY.to_owned()), "搜索");
+    let mut phrases = press(Some(super::input::fixed_key(super::input::SUBMIT_KEY)), "搜索");
     if !has_query {
         phrases.insert(0, Phrase::Word("输入关键词后".to_owned()));
     }
@@ -731,11 +735,12 @@ mod tests {
 
     #[test]
     fn choose_tracks_joins_pages_into_one_sentence() {
-        let pages = [(Some("3".to_owned()), Page::Search), (None, Page::Playlists)];
+        let pages = [(Some("3".parse().unwrap()), Page::Search), (None, Page::Playlists)];
         let sentence: String = choose_tracks(&pages)
             .into_iter()
             .map(|phrase| match phrase {
-                Phrase::Word(text) | Phrase::Key(text) => text,
+                Phrase::Word(text) => text,
+                Phrase::Key(key) | Phrase::Elsewhere(key) => key.to_string(),
             })
             .collect();
         assert_eq!(

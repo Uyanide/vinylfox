@@ -294,10 +294,10 @@ impl QueuePage {
         targets: &mut Targets,
     ) {
         let Some(session) = session.filter(|&session| listed(Some(session))) else {
-            let key = |page| keymap.keys(Action::page(page)).first().map(ToString::to_string);
+            let key = |page| keymap.keys(Action::page(page)).first().copied();
             let pages = CHOOSE_ON.map(|page| (key(page), page));
             let guide = strings::choose_tracks(&pages);
-            chrome::empty(frame, area, strings::QUEUE_EMPTY, &guide, theme);
+            chrome::empty(frame, area, strings::QUEUE_EMPTY, &guide, theme, targets);
             return;
         };
         let queue = session.player().queue();
@@ -364,7 +364,7 @@ impl QueuePage {
             row(y, &entry.track, look);
         }
         if entries.is_empty() {
-            chrome::empty(frame, queue_area, strings::SOURCE_EMPTY, &[], theme);
+            chrome::empty(frame, queue_area, strings::SOURCE_EMPTY, &[], theme, targets);
         }
 
         let hint = |action, label| Hint::of(keymap, action, label);

@@ -118,18 +118,34 @@ pub struct Footer {
 }
 
 /// A page or pane with nothing to list: `message` centered in `area`, and a row below it
-/// `guide`, what to do about it, when it fits whole.
-pub fn empty(frame: &mut Frame, area: Rect, message: &str, guide: &[Phrase], theme: Theme) {
+/// `guide`, what to do about it, when it fits whole; its keys that act here take clicks.
+pub fn empty(
+    frame: &mut Frame,
+    area: Rect,
+    message: &str,
+    guide: &[Phrase],
+    theme: Theme,
+    targets: &mut Targets,
+) {
     if area.height == 0 {
         return;
     }
-    let guide: Line = guide
-        .iter()
-        .map(|phrase| match phrase {
+    let mut fitted = Fitted::default();
+    let mut x = 0;
+    for phrase in guide {
+        let span = match phrase {
             Phrase::Word(word) => Span::styled(word.clone(), theme.detail()),
-            Phrase::Key(key) => Span::styled(key.clone(), theme.key()),
-        })
-        .collect();
+            Phrase::Key(key) => {
+                let text = key.to_string();
+                fitted.keys.push((x, cells(&text), *key, text.clone()));
+                Span::styled(text, theme.key())
+            }
+            Phrase::Elsewhere(key) => Span::styled(key.to_string(), theme.key()),
+        };
+        x += cells(&span.content);
+        fitted.spans.push(span);
+    }
+    let guide = fitted.line();
     let guided_rows = 1 + SPACING + 1;
     let guided =
         !guide.spans.is_empty() && width(&guide) <= area.width && area.height >= guided_rows;
@@ -139,7 +155,10 @@ pub fn empty(frame: &mut Frame, area: Rect, message: &str, guide: &[Phrase], the
     frame.render_widget(message, Rect { height: 1, ..middle });
     if guided {
         let y = middle.y + 1 + SPACING;
+        // Where ratatui puts a centered line.
+        let x = middle.x + (middle.width - width(&guide)) / 2;
         frame.render_widget(guide.centered(), Rect { y, height: 1, ..middle });
+        fitted.take_pointer(frame, (x, y), None, theme, targets);
     }
 }
 

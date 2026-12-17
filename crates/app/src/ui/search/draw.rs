@@ -137,7 +137,10 @@ impl Search {
                 hint(keys, Action::SwitchSource, label)
             };
             let name = Span::styled(b.provider.name(), theme.heading());
-            let hints = chrome::fitting(hint.into_iter(), area.width, theme, true);
+            // What the border leaves past the label's insets and padding, the name and the gap.
+            let room = area.width.saturating_sub(2 * (LABEL_INSET + LABEL_PADDING) + GAP);
+            let room = room.saturating_sub(chrome::width(&Line::from(name.clone())));
+            let hints = chrome::fitting(hint.into_iter(), room, theme, true);
             let mut spans = vec![name.clone()];
             if !hints.is_empty() {
                 spans.push(Span::raw(" ".repeat(GAP.into())));
@@ -192,24 +195,24 @@ impl Search {
                 if ctx.focused
                     && let Some(retry) = hint(keys, Action::Confirm, strings::RETRY)
                 {
-                    let key = retry.keys[0].to_string();
+                    let key = retry.keys[0];
                     guide.extend([Phrase::Key(key), Phrase::Word(format!(" {}", retry.label))]);
                 }
-                chrome::empty(frame, rest, message, &guide, theme);
+                chrome::empty(frame, rest, message, &guide, theme, targets);
                 return;
             }
             Status::Loading(Job::Open(_) | Job::Submit(_)) => {
-                chrome::empty(frame, rest, strings::LOADING, &[], theme);
+                chrome::empty(frame, rest, strings::LOADING, &[], theme, targets);
                 return;
             }
             _ => {}
         }
         if b.sub.is_some() {
-            chrome::empty(frame, rest, strings::SOURCE_EMPTY, &[], theme);
+            chrome::empty(frame, rest, strings::SOURCE_EMPTY, &[], theme, targets);
             return;
         }
         if b.groups.is_empty() {
-            let search_key = keys.keys(Action::Search).first().map(ToString::to_string);
+            let search_key = keys.keys(Action::Search).first().copied();
             let query = self.input.text().trim();
             let (message, guide) = if b.query.is_empty() {
                 let guide = if !self.focused {
@@ -230,7 +233,7 @@ impl Search {
                 };
                 (strings::NO_HITS, guide)
             };
-            chrome::empty(frame, rest, message, &guide, theme);
+            chrome::empty(frame, rest, message, &guide, theme, targets);
             return;
         }
         let full = b.full();
@@ -274,7 +277,9 @@ impl Search {
                     Some((Line::styled(strings::LOADING, theme.detail()), None))
                 }
                 Status::Failed(Job::More { kind, .. }, message) if *kind == g.kind => {
-                    let retry = hint(keys, Action::Down, strings::RETRY).filter(|_| ctx.focused);
+                    // Moving on retries only from the group's last row, as `Browser::act` has it.
+                    let onward = ctx.focused && selected && g.list.selected() + 1 == g.len();
+                    let retry = hint(keys, Action::Down, strings::RETRY).filter(|_| onward);
                     let retry = chrome::fitting(retry.into_iter(), area.width, theme, true);
                     let mut line = Line::styled(*message, theme.detail());
                     let at = (!retry.is_empty()).then(|| chrome::width(&line) + GAP);

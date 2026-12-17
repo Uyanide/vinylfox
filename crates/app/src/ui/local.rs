@@ -408,7 +408,7 @@ impl LocalPage {
         targets: &mut Targets,
     ) {
         let Some(catalog) = &self.catalog else { return };
-        let key = |action| keymap.keys(action).first().map(ToString::to_string);
+        let key = |action| keymap.keys(action).first().copied();
         if catalog.len() == 0 {
             // Until a sync tells the roots, the empty library has no explanation yet.
             let Some(roots) = self.roots else { return };
@@ -425,7 +425,7 @@ impl LocalPage {
                     strings::rescan_when(strings::FILES_ADDED, key(Action::Rescan)),
                 )
             };
-            chrome::empty(frame, area, message, &guide, theme);
+            chrome::empty(frame, area, message, &guide, theme, targets);
             return;
         }
         if area.height == 0 {
@@ -470,6 +470,7 @@ impl LocalPage {
                 strings::NO_MATCHES,
                 &strings::change_filter(key(Action::Filter)),
                 theme,
+                targets,
             );
             return;
         }
