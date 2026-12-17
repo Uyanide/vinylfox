@@ -80,6 +80,12 @@ impl FilterDialog {
         }
         let action = keymap.action(Scope::FilterOverlay, key).or(keymap.action(Scope::List, key));
         let Some(action) = action else { return Outcome::Ignored };
+        self.act(action, local)
+    }
+
+    /// Runs a dialog or list action, as its key would.
+    pub fn act(&mut self, action: Action, local: &mut LocalPage) -> Outcome {
+        self.pin(local);
         match action {
             Action::FilterClose => return Outcome::Close,
             Action::FilterSwitch => {

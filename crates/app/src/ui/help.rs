@@ -73,22 +73,30 @@ impl Help {
             return Outcome::Close;
         }
         let action = keymap.action(Scope::HelpOverlay, key).or(keymap.action(Scope::List, key));
+        match action {
+            Some(action) => self.act(action, page, keymap),
+            None => Outcome::Ignored,
+        }
+    }
+
+    /// Runs a help or list action, as its key would.
+    pub fn act(&mut self, action: Action, page: Page, keymap: &Keymap) -> Outcome {
         let page_rows = self.viewport.get().max(1);
         let last = rows(page, keymap, self.query.text(), self.multiple_sources)
             .len()
             .saturating_sub(page_rows);
         self.scroll = match action {
-            Some(Action::HelpClose) => return Outcome::Close,
-            Some(Action::HelpSearch) => {
+            Action::HelpClose => return Outcome::Close,
+            Action::HelpSearch => {
                 self.focused = true;
                 return Outcome::Redraw;
             }
-            Some(Action::Up) => self.scroll.saturating_sub(1),
-            Some(Action::Down) => self.scroll + 1,
-            Some(Action::First) => 0,
-            Some(Action::Last) => last,
-            Some(Action::PageUp) => self.scroll.saturating_sub(page_rows),
-            Some(Action::PageDown) => self.scroll + page_rows,
+            Action::Up => self.scroll.saturating_sub(1),
+            Action::Down => self.scroll + 1,
+            Action::First => 0,
+            Action::Last => last,
+            Action::PageUp => self.scroll.saturating_sub(page_rows),
+            Action::PageDown => self.scroll + page_rows,
             _ => return Outcome::Ignored,
         }
         .min(last);

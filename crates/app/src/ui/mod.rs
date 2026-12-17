@@ -264,6 +264,12 @@ impl Ui {
             .or_else(|| page_scope.and_then(|scope| self.config.keymap.action(scope, key)))
             .or_else(|| self.config.keymap.action(Scope::List, key));
         let Some(action) = action else { return Outcome::Ignored };
+        self.page_action(action, view, now)
+    }
+
+    /// Runs `action` as its key would on the page shown: list and page actions on the page,
+    /// the rest everywhere.
+    fn page_action(&mut self, action: Action, view: &View, now: Instant) -> Outcome {
         let scope = action.scope();
         let rows = view.rows.unwrap_or(&NO_ROWS);
         let done = if self.page == Page::Queue && matches!(scope, Scope::List | Scope::Queue) {

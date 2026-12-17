@@ -284,6 +284,11 @@ impl AddTo {
             return Outcome::Close;
         }
         let Some(action) = keymap.action(Scope::List, key) else { return Outcome::Ignored };
+        self.act(action)
+    }
+
+    /// Runs a list action, as its key would.
+    pub fn act(&mut self, action: Action) -> Outcome {
         let targets = self.targets.as_deref().unwrap_or_default();
         if action == Action::Confirm {
             let Some((id, name)) = targets.get(self.list.selected()) else {
@@ -379,6 +384,11 @@ impl Relink {
             return Outcome::Close;
         }
         let Some(action) = keymap.action(Scope::List, key) else { return Outcome::Ignored };
+        self.act(action)
+    }
+
+    /// Runs a list action, as its key would.
+    pub fn act(&mut self, action: Action) -> Outcome {
         let rows = self.rows();
         self.list.settle(rows.len(), |at| rows[at].1);
         if action == Action::Confirm {
