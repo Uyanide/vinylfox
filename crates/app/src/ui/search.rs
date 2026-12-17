@@ -5,6 +5,7 @@ mod draw;
 use crossterm::event::KeyCode;
 use provider::{Collection, Provider, SearchItems, SearchKind as Kind, SearchPage, SearchTrack};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::input::{self, Input};
 use super::key::Key;
@@ -32,6 +33,8 @@ const ARTIST_CAP: usize = 4;
 const PLAYLIST_CAP: usize = 4;
 const INPUT_HEIGHT: usize = 3;
 const GROUP_CHROME: usize = 2;
+/// How long typing rests before a local search runs, coalescing rapid edits and held keys.
+const LOCAL_DEBOUNCE: Duration = Duration::from_millis(80);
 
 pub struct Search {
     input: Input,
@@ -40,8 +43,13 @@ pub struct Search {
     active: usize,
     index: Option<Arc<SearchIndex>>,
     local_seq: u64,
-    stale: bool,
+    local_pending: Option<LocalPending>,
     playlists: Vec<Item>,
+}
+
+enum LocalPending {
+    Now,
+    At(Instant),
 }
 
 struct Browser {
@@ -274,6 +282,14 @@ impl Browser {
         self.seq += 1;
         self.pending = Some(job.clone());
         self.status = Status::Loading(job);
+    }
+
+    /// Whether submitting `query` starts a new remote search rather than returning to shown hits.
+    fn should_submit(&self, query: &str) -> bool {
+        if query.is_empty() {
+            return !self.query.is_empty() || !matches!(self.status, Status::Ready);
+        }
+        query != self.query || matches!(self.status, Status::Failed(Job::Submit(_), _))
     }
 
     fn submit(&mut self, query: String) {
@@ -513,7 +529,7 @@ impl Search {
             active: 0,
             index: None,
             local_seq: 0,
-            stale: false,
+            local_pending: None,
             playlists: Vec::new(),
         }
     }
@@ -528,10 +544,19 @@ impl Search {
 
     pub fn show(&mut self) {
         self.focused = self.input.text().is_empty();
+        if self.active == 0 {
+            self.flush_local();
+        }
     }
 
     pub fn multiple_sources(&self) -> bool {
         self.sources.len() > 1
+    }
+
+    fn flush_local(&mut self) {
+        if self.local_pending.is_some() {
+            self.local_pending = Some(LocalPending::Now);
+        }
     }
 
     fn switch(&mut self) -> Outcome {
@@ -539,10 +564,13 @@ impl Search {
             return Outcome::Ignored;
         }
         self.active = (self.active + 1) % self.sources.len();
+        if self.active == 0 {
+            self.flush_local();
+        }
         Outcome::Redraw
     }
 
-    pub fn fixed(&mut self, key: Key) -> Option<Outcome> {
+    pub fn fixed(&mut self, key: Key, now: Instant) -> Option<Outcome> {
         if !self.focused {
             return (key.code() == KeyCode::Esc).then(|| self.sources[self.active].escape());
         }
@@ -550,13 +578,29 @@ impl Search {
             return Some(self.switch());
         }
         match self.input.key(key) {
-            input::Outcome::Changed => self.stale = true,
+            input::Outcome::Changed => {
+                self.local_pending = Some(if self.input.text().trim().is_empty() {
+                    LocalPending::Now
+                } else {
+                    LocalPending::At(now + LOCAL_DEBOUNCE)
+                });
+            }
             input::Outcome::Moved => {}
-            input::Outcome::Leave => self.focused = false,
+            input::Outcome::Leave => {
+                self.focused = false;
+                if self.active == 0 {
+                    self.flush_local();
+                }
+            }
             input::Outcome::Submit => {
                 self.focused = false;
-                if self.active != 0 {
-                    self.sources[self.active].submit(self.input.text().trim().to_owned());
+                if self.active == 0 {
+                    self.flush_local();
+                } else {
+                    let query = self.input.text().trim();
+                    if self.sources[self.active].should_submit(query) {
+                        self.sources[self.active].submit(query.to_owned());
+                    }
                 }
             }
         }
@@ -566,7 +610,7 @@ impl Search {
     pub fn paste(&mut self, text: &str) -> bool {
         if self.focused {
             self.input.paste(text);
-            self.stale = true;
+            self.local_pending = Some(LocalPending::Now);
         }
         self.focused
     }
@@ -584,16 +628,33 @@ impl Search {
 
     pub fn set_index(&mut self, index: Arc<SearchIndex>) {
         self.index = Some(index);
-        self.stale = true;
+        self.local_pending = Some(LocalPending::Now);
     }
 
     pub fn lists_changed(&mut self) {
-        self.stale = true;
+        self.local_pending = Some(LocalPending::Now);
     }
 
-    pub fn requests(&mut self, lists: &[(Playlist, usize)]) -> Vec<Request> {
+    pub fn tick(&self, now: Instant) -> bool {
+        self.active == 0 && matches!(self.local_pending, Some(LocalPending::At(due)) if now >= due)
+    }
+
+    pub fn requests(
+        &mut self,
+        lists: &[(Playlist, usize)],
+        visible: bool,
+        now: Instant,
+    ) -> Vec<Request> {
         let mut requests = Vec::new();
-        if std::mem::take(&mut self.stale) {
+        let local_ready = visible
+            && self.active == 0
+            && match self.local_pending {
+                Some(LocalPending::Now) => true,
+                Some(LocalPending::At(due)) => now >= due,
+                None => false,
+            };
+        if local_ready {
+            self.local_pending = None;
             self.local_seq += 1;
             let query = self.input.text().trim().to_owned();
             self.playlists = matching(lists, &query);
@@ -619,7 +680,7 @@ impl Search {
 
     pub fn received(&mut self, reply: Reply) -> Option<&'static str> {
         match reply {
-            Reply::Local { seq, hits } if self.local_seq == seq && !self.stale => {
+            Reply::Local { seq, hits } if self.local_seq == seq && self.local_pending.is_none() => {
                 self.sources[0].local(
                     self.input.text().trim().to_owned(),
                     hits,

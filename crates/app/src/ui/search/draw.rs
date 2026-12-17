@@ -60,10 +60,17 @@ impl Search {
         let b = &self.sources[self.active];
         let mut hints = Vec::new();
         if self.focused {
-            if !b.groups.is_empty()
-                && matches!(b.status, Status::Ready)
-                && (self.active == 0 || !self.input.text().trim().is_empty())
-            {
+            let query = self.input.text().trim();
+            if self.active != 0 {
+                if !query.is_empty() && b.should_submit(query) {
+                    hints.push((input::SUBMIT_KEY.into(), strings::SUBMIT_SEARCH));
+                } else if !b.should_submit(query)
+                    && !b.groups.is_empty()
+                    && matches!(b.status, Status::Ready)
+                {
+                    hints.push((input::SUBMIT_KEY.into(), strings::BROWSE));
+                }
+            } else if !b.groups.is_empty() && matches!(b.status, Status::Ready) {
                 hints.push((input::SUBMIT_KEY.into(), strings::BROWSE));
             }
             hints.push((input::LEAVE_KEY.into(), strings::END_INPUT));

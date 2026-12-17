@@ -136,6 +136,7 @@ struct Fixture {
     providers: Providers,
     store: Store,
     playlist: PlaylistId,
+    now: Instant,
     _dir: tempfile::TempDir,
 }
 
@@ -186,6 +187,7 @@ impl Fixture {
             providers,
             store: Store::spawn(conn).unwrap(),
             playlist,
+            now: Instant::now(),
             _dir: dir,
         };
         this.key(Char('3'));
@@ -193,11 +195,13 @@ impl Fixture {
     }
 
     fn key(&mut self, code: KeyCode) -> Outcome {
-        self.ui.key(KeyEvent::new(code, KeyModifiers::NONE), &View::default(), Instant::now())
+        self.ui.key(KeyEvent::new(code, KeyModifiers::NONE), &View::default(), self.now)
     }
 
     fn finish(&mut self) {
-        let requests = self.ui.search_requests();
+        self.now += LOCAL_DEBOUNCE;
+        self.ui.tick(self.now);
+        let requests = self.ui.search_requests(self.now);
         self.deliver(requests);
     }
 
@@ -213,14 +217,15 @@ impl Fixture {
             let AppEvent::Searched(reply) = rx.recv_timeout(Duration::from_secs(5)).unwrap() else {
                 panic!()
             };
-            self.ui.searched(reply, Instant::now());
+            self.ui.searched(reply, self.now);
         }
-        self.ui.tick(Instant::now() + Duration::from_secs(10));
+        self.now += Duration::from_secs(10);
+        self.ui.tick(self.now);
     }
 
     fn draw(&mut self, width: u16, height: u16) -> String {
         let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
-        term.draw(|frame| self.ui.draw(frame, &View::default(), Instant::now())).unwrap();
+        term.draw(|frame| self.ui.draw(frame, &View::default(), self.now)).unwrap();
         let buf = term.backend().buffer();
         (0..height)
             .map(|y| {
@@ -440,7 +445,7 @@ fn remote_collections_play_unbound_across_restart() {
     }
     // Leaving a list while it loads drops its reply.
     f.key(Enter);
-    let requests = f.ui.search_requests();
+    let requests = f.ui.search_requests(f.now);
     f.key(Esc);
     f.deliver(requests);
     let screen = f.draw(120, 30);
@@ -452,10 +457,13 @@ fn remote_collections_play_unbound_across_restart() {
 fn latest_query_wins_and_cursor_follows_the_item() {
     let mut f = Fixture::new(false);
     f.key(Char('a'));
-    let Request::Local { seq, index, .. } = f.ui.search_requests().pop().unwrap() else { panic!() };
+    f.now += LOCAL_DEBOUNCE;
+    let Request::Local { seq, index, .. } = f.ui.search_requests(f.now).pop().unwrap() else {
+        panic!()
+    };
     f.key(Char('b'));
     f.finish();
-    f.ui.searched(Reply::Local { seq, hits: index.search("a") }, Instant::now());
+    f.ui.searched(Reply::Local { seq, hits: index.search("a") }, f.now);
     f.key(Esc);
     f.draw(120, 30);
     f.key(Down);
@@ -529,5 +537,78 @@ fn input_border_tracks_focus() {
     assert_eq!(corner_fg(&mut f), theme.border().fg);
     f.key(Char('/'));
     assert_eq!(corner_fg(&mut f), theme.focused_border().fg);
+    f.store.close();
+}
+
+#[test]
+fn local_debounce_coalesces_typing_and_waits_for_local_source() {
+    let mut f = Fixture::new(true);
+    f.key(Char('a'));
+    assert!(f.ui.search_requests(f.now).is_empty());
+    f.now += LOCAL_DEBOUNCE / 2;
+    f.key(Char('b'));
+    assert!(!f.ui.tick(f.now));
+    assert!(f.ui.search_requests(f.now).is_empty());
+    f.now += LOCAL_DEBOUNCE;
+    assert!(f.ui.tick(f.now));
+    let mut reqs = f.ui.search_requests(f.now);
+    assert_eq!(reqs.len(), 1);
+    assert!(matches!(reqs.pop(), Some(Request::Local { ref query, .. }) if query == "ab"));
+
+    // Leaving input flushes a debounced edit at once.
+    f.key(Char('c'));
+    assert!(f.ui.search_requests(f.now).is_empty());
+    f.key(Enter);
+    let mut reqs = f.ui.search_requests(f.now);
+    assert!(matches!(reqs.pop(), Some(Request::Local { ref query, .. }) if query == "abc"));
+
+    // Edits on a remote source defer local search until switching back.
+    f.key(Char('/'));
+    f.key(Tab);
+    f.key(Backspace);
+    f.now += LOCAL_DEBOUNCE;
+    assert!(!f.ui.tick(f.now));
+    assert!(f.ui.search_requests(f.now).is_empty());
+    f.key(Tab);
+    let mut reqs = f.ui.search_requests(f.now);
+    assert!(matches!(reqs.pop(), Some(Request::Local { ref query, .. }) if query == "ab"));
+    f.store.close();
+}
+
+#[test]
+fn remote_submit_hints_and_unchanged_enter() {
+    let mut f = Fixture::new(true);
+    let footer = |f: &mut Fixture| f.draw(120, 30).lines().last().unwrap().to_owned();
+    f.key(Tab);
+    let blank = footer(&mut f);
+    assert!(!blank.contains("enter 搜索") && !blank.contains("enter 浏览结果"), "{blank}");
+
+    f.ui.paste("ab");
+    let ready = footer(&mut f);
+    assert!(ready.contains("enter 搜索") && !ready.contains("enter 浏览结果"), "{ready}");
+
+    f.key(Enter);
+    f.finish();
+    // Retry the mock's initial transient failure.
+    f.key(Enter);
+    f.finish();
+    assert!(f.draw(120, 30).contains("Song0"));
+
+    // Focusing input without changing the submitted query browses on enter without refetching.
+    f.key(Char('/'));
+    let same = footer(&mut f);
+    assert!(same.contains("enter 浏览结果") && !same.contains("enter 搜索"), "{same}");
+    f.key(Enter);
+    assert!(f.ui.search_requests(f.now).is_empty());
+    assert!(f.draw(120, 30).contains("Song0"));
+
+    // Changing the query switches the hint back to submit; esc keeps the prior results.
+    f.key(Char('/'));
+    f.key(Char('c'));
+    let changed = footer(&mut f);
+    assert!(changed.contains("enter 搜索") && !changed.contains("enter 浏览结果"), "{changed}");
+    f.key(Esc);
+    assert!(f.ui.search_requests(f.now).is_empty());
+    assert!(f.draw(120, 30).contains("Song0"));
     f.store.close();
 }

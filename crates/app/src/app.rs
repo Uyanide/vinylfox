@@ -173,7 +173,7 @@ fn event_loop(
         let now = Instant::now();
         dirty |= animating && now >= next_frame;
         if dirty {
-            for request in ui.search_requests() {
+            for request in ui.search_requests(now) {
                 lookup.search(request);
             }
             let view =

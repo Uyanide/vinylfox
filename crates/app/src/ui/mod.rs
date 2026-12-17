@@ -220,7 +220,7 @@ impl Ui {
             };
         }
         if self.page == Page::Search
-            && let Some(outcome) = self.search.fixed(key)
+            && let Some(outcome) = self.search.fixed(key, now)
         {
             return outcome;
         }
@@ -409,8 +409,8 @@ impl Ui {
         self.search.set_index(index);
     }
 
-    pub fn search_requests(&mut self) -> Vec<crate::search::Request> {
-        self.search.requests(self.playlists.summaries())
+    pub fn search_requests(&mut self, now: Instant) -> Vec<crate::search::Request> {
+        self.search.requests(self.playlists.summaries(), self.page == Page::Search, now)
     }
 
     pub fn searched(&mut self, reply: crate::search::Reply, now: Instant) {
@@ -552,9 +552,11 @@ impl Ui {
         self.notices.push(text, tone, now);
     }
 
-    /// True when something changed on its own, e.g. a notice expired.
+    /// True when something changed on its own, e.g. a notice expired or a search settled.
     pub fn tick(&mut self, now: Instant) -> bool {
-        self.notices.expire(now)
+        let expired = self.notices.expire(now);
+        let settled = self.page == Page::Search && self.search.tick(now);
+        expired || settled
     }
 
     /// A command the UI runs on its own, before what the next key or click returns: the

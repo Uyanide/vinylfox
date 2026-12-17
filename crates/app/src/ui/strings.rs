@@ -660,6 +660,7 @@ pub const LOCAL_SEARCH: &str = "支持拼音和拼音首字母";
 pub const NO_HITS: &str = "没有匹配的结果";
 pub const END_INPUT: &str = "结束输入";
 pub const BROWSE: &str = "浏览结果";
+pub const SUBMIT_SEARCH: &str = "搜索";
 pub const COLLAPSE: &str = "收起";
 pub const BACK: &str = "返回";
 pub const OPEN: &str = "打开";
