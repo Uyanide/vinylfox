@@ -1,4 +1,7 @@
+use super::model::{Items, Status};
+use crate::views::track;
 use provider::TrackRef;
+use provider::{SearchKind as Kind, SearchTrack};
 use ratatui::Frame;
 use ratatui::layout::{Margin, Rect};
 use ratatui::text::{Line, Span};
@@ -12,6 +15,9 @@ use crate::views::mouse::{Pane, Target, Targets};
 use crate::views::strings::Phrase;
 use crate::views::theme::{CONTENT_INSET, GAP, LABEL_INSET, LABEL_PADDING, Theme};
 use crate::views::{NO_ROWS, View, chrome, table};
+
+const INPUT_HEIGHT: usize = 3;
+const GROUP_CHROME: usize = 2;
 
 fn hint(keys: &Keymap, action: Action, label: &'static str) -> Option<Hint> {
     Hint::of(keys, action, label)
