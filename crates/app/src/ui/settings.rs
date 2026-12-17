@@ -1,29 +1,31 @@
-use super::overlay::Outcome;
-use super::{
-    input::{self, Input},
-    key::Key,
-    keys::{Action, Scope},
-    list::List,
-    overlay,
-    strings::{self, settings as s},
-    text,
-    theme::{GAP, Theme},
-};
-use crate::config::{self, Config, REPLAYGAIN_DB_RANGE, SYSTEM, Setting, Value};
-use Setting::*;
-use crossterm::event::KeyCode;
-use ratatui::{
-    Frame,
-    layout::Rect,
-    text::{Line, Span},
-    widgets::{Paragraph, Wrap},
-};
+//! The 设置 dialog: categories on the left, the chosen category's settings on the right, and
+//! the selected setting's editor in their place while it is edited.
 
+use crossterm::event::KeyCode;
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Paragraph, Wrap};
+
+use super::input::{self, Input};
+use super::key::Key;
+use super::keys::{Action, Scope};
+use super::list::List;
+use super::overlay::{self, Outcome};
+use super::strings::{self, settings as s};
+use super::text;
+use super::theme::{GAP, Theme};
+use crate::config::{self, Config, REPLAYGAIN_DB_RANGE, Setting, Value};
+use Setting::*;
+
+/// Settings by category, in `s::CATEGORIES` order.
 const GROUPS: &[&[Setting]] =
     &[&[Device, Mode, Preamp, Untagged], &[Roots, Separators], &[Accent, Spectrum], &[Level]];
 
+/// What one press of an adjust key adds to or takes from a gain, in dB.
 const GAIN_STEP: f32 = 0.5;
 
+/// The values the session started with of the settings that apply only after a restart.
 pub fn startup(config: &Config) -> Vec<(Setting, Value)> {
     Setting::ALL.iter().filter(|k| k.restart()).map(|&k| (k, k.read(config))).collect()
 }
@@ -31,18 +33,51 @@ pub fn startup(config: &Config) -> Vec<(Setting, Value)> {
 #[derive(Default)]
 pub struct Settings {
     category: List,
+    /// The cursor among the chosen category's settings; edits keep it.
     row: List,
-    in_rows: bool,
-    editor: Option<Editor>,
+    focus: Focus,
+    /// The last listing of output devices, which names the ids the config holds.
     devices: Vec<engine::OutputDevice>,
 }
 
 #[derive(Default)]
+enum Focus {
+    #[default]
+    Categories,
+    Rows,
+    /// The selected setting's editor replaces the rows.
+    Edit(Editor),
+}
+
+/// An edit of the selected setting, open until its value is saved or the edit is left.
 struct Editor {
-    cursor: List,
-    items: Vec<String>,
-    input: Option<Input>,
+    draft: Draft,
+    /// Why the last entry was refused, or that the devices could not be listed.
     error: Option<String>,
+}
+
+enum Draft {
+    /// One of `items`, saved on confirmation.
+    Pick { items: Vec<Value>, cursor: List },
+    /// A number typed in, saved on submission.
+    Number { input: Input, kind: Number },
+    /// The whole list, saved on confirmation so that an edit rebuilds once; `adding` holds
+    /// an entry while it is typed.
+    List { items: Vec<String>, cursor: List, adding: Option<Input> },
+}
+
+#[derive(Clone, Copy)]
+enum Number {
+    Gain,
+    Index,
+}
+
+/// What a key did to an open editor.
+enum Edited {
+    Redraw,
+    Leave,
+    Close,
+    Save(Value),
 }
 
 impl Settings {
@@ -50,123 +85,62 @@ impl Settings {
         GROUPS[self.category.selected()][self.row.selected()]
     }
 
+    /// Opens the device picker; `devices` is `None` when they could not be listed. A pinned
+    /// device missing from them stays in the picker.
     pub fn devices(&mut self, config: &Config, devices: Option<Vec<engine::OutputDevice>>) {
-        let current = config.playback.device().unwrap_or(SYSTEM);
-        let mut editor = Editor::default();
-        if devices.is_none() {
-            editor.error = Some(s::DEVICES_FAILED.into());
-        }
+        let error = devices.is_none().then(|| s::DEVICES_FAILED.to_owned());
         self.devices = devices.unwrap_or_default();
-        editor.items.push(SYSTEM.into());
-        editor.items.extend(self.devices.iter().map(|d| d.id.clone()));
-        let selected = editor.items.iter().position(|id| id == current).unwrap_or_else(|| {
-            editor.items.push(current.into());
-            editor.items.len() - 1
-        });
-        editor.cursor.select(selected);
-        self.editor = Some(editor);
+        let mut items = vec![Value::Device(None)];
+        items.extend(self.devices.iter().map(|device| Value::Device(Some(device.id.clone()))));
+        let current = Device.read(config);
+        if !items.contains(&current) {
+            items.push(current.clone());
+        }
+        self.focus = Focus::Edit(Editor { draft: pick(items, &current), error });
     }
 
+    /// Closes the editor once its value is saved; a failed save leaves it open with its draft.
     pub fn saved(&mut self) {
-        self.editor = None;
+        if matches!(self.focus, Focus::Edit(_)) {
+            self.focus = Focus::Rows;
+        }
     }
 
     pub fn paste(&mut self, text: &str) -> bool {
-        if let Some(editor) = &mut self.editor
-            && let Some(input) = &mut editor.input
-        {
-            input.paste(text);
-            editor.error = None;
-            return true;
-        }
-        false
+        let Focus::Edit(editor) = &mut self.focus else { return false };
+        let Some(input) = editor.input() else { return false };
+        input.paste(text);
+        editor.error = None;
+        true
     }
 
     pub fn key(&mut self, key: Key, config: &Config) -> Outcome {
         let setting = self.selected();
-        let list = matches!(setting, Roots | Separators);
         let action = config
             .keymap
             .action(Scope::SettingsOverlay, key)
             .or_else(|| config.keymap.action(Scope::List, key));
-        if action == Some(Action::SettingsClose)
-            && !self.editor.as_ref().is_some_and(|e| e.input.is_some())
-        {
-            return Outcome::Close;
-        }
-        if let Some(editor) = &mut self.editor {
-            if let Some(input) = &mut editor.input {
-                match input.key(key) {
-                    input::Outcome::Leave if list => {
-                        editor.input = None;
-                        editor.error = None;
-                    }
-                    input::Outcome::Leave => self.editor = None,
-                    input::Outcome::Submit if list => {
-                        let value = input.text();
-                        if setting == Roots && config::expand_root(value).is_err() {
-                            editor.error = Some(s::INVALID_ROOT.into());
-                        } else if value.is_empty() {
-                            editor.error = Some(s::INVALID_SEPARATOR.into());
-                        } else {
-                            editor.cursor.select(editor.items.len());
-                            editor.items.push(value.to_owned());
-                            editor.input = None;
-                            editor.error = None;
-                        }
-                    }
-                    input::Outcome::Submit => {
-                        let value = if setting == Accent {
-                            input.text().parse().ok().map(Value::Index)
-                        } else {
-                            input
-                                .text()
-                                .parse()
-                                .ok()
-                                .filter(|v| REPLAYGAIN_DB_RANGE.contains(v))
-                                .map(Value::Gain)
-                        };
-                        if let Some(value) = value {
-                            return Outcome::Save(setting, value);
-                        }
-                        editor.error = Some(s::range(setting));
-                    }
-                    input::Outcome::Changed => editor.error = None,
-                    input::Outcome::Moved => {}
+        if let Focus::Edit(editor) = &mut self.focus {
+            return match editor.key(key, action, setting) {
+                Edited::Redraw => Outcome::Redraw,
+                Edited::Leave => {
+                    self.focus = Focus::Rows;
+                    Outcome::Redraw
                 }
-            } else if key.code() == KeyCode::Esc {
-                self.editor = None;
-            } else if let Some(action) = action {
-                let at = editor.cursor.selected();
-                match action {
-                    Action::Confirm if list => {
-                        return Outcome::Save(setting, Value::List(editor.items.clone()));
-                    }
-                    Action::Confirm => {
-                        return Outcome::Save(setting, Value::Choice(editor.items[at].clone()));
-                    }
-                    Action::SettingsAdd if list => editor.input = Some(Input::default()),
-                    Action::SettingsDelete if list && !editor.items.is_empty() => {
-                        editor.items.remove(at);
-                        editor.cursor.select(at.min(editor.items.len().saturating_sub(1)));
-                    }
-                    _ => {
-                        editor.cursor.act(action, editor.items.len(), |_| true);
-                    }
-                }
-            }
-            return Outcome::Redraw;
+                Edited::Close => Outcome::Close,
+                Edited::Save(value) => Outcome::Save(setting, value),
+            };
         }
         if key.code() == KeyCode::Esc {
             return Outcome::Close;
         }
         let Some(action) = action else { return Outcome::Ignored };
-        if action == Action::SettingsSwitch {
-            self.in_rows = !self.in_rows;
-        } else if !self.in_rows {
-            if action == Action::Confirm {
-                self.in_rows = true;
-            } else {
+        let in_rows = matches!(self.focus, Focus::Rows);
+        match action {
+            Action::SettingsClose => return Outcome::Close,
+            Action::SettingsSwitch if in_rows => self.focus = Focus::Categories,
+            Action::SettingsSwitch | Action::Confirm if !in_rows => self.focus = Focus::Rows,
+            _ if !in_rows => {
                 let old = self.category.selected();
                 if !self.category.act(action, GROUPS.len(), |_| true) {
                     return Outcome::Ignored;
@@ -175,62 +149,35 @@ impl Settings {
                     self.row = List::default();
                 }
             }
-        } else if action == Action::Confirm {
-            let mut editor = Editor::default();
-            match setting.read(config) {
-                Value::Toggle(v) => return Outcome::Save(setting, Value::Toggle(!v)),
-                Value::List(items) => editor.items = items,
-                Value::Choice(current) => {
-                    if setting == Device {
-                        return Outcome::ListDevices;
-                    } else {
-                        editor.items = setting.choices().iter().map(|s| s.to_string()).collect();
-                    }
-                    editor.cursor.select(
-                        editor.items.iter().position(|s| *s == current).unwrap_or_default(),
-                    );
-                }
-                number => {
-                    let mut input = Input::default();
-                    if let Value::Gain(v) = number {
-                        input.paste(&v.to_string());
-                    }
-                    if let Value::Index(v) = number {
-                        input.paste(&v.to_string());
-                    }
-                    editor.input = Some(input);
+            Action::Confirm => return self.open(setting, config),
+            Action::Decrease | Action::Increase => {
+                let up = action == Action::Increase;
+                return match stepped(setting, setting.read(config), up) {
+                    Some(value) => Outcome::Save(setting, value),
+                    None => Outcome::Ignored,
+                };
+            }
+            _ => {
+                if !self.row.act(action, GROUPS[self.category.selected()].len(), |_| true) {
+                    return Outcome::Ignored;
                 }
             }
-            self.editor = Some(editor);
-        } else if matches!(action, Action::Decrease | Action::Increase) {
-            let up = action == Action::Increase;
-            let value = match setting.read(config) {
-                Value::Toggle(v) => Value::Toggle(!v),
-                Value::Index(n) => {
-                    Value::Index(if up { n.saturating_add(1) } else { n.saturating_sub(1) })
-                }
-                Value::Gain(db) => Value::Gain(
-                    (db + if up { GAIN_STEP } else { -GAIN_STEP })
-                        .clamp(*REPLAYGAIN_DB_RANGE.start(), *REPLAYGAIN_DB_RANGE.end()),
-                ),
-                Value::Choice(current) if setting != Device => {
-                    let options = setting.choices();
-                    let at = options.iter().position(|&s| s == current).unwrap_or_default();
-                    Value::Choice(
-                        options[if up {
-                            (at + 1) % options.len()
-                        } else {
-                            (at + options.len() - 1) % options.len()
-                        }]
-                        .into(),
-                    )
-                }
-                _ => return Outcome::Ignored,
-            };
-            return Outcome::Save(setting, value);
-        } else if !self.row.act(action, GROUPS[self.category.selected()].len(), |_| true) {
-            return Outcome::Ignored;
         }
+        Outcome::Redraw
+    }
+
+    /// Acts on the selected setting: a toggle flips, every other setting opens its editor.
+    fn open(&mut self, setting: Setting, config: &Config) -> Outcome {
+        let draft = match setting.read(config) {
+            Value::Toggle(on) => return Outcome::Save(setting, Value::Toggle(!on)),
+            // The application lists the devices, then hands them to `devices`.
+            Value::Device(_) => return Outcome::ListDevices,
+            Value::List(items) => Draft::List { items, cursor: List::default(), adding: None },
+            Value::Gain(db) => number(Number::Gain, &db.to_string()),
+            Value::Index(index) => number(Number::Index, &index.to_string()),
+            current @ (Value::Mode(_) | Value::Level(_)) => pick(setting.choices(), &current),
+        };
+        self.focus = Focus::Edit(Editor { draft, error: None });
         Outcome::Redraw
     }
 
@@ -243,47 +190,44 @@ impl Settings {
         theme: Theme,
     ) {
         let selected = self.selected();
+        let in_rows = matches!(self.focus, Focus::Rows);
         let mut hints = Vec::new();
         let mut add = |action, label| {
             if let Some(key) = config.keymap.keys(action).first() {
-                hints.push((key.to_string(), label))
+                hints.push((key.to_string(), label));
             }
         };
-        if let Some(editor) = &self.editor {
-            if editor.input.is_some() {
-                hints.push((
-                    input::SUBMIT_KEY.into(),
-                    if matches!(selected, Roots | Separators) {
-                        strings::action(Action::SettingsAdd)
-                    } else {
-                        strings::SAVE
-                    },
-                ));
-            } else {
-                if matches!(selected, Roots | Separators) {
+        match &self.focus {
+            Focus::Edit(editor) => match &editor.draft {
+                Draft::Number { .. } => hints.push((input::SUBMIT_KEY.into(), strings::SAVE)),
+                Draft::List { adding: Some(_), .. } => {
+                    hints.push((input::SUBMIT_KEY.into(), strings::action(Action::SettingsAdd)))
+                }
+                Draft::List { .. } => {
                     add(Action::SettingsAdd, strings::action(Action::SettingsAdd));
                     add(Action::SettingsDelete, strings::action(Action::SettingsDelete));
+                    add(Action::Confirm, strings::SAVE);
                 }
-                add(Action::Confirm, strings::SAVE);
-            }
-        } else {
-            if self.in_rows {
+                Draft::Pick { .. } => add(Action::Confirm, strings::SAVE),
+            },
+            Focus::Rows => {
                 add(Action::Confirm, s::EDIT);
-            }
-            add(Action::SettingsSwitch, s::SWITCH);
-            if self.in_rows && !matches!(selected, Roots | Separators | Device) {
-                let keys = [Action::Decrease, Action::Increase]
-                    .into_iter()
-                    .filter_map(|a| config.keymap.keys(a).first())
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("/");
-                if !keys.is_empty() {
-                    hints.push((keys, s::ADJUST));
+                add(Action::SettingsSwitch, s::SWITCH);
+                if stepped(selected, selected.read(config), true).is_some() {
+                    let keys = [Action::Decrease, Action::Increase]
+                        .into_iter()
+                        .filter_map(|a| config.keymap.keys(a).first())
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    if !keys.is_empty() {
+                        hints.push((keys, s::ADJUST));
+                    }
                 }
             }
+            Focus::Categories => add(Action::SettingsSwitch, s::SWITCH),
         }
-        let close = if self.editor.is_some() { s::CANCEL } else { strings::CLOSE };
+        let close = if matches!(self.focus, Focus::Edit(_)) { s::CANCEL } else { strings::CLOSE };
         hints.push((input::LEAVE_KEY.into(), close));
         let body = overlay::hinted_window(
             frame,
@@ -299,11 +243,14 @@ impl Settings {
         let right = overlay::right_pane(frame, body, left, theme);
         let group = GROUPS[self.category.selected()];
 
+        let on_categories = matches!(self.focus, Focus::Categories);
         for (row, i) in self.category.window(GROUPS.len(), usize::from(body.height)).enumerate() {
-            let style = if i == self.category.selected() {
-                if self.in_rows { theme.heading() } else { theme.selected() }
-            } else {
+            let style = if i != self.category.selected() {
                 theme.text()
+            } else if on_categories {
+                theme.selected()
+            } else {
+                theme.heading()
             };
             frame.render_widget(
                 Line::styled(s::CATEGORIES[i], style),
@@ -313,7 +260,7 @@ impl Settings {
         if right.is_empty() {
             return;
         }
-        if let Some(editor) = &mut self.editor {
+        if let Focus::Edit(editor) = &mut self.focus {
             editor.draw(frame, right, selected, theme, &self.devices);
             return;
         }
@@ -325,20 +272,19 @@ impl Settings {
             let key = group[i];
             let v = key.read(config);
             let pending = startup.iter().any(|(k, old)| *k == key && *old != v);
-            let style =
-                if key == selected && self.in_rows { theme.selected() } else { theme.text() };
+            let on_cursor = key == selected && in_rows;
+            let style = if on_cursor { theme.selected() } else { theme.text() };
             let y = right.y + row as u16;
             let mark = if pending { text::width(s::PENDING) as u16 + GAP } else { 0 };
             let width = right.width.saturating_sub(label + mark);
             let name = s::info(key).0;
-            let shown = if let Value::Choice(id) = &v
-                && key == Device
-                && let Some(device) =
-                    self.devices.iter().find(|d| d.id == *id && !d.name.is_empty())
-            {
-                device.name.clone()
-            } else {
-                s::value(key, &v)
+            let shown = match &v {
+                Value::Device(Some(id)) => self
+                    .devices
+                    .iter()
+                    .find(|device| device.id == *id && !device.name.is_empty())
+                    .map_or_else(|| s::value(key, &v), |device| device.name.clone()),
+                _ => s::value(key, &v),
             };
             let mut spans = vec![
                 Span::raw(name),
@@ -347,9 +293,10 @@ impl Settings {
             ];
             if pending {
                 spans.push(Span::raw(" ".repeat(GAP.into())));
+                // The cursor row stays in one color.
                 spans.push(Span::styled(
                     s::PENDING,
-                    if key == selected && self.in_rows { style } else { theme.attention() },
+                    if on_cursor { style } else { theme.attention() },
                 ));
             }
             frame.render_widget(
@@ -388,6 +335,78 @@ impl Settings {
 }
 
 impl Editor {
+    /// The input keys type into, if any.
+    fn input(&mut self) -> Option<&mut Input> {
+        match &mut self.draft {
+            Draft::Number { input, .. } | Draft::List { adding: Some(input), .. } => Some(input),
+            Draft::Pick { .. } | Draft::List { adding: None, .. } => None,
+        }
+    }
+
+    /// While an input takes the keys, the close key types too.
+    fn key(&mut self, key: Key, action: Option<Action>, setting: Setting) -> Edited {
+        match &mut self.draft {
+            Draft::Number { input, kind } => match input.key(key) {
+                input::Outcome::Submit => match kind.parse(input.text()) {
+                    Some(value) => return Edited::Save(value),
+                    None => self.error = Some(s::range(setting)),
+                },
+                input::Outcome::Leave => return Edited::Leave,
+                input::Outcome::Changed => self.error = None,
+                input::Outcome::Moved => {}
+            },
+            Draft::List { items, cursor, adding } => {
+                if let Some(input) = adding.as_mut() {
+                    match input.key(key) {
+                        input::Outcome::Submit => match entry(setting, input.text()) {
+                            Ok(entry) => {
+                                cursor.select(items.len());
+                                items.push(entry);
+                                *adding = None;
+                                self.error = None;
+                            }
+                            Err(refused) => self.error = Some(refused.to_owned()),
+                        },
+                        input::Outcome::Leave => {
+                            *adding = None;
+                            self.error = None;
+                        }
+                        input::Outcome::Changed => self.error = None,
+                        input::Outcome::Moved => {}
+                    }
+                    return Edited::Redraw;
+                }
+                let action = match picked(key, action) {
+                    Ok(action) => action,
+                    Err(edited) => return edited,
+                };
+                match action {
+                    Action::Confirm => return Edited::Save(Value::List(items.clone())),
+                    Action::SettingsAdd => *adding = Some(Input::default()),
+                    Action::SettingsDelete if !items.is_empty() => {
+                        let at = cursor.selected();
+                        items.remove(at);
+                        cursor.select(at.min(items.len().saturating_sub(1)));
+                    }
+                    _ => {
+                        cursor.act(action, items.len(), |_| true);
+                    }
+                }
+            }
+            Draft::Pick { items, cursor } => {
+                let action = match picked(key, action) {
+                    Ok(action) => action,
+                    Err(edited) => return edited,
+                };
+                if action == Action::Confirm {
+                    return Edited::Save(items[cursor.selected()].clone());
+                }
+                cursor.act(action, items.len(), |_| true);
+            }
+        }
+        Edited::Redraw
+    }
+
     fn draw(
         &mut self,
         frame: &mut Frame,
@@ -405,109 +424,171 @@ impl Editor {
         };
         let width = area.width;
         line(Line::styled(s::info(key).0, theme.heading()));
-        if let Some(input) = &self.input {
-            line(input.line(s::PROMPT, true, width, theme));
-        }
+        let typing = match self.input() {
+            Some(input) => {
+                line(input.line(s::PROMPT, true, width, theme));
+                true
+            }
+            None => false,
+        };
         if let Some(error) = &self.error {
             line(Line::styled(error.as_str(), theme.attention()));
         }
-        if self.items.is_empty() && self.input.is_none() {
+        let (labels, cursor): (Vec<String>, &mut List) = match &mut self.draft {
+            Draft::Pick { items, cursor } => {
+                (items.iter().map(|value| choice(key, value, devices)).collect(), cursor)
+            }
+            Draft::List { items, cursor, .. } => {
+                (items.iter().map(|item| s::entry(key, item)).collect(), cursor)
+            }
+            Draft::Number { .. } => return,
+        };
+        if labels.is_empty() && !typing {
             line(Line::styled(s::EMPTY, theme.detail()));
         }
-        for (row, i) in self.cursor.window(self.items.len(), usize::from(area.height)).enumerate() {
-            let item = &self.items[i];
-            let value = if key == Device && item != SYSTEM {
-                devices
-                    .iter()
-                    .find(|d| d.id == *item)
-                    .map_or_else(|| s::missing(item), |d| s::device(&d.name, item))
-            } else {
-                s::item(key, item)
-            };
-            let style = if self.input.is_none() && i == self.cursor.selected() {
-                theme.selected()
-            } else {
-                theme.text()
-            };
+        for (row, i) in cursor.window(labels.len(), usize::from(area.height)).enumerate() {
+            let style =
+                if !typing && i == cursor.selected() { theme.selected() } else { theme.text() };
             frame.render_widget(
-                Line::styled(text::fit_middle(&value, width), style),
+                Line::styled(text::fit_middle(&labels[i], width), style),
                 Rect::new(area.x, area.y + row as u16, width, 1),
             );
         }
     }
 }
 
+impl Number {
+    /// The typed value, if the setting accepts it.
+    fn parse(self, text: &str) -> Option<Value> {
+        match self {
+            Self::Gain => {
+                text.parse().ok().filter(|db| REPLAYGAIN_DB_RANGE.contains(db)).map(Value::Gain)
+            }
+            Self::Index => text.parse().ok().map(Value::Index),
+        }
+    }
+}
+
+fn pick(items: Vec<Value>, current: &Value) -> Draft {
+    let mut cursor = List::default();
+    cursor.select(items.iter().position(|item| item == current).unwrap_or_default());
+    Draft::Pick { items, cursor }
+}
+
+fn number(kind: Number, text: &str) -> Draft {
+    let mut input = Input::default();
+    input.paste(text);
+    Draft::Number { input, kind }
+}
+
+/// The value one adjust step from `value`, choices wrapping and gains held in range; `None`
+/// for a setting that needs its editor.
+fn stepped(setting: Setting, value: Value, up: bool) -> Option<Value> {
+    Some(match value {
+        Value::Toggle(on) => Value::Toggle(!on),
+        Value::Index(n) => Value::Index(if up { n.saturating_add(1) } else { n.saturating_sub(1) }),
+        Value::Gain(db) => Value::Gain(
+            (db + if up { GAIN_STEP } else { -GAIN_STEP })
+                .clamp(*REPLAYGAIN_DB_RANGE.start(), *REPLAYGAIN_DB_RANGE.end()),
+        ),
+        Value::Mode(_) | Value::Level(_) => {
+            let choices = setting.choices();
+            let at = choices.iter().position(|choice| *choice == value).unwrap_or_default();
+            let next = if up { at + 1 } else { at + choices.len() - 1 };
+            choices[next % choices.len()].clone()
+        }
+        // Devices need a listing, lists their draft.
+        Value::Device(_) | Value::List(_) => return None,
+    })
+}
+
+/// A typed list entry as the list keeps it, or why it is refused.
+fn entry(setting: Setting, text: &str) -> Result<String, &'static str> {
+    if setting == Roots && config::expand_root(text).is_err() {
+        return Err(s::INVALID_ROOT);
+    }
+    if text.is_empty() {
+        return Err(s::INVALID_SEPARATOR);
+    }
+    Ok(text.to_owned())
+}
+
+/// The action of a key on a picker or list, or what the key does to the whole editor.
+fn picked(key: Key, action: Option<Action>) -> Result<Action, Edited> {
+    if key.code() == KeyCode::Esc {
+        return Err(Edited::Leave);
+    }
+    match action {
+        None => Err(Edited::Redraw),
+        Some(Action::SettingsClose) => Err(Edited::Close),
+        Some(action) => Ok(action),
+    }
+}
+
+/// A picker row; a device reads by its name and id, or as missing.
+fn choice(key: Setting, value: &Value, devices: &[engine::OutputDevice]) -> String {
+    match value {
+        Value::Device(Some(id)) => devices
+            .iter()
+            .find(|device| device.id == *id)
+            .map_or_else(|| s::missing(id), |device| s::device(&device.name, id)),
+        _ => s::value(key, value),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use crossterm::event::KeyCode::{self, *};
+    use crossterm::event::{KeyEvent, KeyModifiers};
+
     use super::*;
-    use crate::ui::{Outcome, Ui, View};
-    use crossterm::event::{KeyCode::*, KeyEvent, KeyModifiers};
-    use ratatui::{Terminal, backend::TestBackend};
-    use std::time::Instant;
+    use crate::config::LogLevel;
 
-    fn fixture(file: &std::path::Path) -> Ui {
-        let local: std::sync::Arc<dyn provider::Provider> =
-            std::sync::Arc::new(crate::library::local::LocalProvider::new(
-                rusqlite::Connection::open_in_memory().unwrap(),
-            ));
-        let providers = crate::player::Providers::from([(local.id(), local)]);
-        Ui::new(Config::default(), file, &providers)
-    }
-
-    fn key(ui: &mut Ui, code: crossterm::event::KeyCode) -> Outcome {
-        ui.key(KeyEvent::new(code, KeyModifiers::NONE), &View::default(), Instant::now())
-    }
-
-    #[test]
-    fn moving_into_the_right_pane_and_toggling_settings() {
-        let mut ui = fixture(std::path::Path::new(""));
-        for code in [Char(','), Right, Down, Down, Down, Enter] {
-            key(&mut ui, code);
-        }
-        assert_eq!(key(&mut ui, Right), Outcome::Save(Level, Value::Choice("debug".into())));
-        ui.config.log.level = Some(config::LogLevel::Debug);
-        let mut term = Terminal::new(TestBackend::new(60, 16)).unwrap();
-        term.draw(|f| ui.draw(f, &View::default(), Instant::now())).unwrap();
-        let buf = term.backend().buffer();
-        let (x, y) = (0..16)
-            .find_map(|y| (0..60).find(|&x| buf[(x, y)].symbol() == "重").map(|x| (x, y)))
+    /// The dialog with the cursor on `setting`.
+    fn at(setting: Setting) -> Settings {
+        let mut settings = Settings::default();
+        let (category, row) = GROUPS
+            .iter()
+            .enumerate()
+            .find_map(|(c, group)| group.iter().position(|&s| s == setting).map(|r| (c, r)))
             .unwrap();
-        for at in [x - 1, x] {
-            assert_eq!(buf[(at, y)].style().fg, ui.theme.selected().fg);
-        }
-        key(&mut ui, Char(','));
-        assert!(ui.overlay.is_none());
+        settings.category.select(category);
+        settings.row.select(row);
+        settings.focus = Focus::Rows;
+        settings
+    }
+
+    fn press(settings: &mut Settings, config: &Config, code: KeyCode) -> Outcome {
+        let key = Key::from_event(KeyEvent::new(code, KeyModifiers::NONE)).unwrap();
+        settings.key(key, config)
     }
 
     #[test]
-    fn settings_keep_the_draft_on_failure_and_apply_only_on_confirmation() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("config.toml");
-        let mut ui = fixture(&file);
-        for code in [Char(','), Tab, Down] {
-            key(&mut ui, code);
+    fn adjusting_wraps_choices_and_holds_gains_in_range() {
+        let top = *REPLAYGAIN_DB_RANGE.end();
+        assert_eq!(stepped(Preamp, Value::Gain(top), true), Some(Value::Gain(top)));
+        let last = Value::Level(LogLevel::Trace);
+        assert_eq!(stepped(Level, last, true), Some(Value::Level(LogLevel::Error)));
+        assert_eq!(stepped(Roots, Value::List(Vec::new()), true), None);
+    }
+
+    #[test]
+    fn a_list_edit_is_one_draft_kept_until_saved() {
+        let config = Config::default();
+        let mut settings = at(Separators);
+        let mut expected = config.library.artist_separators.clone();
+        expected.remove(0);
+        for code in [Enter, Char('d'), Char('a'), Enter] {
+            press(&mut settings, &config, code);
         }
-        let mut term = Terminal::new(TestBackend::new(60, 16)).unwrap();
-        term.draw(|f| ui.draw(f, &View::default(), Instant::now())).unwrap();
-        let buf = term.backend().buffer();
-        let screen: String =
-            (0..16).flat_map(|y| (0..60).map(move |x| buf[(x, y)].symbol())).collect();
-        assert!(screen.replace(' ', "").contains("即时生效"), "{screen}");
-        for code in [Tab, Down, Tab, Down, Enter, Char('a')] {
-            key(&mut ui, code);
-        }
-        ui.paste(" with ");
-        key(&mut ui, Char(','));
-        key(&mut ui, Enter);
-        assert!(!file.exists());
-        std::fs::write(&file, "[invalid").unwrap();
-        let Outcome::Save(setting, value) = key(&mut ui, Enter) else { panic!("expected save") };
-        assert!(setting.save(&mut ui.config, &file, value).is_err());
-        assert!(!ui.config.library.artist_separators.contains(&" with ,".to_owned()));
-        std::fs::remove_file(&file).unwrap();
-        let Outcome::Save(setting, value) = key(&mut ui, Enter) else { panic!("expected retry") };
-        setting.save(&mut ui.config, &file, value).unwrap();
-        ui.setting_saved(setting, true, Instant::now());
-        assert_eq!(ui.config.library.artist_separators.last().unwrap(), " with ,");
+        assert!(settings.paste(" with "), "an empty entry is refused and stays typed");
+        press(&mut settings, &config, Char(','));
+        press(&mut settings, &config, Enter);
+        expected.push(" with ,".into());
+        let save = Outcome::Save(Separators, Value::List(expected));
+        assert_eq!(press(&mut settings, &config, Enter), save);
+        assert_eq!(press(&mut settings, &config, Enter), save, "a failed save keeps the draft");
+        settings.saved();
+        assert!(matches!(settings.focus, Focus::Rows) && settings.selected() == Separators);
     }
 }

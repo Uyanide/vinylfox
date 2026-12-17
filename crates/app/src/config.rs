@@ -1,7 +1,7 @@
 //! Configuration schema and validation shared by startup and interactive edits.
 
 mod edit;
-pub use edit::{SYSTEM, Setting, Value};
+pub use edit::{Setting, Value};
 
 use std::fs;
 use std::io;
@@ -121,15 +121,10 @@ macro_rules! named {
         pub enum $Enum { $($(#[$attr])* #[serde(rename = $name)] $Variant,)* }
 
         impl $Enum {
-            pub const NAMES: &[&str] = &[$($name,)*];
+            pub const ALL: &[Self] = &[$(Self::$Variant,)*];
 
             pub const fn as_str(self) -> &'static str {
                 match self { $(Self::$Variant => $name,)* }
-            }
-
-            #[allow(dead_code, reason = "only enums with UI labels parse their names")]
-            pub fn parse(name: &str) -> Option<Self> {
-                match name { $($name => Some(Self::$Variant),)* _ => None }
             }
         }
     };

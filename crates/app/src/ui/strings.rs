@@ -790,10 +790,11 @@ mod tests {
 
 pub const SAVE_FAILED: &str = "设置保存失败, 原因见日志";
 pub mod settings {
-    use crate::config::{REPLAYGAIN_DB_RANGE, ReplayGainMode, SYSTEM, Setting, Value};
+    use crate::config::{REPLAYGAIN_DB_RANGE, ReplayGainMode, Setting, Value};
     use crate::consts::LOG_ENV_VAR;
     pub const CATEGORIES: [&str; 4] = ["播放", "曲库", "界面", "日志"];
     pub const PENDING: &str = "重启后生效";
+    pub const LIVE: &str = "即时生效";
     pub const EDIT: &str = "编辑";
     pub const SWITCH: &str = "切换";
     pub const ADJUST: &str = "调整";
@@ -819,28 +820,30 @@ pub mod settings {
             Level => ("日志级别", "记录所选级别及更严重的事件。"),
         }
     }
-    pub fn item(key: Setting, value: &str) -> String {
-        match (key, value) {
-            (Setting::Device, SYSTEM) => "跟随系统默认".into(),
-            (Setting::Separators, _) => format!("「{value}」"),
-            (Setting::Mode, _) => match ReplayGainMode::parse(value) {
-                Some(ReplayGainMode::Track) => "单曲".into(),
-                Some(ReplayGainMode::Album) => "专辑".into(),
-                Some(ReplayGainMode::Off) => "关闭".into(),
-                None => value.into(),
-            },
-            _ => value.into(),
+    /// A list entry; separators are quoted, as their spaces count.
+    pub fn entry(key: Setting, entry: &str) -> String {
+        match key {
+            Setting::Separators => format!("「{entry}」"),
+            _ => entry.into(),
         }
     }
     pub fn value(key: Setting, v: &Value) -> String {
         match v {
-            Value::Choice(s) => item(key, s),
+            Value::Device(None) => "跟随系统默认".into(),
+            Value::Device(Some(id)) => id.clone(),
+            Value::Mode(ReplayGainMode::Track) => "单曲".into(),
+            Value::Mode(ReplayGainMode::Album) => "专辑".into(),
+            Value::Mode(ReplayGainMode::Off) => "关闭".into(),
+            // Shown as the config writes them.
+            Value::Level(level) => level.as_str().into(),
             Value::Gain(db) => format!("{db} dB"),
             Value::Index(n) => n.to_string(),
             Value::Toggle(true) => "开启".into(),
             Value::Toggle(false) => "关闭".into(),
             Value::List(items) if items.is_empty() => "无".into(),
-            Value::List(items) => items.iter().map(|s| item(key, s)).collect::<Vec<_>>().join("  "),
+            Value::List(items) => {
+                items.iter().map(|s| entry(key, s)).collect::<Vec<_>>().join("  ")
+            }
         }
     }
     pub fn range(key: Setting) -> String {
@@ -853,11 +856,11 @@ pub mod settings {
                 format!("受 {LOG_ENV_VAR} 覆盖")
             }
             Setting::Spectrum => "开启 / 关闭".into(),
-            _ => key.choices().iter().map(|v| item(key, v)).collect::<Vec<_>>().join(" / "),
+            _ => key.choices().iter().map(|v| value(key, v)).collect::<Vec<_>>().join(" / "),
         }
     }
     pub fn default_value(key: Setting, v: &Value) -> String {
-        let when = if key.restart() { PENDING } else { "即时生效" };
+        let when = if key.restart() { PENDING } else { LIVE };
         format!("{when}    默认 {}", value(key, v))
     }
     pub fn missing(id: &str) -> String {

@@ -4,9 +4,11 @@ use toml_edit::{Array, DocumentMut, Item, Table};
 
 use super::*;
 
-pub const SYSTEM: &str = "default";
+/// `playback.output_device` value that follows the host's default device.
+const SYSTEM: &str = "default";
 
 impl PlaybackConfig {
+    /// The pinned output device; `None` follows the host's default.
     pub fn device(&self) -> Option<&str> {
         self.output_device.as_deref().filter(|id| *id != SYSTEM)
     }
@@ -22,6 +24,7 @@ macro_rules! settings {
         impl Setting {
             pub const ALL: &[Self] = &[$(Self::$Setting,)*];
 
+            /// Its key in the config file.
             pub fn name(self) -> &'static str {
                 match self {
                     $(Self::$Setting => concat!(stringify!($first) $(, ".", stringify!($rest))*),)*
@@ -50,33 +53,42 @@ settings! {
     Level: log.level,
 }
 
+/// A setting's value as the session holds it; its spelling in the file is `save`'s concern.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
-    Choice(String),
+    /// An `engine::OutputDevice` id; `None` follows the host's default.
+    Device(Option<String>),
+    Mode(ReplayGainMode),
     Gain(f32),
+    /// A terminal palette index.
     Index(u8),
     Toggle(bool),
+    Level(LogLevel),
+    /// Roots as expanded paths, or separators.
     List(Vec<String>),
 }
 
 impl Setting {
+    /// Whether the running session keeps the startup value until a restart.
     pub fn restart(self) -> bool {
         matches!(self, Self::Device | Self::Level)
     }
 
-    pub fn choices(self) -> &'static [&'static str] {
+    /// Every value of a setting with a fixed set of them; empty for the others.
+    pub fn choices(self) -> Vec<Value> {
         match self {
-            Self::Mode => ReplayGainMode::NAMES,
-            Self::Level => LogLevel::NAMES,
-            _ => &[],
+            Self::Mode => ReplayGainMode::ALL.iter().copied().map(Value::Mode).collect(),
+            Self::Level => LogLevel::ALL.iter().copied().map(Value::Level).collect(),
+            _ => Vec::new(),
         }
     }
 
+    /// The value in effect in `config`, defaults filled in.
     pub fn read(self, config: &Config) -> Value {
         let gain = &config.playback.replaygain;
         match self {
-            Self::Device => Value::Choice(config.playback.device().unwrap_or(SYSTEM).into()),
-            Self::Mode => Value::Choice(gain.mode.as_str().into()),
+            Self::Device => Value::Device(config.playback.device().map(str::to_owned)),
+            Self::Mode => Value::Mode(gain.mode),
             Self::Preamp => Value::Gain(gain.preamp_db),
             Self::Untagged => Value::Gain(gain.untagged_db),
             Self::Roots => {
@@ -85,9 +97,7 @@ impl Setting {
             Self::Separators => Value::List(config.library.artist_separators.clone()),
             Self::Accent => Value::Index(config.ui.accent),
             Self::Spectrum => Value::Toggle(config.ui.spectrum),
-            Self::Level => {
-                Value::Choice(config.log.level.unwrap_or(DEFAULT_LOG_LEVEL).as_str().into())
-            }
+            Self::Level => Value::Level(config.log.level.unwrap_or(DEFAULT_LOG_LEVEL)),
         }
     }
 
@@ -118,7 +128,9 @@ impl Setting {
         }
         let old = slot.as_value_mut().context("expected value")?;
         let mut next = match value {
-            Value::Choice(v) => v.into(),
+            Value::Device(id) => id.as_deref().unwrap_or(SYSTEM).into(),
+            Value::Mode(mode) => mode.as_str().into(),
+            Value::Level(level) => level.as_str().into(),
             Value::Gain(v) => v.to_string().parse::<f64>()?.into(),
             Value::Index(v) => i64::from(v).into(),
             Value::Toggle(v) => v.into(),
@@ -246,7 +258,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("sub/config.toml");
         let mut config = Config::default();
-        Setting::Mode.save(&mut config, &file, Value::Choice("album".into())).unwrap();
+        Setting::Mode.save(&mut config, &file, Value::Mode(ReplayGainMode::Album)).unwrap();
         fs::write(&file,"[ui]\naccent = 12 # custom\nspectrum = false\n[library]\nroots = ['~/A', '~/B'] # keep\n").unwrap();
         Setting::Accent.save(&mut config, &file, Value::Index(DEFAULT_ACCENT)).unwrap();
         assert!(config.ui.spectrum);
