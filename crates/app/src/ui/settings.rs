@@ -283,12 +283,8 @@ impl Settings {
                 }
             }
         }
-        let close = config.keymap.keys(Action::SettingsClose).first().map(ToString::to_string);
-        hints.push(if self.editor.is_some() {
-            (input::LEAVE_KEY.into(), s::CANCEL)
-        } else {
-            (close.unwrap_or_else(|| input::LEAVE_KEY.into()), strings::CLOSE)
-        });
+        let close = if self.editor.is_some() { s::CANCEL } else { strings::CLOSE };
+        hints.push((input::LEAVE_KEY.into(), close));
         let body = overlay::hinted_window(
             frame,
             area,

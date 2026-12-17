@@ -105,8 +105,17 @@ impl Help {
 
     /// Draws the overlay inside `area`, the page area.
     pub fn draw(&self, frame: &mut Frame, area: Rect, page: Page, keymap: &Keymap, theme: Theme) {
+        // `esc` leads, so a long path is what the border cuts.
+        let mut footer = chrome::fitting(
+            [(input::LEAVE_KEY.to_owned(), strings::CLOSE)].into_iter(),
+            u16::MAX,
+            theme,
+            true,
+        );
         let path = strings::config_file(&self.config_file.display().to_string());
-        let footer = Line::from(Span::styled(path, theme.detail()));
+        footer.push(Span::raw(" ".repeat(GAP.into())));
+        footer.push(Span::styled(path, theme.detail()));
+        let footer = Line::from(footer);
         let inner =
             overlay::window(frame, area.inner(OVERLAY_MARGIN), strings::HELP_TITLE, footer, theme);
 

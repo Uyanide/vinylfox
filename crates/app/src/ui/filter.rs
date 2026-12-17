@@ -22,16 +22,15 @@ use crate::ui::strings;
 use crate::ui::text as cells;
 use crate::ui::theme::{GAP, Theme};
 
-/// Actions the dialog hints at on its bottom border, most needed first, as hints that do
-/// not fit are dropped from the end: both panes are in sight, and `esc` closes too.
-const HINTED: [Action; 7] = [
+/// Actions the dialog hints at on its bottom border before `esc`, most needed first, as hints
+/// that do not fit are dropped from the end: both panes are in sight.
+const HINTED: [Action; 6] = [
     Action::Select,
     Action::FilterExclude,
     Action::FilterSearch,
     Action::FilterClear,
     Action::FilterClearAll,
     Action::FilterSwitch,
-    Action::FilterClose,
 ];
 
 #[derive(Debug, Default)]
@@ -193,10 +192,13 @@ impl FilterDialog {
     ) {
         self.pin(local);
         let excluded = local.filter().is_excluded(self.dimension());
-        let hints = HINTED.into_iter().filter_map(|action| {
-            let label = strings::filter_hint(action, excluded);
-            keymap.keys(action).first().map(|key| (key.to_string(), label))
-        });
+        let hints = HINTED
+            .into_iter()
+            .filter_map(|action| {
+                let label = strings::filter_hint(action, excluded);
+                keymap.keys(action).first().map(|key| (key.to_string(), label))
+            })
+            .chain([(input::LEAVE_KEY.to_owned(), strings::CLOSE)]);
         let inner = overlay::hinted_window(frame, area, strings::FILTER_TITLE, hints, theme);
         if inner.height == 0 {
             return;

@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use provider::{AudioQuality, Codec};
 
-use crate::library::SyncStats;
 use crate::library::catalog::Name;
 use crate::library::filter::{Dimension, Quality};
 use crate::library::index::Mark;
 use crate::library::index::codec_by_name;
+use crate::library::SyncStats;
 use crate::player::Notice;
 use crate::queue::Repeat;
 use crate::refs::Total;
@@ -140,7 +140,6 @@ pub fn filter_hint(action: Action, excluded: bool) -> &'static str {
         Action::FilterClear => "清空",
         Action::FilterClearAll => "全部清空",
         Action::FilterSwitch => "切换",
-        Action::FilterClose => "关闭",
         other => self::action(other),
     }
 }
