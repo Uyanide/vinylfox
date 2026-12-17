@@ -3310,7 +3310,6 @@ dependencies = [
  "serde",
  "tempfile",
  "toml",
- "tracing",
  "vinylfox-config",
  "vinylfox-provider",
  "vinylfox-queue",
@@ -3328,12 +3327,10 @@ dependencies = [
 name = "vinylfox-ui"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "crossterm",
  "fastrand",
  "ratatui",
  "realfft",
- "rusqlite",
  "tempfile",
  "tokio",
  "toml",

@@ -9,6 +9,7 @@ use store::{
     playlists::{self, Refusal},
 };
 pub use ui::action::*;
+
 /// Distance one seek step moves.
 const SEEK_STEP: Duration = Duration::from_secs(5);
 /// Volume change per step, on the `0.0..=1.0` scale.
@@ -22,6 +23,7 @@ pub(crate) struct Effects {
     pub playlists_changed: bool,
     pub details_changed: bool,
 }
+
 impl Effects {
     fn playlists(feedback: Feedback) -> Self {
         Self { feedback: Some(feedback), playlists_changed: true, details_changed: false }

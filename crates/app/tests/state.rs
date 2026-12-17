@@ -4,14 +4,14 @@ mod common;
 
 use std::time::Duration;
 
-use app::FilterSet;
-use app::player::{Notice, Player};
-use app::playlists::{self, Entry, PlaylistId};
-use app::queue::{EntryId, Repeat};
-use app::session::Session;
-use app::state::{self, Source};
 use common::*;
+use playback::player::{Notice, Player};
+use playback::session::Session;
+use playback::state::{self, Source};
 use provider::TrackRef;
+use queue::{EntryId, Repeat};
+use store::filter::FilterSet;
+use store::playlists::{self, Entry, PlaylistId};
 
 fn library() -> Library {
     Library::new(

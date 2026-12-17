@@ -1,25 +1,20 @@
 //! What the UI shows about the current track and listed tracks, read from the store off the
 //! main thread.
 
+use crate::event::AppEvent;
 use crate::worker::Worker;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::Sender;
-use std::sync::{Arc, mpsc};
-
+use library::catalog::Catalog;
+use playback::player::ProviderNames;
 use provider::TrackRef;
 use rusqlite::Connection;
-use tokio::runtime::Handle;
-
-use crate::event::AppEvent;
-use library::catalog::Catalog;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, mpsc};
 use store::filter::FilterSet;
-
-use crate::player::ProviderNames;
-use crate::playlists::{self, PlaylistId};
-
+use store::playlists::{self, PlaylistId};
 pub use store::read::{Candidate, Details};
 use store::read::{candidates, details, entries};
+use tokio::runtime::Handle;
 
 #[derive(Default)]
 struct Latest {
@@ -77,27 +72,33 @@ impl Lookup {
         })?;
         Ok((lookup, worker))
     }
+
     pub fn request(&self, seq: u64, track: Option<TrackRef>) {
         self.latest.details.store(seq, Ordering::Relaxed);
         if let Some(track) = track {
             let _ = self.jobs.send(Read::Details(seq, track));
         }
     }
+
     pub fn rows(&self, generation: u64, tracks: Vec<TrackRef>) {
         self.latest.rows.store(generation, Ordering::Relaxed);
         let _ = self.jobs.send(Read::Rows(generation, tracks));
     }
+
     pub fn candidates(&self, lost: i64) {
         let _ = self.jobs.send(Read::Candidates(lost));
     }
+
     pub fn playlists(&self, seq: u64) {
         self.latest.lists.store(seq, Ordering::Relaxed);
         let _ = self.jobs.send(Read::Playlists(seq));
     }
+
     pub fn entries(&self, seq: u64, id: PlaylistId) {
         self.latest.entries.store(seq, Ordering::Relaxed);
         let _ = self.jobs.send(Read::Entries(seq, id));
     }
+
     pub fn search(&self, request: ui::search::Request) {
         let tx = self.tx.clone();
         crate::search::run(request, &self.runtime, move |r| {
@@ -182,8 +183,8 @@ pub use ui::rows::EntriesRead;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rows::{ROW_RETRY_DELAY, Rows};
     use std::time::Instant;
+    use ui::rows::{ROW_RETRY_DELAY, Rows};
 
     #[test]
     fn failed_row_waits_before_retry() {

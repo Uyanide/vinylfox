@@ -9,13 +9,14 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use app::player::{Notice, Player, PlayerEvent, Providers};
-use app::queue::{EntryId, SourceEntry};
-use app::session::Session;
-use app::store::{Store, StoreHandle, open, open_reader};
-use app::{LocalProvider, path_blob, sync};
 use engine::{Engine, Event, TestOutput};
+use library::{local::LocalProvider, sync};
+use playback::player::{Notice, Player, PlayerEvent, Providers};
+use playback::session::Session;
 use provider::{BoxFuture, Input, Playback, Provider, ReplayGain, Source, TrackRef};
+use queue::{EntryId, SourceEntry};
+use store::path::path_blob;
+use store::{Store, StoreHandle, open, open_reader};
 
 pub const RATE: u32 = 44_100;
 /// Frames rendered between event pumps; `Ended` is located to within one chunk.

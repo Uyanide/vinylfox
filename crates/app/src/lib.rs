@@ -6,28 +6,14 @@ mod cli;
 mod consts;
 mod event;
 mod logging;
+mod model;
 mod panic;
 mod paths;
 mod reader;
-pub use playback::player;
-pub use queue;
-pub use store::playlists;
-use store::refs;
-use ui::rows;
 mod search;
-pub use playback::session;
-
-pub use playback::state;
-pub use store;
+mod settings;
 mod terminal;
-
 mod worker;
-
-pub use library::local::LocalProvider;
-pub use library::sync;
-pub use refs::TrackInfo;
-pub use store::filter::FilterSet;
-pub use store::index::path_blob;
 
 use std::process::ExitCode;
 

@@ -2,6 +2,7 @@ use provider::{Error, SearchKind};
 use tokio::runtime::Handle;
 pub use ui::search::Reply;
 use ui::search::{Job, Request, Response};
+
 const PAGE_SIZE: usize = 30;
 
 pub fn run(request: Request, runtime: &Handle, send: impl FnOnce(Reply) + Send + 'static) {

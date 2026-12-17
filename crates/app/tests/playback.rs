@@ -5,9 +5,9 @@ mod common;
 use std::fs;
 use std::time::Duration;
 
-use app::player::{Notice, Phase};
-use app::queue::{Current, EntryId, Queue, QueueState, Repeat};
 use common::*;
+use playback::player::{Notice, Phase};
+use queue::{Current, EntryId, Queue, QueueState, Repeat};
 
 fn sine_library(gone: &[&str]) -> Library {
     Library::new(

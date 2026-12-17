@@ -1,30 +1,25 @@
 //! Main loop and ordered shutdown.
 
+use crate::action::{self, Command};
+use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
+use crate::event::{self, AppEvent, QuitReason};
+use crate::reader::Lookup;
+use crate::terminal;
+use anyhow::Result;
+use config::{Config, PlaybackConfig};
+use engine::{Engine, OutputConfig};
+use library::Library;
+use library::local::LocalProvider;
+use playback::player::{self, Player, PlayerEvent, Providers};
+use playback::session::Session;
+use provider::Provider;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
-
-use engine::{Engine, OutputConfig};
-use provider::{Provider, TrackRef};
+use store::{self, Store, StoreHandle};
 use tokio::runtime::Runtime;
-
-use anyhow::Result;
-
-use crate::action::{self, Command};
-use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
-use crate::event::{self, AppEvent, QuitReason};
-use crate::player::{self, Player, PlayerEvent, Providers};
-use crate::reader::{Details, Lookup};
-use crate::refs::Total;
-use crate::rows::{ROW_RETRY_DELAY, Rows};
-use crate::session::Session;
-use crate::store::{self, Store, StoreHandle};
-use crate::terminal;
-use config::{Config, PlaybackConfig};
-use library::Library;
-use library::local::LocalProvider;
 use ui::notice::Tone;
 use ui::{self, Outcome, Ui, View};
 
@@ -34,26 +29,25 @@ const LOOP_TICK: Duration = Duration::from_millis(50);
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const RUNTIME_WORKERS: usize = 2;
 
-fn settings(c: &config::LibraryConfig) -> library::Settings {
-    library::Settings { roots: c.roots.clone(), separators: c.artist_separators.clone() }
-}
 fn start_library(
     store: StoreHandle,
     db: &Path,
-    c: &config::LibraryConfig,
+    config: &config::LibraryConfig,
     tx: Sender<AppEvent>,
 ) -> Result<(Library, crate::worker::Worker)> {
-    let (library, task) = Library::prepare(store, db, &settings(c), move |event| {
-        tx.send(match event {
-            library::LibraryEvent::Changed { index, catalog } => {
-                AppEvent::LibraryChanged { index, catalog }
-            }
-            library::LibraryEvent::Synced(report) => AppEvent::Synced(report),
-        })
-        .is_ok()
-    })?;
+    let (library, task) =
+        Library::prepare(store, db, &crate::settings::library_settings(config), move |event| {
+            tx.send(match event {
+                library::LibraryEvent::Changed { index, catalog } => {
+                    AppEvent::LibraryChanged { index, catalog }
+                }
+                library::LibraryEvent::Synced(report) => AppEvent::Synced(report),
+            })
+            .is_ok()
+        })?;
     Ok((library, crate::worker::Worker::spawn("library", task)?))
 }
+
 pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -132,20 +126,6 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
     result.map(|_| ())
 }
 
-fn replaygain(config: &config::ReplayGainConfig) -> engine::ReplayGainSettings {
-    use config::ReplayGainMode;
-    let mode = match config.mode {
-        ReplayGainMode::Track => engine::ReplayGainMode::Track,
-        ReplayGainMode::Album => engine::ReplayGainMode::Album,
-        ReplayGainMode::Off => engine::ReplayGainMode::Off,
-    };
-    engine::ReplayGainSettings {
-        mode,
-        preamp_db: config.preamp_db,
-        untagged_db: config.untagged_db,
-    }
-}
-
 fn start_playback(
     store: &Store,
     providers: Providers,
@@ -163,7 +143,7 @@ fn start_playback(
     .inspect_err(|err| tracing::error!("playback unavailable: {err:#}"))
     .ok();
     if let Some(engine) = &engine {
-        engine.set_replaygain(replaygain(&config.replaygain));
+        engine.set_replaygain(crate::settings::replaygain(&config.replaygain));
     }
     let feed_tx = tx.clone();
     let feed = Arc::new(move |event| {
@@ -185,63 +165,16 @@ fn event_loop(
 ) -> Result<QuitReason> {
     let mut dirty = true;
     let mut next_frame = Instant::now();
-    // The track whose details were asked for, and those of the current one once known.
-    let mut asked: Option<TrackRef> = None;
-    let mut details_seq = 0;
-    let mut details_retry = None;
-    let mut total_retry = None;
-    let mut details: Option<(TrackRef, Details)> = None;
-    let mut rows = Rows::default();
-    // The source's total, with the source write it counts, and the last write asked about.
-    let mut total: Option<(u64, Total)> = None;
-    let mut asked_total: Option<u64> = None;
+    let mut model = crate::model::Model::default();
     let mut shown_second = None;
     let result = loop {
         let now = Instant::now();
-        dirty |= rows.retry_due(now);
-        if details_retry.take_if(|at| *at <= now).is_some() {
-            asked = None;
-        }
-        if total_retry.take_if(|at| *at <= now).is_some() {
-            asked_total = None;
-        }
-        let current = session.player().queue().current();
-        let current = current.map(|pick| pick.track.clone());
-        if current != asked {
-            details_retry = None;
-            details_seq += 1;
-            lookup.request(details_seq, current.clone());
-        }
-        asked.clone_from(&current);
-        if Some(session.source_writes()) != asked_total {
-            let (writes, tx) = (session.source_writes(), tx.clone());
-            total_retry = None;
-            if let Err(err) = session.total(move |total| {
-                let _ = tx.send(AppEvent::SourceTotal { writes, total });
-            }) {
-                tracing::warn!("cannot request the queue's durations: {err:#}");
-                total_retry = Some(now + ROW_RETRY_DELAY);
-            }
-            asked_total = Some(writes);
-        }
-        let source_writes = Some(session.source_writes());
-        let shown_total =
-            total.filter(|(writes, _)| Some(*writes) == source_writes).map(|(_, total)| total);
-        // Kept for a track no longer current, they would show again, stale, when it returns.
-        if details.as_ref().is_some_and(|(track, _)| Some(track) != current.as_ref()) {
-            details = None;
-        }
+        dirty |= model.rows.retry_due(now);
+        model.refresh(session, lookup, tx, now);
         let second = session.player().position().map(|at| at.as_secs());
         dirty |= second != shown_second;
         let animating = {
-            let view = view(
-                (&config, config_file),
-                Some(session),
-                current.as_ref(),
-                details.as_ref(),
-                &rows,
-                shown_total,
-            );
+            let view = model.view(&config, config_file, session);
             ui.animating(&view)
         };
         let now = Instant::now();
@@ -250,20 +183,13 @@ fn event_loop(
             for request in ui.search_requests(now) {
                 lookup.search(request);
             }
-            let view = view(
-                (&config, config_file),
-                Some(session),
-                current.as_ref(),
-                details.as_ref(),
-                &rows,
-                shown_total,
-            );
+            let view = model.view(&config, config_file, session);
             if let Err(err) = draw(ui, &view, now) {
                 break Err(err);
             }
-            let wanted = rows.ask(ui.take_wanted());
+            let wanted = model.rows.ask(ui.take_wanted());
             if !wanted.is_empty() {
-                lookup.rows(rows.generation(), wanted);
+                lookup.rows(model.rows.generation(), wanted);
             }
             if let Some(request) = ui.take_filter_request() {
                 lookup.filter(request.catalog, request.filter, request.seq);
@@ -284,15 +210,13 @@ fn event_loop(
         let wait = if animating { next_frame.saturating_duration_since(now) } else { LOOP_TICK };
         let event = rx.recv_timeout(wait.min(LOOP_TICK));
         let now = Instant::now();
-        {
-            session.tick(now);
-        }
+        session.tick(now);
         dirty |= ui.tick(now);
         if !matches!(event, Ok(AppEvent::Key(_) | AppEvent::Mouse(_)))
             && let Some(command) = ui.take_command(Some(now))
         {
             if execute(command, session, library, store, ui, now) {
-                asked = None;
+                model.invalidate_details();
             }
             dirty = true;
         }
@@ -307,32 +231,14 @@ fn event_loop(
                 ui.set_catalog(catalog);
                 // Smart playlists follow the library; lost tracks change their marks.
                 ui.playlists_changed();
-                // Tags of the current track and of listed ones, and the queue's length, may
-                // have changed with it.
-                asked = None;
-                asked_total = None;
-                rows.clear();
+                model.library_changed();
                 dirty = true;
             }
-            Ok(AppEvent::Details { seq, track, details: found }) => {
-                if seq == details_seq && current.as_ref() == Some(&track) {
-                    if let Some(found) = found {
-                        details = Some((track, found));
-                        dirty = true;
-                    } else {
-                        details_retry = Some(now + ROW_RETRY_DELAY);
-                    }
-                }
+            Ok(AppEvent::Details { seq, track, details }) => {
+                dirty |= model.details_read(seq, track, details, now)
             }
-            Ok(AppEvent::SourceTotal { writes, total: found }) => {
-                if Some(writes) == asked_total {
-                    if let Some(found) = found {
-                        total = Some((writes, found));
-                        dirty = true;
-                    } else {
-                        total_retry = Some(now + ROW_RETRY_DELAY);
-                    }
-                }
+            Ok(AppEvent::SourceTotal { writes, total }) => {
+                dirty |= model.total_read(writes, total, now)
             }
             Ok(AppEvent::Synced(report)) => {
                 // The roots it found decide what an empty Local page says.
@@ -356,18 +262,11 @@ fn event_loop(
                 dirty = true;
             }
             Ok(AppEvent::Rows { generation, found, failed }) => {
-                rows.insert(generation, found, failed, now);
+                model.rows.insert(generation, found, failed, now);
                 dirty = true;
             }
             Ok(AppEvent::Key(_) | AppEvent::Mouse(_)) => {
-                let view = view(
-                    (&config, config_file),
-                    Some(session),
-                    current.as_ref(),
-                    details.as_ref(),
-                    &rows,
-                    shown_total,
-                );
+                let view = model.view(&config, config_file, session);
                 let outcome = match event {
                     Ok(AppEvent::Key(key)) => ui.key(key, &view, now),
                     Ok(AppEvent::Mouse(mouse)) => ui.mouse(mouse, &view, now),
@@ -376,47 +275,32 @@ fn event_loop(
                 // What the UI holds back goes first: the key may act on its result.
                 if let Some(command) = ui.take_command(Some(now)) {
                     if execute(command, session, library, store, ui, now) {
-                        asked = None;
+                        model.invalidate_details();
                     }
                     dirty = true;
                 }
                 match outcome {
                     Outcome::ListDevices => {
-                        let devices = engine::devices(None)
-                            .inspect_err(|err| tracing::warn!("cannot list devices: {err}"))
-                            .ok();
-                        ui.devices(&config, devices);
+                        crate::settings::devices(ui, &config);
                         dirty = true;
                     }
                     Outcome::Save(setting, value) => {
-                        use config::Setting::*;
+                        crate::settings::save(
+                            (&mut config, config_file),
+                            setting,
+                            value,
+                            library,
+                            session,
+                            ui,
+                            now,
+                        );
                         dirty = true;
-                        let (config, path) = (&mut config, config_file);
-                        let before = setting.read(config);
-                        if let Err(err) = setting.save(config, path, value) {
-                            tracing::error!("cannot save {}: {err:#}", setting.name());
-                            ui.notify(ui::strings::SAVE_FAILED.into(), Tone::Attention, now);
-                            continue;
-                        }
-                        let changed = setting.read(config) != before;
-                        match setting {
-                            Roots | Separators if changed => {
-                                library.configure(&settings(&config.library))
-                            }
-                            Mode | Preamp | Untagged => {
-                                if let Some(engine) = session.player().engine() {
-                                    engine.set_replaygain(replaygain(&config.playback.replaygain));
-                                }
-                            }
-                            Roots | Separators | Accent | Spectrum | Device | Level => {}
-                        }
-                        ui.setting_saved(config, setting, changed, now);
                     }
                     Outcome::Quit => break Ok(QuitReason::Key),
                     Outcome::Redraw => dirty = true,
                     Outcome::Run(command) => {
                         if execute(command, session, library, store, ui, now) {
-                            asked = None;
+                            model.invalidate_details();
                         }
                         dirty = true;
                     }
@@ -471,19 +355,6 @@ fn execute(
     }
 }
 
-/// What the pages show; details only while they are the current track's.
-fn view<'a>(
-    (config, config_file): (&'a Config, &'a Path),
-    session: Option<&'a Session>,
-    current: Option<&TrackRef>,
-    details: Option<&'a (TrackRef, Details)>,
-    rows: &'a Rows,
-    total: Option<Total>,
-) -> View<'a> {
-    let details = details.filter(|(track, _)| Some(track) == current).map(|(_, details)| details);
-    View { config, config_file, session, details, rows: Some(rows), total }
-}
-
 /// Debug aid for "no thread outlives shutdown": expect 1 (main).
 #[cfg(all(debug_assertions, target_os = "linux"))]
 fn log_thread_count() {
@@ -503,8 +374,10 @@ fn log_thread_count() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::playlists;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use provider::TrackRef;
+    use store::playlists;
+    use store::refs::Total;
 
     #[test]
     fn signal_writes_held_move() -> Result<()> {
