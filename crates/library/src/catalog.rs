@@ -3,7 +3,7 @@
 //!
 //! Selects what [`filter::query`] selects, in the same order; a test holds the two together.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -13,6 +13,7 @@ use super::filter::{
     self, Dimension, FilterSet, ORDERED_TRACKS, Quality, State, TRACK_ORDER, Value,
 };
 use super::index::{Mark, blob_path, path_blob};
+use super::search::SearchIndex;
 
 #[derive(Debug, Default)]
 pub struct Catalog {
@@ -106,9 +107,23 @@ struct Selection<'a> {
     prefixes: Vec<Vec<u8>>,
 }
 
+// Keep only a temporary position per track until all distinct choices are known.
+fn intern<T: Ord>(choices: &mut BTreeMap<T, u32>, value: T) -> u32 {
+    let next = position(choices.len());
+    *choices.entry(value).or_insert(next)
+}
+fn sorted<T>(choices: BTreeMap<T, u32>, values: &mut Vec<T>) -> Vec<u32> {
+    let mut order = vec![0; choices.len()];
+    for (value, at) in choices {
+        order[at as usize] = position(values.len());
+        values.push(value);
+    }
+    order
+}
 impl Catalog {
     /// Reads every track in library order with what the dimensions need.
-    pub fn load(conn: &Connection) -> Result<Self> {
+    pub fn load(conn: &Connection) -> Result<(SearchIndex, Self)> {
+        let mut search = SearchIndex::default();
         let mut catalog = Self::default();
 
         let mut artist_at = HashMap::new();
@@ -117,6 +132,7 @@ impl Catalog {
         for row in rows {
             let (id, key, name): (i64, String, String) = row?;
             artist_at.insert(id, position(catalog.artists.len()));
+            search.artist(id, &name, &key);
             catalog.artists.push(Named { key, name });
         }
         catalog.artist_order = (0..position(catalog.artists.len())).collect();
@@ -141,7 +157,8 @@ impl Catalog {
         for row in rows {
             let (id, key, title): (i64, Vec<u8>, String) = row?;
             album_at.insert(id, position(catalog.albums.len()));
-            let artists = album_artists.remove(&id).unwrap_or_default().into();
+            let artists: Box<[u32]> = album_artists.remove(&id).unwrap_or_default().into();
+            search.album(id, &title, &key, &artists);
             catalog.albums.push(Album { key, title, artists, folder: String::new() });
         }
         catalog.album_order = (0..position(catalog.albums.len())).collect();
@@ -162,9 +179,10 @@ impl Catalog {
             .collect::<rusqlite::Result<_>>()?;
 
         let mut directories: HashMap<Vec<u8>, u32> = HashMap::new();
-        let mut formats: BTreeSet<String> = BTreeSet::new();
-        let mut qualities: BTreeSet<Quality> = BTreeSet::new();
+        let mut formats: BTreeMap<String, u32> = BTreeMap::new();
+        let mut qualities: BTreeMap<Quality, u32> = BTreeMap::new();
         struct Read {
+            title: Option<String>,
             id: i64,
             path: Vec<u8>,
             root: Vec<u8>,
@@ -175,7 +193,7 @@ impl Catalog {
         }
         let sql = format!(
             "SELECT t.id, t.path, r.path, t.album_id, t.codec, t.lossless, t.bitrate_kbps, \
-             t.bits, t.sample_rate, t.lost, t.status {ORDERED_TRACKS} JOIN roots r ON r.id = t.root_id {TRACK_ORDER}"
+             t.bits, t.sample_rate, t.lost, t.status,t.title {ORDERED_TRACKS} JOIN roots r ON r.id = t.root_id {TRACK_ORDER}"
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], |row| {
@@ -193,6 +211,7 @@ impl Catalog {
                 _ => None,
             };
             Ok(Read {
+                title: row.get(11)?,
                 id: row.get(0)?,
                 path: row.get(1)?,
                 root: row.get(2)?,
@@ -202,17 +221,9 @@ impl Catalog {
                 state: State::of(Mark::of(row.get(9)?, row.get(10)?)),
             })
         })?;
-        let read: Vec<Read> = rows.collect::<rusqlite::Result<_>>()?;
-        for track in &read {
-            formats.extend(track.format.clone());
-            qualities.extend(track.quality.clone());
-        }
-        catalog.formats = formats.into_iter().collect();
-        catalog.qualities = qualities.into_iter().collect();
-        let format_at = |name: &str| catalog.formats.binary_search_by(|f| f.as_str().cmp(name));
-        let quality_at = |quality: &Quality| catalog.qualities.binary_search(quality);
-        let mut tracks = Vec::with_capacity(read.len());
-        for track in read {
+        let mut tracks = Vec::new();
+        for track in rows {
+            let track = track?;
             let root = blob_path(track.root);
             let file = blob_path(track.path.clone());
             let mut dirs = Vec::new();
@@ -231,19 +242,27 @@ impl Catalog {
                     album.folder = folder_name(file.parent().unwrap_or(&file));
                 }
             }
+            let artists = track_artists.remove(&track.id).unwrap_or_default();
+            let title = track.title.unwrap_or_else(|| {
+                file.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+            });
+            search.track(track.id, &title, &artists, album);
             tracks.push(Track {
                 id: track.id,
                 path: track.path,
                 directories: dirs.into(),
-                artists: track_artists.remove(&track.id).unwrap_or_default().into(),
+                artists: artists.into(),
                 album,
-                format: track.format.and_then(|f| format_at(&f).ok()).map(position),
-                quality: track.quality.and_then(|q| quality_at(&q).ok()).map(position),
+                format: track.format.map(|f| intern(&mut formats, f)),
+                quality: track.quality.map(|q| intern(&mut qualities, q)),
                 state: position(
                     State::ALL.iter().position(|&each| each == track.state).unwrap_or(0),
                 ),
             });
         }
+        search.finish();
+        let format_order = sorted(formats, &mut catalog.formats);
+        let quality_order = sorted(qualities, &mut catalog.qualities);
         // By components, so a folder's subfolders follow it before any sibling: as bytes,
         // `a b` would sort between `a` and `a/x`.
         let mut by_path: Vec<(Vec<u8>, u32)> = directories.into_iter().collect();
@@ -253,6 +272,8 @@ impl Catalog {
             moved[*found as usize] = position(at);
         }
         for track in &mut tracks {
+            track.format = track.format.map(|at| format_order[at as usize]);
+            track.quality = track.quality.map(|at| quality_order[at as usize]);
             track.directories.iter_mut().for_each(|at| *at = moved[*at as usize]);
         }
         catalog.tracks = tracks;
@@ -266,7 +287,7 @@ impl Catalog {
                 Directory { path: blob, name }
             })
             .collect();
-        Ok(catalog)
+        Ok((search, catalog))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -578,7 +599,7 @@ mod tests {
             Status::Unsupported as i64
         ))
         .unwrap();
-        let catalog = Catalog::load(&conn).unwrap();
+        let (_, catalog) = Catalog::load(&conn).unwrap();
         let album = |title: &str| {
             let choices = catalog.choices(&FilterSet::default(), Dimension::Album);
             let found = choices
@@ -639,7 +660,7 @@ mod tests {
 
     #[test]
     fn counts_follow_the_other_dimensions() {
-        let catalog = Catalog::load(&library()).unwrap();
+        let (_, catalog) = Catalog::load(&library()).unwrap();
         let counts = |filter: &FilterSet, dimension| -> Vec<(String, usize)> {
             catalog
                 .choices(filter, dimension)

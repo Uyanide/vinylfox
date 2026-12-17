@@ -232,7 +232,7 @@ impl LibraryThread {
         let read = || -> Result<(SearchIndex, Catalog)> {
             let mut conn = store::open_reader(&self.db)?;
             let tx = conn.transaction()?;
-            Ok((SearchIndex::load(&tx)?, Catalog::load(&tx)?))
+            Catalog::load(&tx)
         };
         match read() {
             Ok((index, catalog)) => {

@@ -2,24 +2,8 @@
 //!
 //! Matching is [`text::contains`]: folded text, pinyin included.
 
-use std::collections::HashMap;
-
-use anyhow::Result;
-use rusqlite::Connection;
-
-use super::filter::{ORDERED_TRACKS, TRACK_ORDER, Value};
-use super::index::file_stem;
-use text::{self, MAX_TERM};
-
-/// Rows to index, each list in library order.
-#[derive(Debug, Default)]
-pub struct Rows {
-    pub artists: Vec<Named>,
-    pub albums: Vec<Named>,
-    pub tracks: Vec<TrackRow>,
-    credits: HashMap<i64, Vec<i64>>,
-}
-
+use super::filter::Value;
+use text::MAX_TERM;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
     pub id: i64,
@@ -35,15 +19,7 @@ impl Named {
     }
 }
 
-#[derive(Debug)]
-pub struct TrackRow {
-    pub id: i64,
-    pub title: String,
-    pub artists: Vec<i64>,
-    pub album: Option<i64>,
-}
-
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct SearchIndex {
     artists: Vec<Entry>,
     albums: Vec<Entry>,
@@ -86,112 +62,45 @@ enum Rank {
 }
 
 impl SearchIndex {
-    /// Reads every artist, album and track, the latter in library order; missing and broken
-    /// tracks stay searchable.
-    pub fn load(conn: &Connection) -> Result<Self> {
-        let mut stmt = conn.prepare("SELECT id, name, key FROM artists ORDER BY key")?;
-        let artists = stmt
-            .query_map([], |row| {
-                Ok(Named::new(row.get(0)?, row.get(1)?, Value::Artist(row.get(2)?)))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut stmt = conn.prepare(
-            "SELECT al.id, al.title, al.group_key FROM albums al \
-             LEFT JOIN album_artists aa ON aa.album_id = al.id AND aa.position = 0 \
-             LEFT JOIN artists aar ON aar.id = aa.artist_id \
-             ORDER BY aar.key NULLS LAST, al.group_key",
-        )?;
-        let albums = stmt
-            .query_map([], |row| {
-                Ok(Named::new(row.get(0)?, row.get(1)?, Value::Album(row.get(2)?)))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut credits: HashMap<i64, Vec<i64>> = HashMap::new();
-        let mut stmt = conn
-            .prepare("SELECT album_id, artist_id FROM album_artists ORDER BY album_id, position")?;
-        for row in stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))? {
-            let (album, artist) = row?;
-            credits.entry(album).or_default().push(artist);
-        }
-        let mut track_artists: HashMap<i64, Vec<i64>> = HashMap::new();
-        let mut stmt = conn
-            .prepare("SELECT track_id, artist_id FROM track_artists ORDER BY track_id, position")?;
-        for row in stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))? {
-            let (track, artist) = row?;
-            track_artists.entry(track).or_default().push(artist);
-        }
-        let mut stmt = conn.prepare(&format!(
-            "SELECT t.id, t.title, t.path, t.album_id {ORDERED_TRACKS} {TRACK_ORDER}"
-        ))?;
-        let rows = stmt.query_map([], |row| {
-            let id: i64 = row.get(0)?;
-            let title: Option<String> = row.get(1)?;
-            // An untagged track is found by its file name.
-            let title = match title {
-                Some(title) => title,
-                None => file_stem(row.get(2)?),
-            };
-            Ok(TrackRow { id, title, artists: Vec::new(), album: row.get(3)? })
-        })?;
-        let mut tracks = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-        for track in &mut tracks {
-            track.artists = track_artists.remove(&track.id).unwrap_or_default();
-        }
-        Ok(Self::build(Rows { artists, albums, tracks, credits }))
+    pub(super) fn artist(&mut self, id: i64, name: &str, key: &str) {
+        self.artists.push(Entry { id, text: text::joined(name) });
+        self.artist_rows.push(Named::new(id, name.into(), Value::Artist(key.into())));
     }
-
-    fn build(mut rows: Rows) -> Self {
-        let entry = |row: &Named| Entry { id: row.id, text: text::joined(&row.name) };
-        let artists: Vec<Entry> = rows.artists.iter().map(entry).collect();
-        let albums: Vec<Entry> = rows.albums.iter().map(entry).collect();
-        let positions = |entries: &[Entry]| -> HashMap<i64, u32> {
-            (0..).zip(entries).map(|(at, entry)| (entry.id, at)).collect()
-        };
-        let (artist_at, album_at) = (positions(&artists), positions(&albums));
-        let tracks: Vec<TrackEntry> = rows
-            .tracks
-            .into_iter()
-            .map(|track| TrackEntry {
-                entry: Entry { id: track.id, text: text::joined(&track.title) },
-                artists: track.artists.iter().filter_map(|id| artist_at.get(id).copied()).collect(),
-                album: track.album.and_then(|id| album_at.get(&id).copied()),
-            })
-            .collect();
-        for track in &tracks {
-            for &at in &track.artists {
-                rows.artists[at as usize].count += 1;
-            }
-            if let Some(at) = track.album {
-                rows.albums[at as usize].count += 1;
-            }
+    pub(super) fn album(&mut self, id: i64, title: &str, key: &[u8], artists: &[u32]) {
+        self.albums.push(Entry { id, text: text::joined(title) });
+        let mut row = Named::new(id, title.into(), Value::Album(key.into()));
+        row.artists =
+            artists.iter().map(|&at| self.artist_rows[at as usize].name.clone()).collect();
+        self.album_rows.push(row);
+        self.album_artists.push(artists.iter().map(|&at| at as usize).collect());
+    }
+    pub(super) fn track(&mut self, id: i64, title: &str, artists: &[u32], album: Option<u32>) {
+        for &at in artists {
+            self.artist_rows[at as usize].count += 1;
         }
-        let mut album_artists = Vec::new();
-        let mut counts = vec![0; artists.len()];
-        for album in &mut rows.albums {
-            let mut positions = Vec::new();
-            for id in rows.credits.get(&album.id).into_iter().flatten() {
-                let at = artist_at[id] as usize;
-                positions.push(at);
-                album.artists.push(rows.artists[at].name.clone());
+        if let Some(at) = album {
+            self.album_rows[at as usize].count += 1;
+        }
+        self.tracks.push(TrackEntry {
+            entry: Entry { id, text: text::joined(title) },
+            artists: artists.into(),
+            album,
+        });
+    }
+    pub(super) fn finish(&mut self) {
+        let mut counts = vec![0; self.artists.len()];
+        for (album, credits) in self.album_rows.iter().zip(&self.album_artists) {
+            for &at in credits {
                 counts[at] += album.count;
             }
-            album_artists.push(positions);
         }
-        for (artist, count) in rows.artists.iter_mut().zip(counts) {
+        for (artist, count) in self.artist_rows.iter_mut().zip(counts) {
             if artist.count == 0
                 && let Value::Artist(key) = &artist.filter
             {
                 artist.filter = Value::AlbumArtist(key.clone());
                 artist.count = count;
             }
-        }
-        Self {
-            artists,
-            albums,
-            tracks,
-            album_artists,
-            artist_rows: rows.artists,
-            album_rows: rows.albums,
         }
     }
 
@@ -269,16 +178,11 @@ mod tests {
     use super::*;
 
     fn index(titles: &[&str]) -> SearchIndex {
-        let tracks = (1..)
-            .zip(titles)
-            .map(|(id, title)| TrackRow {
-                id,
-                title: (*title).into(),
-                artists: Vec::new(),
-                album: None,
-            })
-            .collect();
-        SearchIndex::build(Rows { tracks, ..Rows::default() })
+        let mut index = SearchIndex::default();
+        for (id, title) in (1..).zip(titles) {
+            index.track(id, title, &[], None);
+        }
+        index
     }
 
     #[test]
@@ -317,18 +221,14 @@ mod tests {
 
     #[test]
     fn terms_match_across_fields_and_rank() {
-        let rows = Rows {
-            artists: vec![Named::new(10, "周杰倫".into(), Value::Artist("周杰倫".into()))],
-            albums: vec![Named::new(20, "叶惠美".into(), Value::Album(vec![]))],
-            credits: HashMap::from([(20, vec![10])]),
-            tracks: vec![
-                TrackRow { id: 1, title: "晴天 (Live)".into(), artists: vec![10], album: None },
-                TrackRow { id: 2, title: "晴天".into(), artists: vec![10], album: Some(20) },
-                TrackRow { id: 3, title: "雨天".into(), artists: Vec::new(), album: None },
-                TrackRow { id: 4, title: "好晴天".into(), artists: Vec::new(), album: None },
-            ],
-        };
-        let index = SearchIndex::build(rows);
+        let mut index = SearchIndex::default();
+        index.artist(10, "周杰倫", "周杰倫");
+        index.album(20, "叶惠美", &[], &[0]);
+        index.track(1, "晴天 (Live)", &[0], None);
+        index.track(2, "晴天", &[0], Some(0));
+        index.track(3, "雨天", &[], None);
+        index.track(4, "好晴天", &[], None);
+        index.finish();
         assert_eq!(index.search("jay").tracks, [] as [i64; 0]);
         assert_eq!(index.search("zjl qt").tracks, [1, 2], "artist and title terms");
         assert_eq!(index.search("yhm 晴天").tracks, [2], "album and title terms");
@@ -366,16 +266,12 @@ mod tests {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             char::from_u32(0x4e00 + (seed >> 8) % 0x51a6).unwrap()
         };
-        let tracks: Vec<TrackRow> = (0..TITLES)
-            .map(|id| TrackRow {
-                id: id as i64,
-                title: (0..10).map(|_| next()).collect(),
-                artists: Vec::new(),
-                album: None,
-            })
-            .collect();
+        let titles: Vec<String> = (0..TITLES).map(|_| (0..10).map(|_| next()).collect()).collect();
         let started = Instant::now();
-        let index = SearchIndex::build(Rows { tracks, ..Rows::default() });
+        let mut index = SearchIndex::default();
+        for (id, title) in (0..).zip(titles) {
+            index.track(id, &title, &[], None);
+        }
         let built = started.elapsed();
         println!("build: {built:?}");
         assert!(built <= BUILD_LIMIT, "build took {built:?}");

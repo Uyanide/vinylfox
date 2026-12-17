@@ -186,8 +186,7 @@ impl Fixture {
         }
         let playlist = playlists::create(&mut conn, "Ab Mix", None).unwrap();
         playlists::create(&mut conn, "Ac Mix", Some(&Default::default())).unwrap();
-        let index = SearchIndex::load(&conn).unwrap();
-        let catalog = Catalog::load(&conn).unwrap();
+        let (index, catalog) = Catalog::load(&conn).unwrap();
         let lists = playlists::summaries(&conn).unwrap();
         let local: Arc<dyn Provider> =
             Arc::new(LocalProvider::new(store::open_reader(&db).unwrap()));
