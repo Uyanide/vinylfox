@@ -1,3 +1,5 @@
+//! A small indexed library shared by the tests of the store and of the crates above it.
+
 use rusqlite::Connection;
 use std::path;
 use std::path::PathBuf;
@@ -5,13 +7,12 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use provider::{AudioQuality, Codec};
 
-use config::DEFAULT_ARTIST_SEPARATORS;
-use store::filter::*;
-use store::index::{Scanned, upsert};
-use store::model::TrackMeta;
-use store::model::{FileClass, FoundFile};
-use store::path::path_blob;
-use store::{MIGRATIONS, migrate};
+use crate::filter::*;
+use crate::index::{Scanned, upsert};
+use crate::model::TrackMeta;
+use crate::model::{FileClass, FoundFile};
+use crate::path::path_blob;
+use crate::{MIGRATIONS, migrate};
 
 struct Track {
     path: &'static str,
@@ -56,7 +57,9 @@ const TRACKS: &[Track] = &[
     Track { path: "/m/bb/4.mp3", artist: "Z", album: None, number: 1, quality: mp3(320) },
 ];
 
-pub fn library() -> Connection {
+/// A library of four tracks indexed with `separators`, the fixture's artists including
+/// a joined pair (`X / Y`).
+pub fn library(separators: &[String]) -> Connection {
     let mut conn = Connection::open_in_memory().unwrap();
     migrate(&mut conn, MIGRATIONS).unwrap();
     let batch: Vec<Scanned> = TRACKS
@@ -82,12 +85,7 @@ pub fn library() -> Connection {
             Scanned { root: "/m".into(), file, meta: Ok(meta), existing: None, cue: None }
         })
         .collect();
-    upsert(
-        &mut conn,
-        &batch,
-        &DEFAULT_ARTIST_SEPARATORS.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-    )
-    .unwrap();
+    upsert(&mut conn, &batch, separators).unwrap();
     conn
 }
 

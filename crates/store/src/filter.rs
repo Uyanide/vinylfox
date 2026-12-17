@@ -434,7 +434,14 @@ fn subtree(dir: &[u8]) -> (Vec<u8>, Vec<u8>) {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::fixture::*;
+    use crate::fixture::{dir, lossy};
+
+    fn library() -> rusqlite::Connection {
+        let separators: Vec<String> =
+            config::DEFAULT_ARTIST_SEPARATORS.iter().map(|s| (*s).to_owned()).collect();
+        crate::fixture::library(&separators)
+    }
+
     #[test]
     fn each_dimension_and_a_combination() {
         let conn = library();

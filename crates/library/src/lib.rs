@@ -702,7 +702,3 @@ mod tests {
         store.close();
     }
 }
-
-#[cfg(test)]
-#[path = "../../store/src/fixture.rs"]
-mod fixture;

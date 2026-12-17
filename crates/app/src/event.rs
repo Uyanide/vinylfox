@@ -39,7 +39,7 @@ pub enum AppEvent {
     /// A sync of the library thread ended.
     Synced(SyncReport),
     Player(PlayerEvent),
-    Searched(crate::search::Reply),
+    Searched(ui::search::Reply),
     /// What the store holds about `track`, looked up for the UI.
     Details {
         track: TrackRef,

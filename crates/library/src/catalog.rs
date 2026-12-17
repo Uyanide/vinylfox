@@ -523,7 +523,12 @@ fn position(at: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{dir, library, lossy};
+    use crate::tests::separators;
+    use store::fixture::{dir, lossy};
+
+    fn library() -> rusqlite::Connection {
+        store::fixture::library(&separators())
+    }
     use crate::index::{Lost, Status};
 
     fn ids(catalog: &Catalog, filter: &FilterSet) -> Vec<i64> {

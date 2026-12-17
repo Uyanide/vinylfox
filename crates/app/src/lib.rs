@@ -10,7 +10,6 @@ mod model;
 mod panic;
 mod paths;
 mod reader;
-mod search;
 mod settings;
 mod terminal;
 mod worker;

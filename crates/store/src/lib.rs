@@ -227,7 +227,5 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-extern crate self as store;
-#[cfg(test)]
-mod fixture;
+#[cfg(any(test, feature = "fixtures"))]
+pub mod fixture;

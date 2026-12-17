@@ -101,7 +101,7 @@ impl Lookup {
 
     pub fn search(&self, request: ui::search::Request) {
         let tx = self.tx.clone();
-        crate::search::run(request, &self.runtime, move |r| {
+        ui::search::run(request, &self.runtime, move |r| {
             let _ = tx.send(AppEvent::Searched(r));
         });
     }

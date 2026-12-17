@@ -232,7 +232,7 @@ impl Fixture {
         assert!(n > 0);
         for request in requests {
             let tx = tx.clone();
-            crate::runner::run(request, self.runtime.handle(), move |reply| {
+            crate::search::run(request, self.runtime.handle(), move |reply| {
                 tx.send(reply).unwrap()
             });
         }

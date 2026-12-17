@@ -27,5 +27,6 @@ walkdir.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+store = { workspace = true, features = ["fixtures"] }
 tempfile.workspace = true
 config.workspace = true
