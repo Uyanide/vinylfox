@@ -4,11 +4,12 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::{Block, Clear, Paragraph};
 
+use crate::ui::key::Key;
 use crate::ui::keys::{Action, Keymap};
 use crate::ui::layout::{MIN_TERMINAL_HEIGHT, MIN_TERMINAL_WIDTH};
-use crate::ui::mouse::{Target, Targets};
+use crate::ui::mouse::{Pane, Target, Targets};
 use crate::ui::page::Page;
 use crate::ui::strings::{self, Phrase};
 use crate::ui::text;
@@ -37,9 +38,81 @@ fn hinted(page: Page, listed: bool, scannable: bool) -> &'static [Action] {
     }
 }
 
+/// A key hint, its keys then what they do; a click on a key presses it, as do the tabs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hint {
+    /// Joined by `KEY_JOINER` when there are several, each pressed by a click on itself.
+    pub keys: Vec<Key>,
+    pub label: &'static str,
+}
+
+impl Hint {
+    pub fn new(key: Key, label: &'static str) -> Self {
+        Self { keys: vec![key], label }
+    }
+
+    /// The first key bound to `action`, doing `label`; `None` while unbound.
+    pub fn of(keymap: &Keymap, action: Action, label: &'static str) -> Option<Self> {
+        keymap.keys(action).first().map(|&key| Self::new(key, label))
+    }
+
+    fn keys_text(&self) -> String {
+        let keys: Vec<String> = self.keys.iter().map(ToString::to_string).collect();
+        keys.join(strings::KEY_JOINER)
+    }
+}
+
+/// Hints fitted into a room: the spans to draw, and where each key's target lies in them.
+#[derive(Debug, Default)]
+pub struct Fitted {
+    spans: Vec<Span<'static>>,
+    /// Cells from the first span on, cells taken, the key, and the text drawn there.
+    keys: Vec<(u16, u16, Key, String)>,
+}
+
+impl Fitted {
+    pub fn is_empty(&self) -> bool {
+        self.spans.is_empty()
+    }
+
+    pub fn line(&self) -> Line<'static> {
+        Line::from(self.spans.clone())
+    }
+
+    /// Cells the hints take.
+    pub fn width(&self) -> u16 {
+        width(&self.line())
+    }
+
+    /// Makes the hints drawn from column `x` on row `y` take the pointer, the one under it
+    /// reversed as a tab is; a click focuses `pane`, if given, and presses the key.
+    pub fn take_pointer(
+        &self,
+        frame: &mut Frame,
+        (x, y): (u16, u16),
+        pane: Option<Pane>,
+        theme: Theme,
+        targets: &mut Targets,
+    ) {
+        for (offset, cells, key, text) in &self.keys {
+            let area = Rect::new(x.saturating_add(*offset), y, *cells, 1);
+            let area = area.intersection(frame.area());
+            if area.is_empty() {
+                continue;
+            }
+            if targets.hovered(area) {
+                // Redrawn whole: a dimmed label would keep its dim under the hover style.
+                frame.render_widget(Clear, area);
+                frame.render_widget(Line::styled(text.clone(), theme.hover()), area);
+            }
+            targets.add(area, Target::Hint(pane, *key));
+        }
+    }
+}
+
 /// What a page box's bottom border carries besides the page's key hints.
 pub struct Footer {
-    pub hints: Vec<(String, &'static str)>,
+    pub hints: Vec<Hint>,
     /// Shown at the right, ahead of the hints.
     pub counts: Option<String>,
 }
@@ -107,7 +180,7 @@ pub fn page_box(
         put(frame, line, x, area.bottom() - 1, area.right());
         hints_end = x.saturating_sub(LABEL_GAP);
     }
-    box_hints(frame, area, footer.hints, theme, hints_end);
+    box_hints(frame, area, footer.hints, theme, hints_end, targets);
     inner
 }
 
@@ -148,7 +221,7 @@ pub fn play(
 ) -> Rect {
     tabs(frame, area, Page::Play, keymap, theme, targets);
     let right = area.right().saturating_sub(LABEL_INSET);
-    box_hints(frame, area, hints(Page::Play, true, true, keymap), theme, right);
+    box_hints(frame, area, hints(Page::Play, true, true, keymap), theme, right, targets);
     Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area }
 }
 
@@ -183,33 +256,29 @@ fn tabs(
     }
 }
 
-pub fn hints(
-    page: Page,
-    listed: bool,
-    scannable: bool,
-    keymap: &Keymap,
-) -> Vec<(String, &'static str)> {
+pub fn hints(page: Page, listed: bool, scannable: bool, keymap: &Keymap) -> Vec<Hint> {
     hinted(page, listed, scannable)
         .iter()
         .chain(&GLOBAL_HINTS)
-        .filter_map(|&action| {
-            keymap.keys(action).first().map(|key| (key.to_string(), strings::action(action)))
-        })
+        .filter_map(|&action| Hint::of(keymap, action, strings::action(action)))
         .collect()
 }
 
 fn box_hints(
     frame: &mut Frame,
     area: Rect,
-    items: Vec<(String, &'static str)>,
+    items: Vec<Hint>,
     theme: Theme,
     right: u16,
+    targets: &mut Targets,
 ) {
     let x = area.x + LABEL_INSET;
     let room = right.saturating_sub(x).saturating_sub(2 * LABEL_PADDING);
-    let spans = fitting(items.into_iter(), room, theme, true);
-    if !spans.is_empty() {
-        put(frame, padded(spans).style(theme.text()), x, area.bottom() - 1, right);
+    let hints = fitting(items.into_iter(), room, theme, true);
+    if !hints.is_empty() {
+        let y = area.bottom() - 1;
+        put(frame, padded(hints.line()).style(theme.text()), x, y, right);
+        hints.take_pointer(frame, (x + LABEL_PADDING, y), None, theme, targets);
     }
 }
 
@@ -238,38 +307,54 @@ fn labeled(key: Option<Span<'static>>, text: Span<'static>) -> Line<'static> {
 
 /// Key hints, each key then its label, `GAP` apart: as many whole ones as fit in `room`
 /// cells. `active` false dims the keys too, for hints of what is not in focus.
-pub fn fitting(
-    items: impl Iterator<Item = (String, &'static str)>,
-    room: u16,
-    theme: Theme,
-    active: bool,
-) -> Vec<Span<'static>> {
+pub fn fitting(items: impl Iterator<Item = Hint>, room: u16, theme: Theme, active: bool) -> Fitted {
     let key_style = if active { theme.key() } else { theme.detail() };
-    let mut spans = Vec::new();
+    let mut fitted = Fitted::default();
     let mut used = 0;
-    for (key, label) in items {
-        let gap = if spans.is_empty() { 0 } else { GAP };
-        let item = Line::from(vec![Span::raw(key.clone()), Span::raw(" "), Span::raw(label)]);
-        used += gap + width(&item);
+    for hint in items {
+        let keys = hint.keys_text();
+        let gap = if fitted.spans.is_empty() { 0 } else { GAP };
+        let item = Line::from(vec![Span::raw(keys.clone()), Span::raw(" "), Span::raw(hint.label)]);
+        let start = used + gap;
+        used = start + width(&item);
         if used > room {
             break;
         }
         if gap > 0 {
-            spans.push(Span::raw(" ".repeat(GAP.into())));
+            fitted.spans.push(Span::raw(" ".repeat(GAP.into())));
         }
-        spans.push(Span::styled(key, key_style));
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(label, theme.detail()));
+        if let [key] = hint.keys[..] {
+            // One key: the whole hint is pressable, as a tab is.
+            fitted.keys.push((start, width(&item), key, format!("{keys} {}", hint.label)));
+        } else {
+            let mut x = start;
+            for (i, key) in hint.keys.iter().enumerate() {
+                if i > 0 {
+                    x += cells(strings::KEY_JOINER);
+                }
+                let text = key.to_string();
+                fitted.keys.push((x, cells(&text), *key, text.clone()));
+                x += cells(&text);
+            }
+        }
+        fitted.spans.push(Span::styled(keys, key_style));
+        fitted.spans.push(Span::raw(" "));
+        fitted.spans.push(Span::styled(hint.label, theme.detail()));
     }
-    spans
+    fitted
+}
+
+fn cells(text: &str) -> u16 {
+    u16::try_from(text::width(text)).unwrap_or(u16::MAX)
 }
 
 /// A border label: `LABEL_PADDING` blanks on each side keep it off the border line.
-pub fn padded(mut spans: Vec<Span<'static>>) -> Line<'static> {
+pub fn padded(line: impl Into<Line<'static>>) -> Line<'static> {
+    let mut line = line.into();
     let pad = " ".repeat(LABEL_PADDING.into());
-    spans.insert(0, Span::raw(pad.clone()));
-    spans.push(Span::raw(pad));
-    Line::from(spans)
+    line.spans.insert(0, Span::raw(pad.clone()));
+    line.spans.push(Span::raw(pad));
+    line
 }
 
 /// Renders `line` at `x` on row `y`, cut at `right`; returns where it ends.
@@ -279,7 +364,7 @@ pub fn put(frame: &mut Frame, line: Line<'_>, x: u16, y: u16, right: u16) -> u16
     x + shown
 }
 
-fn width(line: &Line<'_>) -> u16 {
+pub fn width(line: &Line<'_>) -> u16 {
     u16::try_from(line.width()).unwrap_or(u16::MAX)
 }
 /// A pane's title, on a line that splits the page box above the pane: its name and state on
@@ -288,6 +373,8 @@ pub struct Title {
     pub name: String,
     pub state: String,
     pub focused: bool,
+    /// The list the hints act on; a click on one focuses it first.
+    pub pane: Pane,
 }
 
 impl Title {
@@ -296,8 +383,9 @@ impl Title {
         frame: &mut Frame,
         area: Rect,
         y: u16,
-        hints: impl Iterator<Item = (String, &'static str)>,
+        hints: impl Iterator<Item = Hint>,
         theme: Theme,
+        targets: &mut Targets,
     ) {
         let line = split(frame, area, y, theme);
         let (left, right) = (line.x + LABEL_INSET, line.right().saturating_sub(LABEL_INSET));
@@ -320,8 +408,28 @@ impl Title {
         if hints.is_empty() {
             return;
         }
-        let hints = padded(hints);
-        let width = u16::try_from(hints.width()).unwrap_or(0);
-        put(frame, hints, right.saturating_sub(width), y, right);
+        let line = padded(hints.line());
+        let x = right.saturating_sub(width(&line));
+        put(frame, line, x, y, right);
+        hints.take_pointer(frame, (x + LABEL_PADDING, y), Some(self.pane), theme, targets);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_key_takes_the_cells_it_is_drawn_in() {
+        let key = |spelled: &str| spelled.parse::<Key>().unwrap();
+        let hints = [
+            Hint::new(key("enter"), "播放"),
+            Hint { keys: vec![key("J"), key("K")], label: "移动" },
+            Hint::new(key("q"), "退出"),
+        ];
+        // `enter 播放` is 10 cells, `J/K 移动` 8: the third goes past 20.
+        let fitted = fitting(hints.into_iter(), 20, Theme::new(4), true);
+        let taken: Vec<_> = fitted.keys.iter().map(|(x, w, key, _)| (*x, *w, *key)).collect();
+        assert_eq!(taken, [(0, 10, key("enter")), (12, 1, key("J")), (14, 1, key("K"))]);
     }
 }

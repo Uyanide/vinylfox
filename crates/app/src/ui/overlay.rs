@@ -11,7 +11,7 @@ use crate::action::Command;
 use crate::library::filter::FilterSet;
 use crate::nowplaying::Candidate;
 use crate::playlists::PlaylistId;
-use crate::ui::chrome;
+use crate::ui::chrome::{self, Hint};
 use crate::ui::filter::FilterDialog;
 use crate::ui::help::Help;
 use crate::ui::input::{self, Input};
@@ -19,7 +19,7 @@ use crate::ui::key::Key;
 use crate::ui::keys::{Action, Keymap, Scope};
 use crate::ui::list::List;
 use crate::ui::mouse::{self, Target, Targets};
-use crate::ui::strings::{self, Phrase};
+use crate::ui::strings;
 use crate::ui::text;
 use crate::ui::theme::{CONTENT_INSET, GAP, LABEL_INSET, LABEL_PADDING, SPACING, Theme};
 use provider::TrackRef;
@@ -61,13 +61,38 @@ pub fn hinted_window(
     frame: &mut Frame,
     area: Rect,
     title: &str,
-    hints: impl Iterator<Item = (String, &'static str)>,
+    hints: impl Iterator<Item = Hint>,
     theme: Theme,
+    pointer: &mut Targets,
 ) -> Rect {
-    let rect = area.inner(OVERLAY_MARGIN);
+    hinted(frame, area.inner(OVERLAY_MARGIN), title, hints, theme, pointer)
+}
+
+/// A window at `rect` with `hints` on its bottom border, as many as fit.
+fn hinted(
+    frame: &mut Frame,
+    rect: Rect,
+    title: &str,
+    hints: impl Iterator<Item = Hint>,
+    theme: Theme,
+    pointer: &mut Targets,
+) -> Rect {
     let room = rect.width.saturating_sub(2 * (LABEL_INSET + LABEL_PADDING));
-    let footer = Line::from(chrome::fitting(hints, room, theme, true));
-    window(frame, rect, title, footer, theme)
+    let hints = chrome::fitting(hints, room, theme, true);
+    let inner = window(frame, rect, title, hints.line(), theme);
+    hints.take_pointer(frame, footer_at(rect), None, theme, pointer);
+    inner
+}
+
+/// Where `window` puts the first cell of the footer of a window at `rect`.
+pub fn footer_at(rect: Rect) -> (u16, u16) {
+    (rect.x + LABEL_INSET + LABEL_PADDING, rect.bottom().saturating_sub(1))
+}
+
+/// A dialog's hints: the key that does `what`, when bound, and the one that cancels.
+fn dialog_hints(confirm: Option<Hint>, what: &'static str) -> impl Iterator<Item = Hint> {
+    let cancel = Hint::new(input::fixed_key(input::LEAVE_KEY), strings::CANCEL);
+    confirm.map(|hint| Hint { label: what, ..hint }).into_iter().chain([cancel])
 }
 
 /// Draws the full-height divider and returns the pane to its right.
@@ -130,19 +155,9 @@ fn dialog_inner_width(area: Rect) -> u16 {
     dialog(area, 1).width.saturating_sub(2 + 2 * CONTENT_INSET)
 }
 
-/// Phrases as a line: keys in key style, words in detail.
-pub fn phrases(phrases: &[Phrase], theme: Theme) -> Line<'static> {
-    phrases
-        .iter()
-        .map(|phrase| match phrase {
-            Phrase::Word(word) => Span::styled(word.clone(), theme.detail()),
-            Phrase::Key(key) => Span::styled(key.clone(), theme.key()),
-        })
-        .collect()
-}
-
-fn first_key(keymap: &Keymap, action: Action) -> Option<String> {
-    keymap.keys(action).first().map(ToString::to_string)
+/// The first key of `list.confirm`, its label still to be given.
+fn confirm_hint(keymap: &Keymap) -> Option<Hint> {
+    Hint::of(keymap, Action::Confirm, "")
 }
 
 /// Rows `message` takes when wrapped to `width` cells; whole characters, as CJK text wraps.
@@ -172,11 +187,18 @@ impl Confirm {
         }
     }
 
-    pub fn draw(&self, frame: &mut Frame, area: Rect, keymap: &Keymap, theme: Theme) {
+    pub fn draw(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        keymap: &Keymap,
+        theme: Theme,
+        pointer: &mut Targets,
+    ) {
         let rows = wrapped_rows(&self.message, dialog_inner_width(area));
-        let keys = first_key(keymap, Action::Confirm);
-        let keys = phrases(&strings::dialog_keys(keys, strings::CONFIRM), theme);
-        let inner = window(frame, dialog(area, rows), strings::CONFIRM_TITLE, keys, theme);
+        let keys = dialog_hints(confirm_hint(keymap), strings::CONFIRM);
+        let rect = dialog(area, rows);
+        let inner = hinted(frame, rect, strings::CONFIRM_TITLE, keys, theme, pointer);
         let text =
             Paragraph::new(self.message.clone()).style(theme.text()).wrap(Wrap { trim: false });
         frame.render_widget(text, inner);
@@ -228,15 +250,15 @@ impl Prompt {
         self.input.paste(text);
     }
 
-    pub fn draw(&self, frame: &mut Frame, area: Rect, theme: Theme) {
+    pub fn draw(&self, frame: &mut Frame, area: Rect, theme: Theme, pointer: &mut Targets) {
         let (title, what) = match self.naming {
             Naming::Smart(_) => (strings::SAVE_SMART_TITLE, strings::SAVE),
             Naming::Create => (strings::NEW_PLAYLIST_TITLE, strings::CREATE),
             Naming::Rename(_) => (strings::RENAME_PLAYLIST_TITLE, strings::RENAME),
         };
-        let keys = strings::dialog_keys(Some(input::SUBMIT_KEY.to_owned()), what);
-        let keys = phrases(&keys, theme);
-        let inner = window(frame, dialog(area, 1), title, keys, theme);
+        let submit = Hint::new(input::fixed_key(input::SUBMIT_KEY), what);
+        let keys = dialog_hints(Some(submit), what);
+        let inner = hinted(frame, dialog(area, 1), title, keys, theme, pointer);
         let line = self.input.line(strings::PLAYLIST_NAME_PROMPT, true, inner.width, theme);
         frame.render_widget(line, Rect { height: 1, ..inner });
     }
@@ -324,9 +346,9 @@ impl AddTo {
         let head = wrapped_rows(&self.head, width);
         let shown = self.targets.as_ref().map_or(1, |targets| targets.len().max(1));
         let rows = head + SPACING + u16::try_from(shown).unwrap_or(u16::MAX);
-        let keys = first_key(keymap, Action::Confirm);
-        let keys = phrases(&strings::dialog_keys(keys, strings::ADD), theme);
-        let inner = window(frame, dialog(area, rows), strings::ADD_TO_PLAYLIST, keys, theme);
+        let keys = dialog_hints(confirm_hint(keymap), strings::ADD);
+        let rect = dialog(area, rows);
+        let inner = hinted(frame, rect, strings::ADD_TO_PLAYLIST, keys, theme, pointer);
         let text = Paragraph::new(self.head.clone()).style(theme.text()).wrap(Wrap { trim: false });
         frame.render_widget(text, Rect { height: head.min(inner.height), ..inner });
         let list = Rect {
@@ -445,9 +467,9 @@ impl Relink {
         let head = wrapped_rows(&from, width);
         let shown = self.candidates.as_ref().map_or(1, |found| found.len().max(1));
         let rows = head + SPACING + u16::try_from(shown).unwrap_or(u16::MAX) + 1;
-        let keys = first_key(keymap, Action::Confirm);
-        let keys = phrases(&strings::dialog_keys(keys, strings::CHOOSE), theme);
-        let inner = window(frame, dialog(area, rows), strings::RELINK_TITLE, keys, theme);
+        let keys = dialog_hints(confirm_hint(keymap), strings::CHOOSE);
+        let rect = dialog(area, rows);
+        let inner = hinted(frame, rect, strings::RELINK_TITLE, keys, theme, pointer);
         let text = Paragraph::new(from).style(theme.text()).wrap(Wrap { trim: false });
         frame.render_widget(text, Rect { height: head.min(inner.height), ..inner });
         let list = Rect {

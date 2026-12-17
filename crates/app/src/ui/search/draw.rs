@@ -6,16 +6,19 @@ use ratatui::widgets::Block;
 
 use super::*;
 use crate::rows::TrackRow;
+use crate::ui::chrome::Hint;
 use crate::ui::keys::Keymap;
 use crate::ui::mouse::{Pane, Target, Targets};
 use crate::ui::strings::Phrase;
-use crate::ui::theme::{CONTENT_INSET, GAP, LABEL_INSET, Theme};
+use crate::ui::theme::{CONTENT_INSET, GAP, LABEL_INSET, LABEL_PADDING, Theme};
 use crate::ui::{NO_ROWS, View, chrome, table};
 
-type Hint = (String, &'static str);
-
 fn hint(keys: &Keymap, action: Action, label: &'static str) -> Option<Hint> {
-    keys.keys(action).first().map(|key| (key.to_string(), label))
+    Hint::of(keys, action, label)
+}
+
+fn fixed(spelled: &str, label: &'static str) -> Hint {
+    Hint::new(input::fixed_key(spelled), label)
 }
 
 impl Browser {
@@ -64,22 +67,22 @@ impl Search {
             let query = self.input.text().trim();
             if self.active != 0 {
                 if !query.is_empty() && b.should_submit(query) {
-                    hints.push((input::SUBMIT_KEY.into(), strings::SUBMIT_SEARCH));
+                    hints.push(fixed(input::SUBMIT_KEY, strings::SUBMIT_SEARCH));
                 } else if !b.should_submit(query)
                     && !b.groups.is_empty()
                     && matches!(b.status, Status::Ready)
                 {
-                    hints.push((input::SUBMIT_KEY.into(), strings::BROWSE));
+                    hints.push(fixed(input::SUBMIT_KEY, strings::BROWSE));
                 }
             } else if !b.groups.is_empty() && matches!(b.status, Status::Ready) {
-                hints.push((input::SUBMIT_KEY.into(), strings::BROWSE));
+                hints.push(fixed(input::SUBMIT_KEY, strings::BROWSE));
             }
-            hints.push((input::LEAVE_KEY.into(), strings::END_INPUT));
+            hints.push(fixed(input::LEAVE_KEY, strings::END_INPUT));
         } else {
             if b.sub.is_some() {
-                hints.push((input::LEAVE_KEY.into(), strings::BACK));
+                hints.push(fixed(input::LEAVE_KEY, strings::BACK));
             } else if b.before.is_some() && keys.keys(Action::Expand).is_empty() {
-                hints.push((input::LEAVE_KEY.into(), strings::COLLAPSE));
+                hints.push(fixed(input::LEAVE_KEY, strings::COLLAPSE));
             }
             for action in [Action::Search, Action::Expand].into_iter().chain(chrome::GLOBAL_HINTS) {
                 if action != Action::Expand {
@@ -127,27 +130,25 @@ impl Search {
         let multiple = self.multiple_sources();
         let b = &mut self.sources[self.active];
         if multiple {
-            let key = if self.focused {
-                Some(input::SOURCE_KEY.to_owned())
+            let label = strings::action(Action::SwitchSource);
+            let hint = if self.focused {
+                Some(fixed(input::SOURCE_KEY, label))
             } else {
-                keys.keys(Action::SwitchSource).first().map(ToString::to_string)
+                hint(keys, Action::SwitchSource, label)
             };
-            let mut spans = vec![Span::styled(b.provider.name(), theme.heading())];
-            if let Some(key) = key {
+            let name = Span::styled(b.provider.name(), theme.heading());
+            let hints = chrome::fitting(hint.into_iter(), area.width, theme, true);
+            let mut spans = vec![name.clone()];
+            if !hints.is_empty() {
                 spans.push(Span::raw(" ".repeat(GAP.into())));
-                spans.extend(chrome::fitting(
-                    std::iter::once((key, strings::action(Action::SwitchSource))),
-                    area.width,
-                    theme,
-                    true,
-                ));
+                spans.extend(hints.line().spans);
             }
             let line = chrome::padded(spans);
             let right = area.right() - LABEL_INSET;
-            let x = right
-                .saturating_sub(u16::try_from(line.width()).unwrap_or(u16::MAX))
-                .max(area.x + LABEL_INSET);
+            let x = right.saturating_sub(chrome::width(&line)).max(area.x + LABEL_INSET);
             chrome::put(frame, line, x, area.y, right);
+            let hints_x = x + LABEL_PADDING + chrome::width(&Line::from(name)) + GAP;
+            hints.take_pointer(frame, (hints_x, area.y), None, theme, targets);
         }
         let shared = b.shared_border(usize::from(area.height) - INPUT_HEIGHT);
         let mut y = input.bottom() - u16::from(shared);
@@ -162,15 +163,16 @@ impl Search {
             focused: !self.focused,
         };
         if let Some(sub) = &mut b.sub {
+            let pane = Rect { y, height: area.bottom() - y, ..area };
+            targets.add(pane, Target::Pane(Pane::SearchList));
             let title = chrome::Title {
                 name: strings::source(Some(&sub.source)),
                 state: String::new(),
                 focused: ctx.focused,
+                pane: Pane::SearchList,
             };
             let hints = ctx.row_hints(Kind::Tracks, !sub.tracks.is_empty());
-            title.draw(frame, area, y, hints.into_iter(), theme);
-            let pane = Rect { y, height: area.bottom() - y, ..area };
-            targets.add(pane, Target::Pane(Pane::SearchList));
+            title.draw(frame, area, y, hints.into_iter(), theme, targets);
             y += 1;
             if !sub.tracks.is_empty() {
                 table::header(frame, area, y, columns, theme);
@@ -188,9 +190,10 @@ impl Search {
             Status::Failed(Job::Submit(_) | Job::Open(_), message) => {
                 let mut guide = Vec::new();
                 if ctx.focused
-                    && let Some((key, label)) = hint(keys, Action::Confirm, strings::RETRY)
+                    && let Some(retry) = hint(keys, Action::Confirm, strings::RETRY)
                 {
-                    guide.extend([Phrase::Key(key), Phrase::Word(label.into())]);
+                    let key = retry.keys[0].to_string();
+                    guide.extend([Phrase::Key(key), Phrase::Word(format!(" {}", retry.label))]);
                 }
                 chrome::empty(frame, rest, message, &guide, theme);
                 return;
@@ -242,12 +245,18 @@ impl Search {
             } else {
                 g.total.to_string()
             };
+            // From the group's title line down, which takes the pointer as its rows do.
+            let chrome = GROUP_CHROME as u16;
+            let pane = Rect { y, height: g.height as u16 + chrome, ..area };
+            targets.add(pane, Target::Pane(Pane::SearchGroup(i)));
             let title = chrome::Title {
                 name: strings::search_group(g.kind).into(),
                 state,
                 focused: selected && ctx.focused,
+                pane: Pane::SearchGroup(i),
             };
-            title.draw(frame, area, y, ctx.row_hints(g.kind, selected).into_iter(), theme);
+            let hints = ctx.row_hints(g.kind, selected).into_iter();
+            title.draw(frame, area, y, hints, theme, targets);
             y += 1;
             if g.height == 0 {
                 continue;
@@ -262,27 +271,23 @@ impl Search {
             // The page being fetched, or the one that failed, takes the group's last row.
             let tail = match &b.status {
                 Status::Loading(Job::More { kind, .. }) if *kind == g.kind => {
-                    Some(Line::styled(strings::LOADING, theme.detail()))
+                    Some((Line::styled(strings::LOADING, theme.detail()), None))
                 }
                 Status::Failed(Job::More { kind, .. }, message) if *kind == g.kind => {
-                    let mut spans = vec![Span::styled(*message, theme.detail())];
-                    if ctx.focused
-                        && let Some((key, label)) = hint(keys, Action::Down, strings::RETRY)
-                    {
-                        spans.push(Span::raw(" ".repeat(GAP.into())));
-                        spans.push(Span::styled(key, theme.key()));
-                        spans.push(Span::styled(label, theme.detail()));
+                    let retry = hint(keys, Action::Down, strings::RETRY).filter(|_| ctx.focused);
+                    let retry = chrome::fitting(retry.into_iter(), area.width, theme, true);
+                    let mut line = Line::styled(*message, theme.detail());
+                    let at = (!retry.is_empty()).then(|| chrome::width(&line) + GAP);
+                    if at.is_some() {
+                        line.push_span(Span::raw(" ".repeat(GAP.into())));
+                        line.spans.extend(retry.line().spans);
                     }
-                    Some(Line::from(spans))
+                    Some((line, at.map(|at| (retry, at))))
                 }
                 _ => None,
             }
             .filter(|_| full);
             let range = g.list.window(g.len(), g.height - usize::from(tail.is_some()));
-            // From the group's title line down, which takes the pointer as its rows do.
-            let chrome = GROUP_CHROME as u16;
-            let pane = Rect { y: y - chrome, height: g.height as u16 + chrome, ..area };
-            targets.add(pane, Target::Pane(Pane::SearchGroup(i)));
             for (y, at) in (y..).zip(range) {
                 targets.add(Rect { y, height: 1, ..area }, Target::Row(Pane::SearchGroup(i), at));
                 let selected = title.focused && g.list.selected() == at;
@@ -305,8 +310,15 @@ impl Search {
                 }
             }
             y += g.height as u16;
-            if let Some(tail) = tail {
-                frame.render_widget(tail.centered(), Rect { y: y - 1, height: 1, ..area });
+            if let Some((tail, retry)) = tail {
+                let row = Rect { y: y - 1, height: 1, ..area };
+                // Where ratatui puts a centered line.
+                let x = row.x + row.width.saturating_sub(chrome::width(&tail)) / 2;
+                frame.render_widget(tail.centered(), row);
+                if let Some((retry, at)) = retry {
+                    let pane = Some(Pane::SearchGroup(i));
+                    retry.take_pointer(frame, (x + at, row.y), pane, theme, targets);
+                }
             }
         }
     }

@@ -7,10 +7,12 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
+use super::chrome::Hint;
 use super::input::{self, Input};
 use super::key::Key;
 use super::keys::{Action, Scope};
 use super::list::List;
+use super::mouse::Targets;
 use super::overlay::{self, Outcome};
 use super::strings::{self, settings as s};
 use super::text;
@@ -188,20 +190,18 @@ impl Settings {
         config: &Config,
         startup: &[(Setting, Value)],
         theme: Theme,
+        pointer: &mut Targets,
     ) {
         let selected = self.selected();
         let in_rows = matches!(self.focus, Focus::Rows);
         let mut hints = Vec::new();
-        let mut add = |action, label| {
-            if let Some(key) = config.keymap.keys(action).first() {
-                hints.push((key.to_string(), label));
-            }
-        };
+        let submit = |label| Hint::new(input::fixed_key(input::SUBMIT_KEY), label);
+        let mut add = |action, label| hints.extend(Hint::of(&config.keymap, action, label));
         match &self.focus {
             Focus::Edit(editor) => match &editor.draft {
-                Draft::Number { .. } => hints.push((input::SUBMIT_KEY.into(), strings::SAVE)),
+                Draft::Number { .. } => hints.push(submit(strings::SAVE)),
                 Draft::List { adding: Some(_), .. } => {
-                    hints.push((input::SUBMIT_KEY.into(), strings::action(Action::SettingsAdd)))
+                    hints.push(submit(strings::action(Action::SettingsAdd)));
                 }
                 Draft::List { .. } => {
                     add(Action::SettingsAdd, strings::action(Action::SettingsAdd));
@@ -214,28 +214,21 @@ impl Settings {
                 add(Action::Confirm, s::EDIT);
                 add(Action::SettingsSwitch, s::SWITCH);
                 if stepped(selected, selected.read(config), true).is_some() {
-                    let keys = [Action::Decrease, Action::Increase]
+                    let keys: Vec<_> = [Action::Decrease, Action::Increase]
                         .into_iter()
-                        .filter_map(|a| config.keymap.keys(a).first())
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join("/");
+                        .filter_map(|a| config.keymap.keys(a).first().copied())
+                        .collect();
                     if !keys.is_empty() {
-                        hints.push((keys, s::ADJUST));
+                        hints.push(Hint { keys, label: s::ADJUST });
                     }
                 }
             }
             Focus::Categories => add(Action::SettingsSwitch, s::SWITCH),
         }
         let close = if matches!(self.focus, Focus::Edit(_)) { s::CANCEL } else { strings::CLOSE };
-        hints.push((input::LEAVE_KEY.into(), close));
-        let body = overlay::hinted_window(
-            frame,
-            area,
-            strings::action(Action::Settings),
-            hints.into_iter(),
-            theme,
-        );
+        hints.push(Hint::new(input::fixed_key(input::LEAVE_KEY), close));
+        let title = strings::action(Action::Settings);
+        let body = overlay::hinted_window(frame, area, title, hints.into_iter(), theme, pointer);
         if body.is_empty() {
             return;
         }

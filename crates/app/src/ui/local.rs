@@ -18,13 +18,14 @@ use crate::library::index::Mark;
 use crate::refs;
 use crate::rows::{Rows, TrackRow};
 use crate::ui::Outcome;
-use crate::ui::chrome;
+use crate::ui::chrome::{self, Hint};
 use crate::ui::filter::FilterDialog;
+use crate::ui::input;
 use crate::ui::keys::{Action, Keymap};
 use crate::ui::layout::Column;
 use crate::ui::list::List;
 use crate::ui::mouse::{self, Target, Targets};
-use crate::ui::overlay::{AddTo, Confirm, Naming, Overlay, Prompt, Relink, phrases};
+use crate::ui::overlay::{AddTo, Confirm, Naming, Overlay, Prompt, Relink};
 use crate::ui::strings;
 use crate::ui::table::{self, Look};
 use crate::ui::text;
@@ -316,12 +317,8 @@ impl LocalPage {
     /// unsupported one has none that helps, any other is played or queued.
     ///
     /// A track outside the library plays while its file is there, and relinks too.
-    fn row_hints(
-        &self,
-        known: &Rows,
-        keymap: &Keymap,
-    ) -> impl Iterator<Item = (String, &'static str)> {
-        let hint = |action, label| keymap.keys(action).first().map(|key| (key.to_string(), label));
+    fn row_hints(&self, known: &Rows, keymap: &Keymap) -> impl Iterator<Item = Hint> {
+        let hint = |action, label| Hint::of(keymap, action, label);
         let row = self.under_cursor().and_then(|id| known.get(&refs::local(id)));
         let outside = row.is_some_and(|row| row.mark == Some(Mark::Outside));
         let mut hints = match self.under_cursor() {
@@ -435,15 +432,25 @@ impl LocalPage {
             return;
         }
         let top = Rect { height: 1, ..area };
+        // From the filter line down, which takes the pointer as the rows do.
+        targets.add(area, Target::Pane(mouse::Pane::Local));
         if self.picking.is_some() {
-            let line = phrases(&strings::picking_target(key(Action::Confirm)), theme);
-            frame.render_widget(line, top);
+            let head = Line::styled(strings::PICKING_TARGET, theme.detail());
+            let x = top.x + chrome::width(&head) + GAP;
+            let room = top.right().saturating_sub(x);
+            let hints = [
+                Hint::of(keymap, Action::Confirm, strings::CONFIRM),
+                Some(Hint::new(input::fixed_key(input::LEAVE_KEY), strings::CANCEL)),
+            ];
+            let hints = chrome::fitting(hints.into_iter().flatten(), room, theme, true);
+            frame.render_widget(head, top);
+            frame.render_widget(hints.line(), Rect { x, width: room, ..top });
+            hints.take_pointer(frame, (x, top.y), Some(mouse::Pane::Local), theme, targets);
         } else {
             // The row's keys at the right, as the Queue page's pane titles carry them; they
             // take at most half the line, the filter the rest.
             let hints = chrome::fitting(self.row_hints(known, keymap), area.width / 2, theme, true);
-            let hints = Line::from(hints);
-            let hints_width = u16::try_from(hints.width()).unwrap_or(u16::MAX);
+            let hints_width = hints.width();
             let gap = if hints_width == 0 { 0 } else { GAP };
             // Of the shown result, not the pending one. Drawn in its own room: a line's style
             // fills the area it is drawn in, and would fade the keys drawn over it.
@@ -451,7 +458,8 @@ impl LocalPage {
             let filter = self.filter_line(room, theme);
             frame.render_widget(filter, Rect { width: room.min(top.width), ..top });
             let at = Rect { x: top.right().saturating_sub(hints_width), width: hints_width, ..top };
-            frame.render_widget(hints, at);
+            frame.render_widget(hints.line(), at);
+            hints.take_pointer(frame, (at.x, at.y), Some(mouse::Pane::Local), theme, targets);
         }
         let Some(shown) = &self.shown else { return };
         let body = Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area };
@@ -472,8 +480,6 @@ impl LocalPage {
         let rows = Rect { y: body.y + 1, height: body.height.saturating_sub(1), ..body };
         self.list.settle(shown.tracks.len(), |_| true);
         let window = self.list.window(shown.tracks.len(), usize::from(rows.height));
-        // From the filter line down, which takes the pointer as the rows do.
-        targets.add(area, Target::Pane(mouse::Pane::Local));
         for (y, at) in (rows.y..rows.bottom()).zip(window) {
             targets.add(Rect { y, height: 1, ..rows }, Target::Row(mouse::Pane::Local, at));
             let track = refs::local(shown.tracks[at]);

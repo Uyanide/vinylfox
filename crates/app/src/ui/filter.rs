@@ -12,6 +12,7 @@ use crate::library::catalog::Choice;
 use crate::library::filter::FilterSet;
 use crate::library::filter::{Dimension, Value};
 use crate::text;
+use crate::ui::chrome::Hint;
 use crate::ui::input::{self, Input};
 use crate::ui::key::Key;
 use crate::ui::keys::{Action, Keymap, Scope};
@@ -227,12 +228,10 @@ impl FilterDialog {
         let excluded = local.filter().is_excluded(self.dimension());
         let hints = HINTED
             .into_iter()
-            .filter_map(|action| {
-                let label = strings::filter_hint(action, excluded);
-                keymap.keys(action).first().map(|key| (key.to_string(), label))
-            })
-            .chain([(input::LEAVE_KEY.to_owned(), strings::CLOSE)]);
-        let inner = overlay::hinted_window(frame, area, strings::FILTER_TITLE, hints, theme);
+            .filter_map(|action| Hint::of(keymap, action, strings::filter_hint(action, excluded)))
+            .chain([Hint::new(input::fixed_key(input::LEAVE_KEY), strings::CLOSE)]);
+        let title = strings::FILTER_TITLE;
+        let inner = overlay::hinted_window(frame, area, title, hints, theme, pointer);
         if inner.height == 0 {
             return;
         }

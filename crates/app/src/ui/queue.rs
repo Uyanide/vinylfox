@@ -1,7 +1,7 @@
 //! The Queue page: 待播, what plays next in the order it plays, over the queue's source in
 //! its own order.
 
-use crate::ui::chrome::Title;
+use crate::ui::chrome::{Hint, Title};
 use provider::TrackRef;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -367,7 +367,7 @@ impl QueuePage {
             chrome::empty(frame, queue_area, strings::SOURCE_EMPTY, &[], theme);
         }
 
-        let hint = |action, label| keymap.keys(action).first().map(|key| (key.to_string(), label));
+        let hint = |action, label| Hint::of(keymap, action, label);
         let mut state = Vec::new();
         if queue.shuffle() {
             state.push(strings::SHUFFLE);
@@ -395,8 +395,9 @@ impl QueuePage {
             name: strings::NEXT_UP.to_owned(),
             state: state.join(strings::SEPARATOR),
             focused: self.focus == Pane::NextUp,
+            pane: mouse::Pane::NextUp,
         };
-        title.draw(frame, area, next_title, hints.into_iter().flatten(), theme);
+        title.draw(frame, area, next_title, hints.into_iter().flatten(), theme, targets);
 
         let mut state = Vec::new();
         match session.source() {
@@ -417,8 +418,9 @@ impl QueuePage {
             name,
             state: state.join(strings::SEPARATOR),
             focused: self.focus == Pane::Queue,
+            pane: mouse::Pane::Queue,
         };
-        title.draw(frame, area, queue_title, hints.into_iter().flatten(), theme);
+        title.draw(frame, area, queue_title, hints.into_iter().flatten(), theme, targets);
     }
 
     /// 待播's rows, with the cursors back on their anchors, or on the current track when

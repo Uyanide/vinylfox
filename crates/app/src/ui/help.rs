@@ -10,7 +10,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
 use crate::text;
-use crate::ui::chrome;
+use crate::ui::chrome::{self, Hint};
 use crate::ui::input::{self, EDIT_KEYS, Input};
 use crate::ui::key::Key;
 use crate::ui::keys::{Action, Keymap, Scope};
@@ -123,18 +123,15 @@ impl Help {
         pointer: &mut Targets,
     ) {
         // `esc` leads, so a long path is what the border cuts.
-        let mut footer = chrome::fitting(
-            [(input::LEAVE_KEY.to_owned(), strings::CLOSE)].into_iter(),
-            u16::MAX,
-            theme,
-            true,
-        );
+        let close = Hint::new(input::fixed_key(input::LEAVE_KEY), strings::CLOSE);
+        let hints = chrome::fitting([close].into_iter(), u16::MAX, theme, true);
         let path = strings::config_file(&self.config_file.display().to_string());
-        footer.push(Span::raw(" ".repeat(GAP.into())));
-        footer.push(Span::styled(path, theme.detail()));
-        let footer = Line::from(footer);
-        let inner =
-            overlay::window(frame, area.inner(OVERLAY_MARGIN), strings::HELP_TITLE, footer, theme);
+        let mut footer = hints.line();
+        footer.push_span(Span::raw(" ".repeat(GAP.into())));
+        footer.push_span(Span::styled(path, theme.detail()));
+        let rect = area.inner(OVERLAY_MARGIN);
+        let inner = overlay::window(frame, rect, strings::HELP_TITLE, footer, theme);
+        hints.take_pointer(frame, overlay::footer_at(rect), None, theme, pointer);
 
         let mut table = inner;
         if self.focused || !self.query.text().is_empty() {

@@ -171,8 +171,9 @@ fn edit(key: Key) -> Option<Edit> {
     EDIT_KEYS.iter().find(|(spelled, _)| key == fixed_key(spelled)).map(|&(_, edit)| edit)
 }
 
-/// `esc` is no binding a user may write, so it bypasses the spelling check.
-fn fixed_key(spelled: &str) -> Key {
+/// A fixed key as [`EDIT_KEYS`] spells it; `esc` is no binding a user may write, so it
+/// bypasses the spelling check.
+pub fn fixed_key(spelled: &str) -> Key {
     if spelled == LEAVE_KEY {
         return Key::from_event(KeyCode::Esc.into()).expect("esc is a key");
     }

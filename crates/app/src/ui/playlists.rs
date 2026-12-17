@@ -19,7 +19,7 @@ use crate::refs::Total;
 use crate::rows::{Rows, TrackRow};
 use crate::session::Session;
 use crate::ui::Outcome;
-use crate::ui::chrome;
+use crate::ui::chrome::{self, Hint};
 use crate::ui::keys::{Action, Keymap};
 use crate::ui::layout::{Column, DIVIDER, LIST_PANE_WIDTH};
 use crate::ui::list::List;
@@ -399,17 +399,19 @@ impl PlaylistsPage {
         };
         let body = |pane: Rect| Rect { y: pane.y + 2, height: pane.height - 2, ..pane };
         if let Some(list_area) = list_area {
-            self.title_line(frame, list_area, Pane::List, None, known, keymap, theme);
             targets.add(list_area, Target::Pane(mouse::Pane::Playlists));
+            let keys = (known, keymap);
+            self.title_line(frame, list_area, Pane::List, None, keys, theme, targets);
             self.draw_list(frame, body(list_area), theme, targets);
         }
         if let Some(entries_area) = entries_area {
             let state = if bound { strings::BOUND } else { "" };
             let name = selected.as_ref().map(|playlist| (name(playlist), state));
-            self.title_line(frame, entries_area, Pane::Entries, name, known, keymap, theme);
+            targets.add(entries_area, Target::Pane(mouse::Pane::Entries));
+            let keys = (known, keymap);
+            self.title_line(frame, entries_area, Pane::Entries, name, keys, theme, targets);
             let current = current(session, bound);
             let body = body(entries_area);
-            targets.add(entries_area, Target::Pane(mouse::Pane::Entries));
             let (known, keys) = (known, keymap);
             self.draw_entries(frame, body, columns, current, known, keys, theme, wanted, targets);
         }
@@ -426,16 +428,15 @@ impl PlaylistsPage {
         area: Rect,
         pane: Pane,
         title: Option<(&str, &str)>,
-        known: &Rows,
-        keymap: &Keymap,
+        (known, keymap): (&Rows, &Keymap),
         theme: Theme,
+        targets: &mut Targets,
     ) {
         let top = Rect { height: 1, ..area };
         let focused = self.focus == pane;
         let room = if title.is_some() { area.width / 2 } else { area.width };
         let hints = chrome::fitting(self.row_hints(pane, known, keymap), room, theme, focused);
-        let hints = Line::from(hints);
-        let hints_width = u16::try_from(hints.width()).unwrap_or(u16::MAX);
+        let hints_width = hints.width();
         let gap = if hints_width == 0 { 0 } else { GAP };
         let room = area.width.saturating_sub(hints_width + gap);
         if let Some((name, state)) = title {
@@ -454,18 +455,18 @@ impl PlaylistsPage {
             frame.render_widget(Line::from(spans), Rect { width: room.min(top.width), ..top });
         }
         let at = Rect { x: top.right().saturating_sub(hints_width), width: hints_width, ..top };
-        frame.render_widget(hints, at);
+        frame.render_widget(hints.line(), at);
+        let pane = match pane {
+            Pane::List => mouse::Pane::Playlists,
+            Pane::Entries => mouse::Pane::Entries,
+        };
+        hints.take_pointer(frame, (at.x, at.y), Some(pane), theme, targets);
     }
 
     /// Keys for the row under `pane`'s cursor.
-    fn row_hints(
-        &self,
-        pane: Pane,
-        known: &Rows,
-        keymap: &Keymap,
-    ) -> impl Iterator<Item = (String, &'static str)> {
-        let key = |action| keymap.keys(action).first().map(ToString::to_string);
-        let hint = |action, label| key(action).map(|key| (key, label));
+    fn row_hints(&self, pane: Pane, known: &Rows, keymap: &Keymap) -> impl Iterator<Item = Hint> {
+        let key = |action| keymap.keys(action).first().copied();
+        let hint = |action, label| Hint::of(keymap, action, label);
         let mut hints = Vec::new();
         let Some((playlist, _)) = self.selected() else { return hints.into_iter().flatten() };
         let list = !matches!(playlist.kind, Kind::Smart(_));
@@ -489,13 +490,13 @@ impl PlaylistsPage {
                 hints.push(hint(Action::Confirm, strings::ROW_PLAY));
                 if list {
                     hints.push(hint(Action::Delete, strings::ROW_REMOVE));
-                    let moves = match (key(Action::MoveDown), key(Action::MoveUp)) {
-                        (Some(down), Some(up)) => {
-                            Some(format!("{down}{}{up}", strings::KEY_JOINER))
-                        }
-                        (one, other) => one.or(other),
-                    };
-                    hints.push(moves.map(|keys| (keys, strings::ROW_MOVE)));
+                    let keys: Vec<_> = [key(Action::MoveDown), key(Action::MoveUp)]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    if !keys.is_empty() {
+                        hints.push(Some(Hint { keys, label: strings::ROW_MOVE }));
+                    }
                 }
                 if !unplayable(known.get(&entry.track)) {
                     hints.push(hint(Action::PushEntry, strings::action(Action::PushEntry)));

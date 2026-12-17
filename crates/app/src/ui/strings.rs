@@ -591,14 +591,8 @@ pub fn candidate(path: &str, cue_track: Option<u32>) -> String {
 pub const TARGET_NOT_PRESENT: &str = "缺失或损坏的曲目不能作为关联目标";
 pub const NOT_PUSHABLE: &str = "这首曲目无法播放, 不能插播";
 pub const PICK_OTHER: &str = "从列表选择其他曲目";
-/// The line over Local while a relink target is picked.
-pub fn picking_target(confirm: Option<String>) -> Vec<Phrase> {
-    let mut phrases = vec![Phrase::Word("选择要关联到的曲目, ".to_owned())];
-    phrases.extend(press(confirm, "确认, "));
-    phrases.push(Phrase::Key("esc".to_owned()));
-    phrases.push(Phrase::Word(" 取消".to_owned()));
-    phrases
-}
+/// Heads the line over Local while a relink target is picked, its keys after it.
+pub const PICKING_TARGET: &str = "选择要关联到的曲目";
 pub const CONFIRM_TITLE: &str = "确认";
 /// Asks before the queue is emptied: playback stops and the source goes with it.
 pub const CONFIRM_CLEAR_QUEUE: &str = "清空队列并停止播放? ";
@@ -610,17 +604,8 @@ pub fn confirm_relink(from: &str, to: &str) -> String {
 pub const CONFIRM: &str = "确认";
 pub const SAVE: &str = "保存";
 pub const CHOOSE: &str = "选择";
-/// Hints under a dialog: the key that does `what`, when bound, and the one that cancels.
-pub fn dialog_keys(confirm: Option<String>, what: &str) -> Vec<Phrase> {
-    let mut phrases = Vec::new();
-    if let Some(confirm) = confirm {
-        phrases.push(Phrase::Key(confirm));
-        phrases.push(Phrase::Word(format!(" {what}  ")));
-    }
-    phrases.push(Phrase::Key("esc".to_owned()));
-    phrases.push(Phrase::Word(" 取消".to_owned()));
-    phrases
-}
+/// What `esc` does under a dialog.
+pub const CANCEL: &str = "取消";
 pub const RELINKED: &str = "已重新关联";
 pub const RELINK_REFUSED: &str = "无法重新关联: 曲目已变化";
 
@@ -681,7 +666,7 @@ pub const EXPAND: &str = "展开";
 pub const COLLAPSE: &str = "收起";
 pub const BACK: &str = "返回";
 pub const OPEN: &str = "打开";
-pub const RETRY: &str = " 重试";
+pub const RETRY: &str = "重试";
 pub const FOLDED: &str = "已折叠";
 
 pub fn start_search(key: Option<String>) -> Vec<Phrase> {

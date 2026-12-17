@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use ratatui::layout::{Position, Rect};
 
+use crate::ui::key::Key;
 use crate::ui::keys::Action;
 
 /// How soon a second click on the same row makes a double click; both reference players use
@@ -25,6 +26,8 @@ pub enum Target {
     Row(Pane, usize),
     /// A list's whole area, blank rows included: a click focuses the list.
     Pane(Pane),
+    /// A key hint: a click focuses the list it acts on, if any, and presses the key.
+    Hint(Option<Pane>, Key),
 }
 
 /// A list the pointer acts on, on a page or in an overlay.
@@ -107,11 +110,15 @@ pub struct Targets {
     pointer: Option<Position>,
     /// The bar a press grabbed, until the release; it follows the pointer wherever it goes.
     grab: Option<Target>,
+    /// What is drawn shows no pointer: it lies under an overlay, drawn later.
+    inert: bool,
 }
 
 impl Targets {
-    pub fn clear(&mut self) {
+    /// Starts a frame; `inert` while what is drawn until `cover` lies under an overlay.
+    pub fn clear(&mut self, inert: bool) {
         self.drawn.clear();
+        self.inert = inert;
     }
 
     pub fn add(&mut self, area: Rect, target: Target) {
@@ -122,6 +129,7 @@ impl Targets {
     /// nothing.
     pub fn cover(&mut self, area: Rect) {
         self.drawn.push((area, None));
+        self.inert = false;
     }
 
     /// The topmost target at `at`, with the area it was drawn in.
@@ -133,13 +141,13 @@ impl Targets {
     /// Whether the pointer rests on `area` and holds no bar; elements drawn there look
     /// pressable.
     pub fn hovered(&self, area: Rect) -> bool {
-        self.grab.is_none() && self.pointer.is_some_and(|at| area.contains(at))
+        !self.inert && self.grab.is_none() && self.pointer.is_some_and(|at| area.contains(at))
     }
 
     /// The column of `area`, the bar `target` is drawn in, the pointer marks: the one it
     /// rests on, or while it holds the bar, the nearest to it.
     pub fn pointer_x(&self, area: Rect, target: Target) -> Option<u16> {
-        let at = self.pointer?;
+        let at = self.pointer.filter(|_| !self.inert)?;
         match self.grab {
             Some(grabbed) if grabbed == target => Some(nearest(area, at.x)),
             Some(_) => None,
@@ -178,9 +186,10 @@ impl Targets {
         at.and_then(|at| self.at(at)).filter(|(_, target)| target.shows_pointer())
     }
 
-    /// Moves the pointer; true when what is drawn under it changes: it rests on a different
-    /// target, or on another cell of one that marks it, or while it holds a bar, marks another
-    /// cell of that one, the only thing that shows the pointer then.
+    /// Moves the pointer; true when what is drawn under it changes:
+    /// - it rests on a different target, or on another cell of one that marks it;
+    /// - while it holds a bar, it marks another cell of that one, the only thing that shows
+    ///   the pointer then.
     pub fn point(&mut self, at: Option<Position>) -> bool {
         if self.grab.is_some() {
             let before = self.held_x();

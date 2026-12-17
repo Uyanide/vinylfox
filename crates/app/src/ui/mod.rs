@@ -194,6 +194,16 @@ impl Ui {
             (KeyEventKind::Press, Some(key)) => key,
             _ => return Outcome::Ignored,
         };
+        let unhovered = self.targets.point(None);
+        self.clicks.forget();
+        match self.press(key, view, now) {
+            Outcome::Ignored if unhovered => Outcome::Redraw,
+            outcome => outcome,
+        }
+    }
+
+    /// Acts on `key` as pressed, by the keyboard or by a click on its hint.
+    fn press(&mut self, key: Key, view: &View, now: Instant) -> Outcome {
         let moving = self.page == Page::Playlists
             && self.overlay.is_none()
             && matches!(
@@ -204,12 +214,7 @@ impl Ui {
         if !moving {
             self.settle();
         }
-        let unhovered = self.targets.point(None);
-        self.clicks.forget();
-        match self.dispatch(key, view, now) {
-            Outcome::Ignored if unhovered => Outcome::Redraw,
-            outcome => outcome,
-        }
+        self.dispatch(key, view, now)
     }
 
     fn dispatch(&mut self, key: Key, view: &View, now: Instant) -> Outcome {
@@ -315,14 +320,12 @@ impl Ui {
     }
 
     /// Hovering marks what a click would act on; a left click acts on it. While an overlay
-    /// is open, only what it draws takes the pointer, as only its own keys act, and nothing
-    /// shows hover.
+    /// is open, only what it draws takes or shows the pointer, as only its own keys act.
     pub fn mouse(&mut self, event: MouseEvent, view: &View, now: Instant) -> Outcome {
         self.settle();
         let at = Position::new(event.column, event.row);
-        // Every report says where the pointer is, a drag's and a release's included. Under
-        // an overlay, elements drawn beside it would still show it.
-        let moved = self.overlay.is_none() && self.targets.point(Some(at));
+        // Every report says where the pointer is, a drag's and a release's included.
+        let moved = self.targets.point(Some(at));
         let unchanged = if moved { Outcome::Redraw } else { Outcome::Ignored };
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -374,9 +377,10 @@ impl Ui {
 
     /// A left press at `pressed` on `target`, drawn in `area`.
     ///
-    /// A bar is held until the release: the volume follows the pointer, the seek waits for
-    /// the release, as each seek drops what is buffered, and is dropped when another track
-    /// plays by then.
+    /// A bar is held until the release:
+    /// - the volume follows the pointer;
+    /// - the seek waits for the release, as each seek drops what is buffered, and is dropped
+    ///   when another track plays by then.
     fn click(
         &mut self,
         area: Rect,
@@ -416,6 +420,15 @@ impl Ui {
             Target::Pane(pane) => {
                 self.point(pane, None, view);
                 Outcome::Redraw
+            }
+            Target::Hint(pane, key) => {
+                if let Some(pane) = pane {
+                    self.point(pane, None, view);
+                }
+                match self.press(key, view, now) {
+                    Outcome::Ignored if pane.is_some() => Outcome::Redraw,
+                    outcome => outcome,
+                }
             }
         }
     }
@@ -761,7 +774,7 @@ impl Ui {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, view: &View, now: Instant) {
-        self.targets.clear();
+        self.targets.clear(self.overlay.is_some());
         if let Some(bars) = &mut self.spectrum {
             bars.shown = false;
         }
@@ -898,7 +911,8 @@ impl Ui {
         }
         match &mut self.overlay {
             Some(Overlay::Settings(settings)) => {
-                settings.draw(frame, page_area, &self.config, &self.startup, self.theme)
+                let (config, startup) = (&self.config, &self.startup);
+                settings.draw(frame, page_area, config, startup, self.theme, &mut self.targets);
             }
             Some(Overlay::Help(help)) => {
                 let keymap = &self.config.keymap;
@@ -908,9 +922,11 @@ impl Ui {
                 let keymap = &self.config.keymap;
                 dialog.draw(frame, page_area, &self.local, keymap, self.theme, &mut self.targets);
             }
-            Some(Overlay::Prompt(prompt)) => prompt.draw(frame, page_area, self.theme),
+            Some(Overlay::Prompt(prompt)) => {
+                prompt.draw(frame, page_area, self.theme, &mut self.targets);
+            }
             Some(Overlay::Confirm(confirm)) => {
-                confirm.draw(frame, page_area, &self.config.keymap, self.theme)
+                confirm.draw(frame, page_area, &self.config.keymap, self.theme, &mut self.targets);
             }
             Some(Overlay::Relink(relink)) => {
                 relink.draw(frame, page_area, &self.config.keymap, self.theme, &mut self.targets);
