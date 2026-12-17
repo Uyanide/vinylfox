@@ -344,7 +344,10 @@ impl Settings {
             let mut spans = vec![
                 Span::raw(name),
                 Span::raw(" ".repeat(usize::from(label) - text::width(name))),
-                Span::raw(text::fit_middle(&shown, width)),
+                Span::styled(
+                    text::fit_middle(&shown, width),
+                    if on_cursor { style } else { theme.setting_value() },
+                ),
             ];
             if pending {
                 spans.push(Span::raw(" ".repeat(GAP.into())));

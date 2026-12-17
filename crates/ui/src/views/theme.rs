@@ -81,6 +81,10 @@ impl Theme {
         Style::new().fg(self.accent)
     }
 
+    pub fn setting_value(self) -> Style {
+        Style::new().fg(self.accent)
+    }
+
     /// The title of the current track: the one line in its details the eye lands on first.
     pub fn title(self) -> Style {
         Style::new().fg(self.accent).add_modifier(Modifier::BOLD)
