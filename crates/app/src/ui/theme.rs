@@ -70,7 +70,7 @@ impl Theme {
         Style::new().fg(TEXT).add_modifier(Modifier::DIM)
     }
 
-    /// What may need the user: the sign before a track row's mark, the border of a notice
+    /// What may need the user: the signs around a track row's mark, the border of a notice
     /// that reports a refusal or a problem.
     pub fn attention(self) -> Style {
         Style::new().fg(ATTENTION)

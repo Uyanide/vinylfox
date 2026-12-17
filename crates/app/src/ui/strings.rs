@@ -386,11 +386,13 @@ pub fn column(column: Column) -> &'static str {
 
 /// Before a track row's mark, in the attention color, so the row stands out.
 pub const MARK_SIGN: &str = "! ";
-/// Before the title of a track row marked for a command on several rows.
+/// Before the title of a track row marked for a command on several rows, ahead of its mark.
 pub const MARKED_SIGN: &str = "✓ ";
-/// Shown in place of the last column's value of a queue row that could not play.
+/// Between a track row's mark and its title, in the attention color.
+pub const MARK_END: &str = " · ";
+/// The mark of a queue row that could not play.
 pub const FAILED_MARK: &str = "无法播放";
-/// Shown in a track row's last column, in place of its value.
+/// The mark of a track row, shown before its title.
 pub fn mark(mark: Mark) -> &'static str {
     match mark {
         Mark::Missing => "文件缺失",

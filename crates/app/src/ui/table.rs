@@ -1,11 +1,11 @@
 //! The track table every track list draws: columns from the responsive plan, one row per
-//! track, a mark in place of the last column's value.
+//! track.
 //!
 //! A one-cell gutter left of the columns marks the current row and queued ones; dividers sit
 //! between columns.
 //!
-//! A row marked for a command carries a sign before its title: it may also be the current
-//! or a queued one.
+//! Before the title, which survives every width, goes what style and gutter cannot say: the
+//! sign of a row marked for a command on several rows, then the track's mark.
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -30,7 +30,7 @@ pub struct Look {
     pub played: bool,
     /// Marked for a command on several rows.
     pub marked: bool,
-    /// Could not play; shown as a mark unless the track has one of its own.
+    /// Could not play; shown as a mark unless the track has one of its own, which says more.
     pub failed: bool,
     /// Under the cursor.
     pub selected: bool,
@@ -77,27 +77,31 @@ pub fn row(
     // Painted across the dividers too, so a reversed row reads as one bar.
     frame.buffer_mut().set_style(line, style);
     let Some(row) = row else { return };
-    let last = columns.len().saturating_sub(1);
     // The cursor bar stays one style; elsewhere the columns that back up the track recede,
-    // and a mark stands in plain text after its sign.
-    let sign = if look.selected { style } else { theme.attention() };
+    // and a mark stands in plain text between its signs.
+    let on_bar = |own: Style| if look.selected { style } else { own };
     let mark = row.mark.map(strings::mark).or(look.failed.then_some(strings::FAILED_MARK));
-    let marked_sign = if look.selected { style } else { theme.marked() };
-    let cells = columns.iter().enumerate().map(|(at, &(column, _))| match mark {
-        Some(mark) if at == last => vec![Span::styled(strings::MARK_SIGN, sign), Span::raw(mark)],
-        _ if look.marked && column == Column::Title => {
-            vec![Span::styled(strings::MARKED_SIGN, marked_sign), Span::raw(cell(row, column))]
+    let cells = columns.iter().map(|&(column, _)| {
+        let mut spans = Vec::new();
+        if column == Column::Title {
+            if look.marked {
+                spans.push(Span::styled(strings::MARKED_SIGN, on_bar(theme.marked())));
+            }
+            if let Some(mark) = mark {
+                spans.push(Span::styled(strings::MARK_SIGN, on_bar(theme.attention())));
+                spans.push(Span::raw(mark));
+                spans.push(Span::styled(strings::MARK_END, on_bar(theme.attention())));
+            }
         }
-        _ => vec![Span::raw(cell(row, column))],
+        spans.push(Span::raw(cell(row, column)));
+        spans
     });
-    let backing = if look.selected { style } else { theme.detail() };
-    let marked = mark.and(columns.last()).map(|&(column, _)| column);
+    let backing = on_bar(theme.detail());
     let column_style = |column| match column {
-        _ if marked == Some(column) => style,
         Column::Title | Column::Artist | Column::Album => style,
         Column::Duration | Column::Source | Column::Quality => backing,
     };
-    let divider = if look.selected { style } else { theme.divider() };
+    let divider = on_bar(theme.divider());
     draw(frame, area, y, columns, cells, column_style, divider);
 }
 
