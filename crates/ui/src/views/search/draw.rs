@@ -68,13 +68,10 @@ impl Search {
             if self.active != 0 {
                 if !query.is_empty() && b.should_submit(query) {
                     hints.push(fixed(input::SUBMIT_KEY, strings::SUBMIT_SEARCH));
-                } else if !b.should_submit(query)
-                    && !b.groups.is_empty()
-                    && matches!(b.status, Status::Ready)
-                {
+                } else if !b.should_submit(query) && !b.groups.is_empty() {
                     hints.push(fixed(input::SUBMIT_KEY, strings::BROWSE));
                 }
-            } else if !b.groups.is_empty() && matches!(b.status, Status::Ready) {
+            } else if !b.groups.is_empty() {
                 hints.push(fixed(input::SUBMIT_KEY, strings::BROWSE));
             }
             hints.push(fixed(input::LEAVE_KEY, strings::END_INPUT));
@@ -189,8 +186,8 @@ impl Search {
             }
         }
         let rest = Rect { y, height: area.bottom() - y, ..area };
-        match &b.status {
-            Status::Failed(Job::Submit(_) | Job::Open(_), message) => {
+        match b.sub.as_ref().map(|sub| &sub.status) {
+            Some(Status::Failed(message)) => {
                 let mut guide = Vec::new();
                 if ctx.focused
                     && let Some(retry) = hint(keys, Action::Confirm, strings::RETRY)
@@ -201,7 +198,7 @@ impl Search {
                 chrome::empty(frame, rest, message, &guide, theme, targets);
                 return;
             }
-            Status::Loading(Job::Open(_) | Job::Submit(_)) => {
+            Some(Status::Pending | Status::Loading(_)) => {
                 chrome::empty(frame, rest, strings::LOADING, &[], theme, targets);
                 return;
             }
@@ -241,6 +238,10 @@ impl Search {
             let selected = i == b.selected;
             let state = if g.height == 0 {
                 strings::FOLDED.to_owned()
+            } else if g.len() == 0 {
+                String::new()
+            } else if !full && let Status::Failed(message) = g.status {
+                message.to_owned()
             } else if b.before.is_some() || (full && ctx.focused && g.truncated()) {
                 strings::search_position(g.list.selected() + 1, g.total)
             } else if g.truncated() {
@@ -262,7 +263,7 @@ impl Search {
                 Items::Tracks(tracks) => tracks.get(g.list.selected()),
                 Items::Named(_) => None,
             };
-            let hints = ctx.row_hints(g.kind, selected, item).into_iter();
+            let hints = ctx.row_hints(g.kind, selected && g.len() > 0, item).into_iter();
             title.draw(frame, area, y, hints, theme, targets);
             y += 1;
             if g.height == 0 {
@@ -276,14 +277,15 @@ impl Search {
             }
             y += 1;
             // The page being fetched, or the one that failed, takes the group's last row.
-            let tail = match &b.status {
-                Status::Loading(Job::More { kind, .. }) if *kind == g.kind => {
+            let tail = match &g.status {
+                Status::Pending | Status::Loading(_) => {
                     Some((Line::styled(strings::LOADING, theme.detail()), None))
                 }
-                Status::Failed(Job::More { kind, .. }, message) if *kind == g.kind => {
-                    // Moving on retries only from the group's last row, as `Browser::act` has it.
-                    let onward = ctx.focused && selected && g.list.selected() + 1 == g.len();
-                    let retry = hint(keys, Action::Down, strings::RETRY).filter(|_| onward);
+                Status::Failed(message) => {
+                    let action = if g.len() == 0 { Action::Confirm } else { Action::Down };
+                    let retry = hint(keys, action, strings::RETRY).filter(|_| {
+                        title.focused && (g.len() == 0 || g.list.selected() + 1 == g.len())
+                    });
                     let retry = chrome::fitting(retry.into_iter(), area.width, theme, true);
                     let mut line = Line::styled(*message, theme.detail());
                     let at = (!retry.is_empty()).then(|| chrome::width(&line) + GAP);
@@ -295,7 +297,7 @@ impl Search {
                 }
                 _ => None,
             }
-            .filter(|_| full);
+            .filter(|_| full || g.len() == 0);
             let range = g.list.window(g.len(), g.height - usize::from(tail.is_some()));
             for (y, at) in (y..).zip(range) {
                 targets.add(Rect { y, height: 1, ..area }, Target::Row(Pane::SearchGroup(i), at));

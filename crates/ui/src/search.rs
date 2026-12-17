@@ -1,5 +1,4 @@
-//! Search requests of the Search page and how they run: a submit asks every kind for its
-//! first page at once, as the page shows one group per kind.
+//! Each remote request fetches one page or opens one collection.
 
 use library::search::{Hits, SearchIndex};
 use provider::{Collection, Error, Provider, SearchKind, SearchPage, SearchTrack};
@@ -11,10 +10,9 @@ pub enum Request {
     Remote { provider: Arc<dyn Provider>, seq: u64, job: Job },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum Job {
-    Submit(String),
-    More { query: String, kind: SearchKind, offset: usize },
+    Page { query: String, kind: SearchKind, offset: usize },
     Open(Collection),
 }
 
@@ -26,7 +24,6 @@ pub enum Reply {
 
 #[derive(Debug)]
 pub enum Response {
-    Groups(Box<[SearchPage; 4]>),
     Page(SearchPage),
     Tracks(Vec<SearchTrack>),
 }
@@ -55,17 +52,18 @@ pub fn run(request: Request, runtime: &Handle, send: impl FnOnce(Reply) + Send +
         }
     }
 }
+
 async fn fetch(job: Job, search: &dyn provider::Search) -> Result<Response, Error> {
-    use SearchKind::*;
     match job {
-        Job::Submit(query) => {
-            let page = |kind| search.page(&query, kind, 0, PAGE_SIZE);
-            let (tracks, albums, artists, playlists) =
-                tokio::join!(page(Tracks), page(Albums), page(Artists), page(Playlists));
-            Ok(Response::Groups(Box::new([tracks?, albums?, artists?, playlists?])))
-        }
-        Job::More { query, kind, offset } => {
-            search.page(&query, kind, offset, PAGE_SIZE).await.map(Response::Page)
+        Job::Page { query, kind, offset } => {
+            let page = search.page(&query, kind, offset, PAGE_SIZE).await?;
+            let actual = page.items.kind();
+            if actual != kind {
+                return Err(Error::Other(
+                    format!("requested {kind:?} at offset {offset}, received {actual:?}").into(),
+                ));
+            }
+            Ok(Response::Page(page))
         }
         Job::Open(list) => search.tracks(&list).await.map(Response::Tracks),
     }

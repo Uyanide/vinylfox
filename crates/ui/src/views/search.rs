@@ -28,6 +28,7 @@ use store::filter::Value;
 use store::playlists::{self, Playlist, PlaylistId};
 use store::refs;
 
+const GROUP_ORDER: [Kind; 4] = [Kind::Tracks, Kind::Albums, Kind::Artists, Kind::Playlists];
 const TRACK_CAP: usize = 10;
 const ALBUM_CAP: usize = 5;
 const ARTIST_CAP: usize = 4;
@@ -62,25 +63,33 @@ struct Browser {
     before: Option<usize>,
     sub: Option<Subpage>,
     seq: u64,
-    pending: Option<Job>,
-    status: Status,
 }
 
 struct Subpage {
+    collection: Collection,
+    status: Status,
     source: Source,
     tracks: Vec<SearchTrack>,
     list: List,
 }
 
-#[derive(Default)]
 enum Status {
-    #[default]
     Ready,
-    Loading(Job),
-    Failed(Job, &'static str),
+    Pending,
+    Loading(u64),
+    Failed(&'static str),
+}
+
+impl Status {
+    fn fail(&mut self, err: provider::Error) -> Option<&'static str> {
+        let message = strings::search_failure(&err);
+        *self = Self::Failed(message);
+        Some(message)
+    }
 }
 
 struct Group {
+    status: Status,
     kind: Kind,
     rows: Items,
     total: usize,
@@ -134,53 +143,16 @@ impl Group {
             Items::Tracks(t) => t.len(),
             Items::Named(n) => n.len(),
         };
-        Self { kind, rows, total, more: false, list: List::default(), height: 1, first: 0 }
-    }
-
-    fn remote(page: SearchPage) -> Self {
-        let (kind, rows) = match page.items {
-            SearchItems::Tracks(t) => (Kind::Tracks, Items::Tracks(t)),
-            SearchItems::Albums(a) => (
-                Kind::Albums,
-                Items::Named(
-                    a.into_iter()
-                        .map(|a| Item {
-                            name: a.name,
-                            detail: a.artists.join(strings::ARTIST_JOINER),
-                            count: None,
-                            target: Target::Remote(Collection::Album(a.id)),
-                        })
-                        .collect(),
-                ),
-            ),
-            SearchItems::Artists(a) => (
-                Kind::Artists,
-                Items::Named(
-                    a.into_iter()
-                        .map(|a| Item {
-                            name: a.name,
-                            detail: String::new(),
-                            count: None,
-                            target: Target::Remote(Collection::ArtistHotTracks(a.id)),
-                        })
-                        .collect(),
-                ),
-            ),
-            SearchItems::Playlists(p) => (
-                Kind::Playlists,
-                Items::Named(
-                    p.into_iter()
-                        .map(|p| Item {
-                            name: p.name,
-                            detail: p.creator,
-                            count: Some(p.track_count),
-                            target: Target::Remote(Collection::Playlist(p.id)),
-                        })
-                        .collect(),
-                ),
-            ),
-        };
-        Self { total: page.total, more: page.more, ..Self::new(kind, rows) }
+        Self {
+            status: Status::Ready,
+            kind,
+            rows,
+            total,
+            more: false,
+            list: List::default(),
+            height: 1,
+            first: 0,
+        }
     }
 
     fn len(&self) -> usize {
@@ -210,14 +182,38 @@ impl Group {
         }
     }
 
-    fn append(&mut self, next: Self) {
-        self.more = next.more && next.len() > 0;
-        self.total = next.total;
-        match (&mut self.rows, next.rows) {
-            (Items::Tracks(t), Items::Tracks(more)) => t.extend(more),
-            (Items::Named(n), Items::Named(more)) => n.extend(more),
-            _ => unreachable!("a page belongs to its requested kind"),
+    fn append(&mut self, page: SearchPage) {
+        let offset = self.len();
+        match (&mut self.rows, page.items) {
+            (Items::Tracks(rows), SearchItems::Tracks(t)) => rows.extend(t),
+            (Items::Named(rows), SearchItems::Albums(a)) => {
+                rows.extend(a.into_iter().map(|a| Item {
+                    name: a.name,
+                    detail: a.artists.join(strings::ARTIST_JOINER),
+                    count: None,
+                    target: Target::Remote(Collection::Album(a.id)),
+                }))
+            }
+            (Items::Named(rows), SearchItems::Artists(a)) => {
+                rows.extend(a.into_iter().map(|a| Item {
+                    name: a.name,
+                    detail: String::new(),
+                    count: None,
+                    target: Target::Remote(Collection::ArtistHotTracks(a.id)),
+                }))
+            }
+            (Items::Named(rows), SearchItems::Playlists(p)) => {
+                rows.extend(p.into_iter().map(|p| Item {
+                    name: p.name,
+                    detail: p.creator,
+                    count: Some(p.track_count),
+                    target: Target::Remote(Collection::Playlist(p.id)),
+                }))
+            }
+            _ => unreachable!("the worker checks the requested kind"),
         }
+        self.more = page.more && self.len() > offset;
+        self.total = page.total;
     }
 }
 
@@ -231,8 +227,6 @@ impl Browser {
             before: None,
             sub: None,
             seq: 0,
-            pending: None,
-            status: Status::Ready,
         }
     }
 
@@ -283,29 +277,44 @@ impl Browser {
         }
     }
 
-    fn request(&mut self, job: Job) {
-        self.seq += 1;
-        self.pending = Some(job.clone());
-        self.status = Status::Loading(job);
-    }
-
-    /// Whether submitting `query` starts a new remote search rather than returning to shown hits.
     fn should_submit(&self, query: &str) -> bool {
-        if query.is_empty() {
-            return !self.query.is_empty() || !matches!(self.status, Status::Ready);
-        }
-        query != self.query || matches!(self.status, Status::Failed(Job::Submit(_), _))
+        query != self.query
     }
 
     fn submit(&mut self, query: String) {
         self.replace(Vec::new());
         self.query = query;
         if self.query.is_empty() {
+            return;
+        }
+        let Some(search) = self.provider.search() else { return };
+        for kind in GROUP_ORDER {
+            if search.kinds().contains(&kind) {
+                let rows = match kind {
+                    Kind::Tracks => Items::Tracks(Vec::new()),
+                    _ => Items::Named(Vec::new()),
+                };
+                self.groups.push(Group { status: Status::Pending, ..Group::new(kind, rows) });
+            }
+        }
+    }
+
+    fn requests(&mut self, requests: &mut Vec<Request>) {
+        let mut send = |status: &mut Status, job| {
             self.seq += 1;
-            self.pending = None;
-            self.status = Status::Ready;
-        } else {
-            self.request(Job::Submit(self.query.clone()));
+            *status = Status::Loading(self.seq);
+            requests.push(Request::Remote { provider: self.provider.clone(), seq: self.seq, job });
+        };
+        for g in &mut self.groups {
+            if matches!(g.status, Status::Pending) {
+                let job = Job::Page { query: self.query.clone(), kind: g.kind, offset: g.len() };
+                send(&mut g.status, job);
+            }
+        }
+        if let Some(sub) = &mut self.sub
+            && matches!(sub.status, Status::Pending)
+        {
+            send(&mut sub.status, Job::Open(sub.collection.clone()));
         }
     }
 
@@ -314,28 +323,37 @@ impl Browser {
         seq: u64,
         result: Result<Response, provider::Error>,
     ) -> Option<&'static str> {
-        if seq != self.seq {
+        // Only a live request owns its sequence, even across resubmits and closed lists.
+        let owns = |status: &Status| matches!(status, Status::Loading(id) if *id == seq);
+        if let Some(sub) = self.sub.as_mut().filter(|s| owns(&s.status)) {
+            match result {
+                Ok(Response::Tracks(tracks)) => {
+                    sub.tracks = tracks;
+                    sub.status = Status::Ready;
+                }
+                Err(err) => return sub.status.fail(err),
+                _ => unreachable!(),
+            }
             return None;
         }
-        let Status::Loading(job) = std::mem::take(&mut self.status) else { return None };
+        let i = self.groups.iter().position(|g| owns(&g.status))?;
+        let g = &mut self.groups[i];
         match result {
-            Ok(Response::Groups(pages)) => self.replace((*pages).map(Group::remote).into()),
             Ok(Response::Page(page)) => {
-                let next = Group::remote(page);
-                if let Some(group) = self.groups.iter_mut().find(|g| g.kind == next.kind) {
-                    group.append(next);
+                g.status = Status::Ready;
+                g.append(page);
+                if g.len() == 0 {
+                    self.groups.remove(i);
+                    if i < self.selected || self.selected == self.groups.len() {
+                        self.selected = self.selected.saturating_sub(1);
+                    }
+                    if self.groups.len() == 1 {
+                        self.before = None;
+                    }
                 }
             }
-            Ok(Response::Tracks(tracks)) => {
-                if let Some(sub) = &mut self.sub {
-                    sub.tracks = tracks;
-                }
-            }
-            Err(err) => {
-                let message = strings::search_failure(&err);
-                self.status = Status::Failed(job, message);
-                return Some(message);
-            }
+            Err(err) => return g.status.fail(err),
+            _ => unreachable!(),
         }
         None
     }
@@ -343,22 +361,15 @@ impl Browser {
     fn collapse(&mut self) -> bool {
         let Some(at) = self.before.take() else { return false };
         self.groups[self.selected].list.select(at);
-        if matches!(self.status, Status::Failed(Job::More { .. }, _)) {
-            self.status = Status::Ready;
-        }
         true
     }
 
     fn escape(&mut self) -> Outcome {
-        // Leaving a sub-page drops its pending reply too: a slow list never holds the user.
-        if self.sub.take().is_some() {
-            self.seq += 1;
-            self.pending = None;
-            self.status = Status::Ready;
-        } else if !self.collapse() {
-            return Outcome::Ignored;
+        if self.sub.take().is_some() || self.collapse() {
+            Outcome::Redraw
+        } else {
+            Outcome::Ignored
         }
-        Outcome::Redraw
     }
 
     /// Whether the active group occupies the whole list area and scrolls directly.
@@ -370,18 +381,17 @@ impl Browser {
         self.before.is_none()
             && self.sub.is_none()
             && self.groups.len() > 1
-            && matches!(self.status, Status::Ready)
             && self.groups.get(self.selected).is_some_and(Group::truncated)
     }
 
     fn more(&mut self) {
         if self.full()
-            && matches!(self.status, Status::Ready)
-            && let Some(g) = self.groups.get(self.selected)
+            && let Some(g) = self.groups.get_mut(self.selected)
+            && matches!(g.status, Status::Ready)
             && g.more
             && g.list.selected() + 1 == g.len()
         {
-            self.request(Job::More { query: self.query.clone(), kind: g.kind, offset: g.len() });
+            g.status = Status::Pending;
         }
     }
 
@@ -419,31 +429,11 @@ impl Browser {
     fn key(&mut self, action: Action, rows: &Rows) -> Done {
         let redraw = Done::Page(Outcome::Redraw);
         let ignored = Done::Page(Outcome::Ignored);
-        match &self.status {
-            // A failed page keeps the rows fetched before it in use: moving on past the last
-            // one retries, as reaching it fetched in the first place.
-            Status::Failed(job @ Job::More { .. }, _) => {
-                let job = job.clone();
-                let g = &self.groups[self.selected];
-                let onward = matches!(action, Action::Down | Action::PageDown | Action::Last);
-                if onward && g.list.selected() + 1 == g.len() {
-                    self.request(job);
-                    return redraw;
-                }
-            }
-            Status::Failed(job, _) => {
-                if action == Action::Confirm {
-                    self.request(job.clone());
-                    return redraw;
-                }
-                return ignored;
-            }
-            _ => {}
-        }
-        if matches!(self.status, Status::Loading(Job::Submit(_) | Job::Open(_))) {
-            return ignored;
-        }
         if let Some(sub) = &mut self.sub {
+            if action == Action::Confirm && matches!(sub.status, Status::Failed(_)) {
+                sub.status = Status::Pending;
+                return redraw;
+            }
             if sub.list.act(action, sub.tracks.len(), |_| true) {
                 return redraw;
             }
@@ -457,6 +447,20 @@ impl Browser {
         }
         if self.groups.is_empty() {
             return ignored;
+        }
+        let full = self.full();
+        let g = &mut self.groups[self.selected];
+        if matches!(g.status, Status::Failed(_)) {
+            let retry = if g.len() == 0 {
+                action == Action::Confirm
+            } else {
+                full && g.list.selected() + 1 == g.len()
+                    && matches!(action, Action::Down | Action::PageDown | Action::Last)
+            };
+            if retry {
+                g.status = Status::Pending;
+                return redraw;
+            }
         }
         if action == Action::Expand {
             if self.collapse() {
@@ -479,7 +483,7 @@ impl Browser {
                 track_action(action, tracks, at, Source::Search { name: self.query.clone() }, rows)
             }
             Items::Named(items) if action == Action::Confirm => {
-                let item = &items[at];
+                let Some(item) = items.get(at) else { return ignored };
                 match &item.target {
                     Target::Filter(_, value) => Done::Local(value.clone()),
                     Target::Playlist(id) => Done::Playlist(*id),
@@ -490,9 +494,13 @@ impl Browser {
                             Collection::ArtistHotTracks(_) => Source::ArtistHotTracks { name },
                             Collection::Playlist(_) => Source::RemotePlaylist { name },
                         };
-                        self.sub =
-                            Some(Subpage { source, tracks: Vec::new(), list: List::default() });
-                        self.request(Job::Open(list.clone()));
+                        self.sub = Some(Subpage {
+                            collection: list.clone(),
+                            status: Status::Pending,
+                            source,
+                            tracks: Vec::new(),
+                            list: List::default(),
+                        });
                         redraw
                     }
                 }
@@ -538,7 +546,9 @@ impl Search {
         let mut sources = vec![Browser::new(providers[LOCAL_PROVIDER].clone())];
         let mut remote: Vec<_> = providers
             .values()
-            .filter(|p| p.id() != LOCAL_PROVIDER && p.search().is_some())
+            .filter(|p| {
+                p.id() != LOCAL_PROVIDER && p.search().is_some_and(|s| !s.kinds().is_empty())
+            })
             .collect();
         remote.sort_by_key(|p| p.id());
         sources.extend(remote.into_iter().cloned().map(Browser::new));
@@ -715,13 +725,7 @@ impl Search {
             }
         }
         for source in &mut self.sources {
-            if let Some(job) = source.pending.take() {
-                requests.push(Request::Remote {
-                    provider: source.provider.clone(),
-                    seq: source.seq,
-                    job,
-                });
-            }
+            source.requests(&mut requests);
         }
         requests
     }

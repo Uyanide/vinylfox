@@ -21,6 +21,7 @@ use store::{self, Store};
 
 #[derive(Default)]
 struct Mock {
+    kinds: Option<&'static [Kind]>,
     failed: AtomicBool,
     opened: AtomicBool,
     paged: AtomicBool,
@@ -59,7 +60,7 @@ fn track(i: usize) -> SearchTrack {
 
 impl provider::Search for Mock {
     fn kinds(&self) -> &[Kind] {
-        &[Kind::Tracks, Kind::Albums, Kind::Artists, Kind::Playlists]
+        self.kinds.unwrap_or(&GROUP_ORDER)
     }
 
     fn page<'a>(
@@ -71,9 +72,9 @@ impl provider::Search for Mock {
     ) -> BoxFuture<'a, Result<SearchPage, Error>> {
         Box::pin(async move {
             assert_eq!(limit, 30);
-            if matches!(query, "empty" | "only") {
+            if matches!(query, "empty" | "only") || (query == "wrong" && kind == Kind::Tracks) {
                 let items = match kind {
-                    Kind::Tracks if query == "empty" => SearchItems::Tracks(vec![]),
+                    Kind::Tracks if query != "only" => SearchItems::Tracks(vec![]),
                     Kind::Tracks => {
                         return Ok(SearchPage {
                             items: SearchItems::Tracks(
@@ -89,7 +90,14 @@ impl provider::Search for Mock {
                 };
                 return Ok(SearchPage { items, total: 0, more: false });
             }
-            assert_eq!(query, "ab");
+            if query == "wrong" && kind == Kind::Albums {
+                return Ok(SearchPage {
+                    items: SearchItems::Tracks(vec![track(99)]),
+                    total: 1,
+                    more: false,
+                });
+            }
+            assert!(matches!(query, "ab" | "wrong"));
             let items = match kind {
                 Kind::Tracks => {
                     if !self.failed.swap(true, Ordering::SeqCst) {
@@ -97,7 +105,11 @@ impl provider::Search for Mock {
                     }
                     assert!(offset == 0 || offset == 30);
                     if offset == 30 && !self.paged.swap(true, Ordering::SeqCst) {
-                        return Err(Error::Other("secret".into()));
+                        return Ok(SearchPage {
+                            items: SearchItems::Albums(vec![]),
+                            total: 0,
+                            more: false,
+                        });
                     }
                     return Ok(SearchPage {
                         items: SearchItems::Tracks(
@@ -159,6 +171,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(remote: bool) -> Self {
+        Self::with_mock(remote.then(Mock::default))
+    }
+
+    fn with_mock(remote: Option<Mock>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("store.db");
         let mut conn = store::open(&db).unwrap();
@@ -189,8 +205,8 @@ impl Fixture {
         let local: Arc<dyn Provider> =
             Arc::new(LocalProvider::new(store::open_reader(&db).unwrap()));
         let mut providers = Providers::from([(local.id(), local)]);
-        if remote {
-            providers.insert("mock", Arc::new(Mock::default()));
+        if let Some(mock) = remote {
+            providers.insert("mock", Arc::new(mock));
         }
         let mut ui = Ui::new(&Default::default(), None, &providers);
         ui.set_index(Arc::new(index));
@@ -403,6 +419,71 @@ fn local_targets_replace_filters_and_select_playlist() {
     assert!(f.ui.take_playlists_requests().iter().any(
         |r| matches!(r, crate::views::PlaylistsRequest::Entries { id, .. } if *id == f.playlist)
     ));
+    f.store.close();
+}
+
+#[test]
+fn remote_groups_finish_and_retry_independently() {
+    let mut f = Fixture::with_mock(Some(Mock {
+        kinds: Some(&[Kind::Albums, Kind::Tracks]),
+        ..Default::default()
+    }));
+    f.key(Tab);
+    f.key(Char('/'));
+    f.ui.paste("ab");
+    f.key(Enter);
+    let mut requests = f.ui.search_requests(f.now);
+    assert_eq!(requests.len(), 2);
+    f.deliver(vec![requests.pop().unwrap()]);
+    let screen = f.draw(60, 16);
+    assert!(screen.contains("Record") && screen.contains("加载中"), "{screen}");
+    f.key(Down);
+    f.key(Enter);
+    let open = f.ui.search_requests(f.now);
+    f.key(Esc);
+    f.deliver(open);
+    f.deliver(requests);
+    f.key(Up);
+    let screen = f.draw(60, 16);
+    assert!(screen.contains("Record") && screen.contains("enter 重试"), "{screen}");
+    f.key(Enter);
+    let retry = f.ui.search_requests(f.now);
+    assert!(matches!(
+        retry.as_slice(),
+        [Request::Remote { job: Job::Page { kind: Kind::Tracks, offset: 0, .. }, .. }]
+    ));
+    f.deliver(retry);
+    let screen = f.draw(60, 16);
+    assert!(screen.contains("Song0") && screen.contains("Record"), "{screen}");
+    f.store.close();
+}
+
+#[test]
+fn wrong_kind_fails_its_request_and_late_pages_are_discarded() {
+    let mut f = Fixture::new(true);
+    f.key(Tab);
+    f.ui.search.sources[1].submit("empty".into());
+    let stale = f.ui.search_requests(f.now);
+    f.ui.search.sources[1].submit("wrong".into());
+    let mut current = f.ui.search_requests(f.now);
+    let tracks = current.remove(0);
+    f.deliver(current);
+    f.draw(60, 16);
+    f.key(Down);
+    f.key(Down);
+    f.deliver(stale);
+    f.deliver(vec![tracks]);
+    let screen = f.draw(120, 30);
+    assert!(
+        screen.contains("搜索失败, 原因见日志")
+            && screen.contains("Band")
+            && !screen.contains("Song99"),
+        "{screen}"
+    );
+    let b = &f.ui.search.sources[1];
+    assert_eq!(b.groups[b.selected].kind, Kind::Artists);
+    assert_eq!(b.groups[0].kind, Kind::Albums);
+    assert!(matches!(b.groups[0].status, Status::Failed(_)));
     f.store.close();
 }
 
