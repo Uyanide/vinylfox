@@ -637,4 +637,94 @@ mod tests {
         let gone = FilterSet { artists: vec!["gone".into()], ..Default::default() };
         assert_eq!(counts(&gone, Dimension::Artist).last(), Some(&("gone".into(), 0)));
     }
+
+    /// Acceptance: `cargo test --release -- --ignored load_benchmark`.
+    ///
+    /// Peak is the resident set's rise while loading, from a reset high-water mark.
+    #[test]
+    #[ignore = "timing and memory hold in release builds only"]
+    #[cfg(target_os = "linux")]
+    #[allow(clippy::print_stdout, reason = "reports the measurements")]
+    fn load_benchmark() {
+        use provider::{AudioQuality, Codec};
+        use std::time::{Duration, Instant, UNIX_EPOCH};
+        use store::index::{Scanned, upsert};
+        use store::model::{FileClass, FoundFile, TrackMeta};
+        const TRACKS: usize = 50_000;
+        const PER_ALBUM: usize = 10;
+        const ARTISTS: usize = 2_000;
+        const RUNS: usize = 3;
+
+        fn kib(field: &str) -> u64 {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let line = status.lines().find(|line| line.starts_with(field)).unwrap();
+            line.split_whitespace().nth(1).unwrap().parse().unwrap()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("store.db");
+        let mut conn = store::open(&db).unwrap();
+        let separators = separators();
+        let batch: Vec<Scanned> = (0..TRACKS)
+            .map(|n| {
+                let album = n / PER_ALBUM;
+                let artist = |k: usize| format!("Artist {}", k % ARTISTS);
+                let artists = if n % 7 == 0 {
+                    vec![format!("{} / {}", artist(album), artist(album + 1))]
+                } else {
+                    vec![artist(album)]
+                };
+                let quality = match n % 3 {
+                    0 => AudioQuality::Lossless {
+                        codec: Codec::Flac,
+                        bits: Some(16),
+                        sample_rate: 44100,
+                    },
+                    1 => AudioQuality::Lossy { codec: Codec::Mp3, bitrate_kbps: Some(320) },
+                    _ => AudioQuality::Lossy { codec: Codec::Opus, bitrate_kbps: Some(160) },
+                };
+                let meta = TrackMeta {
+                    title: Some(format!("Track {n} of album {album}")),
+                    artists,
+                    album: Some(format!("Album {album}")),
+                    album_artists: vec![artist(album)],
+                    track: u32::try_from(n % PER_ALBUM + 1).ok(),
+                    disc: Some(1),
+                    duration: Duration::from_secs(200),
+                    quality: Some(quality),
+                    ..TrackMeta::default()
+                };
+                let path = format!("/m/{}/{album}/{n}.flac", album % 100);
+                let file = FoundFile {
+                    root: 0,
+                    path: path.into(),
+                    size: 1,
+                    mtime: UNIX_EPOCH,
+                    class: FileClass::Decodable,
+                };
+                Scanned { root: "/m".into(), file, meta: Ok(meta), existing: None, cue: None }
+            })
+            .collect();
+        for chunk in batch.chunks(1000) {
+            upsert(&mut conn, chunk, &separators).unwrap();
+        }
+        drop((conn, batch));
+
+        let mut took = Vec::new();
+        let mut peak = 0;
+        for _ in 0..RUNS {
+            let mut reader = store::open_reader(&db).unwrap();
+            let before = kib("VmRSS:");
+            std::fs::write("/proc/self/clear_refs", "5").unwrap();
+            let started = Instant::now();
+            let tx = reader.transaction().unwrap();
+            let loaded = Catalog::load(&tx).unwrap();
+            took.push(started.elapsed());
+            drop(tx);
+            peak = peak.max(kib("VmHWM:") - before);
+            drop(loaded);
+        }
+        took.sort();
+        println!("load: {:?} (median of {RUNS}), peak +{peak} KiB", took[RUNS / 2]);
+    }
 }
