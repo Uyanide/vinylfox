@@ -10,8 +10,7 @@ use std::ops::Range;
 use serde::{Deserialize, Deserializer, de};
 use toml::Spanned;
 
-use crate::ui::key::Key;
-use crate::ui::page::Page;
+use crate::key::Key;
 
 /// Declares the scopes, their actions and default keys, and the config tables overriding
 /// them; one row per action.
@@ -173,30 +172,8 @@ impl Scope {
     pub fn is_overlay(self) -> bool {
         matches!(self, Self::HelpOverlay | Self::FilterOverlay | Self::SettingsOverlay)
     }
-
-    /// The table of `page`'s own actions, if it has any.
-    pub fn of_page(page: Page) -> Option<Self> {
-        match page {
-            Page::Queue => Some(Self::Queue),
-            Page::Playlists => Some(Self::Playlists),
-            Page::Local => Some(Self::Local),
-            Page::Search => Some(Self::Search),
-            Page::Play => None,
-        }
-    }
 }
-
 impl Action {
-    pub fn page(page: Page) -> Self {
-        match page {
-            Page::Play => Self::PagePlay,
-            Page::Queue => Self::PageQueue,
-            Page::Search => Self::PageSearch,
-            Page::Playlists => Self::PagePlaylists,
-            Page::Local => Self::PageLocal,
-        }
-    }
-
     /// Its config key, e.g. `keybindings.global.next`.
     pub fn config_key(self) -> String {
         format!("keybindings.{}.{}", self.scope().name(), self.name())

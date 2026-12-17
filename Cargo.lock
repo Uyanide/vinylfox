@@ -3220,11 +3220,27 @@ dependencies = [
  "tracing-subscriber",
  "unicode-segmentation",
  "unicode-width",
+ "vinylfox-config",
  "vinylfox-engine",
  "vinylfox-provider",
  "vinylfox-queue",
  "vinylfox-text",
  "walkdir",
+]
+
+[[package]]
+name = "vinylfox-config"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crossterm",
+ "dirs",
+ "serde",
+ "serde_ignored",
+ "serde_path_to_error",
+ "tempfile",
+ "toml",
+ "toml_edit",
 ]
 
 [[package]]

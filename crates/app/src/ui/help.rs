@@ -193,10 +193,10 @@ impl Help {
 /// Sections in order: the current page, global, list, the other pages in page order,
 /// overlays, the fixed input keys; with a query, only matching rows and their sections.
 fn rows(page: Page, keymap: &Keymap, query: &str, multiple_sources: bool) -> Vec<Row> {
-    let current = Scope::of_page(page);
+    let current = page.scope();
     let mut scopes: Vec<Scope> = current.into_iter().collect();
     scopes.extend([Scope::Global, Scope::List]);
-    scopes.extend(Page::ALL.into_iter().filter_map(Scope::of_page).filter(|s| Some(*s) != current));
+    scopes.extend(Page::ALL.into_iter().filter_map(Page::scope).filter(|s| Some(*s) != current));
     scopes.extend(Scope::ALL.iter().copied().filter(|scope| scope.is_overlay()));
 
     let matcher = Matcher::new(query);

@@ -102,6 +102,20 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
 
 /// Starts the engine on the configured device and restores the saved playback state; without
 /// an engine the app runs without playback and leaves that state alone.
+fn replaygain(config: &config::ReplayGainConfig) -> engine::ReplayGainSettings {
+    use config::ReplayGainMode;
+    let mode = match config.mode {
+        ReplayGainMode::Track => engine::ReplayGainMode::Track,
+        ReplayGainMode::Album => engine::ReplayGainMode::Album,
+        ReplayGainMode::Off => engine::ReplayGainMode::Off,
+    };
+    engine::ReplayGainSettings {
+        mode,
+        preamp_db: config.preamp_db,
+        untagged_db: config.untagged_db,
+    }
+}
+
 fn start_playback(
     store: &Store,
     providers: Providers,
@@ -117,7 +131,7 @@ fn start_playback(
                 let _ = engine_tx.send(AppEvent::Player(PlayerEvent::Engine(event)));
             },
         )?;
-        engine.set_replaygain((&config.replaygain).into());
+        engine.set_replaygain(replaygain(&config.replaygain));
         let feed_tx = tx.clone();
         let feed = Arc::new(move |event| {
             let _ = feed_tx.send(AppEvent::Player(event));
@@ -351,7 +365,7 @@ fn event_loop(
                                     session
                                         .player()
                                         .engine()
-                                        .set_replaygain((&config.playback.replaygain).into());
+                                        .set_replaygain(replaygain(&config.playback.replaygain));
                                 }
                             }
                             Roots | Separators | Accent | Spectrum | Device | Level => {}

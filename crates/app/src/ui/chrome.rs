@@ -270,7 +270,7 @@ fn tabs(
             labeled(key, Span::styled(each.label(), theme.detail())).style(theme.text())
         };
         put(frame, label, x, area.y, right);
-        targets.add(shown, Target::Action(Action::page(each)));
+        targets.add(shown, Target::Action(each.action()));
         x = shown.right() + LABEL_GAP;
     }
 }
@@ -303,7 +303,7 @@ fn box_hints(
 
 /// The first key switching to `page`; none when unbound.
 fn tab_key(keymap: &Keymap, page: Page) -> Option<Span<'static>> {
-    keymap.keys(Action::page(page)).first().map(|key| Span::raw(key.to_string()))
+    keymap.keys(page.action()).first().map(|key| Span::raw(key.to_string()))
 }
 
 /// "1 播放" inside its label padding.

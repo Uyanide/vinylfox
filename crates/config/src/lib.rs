@@ -1,6 +1,8 @@
 //! Configuration schema and validation shared by startup and interactive edits.
 
 mod edit;
+pub mod key;
+pub mod keys;
 pub use edit::{Setting, Value};
 
 use std::fs;
@@ -10,7 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Deserializer, de};
 
-use crate::ui::keys::{KeybindingsConfig, Keymap};
+use crate::keys::{KeybindingsConfig, Keymap};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -105,6 +107,7 @@ pub const REPLAYGAIN_DB_RANGE: std::ops::RangeInclusive<f32> = -20.0..=20.0;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
+#[derive(PartialEq)]
 pub struct ReplayGainConfig {
     pub mode: ReplayGainMode,
     #[serde(deserialize_with = "gain_db")]
@@ -137,17 +140,6 @@ named! {
         Track = "track",
         Album = "album",
         Off = "off",
-    }
-}
-
-impl From<&ReplayGainConfig> for engine::ReplayGainSettings {
-    fn from(config: &ReplayGainConfig) -> Self {
-        let mode = match config.mode {
-            ReplayGainMode::Track => engine::ReplayGainMode::Track,
-            ReplayGainMode::Album => engine::ReplayGainMode::Album,
-            ReplayGainMode::Off => engine::ReplayGainMode::Off,
-        };
-        Self { mode, preamp_db: config.preamp_db, untagged_db: config.untagged_db }
     }
 }
 
@@ -294,12 +286,9 @@ mod tests {
     fn replaygain_settings_parse_and_stay_in_range() {
         let src = "[playback.replaygain]\nmode = \"album\"\npreamp_db = 3.5\nuntagged_db = -6\n";
         let config = parse(src, &file()).unwrap().config;
-        let settings = engine::ReplayGainSettings::from(&config.playback.replaygain);
-        let expected = engine::ReplayGainSettings {
-            mode: engine::ReplayGainMode::Album,
-            preamp_db: 3.5,
-            untagged_db: -6.0,
-        };
+        let settings = config.playback.replaygain;
+        let expected =
+            ReplayGainConfig { mode: ReplayGainMode::Album, preamp_db: 3.5, untagged_db: -6.0 };
         assert_eq!(settings, expected);
         let err = parse("[playback.replaygain]\npreamp_db = 40\n", &file()).unwrap_err();
         let msg = format!("{err:#}");

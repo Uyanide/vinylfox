@@ -610,7 +610,7 @@ impl PlaylistsPage {
                 let key = |action| keymap.keys(action).first().copied();
                 let pages: Vec<_> = ADD_ON
                     .iter()
-                    .filter_map(|&(page, add)| Some((key(Action::page(page)), page, key(add)?)))
+                    .filter_map(|&(page, add)| Some((key(page.action()), page, key(add)?)))
                     .collect();
                 (strings::PLAYLIST_EMPTY, strings::add_tracks_on(&pages))
             };

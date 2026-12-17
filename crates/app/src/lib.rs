@@ -3,7 +3,7 @@
 pub mod action;
 mod app;
 mod cli;
-mod config;
+use config;
 mod consts;
 mod event;
 mod library;

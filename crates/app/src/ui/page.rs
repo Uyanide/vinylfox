@@ -19,3 +19,28 @@ impl Page {
         strings::page_label(self)
     }
 }
+use config::keys::{Action, Scope};
+impl Page {
+    /// The table of `page`'s own actions, if it has any.
+    pub fn scope(self) -> Option<Scope> {
+        match self {
+            Page::Queue => Some(Scope::Queue),
+            Page::Playlists => Some(Scope::Playlists),
+            Page::Local => Some(Scope::Local),
+            Page::Search => Some(Scope::Search),
+            Page::Play => None,
+        }
+    }
+}
+
+impl Page {
+    pub fn action(self) -> Action {
+        match self {
+            Page::Play => Action::PagePlay,
+            Page::Queue => Action::PageQueue,
+            Page::Search => Action::PageSearch,
+            Page::Playlists => Action::PagePlaylists,
+            Page::Local => Action::PageLocal,
+        }
+    }
+}

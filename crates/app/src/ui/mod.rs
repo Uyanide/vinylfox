@@ -5,8 +5,7 @@ mod chrome;
 mod filter;
 mod help;
 mod input;
-mod key;
-pub mod keys;
+use config::{key, keys};
 pub mod layout;
 mod list;
 mod local;
@@ -250,7 +249,7 @@ impl Ui {
             let changed = self.local.cancel() || self.local.unmark();
             return if changed { Outcome::Redraw } else { Outcome::Ignored };
         }
-        let page_scope = Scope::of_page(self.page);
+        let page_scope = self.page.scope();
         let action = self
             .config
             .keymap
