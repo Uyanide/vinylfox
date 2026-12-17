@@ -82,7 +82,6 @@ use page::Done;
 pub struct View<'a> {
     pub config: &'a Config,
     pub config_file: &'a Path,
-    /// `None` when playback could not start.
     pub session: Option<&'a Session>,
     /// What the store holds about the current track, once looked up.
     pub details: Option<&'a Details>,
@@ -797,7 +796,7 @@ impl Ui {
         let Some(bars) = self.spectrum.as_ref().filter(|bars| bars.shown) else { return false };
         let playing = view.session.is_some_and(|session| {
             let player = session.player();
-            player.phase() == Phase::Loaded && !player.engine().is_paused()
+            player.phase() == Phase::Loaded && player.is_running()
         });
         playing || !bars.analysis.as_ref().is_none_or(Spectrum::is_still)
     }
@@ -819,14 +818,14 @@ impl Ui {
             let page_area =
                 chrome::play(frame, area, &view.config.keymap, self.theme, &mut self.targets);
             let block = Block { now: &playing, keys: Some(&view.config.keymap), theme: self.theme };
-            let spectrum = self.spectrum.is_some() && view.session.is_some();
+            let spectrum = self.spectrum.is_some() && playing.playback;
             let areas = play::layout(page_area, spectrum, |w| block.rows(w));
             block.draw(frame, areas.block, &mut self.targets);
             // An overlay covers the whole column, bars included.
             let bars_area = areas.spectrum.filter(|_| self.overlay.is_none());
             if let (Some(bars), Some(rect)) = (&mut self.spectrum, bars_area) {
                 let heard = (playing.state() == State::Playing)
-                    .then(|| view.session.map(|session| session.player().engine()))
+                    .then(|| view.session.and_then(|session| session.player().engine()))
                     .flatten();
                 bars.draw(frame, rect, heard, now, self.theme);
             }

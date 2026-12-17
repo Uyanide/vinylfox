@@ -102,11 +102,10 @@ impl Now {
         let player = session.player();
         let queue = player.queue();
         let track = queue.current().map(|pick| {
-            let engine = player.engine();
             let state = match player.phase() {
                 Phase::Idle => State::Stopped,
                 Phase::Loading => State::Loading,
-                Phase::Loaded if engine.is_paused() => State::Paused,
+                Phase::Loaded if !player.is_running() => State::Paused,
                 Phase::Loaded => State::Playing,
             };
             let heard = player.heard_info();
@@ -124,7 +123,7 @@ impl Now {
             }
         });
         Self {
-            playback: true,
+            playback: player.engine().is_some(),
             track,
             running: player.is_running(),
             shuffle: queue.shuffle(),

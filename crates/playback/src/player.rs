@@ -131,7 +131,7 @@ pub enum Phase {
 }
 
 pub struct Player {
-    engine: Engine,
+    engine: Option<Engine>,
     queue: Queue,
     providers: Providers,
     runtime: Handle,
@@ -148,14 +148,14 @@ pub struct Player {
 
 impl Player {
     pub fn new(
-        engine: Engine,
+        engine: impl Into<Option<Engine>>,
         providers: Providers,
         runtime: Handle,
         feed: Feed,
         rng: fastrand::Rng,
     ) -> Self {
         Self {
-            engine,
+            engine: engine.into(),
             queue: Queue::new(rng),
             providers,
             runtime,
@@ -184,7 +184,13 @@ impl Player {
     pub fn restore(&mut self, queue: Queue, at: Duration) {
         self.stop();
         self.queue = queue;
-        self.engine.pause();
+        let Some(engine) = &self.engine else {
+            if self.queue.current().is_some() {
+                self.current = Current::Parked(at);
+            }
+            return;
+        };
+        engine.pause();
         if let Some(pick) = self.queue.resume_pick() {
             self.begin(pick, Direction::Stay, Some(at), false);
         }
@@ -193,8 +199,11 @@ impl Player {
     /// Resumes; with nothing loaded (stopped, or past a sequential end), loads the current
     /// pick, from where it parked, else the first.
     pub fn play(&mut self) {
+        let Some(engine) = &self.engine else {
+            return;
+        };
         if self.phase() != Phase::Idle {
-            self.engine.play();
+            engine.play();
             return;
         }
         match self.queue.resume_pick() {
@@ -208,7 +217,7 @@ impl Player {
             }
             None => match self.queue.manual_next() {
                 Some(pick) => self.navigate(pick, Direction::Forward),
-                None => self.engine.play(),
+                None => engine.play(),
             },
         }
     }
@@ -225,7 +234,7 @@ impl Player {
 
     /// Playback goes on, or a track is on its way in and will play: play/pause pauses.
     pub fn is_running(&self) -> bool {
-        self.phase() != Phase::Idle && !self.engine.is_paused()
+        self.phase() != Phase::Idle && self.engine.as_ref().is_some_and(|e| !e.is_paused())
     }
 
     /// Position in the current track; before it is heard, where it will start.
@@ -249,7 +258,7 @@ impl Player {
         let Current::Running(Running { heard: Some(heard), .. }) = &self.current else {
             return None;
         };
-        self.engine.position().filter(|position| position.token == heard.token)
+        self.engine.as_ref()?.position().filter(|position| position.token == heard.token)
     }
 
     /// What the engine measured on opening the current track, once it is heard.
@@ -304,6 +313,9 @@ impl Player {
 
     /// Past the last entry in sequential order, playback stops.
     pub fn next(&mut self) {
+        if self.engine.is_none() {
+            return;
+        }
         match self.queue.manual_next() {
             Some(pick) => self.navigate(pick, Direction::Forward),
             None => self.stop(),
@@ -311,6 +323,9 @@ impl Player {
     }
 
     pub fn prev(&mut self) {
+        if self.engine.is_none() {
+            return;
+        }
         if let Some(pick) = self.queue.prev() {
             self.navigate(pick, Direction::Backward);
         }
@@ -362,7 +377,9 @@ impl Player {
     }
 
     pub fn stop(&mut self) {
-        self.engine.stop();
+        if let Some(engine) = &self.engine {
+            engine.stop();
+        }
         self.current = Current::Stopped;
         self.failures = 0;
     }
@@ -370,6 +387,9 @@ impl Player {
     /// Seeks the current track; one not heard yet starts there, a parked one plays from
     /// there next.
     pub fn seek(&mut self, to: Duration) {
+        let Some(engine) = &self.engine else {
+            return;
+        };
         match &mut self.current {
             Current::Stopped => {}
             Current::Parked(at) => *at = to,
@@ -377,16 +397,16 @@ impl Player {
                 loading.start_at = Some(to);
                 // Once resolved, the start is the engine's; until then the resolve seeks.
                 if let Stage::Opening(_) = loading.stage {
-                    self.engine.seek(to);
+                    engine.seek(to);
                 }
             }
-            Current::Running(_) => self.engine.seek(to),
+            Current::Running(_) => engine.seek(to),
         }
     }
 
     /// Transport controls that leave the queue alone: pause, play, volume.
-    pub fn engine(&self) -> &Engine {
-        &self.engine
+    pub fn engine(&self) -> Option<&Engine> {
+        self.engine.as_ref()
     }
 
     pub fn queue(&self) -> &Queue {
@@ -424,11 +444,15 @@ impl Player {
     /// Makes `pick` current at once: the queue commits it and what played stops, so
     /// everything showing the current track moves with the choice, before it is heard.
     fn begin(&mut self, pick: Pick, direction: Direction, start_at: Option<Duration>, play: bool) {
-        self.engine.stop();
-        if play {
-            self.engine.play();
-        }
         self.queue.advance_to(&pick);
+        let Some(engine) = &self.engine else {
+            self.current = Current::Stopped;
+            return;
+        };
+        engine.stop();
+        if play {
+            engine.play();
+        }
         let request = self.resolve(&pick);
         let stage = Stage::Resolving(request);
         self.current = Current::Loading(Loading { pick, direction, stage, start_at });
@@ -458,6 +482,9 @@ impl Player {
         result: Result<Playback, provider::Error>,
         notices: &mut Vec<Notice>,
     ) {
+        let Some(engine) = &mut self.engine else {
+            return;
+        };
         let source = match result {
             Ok(Playback::Engine(source)) => Ok(source),
             Ok(Playback::Remote) => Err("remote playback is not supported".to_owned()),
@@ -467,9 +494,9 @@ impl Player {
             Current::Loading(loading) if matches!(loading.stage, Stage::Resolving(r) if r == request) => {
                 match source {
                     Ok(source) => {
-                        let token = self.engine.load(source);
+                        let token = engine.load(source);
                         if let Some(at) = loading.start_at {
-                            self.engine.seek(at);
+                            engine.seek(at);
                         }
                         loading.stage = Stage::Opening(token);
                     }
@@ -482,7 +509,7 @@ impl Player {
                     return;
                 };
                 match source {
-                    Ok(source) => lined.token = Some(self.engine.set_next(source)),
+                    Ok(source) => lined.token = Some(engine.set_next(source)),
                     Err(reason) => {
                         let lined = running.lined.take().expect("checked");
                         self.next_failed(lined.pick, reason, notices);
@@ -591,7 +618,9 @@ impl Player {
         if let Some(Lined { pick, token: Some(token), .. }) =
             std::mem::replace(&mut running.lined, lined)
         {
-            self.engine.clear_next();
+            if let Some(engine) = &self.engine {
+                engine.clear_next();
+            }
             running.withdrawn.push((token, pick));
         }
     }

@@ -41,14 +41,31 @@ impl Session {
     /// Restores the saved state into `player`, paused; a store that never saved has nothing
     /// to restore, and one that cannot be read restores the defaults.
     pub fn restore(mut player: Player, store: StoreHandle) -> Result<Self> {
-        let (saved, unreadable) = match store.call(|conn| state::load(conn))? {
+        let (saved, unreadable) = match store.call(|conn| {
+            let mut saved = state::load(conn)?;
+            if let Some(Source::Playlist { id, name }) = &mut saved.source {
+                match playlists::get(conn, *id) {
+                    Ok(list) => *name = list.name,
+                    Err(error)
+                        if error.downcast_ref() == Some(&playlists::Refusal::NoSuchPlaylist) =>
+                    {
+                        saved.source =
+                            Some(Source::Deleted { name: name.take().unwrap_or_default() })
+                    }
+                    Err(error) => tracing::warn!("cannot verify playlist binding: {error:#}"),
+                }
+            }
+            anyhow::Ok(saved)
+        })? {
             Ok(saved) => (saved, false),
             Err(err) => {
                 tracing::warn!("cannot read the saved playback state, starting afresh: {err:#}");
                 (Saved::default(), true)
             }
         };
-        player.engine().set_volume(saved.volume);
+        if let Some(engine) = player.engine() {
+            engine.set_volume(saved.volume);
+        }
         let mut queue = Queue::restore(saved.queue, fastrand::Rng::new());
         // The next save must replace the unread lists, or a later load brings them back.
         if unreadable {
@@ -211,6 +228,9 @@ impl Session {
 
     /// Plays stack entry `id` now; the rest of the stack stays as it was.
     pub fn play_next_now(&mut self, id: StackId) {
+        if self.player.engine().is_none() {
+            return;
+        }
         if !self.player.move_next(id, 0) {
             return;
         }
@@ -249,7 +269,10 @@ impl Session {
     }
 
     pub fn pause(&mut self) {
-        self.player.engine().pause();
+        let Some(engine) = self.player.engine() else {
+            return;
+        };
+        engine.pause();
         self.write(&Snapshots::new(), None);
     }
 
@@ -259,7 +282,7 @@ impl Session {
     /// Without a position there is nothing to seek, and saving the target would make a
     /// restart resume there.
     pub fn seek(&mut self, to: Duration) {
-        if self.player.position().is_none() {
+        if self.player.engine().is_none() || self.player.position().is_none() {
             return;
         }
         self.player.seek(to);
@@ -274,6 +297,9 @@ impl Session {
     }
 
     pub fn stop(&mut self) {
+        if self.player.engine().is_none() {
+            return;
+        }
         self.player.stop();
         self.write(&Snapshots::new(), None);
     }
@@ -291,7 +317,9 @@ impl Session {
     /// The user-facing level, `0.0..=1.0`; the engine takes it unchanged.
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = if volume.is_nan() { 0.0 } else { volume.clamp(0.0, 1.0) };
-        self.player.engine().set_volume(self.volume);
+        if let Some(engine) = self.player.engine() {
+            engine.set_volume(self.volume);
+        }
         self.write(&Snapshots::new(), None);
     }
 
@@ -305,7 +333,7 @@ impl Session {
     /// Writes coalesced state once `STATE_FLUSH_INTERVAL` passed while playing or since an
     /// event.
     pub fn tick(&mut self, now: Instant) {
-        let playing = !self.player.engine().is_paused() && self.player.position().is_some();
+        let playing = self.player.is_running() && self.player.position().is_some();
         if (playing || self.dirty) && now.duration_since(self.flushed) >= STATE_FLUSH_INTERVAL {
             self.write(&Snapshots::new(), None);
         }
@@ -421,4 +449,61 @@ fn split(entries: Vec<Entry>) -> (Vec<SourceEntry>, Snapshots) {
         })
         .collect();
     (source, snapshots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use store::Store;
+
+    #[test]
+    fn binding_survives_without_output_and_is_checked_on_restore() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        store::migrate(&mut db, store::MIGRATIONS)?;
+        let id = playlists::create(&mut db, "first", None)?;
+        let track = |id: &str| TrackRef { provider: "remote".into(), id: id.into() };
+        playlists::add(&mut db, id, &[(track("a"), None), (track("b"), None)])?;
+        let store = Store::spawn(db)?;
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let restart = || {
+            let player = Player::new(
+                None,
+                Default::default(),
+                runtime.handle().clone(),
+                std::sync::Arc::new(|_| panic!("unexpected resolution")),
+                fastrand::Rng::new(),
+            );
+            Session::restore(player, store.handle())
+        };
+        let mut session = restart()?;
+        session.play_playlist(id, None)?;
+        session.rename_playlist(id, "second".into())?;
+        let renamed = Source::Playlist { id, name: Some("second".into()) };
+        session.next();
+        assert_eq!(session.player().queue().current().unwrap().track, track("a"));
+        assert!(session.toggle_favorite(track("a"))?);
+        assert_eq!(session.source(), Some(&renamed));
+        drop(session.shutdown());
+        let mut session = restart()?;
+        assert_eq!(session.source(), Some(&renamed));
+        assert_eq!(session.player().queue().current().unwrap().track, track("a"));
+        session.delete_playlist(id)?;
+        let deleted = Source::Deleted { name: "second".into() };
+        assert_eq!(session.source(), Some(&deleted));
+        drop(session.shutdown());
+        let mut session = restart()?;
+        assert_eq!(session.source(), Some(&deleted));
+
+        let id = store.handle().call(|db| playlists::create(db, "third", None))??;
+        session.play_playlist(id, None)?;
+        drop(session.shutdown());
+        store.handle().call(move |db| playlists::rename(db, id, "fourth"))??;
+        let session = restart()?;
+        assert_eq!(session.source(), Some(&Source::Playlist { id, name: Some("fourth".into()) }));
+        drop(session.shutdown());
+        store.handle().call(move |db| playlists::delete(db, id))??;
+        assert_eq!(restart()?.source(), Some(&Source::Deleted { name: "fourth".into() }));
+        store.close();
+        Ok(())
+    }
 }

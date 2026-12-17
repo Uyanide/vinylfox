@@ -70,7 +70,13 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
         let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
         let providers = Providers::from([(local.id(), local)]);
         let names = player::provider_names(&providers);
-        session = start_playback(&store, providers.clone(), &config.playback, &runtime, &tx);
+        let active = session.insert(start_playback(
+            &store,
+            providers.clone(),
+            &config.playback,
+            &runtime,
+            &tx,
+        )?);
 
         event::spawn_signals(&runtime, tx.clone())?;
         let tui = terminal.insert(terminal::enter()?);
@@ -92,7 +98,7 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
             &mut ui,
             (config, config_file),
             (&tx, &rx),
-            session.as_mut(),
+            active,
             (&library, &handle),
             &lookup,
         )
@@ -141,25 +147,26 @@ fn start_playback(
     config: &PlaybackConfig,
     runtime: &Runtime,
     tx: &mpsc::Sender<AppEvent>,
-) -> Option<Session> {
-    let start = || -> Result<Session> {
-        let engine_tx = tx.clone();
-        let engine = Engine::start(
-            &OutputConfig { device: config.device().map(str::to_owned), ..Default::default() },
-            move |event| {
-                let _ = engine_tx.send(AppEvent::Player(PlayerEvent::Engine(event)));
-            },
-        )?;
+) -> Result<Session> {
+    let engine_tx = tx.clone();
+    let engine = Engine::start(
+        &OutputConfig { device: config.device().map(str::to_owned), ..Default::default() },
+        move |event| {
+            let _ = engine_tx.send(AppEvent::Player(PlayerEvent::Engine(event)));
+        },
+    )
+    .inspect_err(|err| tracing::error!("playback unavailable: {err:#}"))
+    .ok();
+    if let Some(engine) = &engine {
         engine.set_replaygain(replaygain(&config.replaygain));
-        let feed_tx = tx.clone();
-        let feed = Arc::new(move |event| {
-            let _ = feed_tx.send(AppEvent::Player(event));
-        });
-        let player =
-            Player::new(engine, providers, runtime.handle().clone(), feed, fastrand::Rng::new());
-        Session::restore(player, store.handle())
-    };
-    start().inspect_err(|err| tracing::error!("playback unavailable: {err:#}")).ok()
+    }
+    let feed_tx = tx.clone();
+    let feed = Arc::new(move |event| {
+        let _ = feed_tx.send(AppEvent::Player(event));
+    });
+    let player =
+        Player::new(engine, providers, runtime.handle().clone(), feed, fastrand::Rng::new());
+    Session::restore(player, store.handle())
 }
 
 fn event_loop(
@@ -167,7 +174,7 @@ fn event_loop(
     ui: &mut Ui,
     (mut config, config_file): (Config, &Path),
     (tx, rx): (&Sender<AppEvent>, &Receiver<AppEvent>),
-    mut session: Option<&mut Session>,
+    session: &mut Session,
     (library, store): (&Library, &StoreHandle),
     lookup: &Lookup,
 ) -> Result<QuitReason> {
@@ -193,7 +200,7 @@ fn event_loop(
         if total_retry.take_if(|at| *at <= now).is_some() {
             asked_total = None;
         }
-        let current = session.as_deref().and_then(|s| s.player().queue().current());
+        let current = session.player().queue().current();
         let current = current.map(|pick| pick.track.clone());
         if current != asked {
             details_retry = None;
@@ -203,9 +210,7 @@ fn event_loop(
             }
         }
         asked.clone_from(&current);
-        if let Some(session) = session.as_deref()
-            && Some(session.source_writes()) != asked_total
-        {
+        if Some(session.source_writes()) != asked_total {
             let (writes, tx) = (session.source_writes(), tx.clone());
             total_retry = None;
             if let Err(err) = session.total(move |total| {
@@ -216,19 +221,19 @@ fn event_loop(
             }
             asked_total = Some(writes);
         }
-        let source_writes = session.as_deref().map(Session::source_writes);
+        let source_writes = Some(session.source_writes());
         let shown_total =
             total.filter(|(writes, _)| Some(*writes) == source_writes).map(|(_, total)| total);
         // Kept for a track no longer current, they would show again, stale, when it returns.
         if details.as_ref().is_some_and(|(track, _)| Some(track) != current.as_ref()) {
             details = None;
         }
-        let second = session.as_deref().and_then(|s| s.player().position()).map(|at| at.as_secs());
+        let second = session.player().position().map(|at| at.as_secs());
         dirty |= second != shown_second;
         let animating = {
             let view = view(
                 (&config, config_file),
-                session.as_deref(),
+                Some(session),
                 current.as_ref(),
                 details.as_ref(),
                 &rows,
@@ -244,7 +249,7 @@ fn event_loop(
             }
             let view = view(
                 (&config, config_file),
-                session.as_deref(),
+                Some(session),
                 current.as_ref(),
                 details.as_ref(),
                 &rows,
@@ -276,14 +281,14 @@ fn event_loop(
         let wait = if animating { next_frame.saturating_duration_since(now) } else { LOOP_TICK };
         let event = rx.recv_timeout(wait.min(LOOP_TICK));
         let now = Instant::now();
-        if let Some(session) = session.as_deref_mut() {
+        {
             session.tick(now);
         }
         dirty |= ui.tick(now);
         if !matches!(event, Ok(AppEvent::Key(_) | AppEvent::Mouse(_)))
             && let Some(command) = ui.take_command(Some(now))
         {
-            if execute(command, &mut session, library, store, ui, now) {
+            if execute(command, session, library, store, ui, now) {
                 asked = None;
             }
             dirty = true;
@@ -354,7 +359,7 @@ fn event_loop(
             Ok(AppEvent::Key(_) | AppEvent::Mouse(_)) => {
                 let view = view(
                     (&config, config_file),
-                    session.as_deref(),
+                    Some(session),
                     current.as_ref(),
                     details.as_ref(),
                     &rows,
@@ -367,7 +372,7 @@ fn event_loop(
                 };
                 // What the UI holds back goes first: the key may act on its result.
                 if let Some(command) = ui.take_command(Some(now)) {
-                    if execute(command, &mut session, library, store, ui, now) {
+                    if execute(command, session, library, store, ui, now) {
                         asked = None;
                     }
                     dirty = true;
@@ -396,11 +401,8 @@ fn event_loop(
                                 library.configure(&settings(&config.library))
                             }
                             Mode | Preamp | Untagged => {
-                                if let Some(session) = session.as_deref() {
-                                    session
-                                        .player()
-                                        .engine()
-                                        .set_replaygain(replaygain(&config.playback.replaygain));
+                                if let Some(engine) = session.player().engine() {
+                                    engine.set_replaygain(replaygain(&config.playback.replaygain));
                                 }
                             }
                             Roots | Separators | Accent | Spectrum | Device | Level => {}
@@ -410,7 +412,7 @@ fn event_loop(
                     Outcome::Quit => break Ok(QuitReason::Key),
                     Outcome::Redraw => dirty = true,
                     Outcome::Run(command) => {
-                        if execute(command, &mut session, library, store, ui, now) {
+                        if execute(command, session, library, store, ui, now) {
                             asked = None;
                         }
                         dirty = true;
@@ -420,13 +422,11 @@ fn event_loop(
             }
             Ok(AppEvent::Paste(text)) => dirty |= ui.paste(&text) == Outcome::Redraw,
             Ok(AppEvent::Player(event)) => {
-                if let Some(session) = session.as_deref_mut() {
-                    for notice in session.handle(event) {
-                        tracing::info!(?notice, "playback");
-                        ui.notify(ui::strings::notice(&notice), Tone::of(&notice), now);
-                    }
-                    dirty = true;
+                for notice in session.handle(event) {
+                    tracing::info!(?notice, "playback");
+                    ui.notify(ui::strings::notice(&notice), Tone::of(&notice), now);
                 }
+                dirty = true;
             }
             Err(RecvTimeoutError::Timeout) => {}
             Ok(AppEvent::Quit(reason)) => break Ok(reason),
@@ -436,7 +436,7 @@ fn event_loop(
         }
     };
     while let Some(command) = ui.take_command(None) {
-        execute(command, &mut session, library, store, ui, Instant::now());
+        execute(command, session, library, store, ui, Instant::now());
     }
     result
 }
@@ -445,14 +445,14 @@ fn event_loop(
 /// current track's Favorites state, as any playlist edit may.
 fn execute(
     mut command: Command,
-    session: &mut Option<&mut Session>,
+    session: &mut Session,
     library: &Library,
     store: &StoreHandle,
     ui: &mut Ui,
     now: Instant,
 ) -> bool {
     let edits = command.edits_playlists();
-    match action::run(&mut command, session.as_deref_mut(), library, store) {
+    match action::run(&mut command, session, library, store) {
         Ok(Some(feedback)) => ui.feedback(feedback, now),
         Ok(None) => {}
         Err(err) => {
@@ -546,7 +546,16 @@ mod tests {
             &mut ui,
             (config, dir.path()),
             (&tx, &rx),
-            None,
+            &mut Session::restore(
+                Player::new(
+                    None,
+                    providers,
+                    runtime.handle().clone(),
+                    Arc::new(|_| panic!()),
+                    fastrand::Rng::new(),
+                ),
+                store.handle(),
+            )?,
             (&library, &store.handle()),
             &lookup,
         );

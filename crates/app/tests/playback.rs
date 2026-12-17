@@ -261,7 +261,7 @@ fn restore_loads_paused_at_the_saved_position() {
     ]));
     rig.player.restore(restored(&["a", "b"]), Duration::from_millis(200));
     rig.render(CHUNK);
-    assert!(rig.player.engine().is_paused());
+    assert!(rig.player.engine().unwrap().is_paused());
     assert!(rig.audio.iter().all(|&sample| sample == 0.0), "nothing heard while paused");
     let at = rig.player.position().unwrap();
     assert!(at.abs_diff(Duration::from_millis(200)) < Duration::from_millis(1), "at {at:?}");
@@ -293,7 +293,7 @@ fn unplayable_restored_track_stops_with_one_notice() {
         matches!(told[..], [Notice::Unplayable { track, .. }] if *track == script_track("a")),
         "{told:?}"
     );
-    assert_eq!(rig.player.engine().position(), None, "nothing loaded");
+    assert_eq!(rig.player.engine().unwrap().position(), None, "nothing loaded");
     assert_eq!(rig.player.queue().state(), state);
 }
 

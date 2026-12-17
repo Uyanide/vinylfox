@@ -90,7 +90,7 @@ fn restart_restores_paused_with_everything_in_place() {
 
     let mut rig = session(&library);
     rig.render(CHUNK);
-    assert!(player(&rig).engine().is_paused());
+    assert!(player(&rig).engine().unwrap().is_paused());
     assert!(rig.audio.iter().all(|&sample| sample == 0.0), "nothing heard while paused");
     assert_near(player(&rig).position(), position);
     assert_eq!(player(&rig).queue().state(), saved);
@@ -158,7 +158,7 @@ fn unplayable_saved_current_restores_stopped_with_one_notice() {
         matches!(told[..], [Notice::Unplayable { track, .. }] if *track == played[0]),
         "{told:?}"
     );
-    assert_eq!(player(&rig).engine().position(), None, "nothing loaded");
+    assert_eq!(player(&rig).engine().unwrap().position(), None, "nothing loaded");
     assert_eq!(player(&rig).queue().state(), saved);
     let to = Duration::from_millis(250);
     rig.player.seek(to);
