@@ -14,6 +14,8 @@ use crate::ui::strings::{self, Phrase};
 use crate::ui::text;
 use crate::ui::theme::{CONTENT_INSET, GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, SPACING, Theme};
 
+pub const GLOBAL_HINTS: [Action; 3] = [Action::Quit, Action::Settings, Action::Help];
+
 /// Actions a page hints at its bottom, each by its first key; unbound ones are left out.
 ///
 /// `listed` tells whether the page lists anything: keys that act on what it lists go without.
@@ -21,23 +23,17 @@ use crate::ui::theme::{CONTENT_INSET, GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING
 fn hinted(page: Page, listed: bool, scannable: bool) -> &'static [Action] {
     match page {
         // Play's controls are on the page itself.
-        Page::Play => &[Action::Quit, Action::Help],
+        Page::Play => &[],
         // Row actions sit in the pane titles, beside what they act on.
-        Page::Queue if listed => {
-            &[Action::SwitchPane, Action::Locate, Action::ClearQueue, Action::Quit, Action::Help]
-        }
+        Page::Queue if listed => &[Action::SwitchPane, Action::Locate, Action::ClearQueue],
         Page::Local => match (listed, scannable) {
-            (true, true) => {
-                &[Action::Filter, Action::SaveSmart, Action::Rescan, Action::Quit, Action::Help]
-            }
-            (true, false) => &[Action::Filter, Action::SaveSmart, Action::Quit, Action::Help],
-            (false, true) => &[Action::Rescan, Action::Quit, Action::Help],
-            (false, false) => &[Action::Quit, Action::Help],
+            (true, true) => &[Action::Filter, Action::SaveSmart, Action::Rescan],
+            (true, false) => &[Action::Filter, Action::SaveSmart],
+            (false, true) => &[Action::Rescan],
+            (false, false) => &[],
         },
-        Page::Playlists => {
-            &[Action::PlaylistsSwitch, Action::CreatePlaylist, Action::Quit, Action::Help]
-        }
-        Page::Queue | Page::Search => &[Action::Quit, Action::Help],
+        Page::Playlists => &[Action::PlaylistsSwitch, Action::CreatePlaylist],
+        Page::Queue | Page::Search => &[],
     }
 }
 
@@ -195,6 +191,7 @@ pub fn hints(
 ) -> Vec<(String, &'static str)> {
     hinted(page, listed, scannable)
         .iter()
+        .chain(&GLOBAL_HINTS)
         .filter_map(|&action| {
             keymap.keys(action).first().map(|key| (key.to_string(), strings::action(action)))
         })

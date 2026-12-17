@@ -138,6 +138,7 @@ table! {
         switch_pane: SettingsSwitch ["tab","shift+tab"],
         previous: Decrease ["left"],
         next: Increase ["right"],
+        close: SettingsClose [","],
         add: SettingsAdd ["a"],
         delete: SettingsDelete ["d","delete"],
     }

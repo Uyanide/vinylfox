@@ -1,5 +1,5 @@
+use super::overlay::Outcome;
 use super::{
-    chrome,
     input::{self, Input},
     key::Key,
     keys::{Action, Scope},
@@ -7,7 +7,7 @@ use super::{
     overlay,
     strings::{self, settings as s},
     text,
-    theme::{GAP, SPACING, Theme},
+    theme::{GAP, Theme},
 };
 use crate::config::{self, Config, REPLAYGAIN_DB_RANGE, SYSTEM, Setting, Value};
 use Setting::*;
@@ -18,11 +18,10 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Paragraph, Wrap},
 };
-use std::path::Path;
 
 const GROUPS: &[&[Setting]] =
     &[&[Device, Mode, Preamp, Untagged], &[Roots, Separators], &[Accent, Spectrum], &[Level]];
-const ROOM_FOR_PADDING: u16 = 12;
+
 const GAIN_STEP: f32 = 0.5;
 
 pub fn startup(config: &Config) -> Vec<(Setting, Value)> {
@@ -32,12 +31,6 @@ pub fn startup(config: &Config) -> Vec<(Setting, Value)> {
         .filter(|k| k.restart())
         .map(|&k| (k, k.read(config)))
         .collect()
-}
-
-pub enum Response {
-    Redraw,
-    Close,
-    Save(Setting, Value),
 }
 
 #[derive(Default)]
@@ -62,6 +55,23 @@ impl Settings {
         GROUPS[self.category.selected()][self.row.selected()]
     }
 
+    pub fn devices(&mut self, config: &Config, devices: Option<Vec<engine::OutputDevice>>) {
+        let current = config.playback.device().unwrap_or(SYSTEM);
+        let mut editor = Editor::default();
+        if devices.is_none() {
+            editor.error = Some(s::DEVICES_FAILED.into());
+        }
+        self.devices = devices.unwrap_or_default();
+        editor.items.push(SYSTEM.into());
+        editor.items.extend(self.devices.iter().map(|d| d.id.clone()));
+        let selected = editor.items.iter().position(|id| id == current).unwrap_or_else(|| {
+            editor.items.push(current.into());
+            editor.items.len() - 1
+        });
+        editor.cursor.select(selected);
+        self.editor = Some(editor);
+    }
+
     pub fn saved(&mut self) {
         self.editor = None;
     }
@@ -77,13 +87,18 @@ impl Settings {
         false
     }
 
-    pub fn key(&mut self, key: Key, config: &Config) -> Response {
+    pub fn key(&mut self, key: Key, config: &Config) -> Outcome {
         let setting = self.selected();
         let list = matches!(setting, Roots | Separators);
         let action = config
             .keymap
             .action(Scope::SettingsOverlay, key)
             .or_else(|| config.keymap.action(Scope::List, key));
+        if action == Some(Action::SettingsClose)
+            && !self.editor.as_ref().is_some_and(|e| e.input.is_some())
+        {
+            return Outcome::Close;
+        }
         if let Some(editor) = &mut self.editor {
             if let Some(input) = &mut editor.input {
                 match input.key(key) {
@@ -117,7 +132,7 @@ impl Settings {
                                 .map(Value::Gain)
                         };
                         if let Some(value) = value {
-                            return Response::Save(setting, value);
+                            return Outcome::Save(setting, value);
                         }
                         editor.error = Some(s::range(setting));
                     }
@@ -130,10 +145,10 @@ impl Settings {
                 let at = editor.cursor.selected();
                 match action {
                     Action::Confirm if list => {
-                        return Response::Save(setting, Value::List(editor.items.clone()));
+                        return Outcome::Save(setting, Value::List(editor.items.clone()));
                     }
                     Action::Confirm => {
-                        return Response::Save(setting, Value::Choice(editor.items[at].clone()));
+                        return Outcome::Save(setting, Value::Choice(editor.items[at].clone()));
                     }
                     Action::SettingsAdd if list => editor.input = Some(Input::default()),
                     Action::SettingsDelete if list && !editor.items.is_empty() => {
@@ -145,20 +160,22 @@ impl Settings {
                     }
                 }
             }
-            return Response::Redraw;
+            return Outcome::Redraw;
         }
         if key.code() == KeyCode::Esc {
-            return Response::Close;
+            return Outcome::Close;
         }
-        let Some(action) = action else { return Response::Redraw };
+        let Some(action) = action else { return Outcome::Ignored };
         if action == Action::SettingsSwitch {
             self.in_rows = !self.in_rows;
         } else if !self.in_rows {
-            if action == Action::Confirm || action == Action::Increase {
+            if action == Action::Confirm {
                 self.in_rows = true;
             } else {
                 let old = self.category.selected();
-                self.category.act(action, GROUPS.len(), |_| true);
+                if !self.category.act(action, GROUPS.len(), |_| true) {
+                    return Outcome::Ignored;
+                }
                 if old != self.category.selected() {
                     self.row = List::default();
                 }
@@ -166,25 +183,11 @@ impl Settings {
         } else if action == Action::Confirm {
             let mut editor = Editor::default();
             match setting.read(config) {
-                Value::Toggle(v) => return Response::Save(setting, Value::Toggle(!v)),
+                Value::Toggle(v) => return Outcome::Save(setting, Value::Toggle(!v)),
                 Value::List(items) => editor.items = items,
                 Value::Choice(current) => {
                     if setting == Device {
-                        self.devices.clear();
-                        editor.items.push(SYSTEM.into());
-                        match engine::devices(None) {
-                            Ok(devices) => {
-                                editor.items.extend(devices.iter().map(|d| d.id.clone()));
-                                self.devices = devices;
-                            }
-                            Err(err) => {
-                                tracing::warn!("cannot list devices: {err}");
-                                editor.error = Some(s::DEVICES_FAILED.into());
-                            }
-                        }
-                        if !editor.items.contains(&current) {
-                            editor.items.push(current.clone());
-                        }
+                        return Outcome::ListDevices;
                     } else {
                         editor.items = setting.choices().iter().map(|s| s.to_string()).collect();
                     }
@@ -227,13 +230,13 @@ impl Settings {
                         .into(),
                     )
                 }
-                _ => return Response::Redraw,
+                _ => return Outcome::Ignored,
             };
-            return Response::Save(setting, value);
-        } else {
-            self.row.act(action, GROUPS[self.category.selected()].len(), |_| true);
+            return Outcome::Save(setting, value);
+        } else if !self.row.act(action, GROUPS[self.category.selected()].len(), |_| true) {
+            return Outcome::Ignored;
         }
-        Response::Redraw
+        Outcome::Redraw
     }
 
     pub fn draw(
@@ -242,21 +245,8 @@ impl Settings {
         area: Rect,
         config: &Config,
         startup: &[(Setting, Value)],
-        path: &Path,
         theme: Theme,
     ) {
-        let footer =
-            Line::styled(strings::config_file(&path.display().to_string()), theme.detail());
-        let inner = overlay::window(
-            frame,
-            area.inner(overlay::OVERLAY_MARGIN),
-            strings::action(Action::Settings),
-            footer,
-            theme,
-        );
-        if inner.is_empty() {
-            return;
-        }
         let selected = self.selected();
         let mut hints = Vec::new();
         let mut add = |action, label| {
@@ -268,18 +258,24 @@ impl Settings {
             if editor.input.is_some() {
                 hints.push((
                     input::SUBMIT_KEY.into(),
-                    if matches!(selected, Roots | Separators) { s::ADD } else { s::SAVE },
+                    if matches!(selected, Roots | Separators) {
+                        strings::action(Action::SettingsAdd)
+                    } else {
+                        strings::SAVE
+                    },
                 ));
             } else {
                 if matches!(selected, Roots | Separators) {
-                    add(Action::SettingsAdd, s::ADD);
+                    add(Action::SettingsAdd, strings::action(Action::SettingsAdd));
                     add(Action::SettingsDelete, strings::action(Action::SettingsDelete));
                 }
-                add(Action::Confirm, s::SAVE);
+                add(Action::Confirm, strings::SAVE);
             }
         } else {
+            if self.in_rows {
+                add(Action::Confirm, s::EDIT);
+            }
             add(Action::SettingsSwitch, s::SWITCH);
-            add(Action::Confirm, if self.in_rows { s::EDIT } else { s::ENTER });
             if self.in_rows && !matches!(selected, Roots | Separators | Device) {
                 let keys = [Action::Decrease, Action::Increase]
                     .into_iter()
@@ -292,44 +288,35 @@ impl Settings {
                 }
             }
         }
-        hints.push((
-            input::LEAVE_KEY.into(),
-            if self.editor.is_some() { s::CANCEL } else { s::CLOSE },
-        ));
-        if self.in_rows && self.editor.is_none() && hints.len() > 2 {
-            let last = hints.len() - 1;
-            hints.swap(last, last - 1);
-        }
-        let bottom = inner.bottom() - 1;
-        frame.render_widget(
-            Line::from(chrome::fitting(hints.into_iter(), inner.width, theme, true)),
-            Rect::new(inner.x, bottom, inner.width, 1),
+        let close = config.keymap.keys(Action::SettingsClose).first().map(ToString::to_string);
+        hints.push(if self.editor.is_some() {
+            (input::LEAVE_KEY.into(), s::CANCEL)
+        } else {
+            (close.unwrap_or_else(|| input::LEAVE_KEY.into()), strings::CLOSE)
+        });
+        let body = overlay::hinted_window(
+            frame,
+            area,
+            strings::action(Action::Settings),
+            hints.into_iter(),
+            theme,
         );
-        let mut body = Rect { height: inner.height - 1, ..inner };
-        if body.height > ROOM_FOR_PADDING {
-            body.y += SPACING;
-            body.height -= 2 * SPACING;
+        if body.is_empty() {
+            return;
         }
-        let category_width =
-            s::CATEGORIES.iter().map(|s| text::width(s)).max().unwrap_or_default() as u16;
-        let left = category_width + GAP;
-        let offset = left + 2 * GAP + 1;
-        let right =
-            Rect::new(body.x + offset, body.y, body.width.saturating_sub(offset), body.height);
+        let left = s::CATEGORIES.iter().map(|s| text::width(s)).max().unwrap_or_default() as u16;
+        let right = overlay::right_pane(frame, body, left, theme);
         let group = GROUPS[self.category.selected()];
-        let active = |focused| if focused { theme.selected() } else { theme.heading() };
+
         for (row, i) in self.category.window(GROUPS.len(), usize::from(body.height)).enumerate() {
-            let style =
-                if i == self.category.selected() { active(!self.in_rows) } else { theme.text() };
+            let style = if i == self.category.selected() {
+                if self.in_rows { theme.heading() } else { theme.selected() }
+            } else {
+                theme.text()
+            };
             frame.render_widget(
-                Line::styled(format!(" {} ", s::CATEGORIES[i]), style),
+                Line::styled(s::CATEGORIES[i], style),
                 Rect::new(body.x, body.y + row as u16, left, 1),
-            );
-        }
-        for y in body.y..body.bottom() {
-            frame.render_widget(
-                Line::styled(ratatui::symbols::line::VERTICAL, theme.divider()),
-                Rect::new(body.x + left + GAP, y, 1, 1),
             );
         }
         if right.is_empty() {
@@ -347,7 +334,8 @@ impl Settings {
             let key = group[i];
             let v = key.read(config);
             let pending = startup.iter().any(|(k, old)| *k == key && *old != v);
-            let style = if key == selected { active(self.in_rows) } else { theme.text() };
+            let style =
+                if key == selected && self.in_rows { theme.selected() } else { theme.text() };
             let y = right.y + row as u16;
             let mark = if pending { text::width(s::PENDING) as u16 + GAP } else { 0 };
             let width = right.width.saturating_sub(label + mark);
@@ -367,7 +355,11 @@ impl Settings {
                 Span::raw(text::fit_middle(&shown, width)),
             ];
             if pending {
-                spans.push(Span::styled(format!("  {}", s::PENDING), theme.attention()));
+                spans.push(Span::raw(" ".repeat(GAP.into())));
+                spans.push(Span::styled(
+                    s::PENDING,
+                    if key == selected && self.in_rows { style } else { theme.attention() },
+                ));
             }
             frame.render_widget(
                 Line::from(spans).style(style),
@@ -386,7 +378,7 @@ impl Settings {
             Rect::new(right.x, y, right.width, 1),
         );
         let mut lines = vec![
-            Line::styled(selected.name(), theme.heading()),
+            Line::styled(selected.name(), theme.detail()),
             Line::styled(s::info(selected).1, theme.text()),
         ];
         let range = s::range(selected);
@@ -462,19 +454,45 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
     use std::time::Instant;
 
-    #[test]
-    fn settings_keep_the_draft_on_failure_and_apply_only_on_confirmation() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("config.toml");
+    fn fixture(file: &std::path::Path) -> Ui {
         let local: std::sync::Arc<dyn provider::Provider> =
             std::sync::Arc::new(crate::library::local::LocalProvider::new(
                 rusqlite::Connection::open_in_memory().unwrap(),
             ));
         let providers = crate::player::Providers::from([(local.id(), local)]);
-        let mut ui = Ui::new(Config::default(), &file, &providers);
-        let key = |ui: &mut Ui, code| {
-            ui.key(KeyEvent::new(code, KeyModifiers::NONE), &View::default(), Instant::now())
-        };
+        Ui::new(Config::default(), file, &providers)
+    }
+
+    fn key(ui: &mut Ui, code: crossterm::event::KeyCode) -> Outcome {
+        ui.key(KeyEvent::new(code, KeyModifiers::NONE), &View::default(), Instant::now())
+    }
+
+    #[test]
+    fn moving_into_the_right_pane_and_toggling_settings() {
+        let mut ui = fixture(std::path::Path::new(""));
+        for code in [Char(','), Right, Down, Down, Down, Enter] {
+            key(&mut ui, code);
+        }
+        assert_eq!(key(&mut ui, Right), Outcome::Save(Level, Value::Choice("debug".into())));
+        ui.config.log.level = Some(config::LogLevel::Debug);
+        let mut term = Terminal::new(TestBackend::new(60, 16)).unwrap();
+        term.draw(|f| ui.draw(f, &View::default(), Instant::now())).unwrap();
+        let buf = term.backend().buffer();
+        let (x, y) = (0..16)
+            .find_map(|y| (0..60).find(|&x| buf[(x, y)].symbol() == "重").map(|x| (x, y)))
+            .unwrap();
+        for at in [x - 1, x] {
+            assert_eq!(buf[(at, y)].style().fg, ui.theme.selected().fg);
+        }
+        key(&mut ui, Char(','));
+        assert!(ui.overlay.is_none());
+    }
+
+    #[test]
+    fn settings_keep_the_draft_on_failure_and_apply_only_on_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let mut ui = fixture(&file);
         for code in [Char(','), Tab, Down] {
             key(&mut ui, code);
         }
@@ -488,13 +506,17 @@ mod tests {
             key(&mut ui, code);
         }
         ui.paste(" with ");
+        key(&mut ui, Char(','));
         key(&mut ui, Enter);
         assert!(!file.exists());
         std::fs::write(&file, "[invalid").unwrap();
-        assert_eq!(key(&mut ui, Enter), Outcome::Redraw);
-        assert!(!ui.config.library.artist_separators.contains(&" with ".to_owned()));
+        let Outcome::Save(setting, value) = key(&mut ui, Enter) else { panic!("expected save") };
+        assert!(setting.save(&mut ui.config, &file, value).is_err());
+        assert!(!ui.config.library.artist_separators.contains(&" with ,".to_owned()));
         std::fs::remove_file(&file).unwrap();
-        assert_eq!(key(&mut ui, Enter), Outcome::Applied(Separators));
-        assert_eq!(ui.config.library.artist_separators.last().unwrap(), " with ");
+        let Outcome::Save(setting, value) = key(&mut ui, Enter) else { panic!("expected retry") };
+        setting.save(&mut ui.config, &file, value).unwrap();
+        ui.setting_saved(setting);
+        assert_eq!(ui.config.library.artist_separators.last().unwrap(), " with ,");
     }
 }

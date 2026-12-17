@@ -20,7 +20,7 @@ use crate::ui::keys::{Action, Keymap, Scope};
 use crate::ui::list::List;
 use crate::ui::strings::{self, Phrase};
 use crate::ui::text;
-use crate::ui::theme::{CONTENT_INSET, LABEL_INSET, SPACING, Theme};
+use crate::ui::theme::{CONTENT_INSET, GAP, LABEL_INSET, LABEL_PADDING, SPACING, Theme};
 use provider::TrackRef;
 
 /// Cells between a page-sized window and the page area's edges.
@@ -41,6 +41,8 @@ pub enum Overlay {
 /// What a key did while an overlay is open.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
+    Save(crate::config::Setting, crate::config::Value),
+    ListDevices,
     Close,
     Redraw,
     Ignored,
@@ -51,6 +53,31 @@ pub enum Outcome {
     /// Closes the overlay; the page takes the relink target of lost track `lost` from its
     /// cursor.
     PickTarget(i64),
+}
+
+/// Page-sized dialog with the highest priority bindings first.
+pub fn hinted_window(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    hints: impl Iterator<Item = (String, &'static str)>,
+    theme: Theme,
+) -> Rect {
+    let rect = area.inner(OVERLAY_MARGIN);
+    let room = rect.width.saturating_sub(2 * (LABEL_INSET + LABEL_PADDING));
+    let footer = Line::from(chrome::fitting(hints, room, theme, true));
+    window(frame, rect, title, footer, theme)
+}
+
+/// Draws the full-height divider and returns the pane to its right.
+pub fn right_pane(frame: &mut Frame, inner: Rect, left_width: u16, theme: Theme) -> Rect {
+    let divider_x = inner.x + left_width + GAP / 2;
+    for y in inner.y..inner.bottom() {
+        let line = Line::styled(ratatui::symbols::line::VERTICAL, theme.divider());
+        frame.render_widget(line, Rect::new(divider_x, y, 1, 1));
+    }
+    let x = divider_x + 1 + GAP / 2;
+    Rect::new(x, inner.y, inner.right().saturating_sub(x), inner.height)
 }
 
 /// Draws a window's border with `title` and `footer` on it; returns the area inside, inset.

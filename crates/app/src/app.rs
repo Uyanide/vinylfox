@@ -291,9 +291,22 @@ fn event_loop(
                     dirty = true;
                 }
                 match outcome {
-                    Outcome::Applied(setting) => {
+                    Outcome::ListDevices => {
+                        let devices = engine::devices(None)
+                            .inspect_err(|err| tracing::warn!("cannot list devices: {err}"))
+                            .ok();
+                        ui.devices(devices);
+                        dirty = true;
+                    }
+                    Outcome::Save(setting, value) => {
                         use crate::config::Setting::*;
-                        let config = ui.config();
+                        dirty = true;
+                        let (config, path) = ui.config_for_edit();
+                        if let Err(err) = setting.save(config, path, value) {
+                            tracing::error!("cannot save {}: {err:#}", setting.name());
+                            ui.notify(ui::strings::SAVE_FAILED.into(), Tone::Attention, now);
+                            continue;
+                        }
                         match setting {
                             Roots | Separators => library.configure(&config.library),
                             Mode | Preamp | Untagged => {
@@ -306,7 +319,7 @@ fn event_loop(
                             }
                             Accent | Spectrum | Device | Level => {}
                         }
-                        dirty = true;
+                        ui.setting_saved(setting);
                     }
                     Outcome::Quit => return Ok(QuitReason::Key),
                     Outcome::Redraw => dirty = true,

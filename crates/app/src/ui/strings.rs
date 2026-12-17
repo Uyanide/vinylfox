@@ -74,6 +74,7 @@ pub fn action(action: Action) -> &'static str {
         Action::SettingsSwitch => "切换窗格",
         Action::Decrease => "上一个选项或减小数值",
         Action::Increase => "下一个选项或增大数值",
+        Action::SettingsClose => "关闭设置",
         Action::SettingsAdd => "添加",
         Action::SettingsDelete => "删除",
         Action::PlayPause => "播放/暂停",
@@ -786,14 +787,10 @@ pub mod settings {
     use crate::consts::LOG_ENV_VAR;
     pub const CATEGORIES: [&str; 4] = ["播放", "曲库", "界面", "日志"];
     pub const PENDING: &str = "重启后生效";
-    pub const ENTER: &str = "进入";
     pub const EDIT: &str = "编辑";
-    pub const SWITCH: &str = "切换窗格";
+    pub const SWITCH: &str = "切换";
     pub const ADJUST: &str = "调整";
     pub const CANCEL: &str = "取消";
-    pub const CLOSE: &str = "关闭";
-    pub const SAVE: &str = "保存";
-    pub const ADD: &str = "添加";
     pub const EMPTY: &str = "列表为空";
     pub const PROMPT: &str = "输入 › ";
     pub const DEVICES_FAILED: &str = "无法读取输出设备列表";

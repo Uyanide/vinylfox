@@ -73,7 +73,8 @@ pub enum Outcome {
     Redraw,
     Quit,
     Run(Command),
-    Applied(Setting),
+    Save(Setting, Value),
+    ListDevices,
 }
 
 /// What the pages show, owned elsewhere.
@@ -128,9 +129,27 @@ struct Bars {
 }
 
 impl Ui {
-    pub fn config(&self) -> &Config {
-        &self.config
+    pub fn config_for_edit(&mut self) -> (&mut Config, &Path) {
+        (&mut self.config, &self.config_file)
     }
+
+    pub fn devices(&mut self, devices: Option<Vec<engine::OutputDevice>>) {
+        if let Some(Overlay::Settings(settings)) = &mut self.overlay {
+            settings.devices(&self.config, devices);
+        }
+    }
+
+    pub fn setting_saved(&mut self, setting: Setting) {
+        if let Some(Overlay::Settings(settings)) = &mut self.overlay {
+            settings.saved();
+        }
+        match setting {
+            Setting::Accent => self.theme = Theme::new(self.config.ui.accent),
+            Setting::Spectrum => self.spectrum = self.config.ui.spectrum.then(Bars::default),
+            _ => {}
+        }
+    }
+
     pub fn new(config: Config, config_file: &Path, providers: &Providers) -> Self {
         let names = providers.values().map(|p| p.name()).chain([strings::column(Column::Source)]);
         let source_width = names.map(text::width).max().unwrap_or(0);
@@ -183,29 +202,7 @@ impl Ui {
     fn dispatch(&mut self, key: Key, view: &View, now: Instant) -> Outcome {
         if let Some(overlay) = &mut self.overlay {
             let outcome = match overlay {
-                Overlay::Settings(settings) => match settings.key(key, &self.config) {
-                    settings::Response::Close => overlay::Outcome::Close,
-                    settings::Response::Redraw => overlay::Outcome::Redraw,
-                    settings::Response::Save(setting, value) => {
-                        match setting.save(&mut self.config, &self.config_file, value) {
-                            Err(err) => {
-                                tracing::error!("cannot save {}: {err:#}", setting.name());
-                                self.notify(strings::SAVE_FAILED.into(), Tone::Attention, now);
-                                return Outcome::Redraw;
-                            }
-                            Ok(()) => {
-                                settings.saved();
-                                if setting == Setting::Accent {
-                                    self.theme = Theme::new(self.config.ui.accent);
-                                }
-                                if setting == Setting::Spectrum {
-                                    self.spectrum = self.config.ui.spectrum.then(Bars::default);
-                                }
-                                return Outcome::Applied(setting);
-                            }
-                        }
-                    }
-                },
+                Overlay::Settings(settings) => settings.key(key, &self.config),
                 Overlay::Help(help) => help.key(key, self.page, &self.config.keymap),
                 Overlay::Filter(dialog) => dialog.key(key, &self.config.keymap, &mut self.local),
                 Overlay::Prompt(prompt) => prompt.key(key),
@@ -219,6 +216,8 @@ impl Ui {
                     Outcome::Redraw
                 }
                 overlay::Outcome::Redraw => Outcome::Redraw,
+                overlay::Outcome::Save(setting, value) => Outcome::Save(setting, value),
+                overlay::Outcome::ListDevices => Outcome::ListDevices,
                 overlay::Outcome::Ignored => Outcome::Ignored,
                 overlay::Outcome::Run(command) => {
                     self.overlay = None;
@@ -390,6 +389,7 @@ impl Ui {
             | Action::PageDown
             | Action::Select
             | Action::Confirm
+            | Action::SettingsClose
             | Action::SettingsSwitch
             | Action::Decrease
             | Action::Increase
@@ -741,14 +741,9 @@ impl Ui {
             page_area
         };
         match &mut self.overlay {
-            Some(Overlay::Settings(settings)) => settings.draw(
-                frame,
-                page_area,
-                &self.config,
-                &self.startup,
-                &self.config_file,
-                self.theme,
-            ),
+            Some(Overlay::Settings(settings)) => {
+                settings.draw(frame, page_area, &self.config, &self.startup, self.theme)
+            }
             Some(Overlay::Help(help)) => {
                 help.draw(frame, page_area, self.page, &self.config.keymap, self.theme)
             }

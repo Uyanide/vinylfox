@@ -6,7 +6,6 @@
 use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::symbols;
 use ratatui::text::{Line, Span};
 
 use crate::library::catalog::Choice;
@@ -18,10 +17,10 @@ use crate::ui::key::Key;
 use crate::ui::keys::{Action, Keymap, Scope};
 use crate::ui::list::List;
 use crate::ui::local::LocalPage;
-use crate::ui::overlay::{self, OVERLAY_MARGIN, Outcome};
+use crate::ui::overlay::{self, Outcome};
 use crate::ui::strings;
 use crate::ui::text as cells;
-use crate::ui::theme::{GAP, LABEL_INSET, LABEL_PADDING, Theme};
+use crate::ui::theme::{GAP, Theme};
 
 /// Actions the dialog hints at on its bottom border, most needed first, as hints that do
 /// not fit are dropped from the end: both panes are in sight, and `esc` closes too.
@@ -193,15 +192,12 @@ impl FilterDialog {
         theme: Theme,
     ) {
         self.pin(local);
-        let window = area.inner(OVERLAY_MARGIN);
         let excluded = local.filter().is_excluded(self.dimension());
         let hints = HINTED.into_iter().filter_map(|action| {
             let label = strings::filter_hint(action, excluded);
             keymap.keys(action).first().map(|key| (key.to_string(), label))
         });
-        let room = window.width.saturating_sub(2 * (LABEL_INSET + LABEL_PADDING));
-        let footer = Line::from(crate::ui::chrome::fitting(hints, room, theme, true));
-        let inner = overlay::window(frame, window, strings::FILTER_TITLE, footer, theme);
+        let inner = overlay::hinted_window(frame, area, strings::FILTER_TITLE, hints, theme);
         if inner.height == 0 {
             return;
         }
@@ -254,15 +250,7 @@ impl FilterDialog {
                 Rect { x: row.right().saturating_sub(count_width), width: count_width, ..row };
             frame.render_widget(Line::styled(count.clone(), count_style), count_at);
         }
-        let divider_x = inner.x + left_width + GAP / 2;
-        for y in inner.y..inner.bottom() {
-            let line = Line::styled(symbols::line::VERTICAL, theme.divider());
-            frame.render_widget(line, Rect::new(divider_x, y, 1, 1));
-        }
-
-        // Values of the chosen dimension.
-        let x = divider_x + 1 + GAP / 2;
-        let mut right = Rect::new(x, inner.y, inner.right().saturating_sub(x), inner.height);
+        let mut right = overlay::right_pane(frame, inner, left_width, theme);
         if self.typing || !self.query.text().is_empty() {
             let line = self.query.line(strings::QUERY_PROMPT, self.typing, right.width, theme);
             right = overlay::top_line(frame, right, line);
