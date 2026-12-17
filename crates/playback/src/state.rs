@@ -2,60 +2,18 @@
 
 use std::time::Duration;
 
-use crate::playlists::PlaylistId;
-use crate::queue::{Current, DeckState, EntryId, QueueState, Repeat, SourceEntry};
-use crate::refs::{self, Total, TrackInfo};
 use anyhow::Result;
 use provider::TrackRef;
+use queue::{Current, DeckState, EntryId, QueueState, Repeat, SourceEntry};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use store::playlists::PlaylistId;
+use store::refs::{self, Total, TrackInfo};
 
 /// Volume before anything was saved: the user-facing level, `0.0..=1.0`.
 const DEFAULT_VOLUME: f32 = 1.0;
 
-/// What the queue plays, as its header names it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Source {
-    /// A list (Favorites included) the queue is bound to: its edits reach the queue.
-    /// `name` is `None` for Favorites, whose name comes from the UI strings.
-    Playlist {
-        id: PlaylistId,
-        name: Option<String>,
-    },
-    /// A smart playlist's result when it was played; nothing keeps it in step.
-    Smart {
-        id: PlaylistId,
-        name: String,
-    },
-    /// A list deleted while the queue played it; its entries play on.
-    Deleted {
-        name: String,
-    },
-    /// Library tracks a filter set matched when played, named by the filter as the UI wrote
-    /// it then; nothing keeps them in step.
-    Filter {
-        name: String,
-    },
-    /// A search's track hits when played, in ranked order, named by the query; nothing keeps
-    /// them in step.
-    Search {
-        name: String,
-    },
-    /// The tracks of another provider's album, artist (their hot tracks) or playlist when
-    /// played, named by it. Snapshots: the queue is not bound to the remote list.
-    Album {
-        name: String,
-    },
-    ArtistHotTracks {
-        name: String,
-    },
-    RemotePlaylist {
-        name: String,
-    },
-    /// Written by a version that knows more kinds; kept and written back as stored.
-    Unknown(String),
-}
-
+pub use crate::Source;
 /// The kinds of source this version knows, as stored.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -90,14 +48,6 @@ enum Stored {
 }
 
 impl Source {
-    /// The playlist the queue is bound to.
-    pub fn bound(&self) -> Option<PlaylistId> {
-        match self {
-            Self::Playlist { id, .. } => Some(*id),
-            _ => None,
-        }
-    }
-
     fn to_text(&self) -> Result<String> {
         let stored = match self.clone() {
             Self::Playlist { id, name } => Stored::Playlist { id: id.0, name },
@@ -369,9 +319,9 @@ mod tests {
     use rusqlite::OptionalExtension;
 
     use super::*;
-    use crate::queue::DeckState;
-    use crate::refs;
-    use crate::store::{self, MIGRATIONS, Store};
+    use queue::DeckState;
+    use store::refs;
+    use store::{self, MIGRATIONS, Store};
 
     fn db() -> Connection {
         let mut conn = Connection::open_in_memory().unwrap();
@@ -504,14 +454,14 @@ mod tests {
         let root = dir.path().join("root");
         std::fs::create_dir(&root).unwrap();
         std::fs::copy(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/audio/flac16.flac"),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../app/tests/fixtures/audio/flac16.flac"),
             root.join("x.flac"),
         )
         .unwrap();
         let store = Store::spawn(store::open(&dir.path().join("store.db")).unwrap()).unwrap();
         let handle = store.handle();
         let roots = [root.clone()];
-        let sync = || crate::library::sync(&handle, &roots, &[], &AtomicBool::new(false)).unwrap();
+        let sync = || library::sync(&handle, &roots, &[], &AtomicBool::new(false)).unwrap();
         sync();
         let id: i64 = handle
             .call(|conn| conn.query_row("SELECT id FROM tracks", [], |row| row.get(0)))

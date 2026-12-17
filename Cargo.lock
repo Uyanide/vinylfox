@@ -3223,6 +3223,7 @@ dependencies = [
  "vinylfox-config",
  "vinylfox-engine",
  "vinylfox-library",
+ "vinylfox-playback",
  "vinylfox-provider",
  "vinylfox-queue",
  "vinylfox-store",
@@ -3278,6 +3279,25 @@ dependencies = [
  "vinylfox-store",
  "vinylfox-text",
  "walkdir",
+]
+
+[[package]]
+name = "vinylfox-playback"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "fastrand",
+ "rusqlite",
+ "serde",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
+ "vinylfox-engine",
+ "vinylfox-library",
+ "vinylfox-provider",
+ "vinylfox-queue",
+ "vinylfox-store",
 ]
 
 [[package]]

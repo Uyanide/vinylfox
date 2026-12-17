@@ -9,7 +9,7 @@ use engine::{Engine, Event, Token, TrackInfo};
 use provider::{Playback, Provider, TrackRef};
 use tokio::runtime::Handle;
 
-use crate::queue::{Changes, EntryId, Origin, Pick, Queue, Repeat, SourceEntry, StackId};
+use queue::{Changes, EntryId, Origin, Pick, Queue, Repeat, SourceEntry, StackId};
 
 /// The providers this build has, by id.
 pub type Providers = HashMap<&'static str, Arc<dyn Provider>>;

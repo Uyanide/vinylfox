@@ -17,6 +17,7 @@ text = { package = "vinylfox-text", path = "crates/text" }
 config = { package = "vinylfox-config", path = "crates/config" }
 store = { package = "vinylfox-store", path = "crates/store" }
 library = { package = "vinylfox-library", path = "crates/library" }
+playback = { package = "vinylfox-playback", path = "crates/playback" }
 engine = { package = "vinylfox-engine", path = "crates/engine" }
 provider = { package = "vinylfox-provider", path = "crates/provider" }
 anyhow = "1.0.105"

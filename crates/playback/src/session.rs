@@ -8,15 +8,15 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::player::{Notice, Player, PlayerEvent};
-use crate::playlists::{self, Entry, Kind, PlaylistId};
-use crate::queue::{Changes, EntryId, Queue, Repeat, SourceEntry, StackId};
-use crate::refs::{self, TrackInfo};
 use crate::state::{self, Saved, Source, Write};
-use crate::store::StoreHandle;
 use anyhow::Result;
 use provider::TrackRef;
+use queue::{Changes, EntryId, Queue, Repeat, SourceEntry, StackId};
 use rusqlite::Connection;
+use store::StoreHandle;
 use store::lost;
+use store::playlists::{self, Entry, Kind, PlaylistId};
+use store::refs::{self, TrackInfo};
 
 /// Longest a change of position or cursor waits to be written; what `kill -9` can lose.
 const STATE_FLUSH_INTERVAL: Duration = Duration::from_secs(5);

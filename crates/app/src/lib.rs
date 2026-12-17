@@ -11,15 +11,15 @@ mod logging;
 mod nowplaying;
 mod panic;
 mod paths;
-pub mod player;
+pub use playback::player;
 pub use queue;
 pub use store::playlists;
 use store::refs;
 mod rows;
 mod search;
-pub mod session;
+pub use playback::session;
 mod spectrum;
-pub mod state;
+pub use playback::state;
 pub use store;
 mod terminal;
 
