@@ -44,7 +44,7 @@ impl Default for UiConfig {
 /// Reference: mygo-music `internal/local/catalog.go:98-100`.
 pub const DEFAULT_ARTIST_SEPARATORS: &[&str] = &[" / ", ";", "、", " feat. ", " ft. "];
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct LibraryConfig {
     /// No implicit default: an unconfigured library stays empty.

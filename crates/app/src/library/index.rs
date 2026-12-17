@@ -274,6 +274,53 @@ fn prune_unused(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Keep the index and its rule fingerprint in the same commit so a failed rebuild retries.
+pub fn resplit(conn: &mut Connection, separators: &[String]) -> Result<bool> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    // A change of hash algorithm across compiler versions only costs a rebuild.
+    let mut hash = DefaultHasher::new();
+    separators.hash(&mut hash);
+    let fingerprint = hash.finish().to_le_bytes();
+    let tx = conn.transaction()?;
+    if tx.prepare("SELECT 1 FROM artist_index WHERE fingerprint = ?1")?.exists([fingerprint])? {
+        return Ok(false);
+    }
+    // Finish the read before changing tracks and albums on the same connection.
+    let rows = tx
+        .prepare(
+            "SELECT t.id, t.path, a.title, t.raw_artists, t.raw_album_artists
+         FROM tracks t LEFT JOIN albums a ON a.id = t.album_id
+         WHERE t.raw_artists IS NOT NULL ORDER BY t.id",
+        )?
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, path, title, raw, album_raw) in rows {
+        let artists = toml::from_str::<Tags<Vec<String>>>(&raw)?.values;
+        tx.prepare_cached("DELETE FROM track_artists WHERE track_id = ?1")?.execute([id])?;
+        link_artists(&tx, id, &artists, separators)?;
+        if let Some(title) = title {
+            let raw = toml::from_str::<Tags<Vec<String>>>(&album_raw)?.values;
+            let artists = split_artists(raw.iter().map(String::as_str), separators);
+            let path = blob_path(path);
+            let album = album_id(&tx, &title, &artists, path.parent().unwrap_or(Path::new("")))?;
+            tx.prepare_cached("UPDATE tracks SET album_id = ?1 WHERE id = ?2")?
+                .execute([album, id])?;
+        }
+    }
+    prune_unused(&tx)?;
+    tx.execute("INSERT OR REPLACE INTO artist_index VALUES (1, ?1)", [fingerprint])?;
+    tx.commit()?;
+    Ok(true)
+}
+
 fn upsert_one(tx: &Transaction<'_>, scanned: &Scanned, separators: &[String]) -> Result<()> {
     let path = path_blob(&scanned.file.path)?;
     let root_id = root_id(tx, &path_blob(&scanned.root)?)?;
@@ -333,6 +380,8 @@ fn upsert_one(tx: &Transaction<'_>, scanned: &Scanned, separators: &[String]) ->
         cue.map(|cue| mtime_ns(cue.sheet.mtime)),
         cue.map(|cue| to_i64(cue.start_ms)),
         cue.and_then(|cue| cue.end_ms).map(to_i64),
+        toml::to_string(&Tags { values: &meta.artists })?,
+        toml::to_string(&Tags { values: &meta.album_artists })?,
     ];
     let updated = match scanned.existing {
         Some(id) => {
@@ -352,12 +401,26 @@ fn upsert_one(tx: &Transaction<'_>, scanned: &Scanned, separators: &[String]) ->
             tx.last_insert_rowid()
         }
     };
-    let artists = split_artists(meta.artists.iter().map(String::as_str), separators);
+    link_artists(tx, track_id, &meta.artists, separators)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Tags<T> {
+    values: T,
+}
+
+fn link_artists(
+    tx: &Transaction<'_>,
+    track_id: i64,
+    raw: &[String],
+    separators: &[String],
+) -> Result<()> {
+    let artists = split_artists(raw.iter().map(String::as_str), separators);
     for (position, name) in artists.iter().enumerate() {
-        tx.execute(
+        tx.prepare_cached(
             "INSERT INTO track_artists (track_id, position, artist_id) VALUES (?1, ?2, ?3)",
-            params![track_id, i64::try_from(position)?, artist_id(tx, name)?],
-        )?;
+        )?
+        .execute(params![track_id, i64::try_from(position)?, artist_id(tx, name)?])?;
     }
     Ok(())
 }
@@ -365,16 +428,16 @@ fn upsert_one(tx: &Transaction<'_>, scanned: &Scanned, separators: &[String]) ->
 const INSERT_TRACK: &str = "INSERT INTO tracks (root_id, path, size, mtime_ns, status, title, \
     album_id, disc, track_no, duration_ms, codec, lossless, bitrate_kbps, bits, sample_rate, \
     rg_track_gain, rg_track_peak, rg_album_gain, rg_album_peak, match_key, cue_track, cue_path, \
-    cue_size, cue_mtime_ns, start_ms, end_ms) \
+    cue_size, cue_mtime_ns, start_ms, end_ms, raw_artists, raw_album_artists) \
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, \
-    ?20, ?21, ?22, ?23, ?24, ?25, ?26)";
+    ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)";
 
 const UPDATE_TRACK: &str = "UPDATE tracks SET root_id = ?1, path = ?2, size = ?3, mtime_ns = ?4, \
     status = ?5, title = ?6, album_id = ?7, disc = ?8, track_no = ?9, duration_ms = ?10, \
     codec = ?11, lossless = ?12, bitrate_kbps = ?13, bits = ?14, sample_rate = ?15, \
     rg_track_gain = ?16, rg_track_peak = ?17, rg_album_gain = ?18, rg_album_peak = ?19, \
     match_key = ?20, cue_track = ?21, cue_path = ?22, cue_size = ?23, cue_mtime_ns = ?24, \
-    start_ms = ?25, end_ms = ?26, lost = NULL WHERE id = ?27";
+    start_ms = ?25, end_ms = ?26, raw_artists = ?27, raw_album_artists = ?28, lost = NULL WHERE id = ?29";
 
 fn root_id(tx: &Transaction<'_>, path: &[u8]) -> Result<i64> {
     tx.execute("INSERT INTO roots (path) VALUES (?1) ON CONFLICT (path) DO NOTHING", [path])?;
@@ -383,11 +446,13 @@ fn root_id(tx: &Transaction<'_>, path: &[u8]) -> Result<i64> {
 
 fn artist_id(tx: &Transaction<'_>, name: &str) -> Result<i64> {
     let key = fold(name);
-    tx.execute(
+    tx.prepare_cached(
         "INSERT INTO artists (name, key) VALUES (?1, ?2) ON CONFLICT (key) DO NOTHING",
-        [name, &key],
-    )?;
-    Ok(tx.query_row("SELECT id FROM artists WHERE key = ?1", [&key], |row| row.get(0))?)
+    )?
+    .execute([name, &key])?;
+    Ok(tx
+        .prepare_cached("SELECT id FROM artists WHERE key = ?1")?
+        .query_row([&key], |row| row.get(0))?)
 }
 
 /// Groups by album artists when present, else by directory, so that unrelated
@@ -403,7 +468,8 @@ fn album_id(tx: &Transaction<'_>, title: &str, artists: &[String], dir: &Path) -
         key.extend_from_slice(folded.join("\0").as_bytes());
     }
     let found = tx
-        .query_row("SELECT id FROM albums WHERE group_key = ?1", [&key], |row| row.get(0))
+        .prepare_cached("SELECT id FROM albums WHERE group_key = ?1")?
+        .query_row([&key], |row| row.get(0))
         .optional()?;
     if let Some(id) = found {
         return Ok(id);
@@ -524,6 +590,22 @@ mod tests {
             DEFAULT_ARTIST_SEPARATORS.iter().map(|s| (*s).to_owned()).collect();
         upsert(&mut conn, batch, &separators).unwrap();
         conn
+    }
+
+    #[test]
+    fn splitting_again_uses_original_tags_and_regroups_albums() {
+        let mut first = scanned("/r/1", "A", Some("X;Y"));
+        first.meta.as_mut().unwrap().artists = vec!["X;Y".into()];
+        let mut conn = library(&[first, scanned("/r/2", "A", Some("X / Y"))]);
+        let counts = |c: &Connection| {
+            c.query_row("SELECT (SELECT count(*) FROM albums), (SELECT count(*) FROM track_artists WHERE track_id=1)",[], |r| Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).unwrap()
+        };
+        assert_eq!(counts(&conn), (1, 2));
+        assert!(resplit(&mut conn, &[]).unwrap());
+        assert_eq!(counts(&conn), (2, 1));
+        assert!(!resplit(&mut conn, &[]).unwrap());
+        resplit(&mut conn, &[";".into(), " / ".into()]).unwrap();
+        assert_eq!(counts(&conn), (1, 2));
     }
 
     #[test]

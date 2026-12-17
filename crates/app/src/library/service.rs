@@ -25,6 +25,7 @@ use crate::worker::Worker;
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(500);
 
 enum Request {
+    Configure(LibraryConfig),
     Rescan,
     /// Something under a watched root changed.
     Changed,
@@ -41,6 +42,7 @@ enum Due {
         manual: bool,
     },
     Index,
+    Configure,
 }
 
 pub struct Library {
@@ -79,6 +81,10 @@ impl Library {
         Ok(Self { worker, tx, stop, stopped_at: Cell::new(None) })
     }
 
+    pub fn configure(&self, config: &LibraryConfig) {
+        let _ = self.tx.send(Request::Configure(config.clone()));
+    }
+
     /// Queues a full sync; requests arriving during one coalesce into the next.
     pub fn rescan(&self) {
         let _ = self.tx.send(Request::Rescan);
@@ -113,32 +119,72 @@ struct LibraryThread {
 }
 
 impl LibraryThread {
-    fn run(self, rx: &Receiver<Request>, watcher_tx: Sender<Request>) {
+    fn run(mut self, rx: &Receiver<Request>, watcher_tx: Sender<Request>) {
         // Changes during a sync queue up and trigger the next one, so watch before syncing.
-        let mut watcher = new_watcher(watcher_tx)
-            .inspect_err(|err| tracing::warn!("library changes are not watched: {err}"))
-            .ok();
-        // The index serves searches while the first sync is still running.
-        self.publish();
+        let watch = || {
+            new_watcher(watcher_tx.clone())
+                .inspect_err(|err| tracing::warn!("library changes are not watched: {err}"))
+                .ok()
+        };
+        let mut watcher = watch();
+        let mut pending: Option<LibraryConfig> = None;
+        let mut first = true;
+        let mut split_due = true;
+        let mut sync_due = true;
+        let mut publish_due = false;
         let mut due = Due::Sync { manual: false };
         loop {
-            let mut changed = false;
-            let mut report = None;
-            if let Due::Sync { manual } = due {
-                if let Some(watcher) = &mut watcher {
-                    watch_roots(watcher, &self.roots);
+            if let Some(config) = pending.take() {
+                if self.roots != config.roots {
+                    self.roots = config.roots;
+                    watcher = watch();
+                    sync_due = true;
                 }
+                split_due |= self.separators != config.artist_separators;
+                self.separators = config.artist_separators;
+            }
+            let manual = matches!(due, Due::Sync { manual: true });
+            sync_due |= matches!(due, Due::Sync { .. });
+            if sync_due && let Some(watcher) = &mut watcher {
+                watch_roots(watcher, &self.roots);
+            }
+            let mut report = None;
+            if split_due {
+                let rules = self.separators.clone();
+                match self
+                    .store
+                    .call(move |conn| super::index::resplit(conn, &rules))
+                    .and_then(|r| r)
+                {
+                    Ok(rebuilt) => {
+                        split_due = false;
+                        publish_due |= rebuilt;
+                    }
+                    Err(err) => {
+                        tracing::error!("artist indexing failed: {err:#}");
+                        report = Some(SyncReport { manual, roots: self.roots.len(), stats: None });
+                    }
+                }
+            }
+            if first {
+                publish_due = !self.publish();
+                first = false;
+            }
+            if sync_due && !split_due {
                 let started = Instant::now();
                 let stats =
                     match super::sync(&self.store, &self.roots, &self.separators, &self.stop) {
                         Ok(Some(stats)) => {
                             tracing::info!(?stats, elapsed = ?started.elapsed(), "library synced");
                             // Lost tracks change their marks, relocated ones their paths.
-                            changed = stats.read + stats.removed + stats.lost + stats.relocated > 0;
+                            sync_due = false;
+                            publish_due |=
+                                stats.read + stats.removed + stats.lost + stats.relocated > 0;
                             Some(stats)
                         }
                         Ok(None) => return,
                         Err(err) => {
+                            publish_due = true;
                             tracing::error!("library sync failed: {err:#}");
                             None
                         }
@@ -149,17 +195,20 @@ impl LibraryThread {
             if self.deleted.swap(false, Ordering::Relaxed) {
                 // The deleting transaction may still be open; a job queued now runs after it.
                 let _ = self.store.call(|_| ());
-                changed = true;
+                publish_due = true;
             }
-            if changed {
-                self.publish();
+            if publish_due {
+                publish_due = !self.publish();
+                if publish_due {
+                    report = Some(SyncReport { manual, roots: self.roots.len(), stats: None });
+                }
             }
             // After the index and catalog, so the UI reads the report against the library it
             // describes.
             if let Some(report) = report {
                 let _ = self.events.send(AppEvent::Synced(report));
             }
-            match wait(rx) {
+            match wait(rx, &mut pending) {
                 Some(next) => due = next,
                 None => return,
             }
@@ -169,9 +218,9 @@ impl LibraryThread {
 
 impl LibraryThread {
     /// Skipped once stopping: a rebuild would only eat into the join deadline.
-    fn publish(&self) {
+    fn publish(&self) -> bool {
         if self.stop.load(Ordering::Relaxed) {
-            return;
+            return false;
         }
         let started = Instant::now();
         // A fresh connection reads the latest commit; both are rebuilt rarely. One transaction
@@ -185,9 +234,12 @@ impl LibraryThread {
             Ok((index, catalog)) => {
                 tracing::debug!(tracks = index.track_count(), elapsed = ?started.elapsed(), "library read");
                 let (index, catalog) = (Arc::new(index), Arc::new(catalog));
-                let _ = self.events.send(AppEvent::LibraryChanged { index, catalog });
+                self.events.send(AppEvent::LibraryChanged { index, catalog }).is_ok()
             }
-            Err(err) => tracing::error!("cannot read the library: {err:#}"),
+            Err(err) => {
+                tracing::error!("cannot read the library: {err:#}");
+                false
+            }
         }
     }
 }
@@ -259,7 +311,7 @@ fn watch_deletions(
 /// index rebuild; `None` on stop.
 ///
 /// When a sync is due, requests queued by then are covered by it and dropped, except a stop.
-fn wait(rx: &Receiver<Request>) -> Option<Due> {
+fn wait(rx: &Receiver<Request>, pending: &mut Option<LibraryConfig>) -> Option<Due> {
     let mut changed = false;
     let mut manual = false;
     loop {
@@ -269,6 +321,10 @@ fn wait(rx: &Receiver<Request>) -> Option<Due> {
             rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
         match request {
+            Ok(Request::Configure(config)) => {
+                *pending = Some(config);
+                break;
+            }
             Ok(Request::Rescan) => {
                 manual = true;
                 break;
@@ -284,8 +340,11 @@ fn wait(rx: &Receiver<Request>) -> Option<Due> {
     loop {
         match rx.try_recv() {
             Ok(Request::Rescan) => manual = true,
-            Ok(Request::Changed | Request::Deleted) => {}
+            Ok(Request::Configure(config)) => *pending = Some(config),
+            Ok(Request::Changed) => changed = true,
+            Ok(Request::Deleted) => {}
             Ok(Request::Stop) | Err(TryRecvError::Disconnected) => return None,
+            Err(TryRecvError::Empty) if !changed && !manual => return Some(Due::Configure),
             Err(TryRecvError::Empty) => return Some(Due::Sync { manual }),
         }
     }
@@ -353,13 +412,17 @@ mod tests {
         for request in [Request::Changed, Request::Rescan, Request::Changed] {
             tx.send(request).unwrap();
         }
-        assert_eq!(wait(&rx), Some(Due::Sync { manual: true }), "a rescan among them counts");
+        assert_eq!(
+            wait(&rx, &mut None),
+            Some(Due::Sync { manual: true }),
+            "a rescan among them counts"
+        );
         assert!(rx.try_recv().is_err(), "one sync covers every queued request");
         tx.send(Request::Deleted).unwrap();
-        assert_eq!(wait(&rx), Some(Due::Index));
+        assert_eq!(wait(&rx, &mut None), Some(Due::Index));
         tx.send(Request::Rescan).unwrap();
         tx.send(Request::Stop).unwrap();
-        assert_eq!(wait(&rx), None);
+        assert_eq!(wait(&rx, &mut None), None);
     }
 
     #[test]
@@ -400,6 +463,27 @@ mod tests {
         fs::rename(&away, root.join(REFERENCED)).unwrap();
         wait_until("returned", settle, || lost_ids(&handle).is_empty());
         assert_eq!(track_ids(&handle, &root)[Path::new(REFERENCED)], id);
+        library.finish();
+        store.close();
+    }
+
+    #[test]
+    fn a_separator_edit_republishes_without_scanning_and_removing_all_roots_syncs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = scenario_root(dir.path());
+        let store = open_store(dir.path());
+        let (library, events) = spawn(&store, dir.path(), &root);
+        let next = || events.recv_timeout(STARTUP).unwrap();
+        while !matches!(next(), AppEvent::Synced(_)) {}
+        let mut settings = config(&root);
+        settings.artist_separators.clear();
+        library.configure(&settings);
+        assert!(matches!(next(), AppEvent::LibraryChanged { .. }));
+        settings.roots.clear();
+        library.configure(&settings);
+        let AppEvent::LibraryChanged { index, .. } = next() else { panic!("expected empty index") };
+        assert_eq!(index.track_count(), 0);
+        assert!(matches!(next(), AppEvent::Synced(SyncReport { roots: 0, stats: Some(_), .. })));
         library.finish();
         store.close();
     }
