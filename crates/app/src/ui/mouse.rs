@@ -99,6 +99,9 @@ pub struct Targets {
     drawn: Vec<(Rect, Option<Target>)>,
     /// Where the pointer was last seen, if over the terminal.
     pointer: Option<Position>,
+    /// The bar a press grabbed, where it was drawn then, until the release; it follows the
+    /// pointer wherever it goes.
+    grab: Option<(Rect, Target)>,
 }
 
 impl Targets {
@@ -122,14 +125,37 @@ impl Targets {
         Some((area, target?))
     }
 
-    /// Whether the pointer rests on `area`; elements drawn there look pressable.
+    /// Whether the pointer rests on `area` and holds no bar; elements drawn there look
+    /// pressable.
     pub fn hovered(&self, area: Rect) -> bool {
-        self.pointer_x(area).is_some()
+        self.grab.is_none() && self.pointer.is_some_and(|at| area.contains(at))
     }
 
-    /// The pointer's column when it rests on `area`.
-    pub fn pointer_x(&self, area: Rect) -> Option<u16> {
-        self.pointer.filter(|&at| area.contains(at)).map(|at| at.x)
+    /// The column of `area`, the bar `target` is drawn in, the pointer marks: the one it
+    /// rests on, or while it holds the bar, the nearest to it.
+    pub fn pointer_x(&self, area: Rect, target: Target) -> Option<u16> {
+        let at = self.pointer?;
+        match self.grab {
+            Some((_, grabbed)) if grabbed == target => {
+                Some(at.x.clamp(area.x, area.right().saturating_sub(1)))
+            }
+            Some(_) => None,
+            None => area.contains(at).then_some(at.x),
+        }
+    }
+
+    /// Holds the bar `target` drawn in `area` until `release`.
+    pub fn grab(&mut self, area: Rect, target: Target) {
+        self.grab = Some((area, target));
+    }
+
+    /// The bar held, with the area it was drawn in.
+    pub fn grabbed(&self) -> Option<(Rect, Target)> {
+        self.grab
+    }
+
+    pub fn release(&mut self) -> Option<(Rect, Target)> {
+        self.grab.take()
     }
 
     /// The target at `at` that shows the pointer there.
@@ -138,13 +164,14 @@ impl Targets {
     }
 
     /// Moves the pointer; true when what is drawn under it changes: it rests on a different
-    /// target, or on another cell of one that marks it.
+    /// target, or on another cell of one that marks it or while it holds a bar.
     pub fn point(&mut self, at: Option<Position>) -> bool {
         let before = self.showing(self.pointer);
         let moved = self.pointer != at;
         self.pointer = at;
         let after = self.showing(at);
-        before != after || (moved && after.is_some_and(|(_, target)| target.tracks_pointer()))
+        let marks = after.is_some_and(|(_, target)| target.tracks_pointer()) || self.grab.is_some();
+        before != after || (moved && marks)
     }
 }
 
@@ -190,6 +217,20 @@ mod tests {
         assert!(clicks.click(row(2), later(200)));
         assert!(!clicks.click(row(2), later(300)), "a third click starts afresh");
         assert!(!clicks.click(row(2), later(300) + DOUBLE_CLICK), "too late");
+    }
+
+    #[test]
+    fn a_held_bar_marks_the_cell_nearest_the_pointer_wherever_it_goes() {
+        let mut targets = Targets::default();
+        let (seek, volume) = (Rect::new(2, 0, 5, 1), Rect::new(0, 1, 10, 1));
+        targets.add(seek, Target::Seek);
+        targets.add(volume, Target::Volume);
+        targets.grab(seek, Target::Seek);
+        targets.point(Some(Position::new(9, 3)));
+        assert_eq!(targets.pointer_x(seek, Target::Seek), Some(6));
+        assert_eq!(targets.pointer_x(volume, Target::Volume), None, "only the held bar");
+        assert!(targets.point(Some(Position::new(0, 3))), "moving while holding redraws");
+        assert_eq!(targets.pointer_x(seek, Target::Seek), Some(2));
     }
 
     #[test]

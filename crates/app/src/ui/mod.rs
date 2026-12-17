@@ -319,8 +319,23 @@ impl Ui {
         let moved = self.targets.point(Some(at));
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                // A bar still held lost its release, as when the button went up outside the
+                // window.
+                self.targets.release();
                 let Some((area, target)) = self.targets.at(at) else { return Outcome::Ignored };
-                self.click(target, mouse::share(area, at.x), view, now)
+                self.click(area, target, at, view, now)
+            }
+            // Some terminals report plain motion while the button is held.
+            MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Moved
+                if let Some((area, Target::Volume)) = self.targets.grabbed() =>
+            {
+                set_volume(area, at, view).unwrap_or(Outcome::Redraw)
+            }
+            MouseEventKind::Up(MouseButton::Left)
+                if let Some((area, target)) = self.targets.release() =>
+            {
+                let seek = (target == Target::Seek).then(|| seek(area, at, view)).flatten();
+                seek.unwrap_or(Outcome::Redraw)
             }
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = event.kind == MouseEventKind::ScrollUp;
@@ -343,20 +358,30 @@ impl Ui {
         }
     }
 
-    /// A left click on `target`, `share` of the way along it.
-    fn click(&mut self, target: Target, share: f64, view: &View, now: Instant) -> Outcome {
+    /// A left press at `at` on `target`, drawn in `area`.
+    ///
+    /// A bar is held until the release: the volume follows the pointer, the seek waits for
+    /// the release, as each seek drops what is buffered.
+    fn click(
+        &mut self,
+        area: Rect,
+        target: Target,
+        at: Position,
+        view: &View,
+        now: Instant,
+    ) -> Outcome {
         match target {
             Target::Action(action) => self.page_action(action, view, now),
             Target::Seek => {
-                let Some(duration) = Now::of(view.session, view.details).duration() else {
+                if Now::of(view.session, view.details).duration().is_none() {
                     return Outcome::Ignored;
-                };
-                let to = mouse::seek_to(duration, share);
-                Outcome::Run(Command::Playback(Playback::SeekTo(to)))
+                }
+                self.targets.grab(area, target);
+                Outcome::Redraw
             }
             Target::Volume => {
-                let percent = mouse::volume_percent(share);
-                Outcome::Run(Command::Playback(Playback::SetVolume { percent }))
+                self.targets.grab(area, target);
+                set_volume(area, at, view).unwrap_or(Outcome::Redraw)
             }
             Target::Row(pane, at) => {
                 let double = self.clicks.click(target, now);
@@ -876,6 +901,23 @@ impl Ui {
         }
         self.notices.draw(frame, page_area, self.theme, &mut self.targets);
     }
+}
+
+/// The seek to where `at` falls along the progress bar drawn in `area`; `None` without a
+/// track to seek in.
+fn seek(area: Rect, at: Position, view: &View) -> Option<Outcome> {
+    let duration = Now::of(view.session, view.details).duration()?;
+    let to = mouse::seek_to(duration, mouse::share(area, at.x));
+    Some(Outcome::Run(Command::Playback(Playback::SeekTo(to))))
+}
+
+/// Sets the volume to where `at` falls along the volume bar drawn in `area`; `None` when it
+/// is there already.
+fn set_volume(area: Rect, at: Position, view: &View) -> Option<Outcome> {
+    let percent = mouse::volume_percent(mouse::share(area, at.x));
+    let current = Now::of(view.session, view.details).volume;
+    (mouse::volume_percent(f64::from(current)) != percent)
+        .then_some(Outcome::Run(Command::Playback(Playback::SetVolume { percent })))
 }
 
 impl Bars {

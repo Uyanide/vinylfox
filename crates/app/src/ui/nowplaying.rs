@@ -191,7 +191,7 @@ impl Block<'_> {
         let bar = Rect { y: bar_y, height: 1, ..area };
         // Without a position, as when stopped, there is nothing to seek.
         let seekable = position.is_some() && duration.is_some() && bar_y < area.bottom();
-        let mark = targets.pointer_x(bar).filter(|_| seekable);
+        let mark = targets.pointer_x(bar, Target::Seek).filter(|_| seekable);
         row(frame, self.bar(played, area.width, mark.map(|x| x - bar.x)), bar_y);
         if seekable {
             targets.add(bar, Target::Seek);
@@ -309,7 +309,7 @@ impl Block<'_> {
         let bar_width = u16::try_from(usize::from(area.width).saturating_sub(used)).unwrap_or(0);
         let x = area.x + u16::try_from(text::width(&label)).unwrap_or(0);
         let bar_area = Rect { x, width: bar_width, ..area };
-        let mark = targets.pointer_x(bar_area);
+        let mark = targets.pointer_x(bar_area, Target::Volume);
         let preview = mark.map(|x| mouse::volume_percent(mouse::share(bar_area, x)));
         let (level, style) = match preview {
             Some(percent) => (f32::from(percent) / 100.0, self.theme.hover()),
