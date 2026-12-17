@@ -77,12 +77,16 @@ impl Search {
         } else {
             if b.sub.is_some() {
                 hints.push((input::LEAVE_KEY.into(), strings::BACK));
-            } else if b.before.is_some() && b.sub.is_none() {
+            } else if b.before.is_some() && keys.keys(Action::Expand).is_empty() {
                 hints.push((input::LEAVE_KEY.into(), strings::COLLAPSE));
             }
             for action in [Action::Search, Action::Expand, Action::Quit, Action::Help] {
-                if action != Action::Expand || b.expandable() {
+                if action != Action::Expand {
                     hints.extend(hint(keys, action, strings::action(action)));
+                } else if b.before.is_some() && b.sub.is_none() {
+                    hints.extend(hint(keys, action, strings::COLLAPSE));
+                } else if b.expandable() {
+                    hints.extend(hint(keys, action, strings::EXPAND));
                 }
             }
         }

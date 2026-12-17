@@ -612,3 +612,25 @@ fn remote_submit_hints_and_unchanged_enter() {
     assert!(f.draw(120, 30).contains("Song0"));
     f.store.close();
 }
+
+#[test]
+fn expand_key_toggles_group_collapse() {
+    let mut f = Fixture::new(false);
+    f.key(Char('a'));
+    f.finish();
+    f.key(Enter);
+    let overview = f.draw(60, 16);
+    assert!(overview.contains("v 展开") && !overview.contains("v 收起"), "{overview}");
+
+    f.key(Char('v'));
+    f.key(Down);
+    let expanded = f.draw(60, 16);
+    assert!(expanded.contains("2 / 3") && expanded.contains("v 收起"), "{expanded}");
+
+    f.key(Char('v'));
+    let collapsed = f.draw(60, 16);
+    assert!(collapsed.contains("v 展开") && !collapsed.contains("已折叠"), "{collapsed}");
+    // Cursor returns to the item selected before expansion.
+    assert_eq!(f.ui.search.sources[0].groups[0].list.selected(), 0);
+    f.store.close();
+}

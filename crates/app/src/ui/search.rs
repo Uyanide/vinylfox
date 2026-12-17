@@ -335,18 +335,22 @@ impl Browser {
         None
     }
 
+    fn collapse(&mut self) -> bool {
+        let Some(at) = self.before.take() else { return false };
+        self.groups[self.selected].list.select(at);
+        if matches!(self.status, Status::Failed(Job::More { .. }, _)) {
+            self.status = Status::Ready;
+        }
+        true
+    }
+
     fn escape(&mut self) -> Outcome {
         // Leaving a sub-page drops its pending reply too: a slow list never holds the user.
         if self.sub.take().is_some() {
             self.seq += 1;
             self.pending = None;
             self.status = Status::Ready;
-        } else if let Some(at) = self.before.take() {
-            self.groups[self.selected].list.select(at);
-            if matches!(self.status, Status::Failed(Job::More { .. }, _)) {
-                self.status = Status::Ready;
-            }
-        } else {
+        } else if !self.collapse() {
             return Outcome::Ignored;
         }
         Outcome::Redraw
@@ -443,10 +447,15 @@ impl Browser {
         if self.groups.is_empty() {
             return ignored;
         }
-        if action == Action::Expand && self.expandable() {
-            self.before = Some(self.groups[self.selected].list.selected());
-            self.more();
-            return redraw;
+        if action == Action::Expand {
+            if self.collapse() {
+                return redraw;
+            }
+            if self.expandable() {
+                self.before = Some(self.groups[self.selected].list.selected());
+                self.more();
+                return redraw;
+            }
         }
         if self.navigate(action) {
             self.more();
