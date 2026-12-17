@@ -1,0 +1,167 @@
+//! What the rest of the application hands the pages, and what the pages ask of it.
+
+use super::*;
+
+impl Ui {
+    pub fn set_index(&mut self, index: std::sync::Arc<library::search::SearchIndex>) {
+        self.search.set_index(index);
+    }
+
+    pub fn search_requests(&mut self, now: Instant) -> Vec<crate::search::Request> {
+        self.search.requests(self.playlists.summaries(), self.page == Page::Search, now)
+    }
+
+    pub fn searched(&mut self, reply: crate::search::Reply, now: Instant) {
+        if let Some(message) = self.search.received(reply) {
+            self.notify(message.into(), Tone::Attention, now);
+        }
+    }
+
+    pub fn set_catalog(&mut self, catalog: std::sync::Arc<Catalog>) {
+        self.local.set_catalog(catalog);
+    }
+
+    /// The filter run the Local page asks for, once per change.
+    pub fn take_filter_request(&mut self) -> Option<FilterRequest> {
+        self.local.take_request()
+    }
+
+    pub fn filtered(&mut self, seq: u64, filtered: Filtered) {
+        self.local.filtered(seq, filtered);
+    }
+
+    /// The playlist reads the Playlists page asks for, once per change.
+    pub fn take_playlists_requests(&mut self) -> Vec<PlaylistsRequest> {
+        self.playlists.take_requests(self.page == Page::Playlists)
+    }
+
+    /// Something may have changed the playlists: a command ran, or the library changed.
+    pub fn playlists_changed(&mut self) {
+        self.playlists.changed();
+    }
+
+    /// Takes the playlists read by request `seq`; an open picker chooses from them.
+    pub fn playlists_listed(
+        &mut self,
+        seq: u64,
+        summaries: Option<Vec<(Playlist, usize)>>,
+        now: Instant,
+    ) {
+        if !self.playlists.listed(seq, summaries, now) {
+            return;
+        }
+        self.search.lists_changed();
+        if let Some(Overlay::AddTo(picker)) = &mut self.overlay
+            && let Some(targets) = self.playlists.targets(picker.except())
+        {
+            picker.targets(targets);
+        }
+    }
+
+    pub fn entries_read(
+        &mut self,
+        seq: u64,
+        id: PlaylistId,
+        read: crate::rows::EntriesRead,
+        now: Instant,
+    ) {
+        self.playlists.entries_read(seq, id, read, now);
+    }
+
+    /// The lost track whose relink candidates to look up, once.
+    pub fn take_candidates_request(&mut self) -> Option<i64> {
+        self.local.take_candidates()
+    }
+
+    /// Hands found relink candidates to the dialog waiting for them.
+    pub fn candidates(&mut self, lost: i64, found: Option<Vec<Candidate>>) {
+        if let Some(Overlay::Relink(relink)) = &mut self.overlay
+            && relink.lost() == lost
+        {
+            relink.found(found);
+        }
+    }
+
+    /// Takes in how a sync ended, and tells it: a failure always, work the user asked for
+    /// with what it did, unreadable entries when there are more than the last sync found.
+    pub fn synced(&mut self, report: &SyncReport, now: Instant) {
+        let stats = match &report.outcome {
+            Ok(stats) => stats.as_ref(),
+            Err(failure) => {
+                self.local.set_roots(report.roots, None);
+                self.notify(strings::sync_failed(*failure).to_owned(), Tone::Attention, now);
+                return;
+            }
+        };
+        self.local.set_roots(report.roots, stats.map(|stats| stats.offline_roots));
+        if report.manual && report.regrouped {
+            self.notify(strings::REGROUPED.to_owned(), Tone::Plain, now);
+        }
+        let Some(stats) = stats else { return };
+        if report.manual {
+            self.notify(strings::scan_done(stats), Tone::Plain, now);
+        }
+        // Every file change syncs again; an offline root is told once, not at each.
+        if stats.unreachable > 0 && (report.manual || stats.unreachable > self.unreachable) {
+            self.notify(strings::unreachable(stats.unreachable), Tone::Attention, now);
+        }
+        self.unreachable = stats.unreachable;
+    }
+
+    /// Tells the user what a command did.
+    pub fn feedback(&mut self, feedback: Feedback, now: Instant) {
+        let (text, tone) = match feedback {
+            Feedback::SmartSaved(name) => {
+                self.overlay = None;
+                (strings::smart_saved(&name), Tone::Plain)
+            }
+            Feedback::Created { id, name } => {
+                self.overlay = None;
+                self.playlists.select(id);
+                (strings::created(&name), Tone::Plain)
+            }
+            Feedback::Renamed(name) => {
+                self.overlay = None;
+                (strings::renamed(&name), Tone::Plain)
+            }
+            Feedback::Deleted(name) => (strings::deleted(&name), Tone::Plain),
+            Feedback::Added { name, added } => {
+                let text = strings::added(&name, added.added, added.present, added.gone);
+                let tone = if added.added == 0 { Tone::Attention } else { Tone::Plain };
+                (text, tone)
+            }
+            Feedback::Refused(Refusal::NameTaken) => {
+                (strings::NAME_TAKEN.to_owned(), Tone::Attention)
+            }
+            Feedback::Refused(Refusal::EmptyName) => {
+                (strings::NAME_EMPTY.to_owned(), Tone::Attention)
+            }
+            Feedback::Refused(_) => (strings::COMMAND_FAILED.to_owned(), Tone::Attention),
+            Feedback::Relinked => (strings::RELINKED.to_owned(), Tone::Plain),
+            Feedback::RelinkRefused => (strings::RELINK_REFUSED.to_owned(), Tone::Attention),
+        };
+        self.notify(text, tone, now);
+    }
+
+    /// Tracks the last frame listed without a known row, to look up.
+    pub fn take_wanted(&mut self) -> Vec<TrackRef> {
+        std::mem::take(&mut self.wanted)
+    }
+
+    pub fn notify(&mut self, text: String, tone: Tone, now: Instant) {
+        self.notices.push(text, tone, now);
+    }
+
+    /// True when something changed on its own, e.g. a notice expired or a search settled.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        let expired = self.notices.expire(now);
+        let settled = self.page == Page::Search && self.search.tick(now);
+        self.playlists.retry_due(now) || expired || settled
+    }
+
+    /// A command the UI runs on its own, before what the next key or click returns: the
+    /// write of entry moves once their keys rest, or immediately on shutdown (`None`).
+    pub fn take_command(&mut self, now: Option<Instant>) -> Option<Command> {
+        self.queued.take().or_else(|| self.playlists.settle(now))
+    }
+}

@@ -1,0 +1,193 @@
+//! The pointer: what a click, a drag or the wheel over a drawn target does.
+
+use super::*;
+
+impl Ui {
+    /// Hovering marks what a click would act on; a left click acts on it. While an overlay
+    /// is open, only what it draws takes or shows the pointer, as only its own keys act.
+    pub fn mouse(&mut self, event: MouseEvent, view: &View, now: Instant) -> Outcome {
+        let at = Position::new(event.column, event.row);
+        // Every report says where the pointer is, a drag's and a release's included.
+        let moved = self.targets.point(Some(at));
+        let unchanged = if moved { Outcome::Redraw } else { Outcome::Ignored };
+        match event.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                // A bar still held lost its release, as when the button went up outside the
+                // window.
+                let released = self.targets.release().is_some();
+                let Some((area, target)) = self.targets.at(at) else {
+                    self.clicks.forget();
+                    return if released { Outcome::Redraw } else { unchanged };
+                };
+                // What acts on the order shown goes after the moves made; a hint's key
+                // decides that itself, as a key does, so clicked moves batch as pressed ones.
+                if !matches!(target, Target::Hint(..)) {
+                    self.settle();
+                }
+                match self.click(area, target, at, view, now) {
+                    Outcome::Ignored if released => Outcome::Redraw,
+                    Outcome::Ignored => unchanged,
+                    outcome => outcome,
+                }
+            }
+            // Some terminals report plain motion while the button is held.
+            MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Moved
+                if let Some((area, Target::Volume)) = self.targets.held() =>
+            {
+                set_volume(area, at, view).unwrap_or(unchanged)
+            }
+            MouseEventKind::Up(MouseButton::Left) if let Some(held) = self.targets.release() => {
+                let seeking = self.seeking.take();
+                let done = match held {
+                    (area, Target::Seek) if seeking.as_ref() == current(view) => {
+                        seek(area, at, view)
+                    }
+                    (area, Target::Volume) => set_volume(area, at, view),
+                    _ => None,
+                };
+                done.unwrap_or(Outcome::Redraw)
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                self.settle();
+                self.clicks.forget();
+                let up = event.kind == MouseEventKind::ScrollUp;
+                match self.targets.at(at).map(|(_, target)| target) {
+                    Some(Target::Row(pane, _) | Target::Pane(pane)) => {
+                        let action = if up { Action::Up } else { Action::Down };
+                        self.wheel(pane, action, view, now)
+                    }
+                    Some(Target::Volume) => {
+                        // The level it sets shows, not where a click would set it.
+                        self.targets.point(None);
+                        self.act(if up { Action::VolumeUp } else { Action::VolumeDown }, view, now)
+                    }
+                    _ => unchanged,
+                }
+            }
+            _ => unchanged,
+        }
+    }
+
+    /// A left press at `pressed` on `target`, drawn in `area`.
+    ///
+    /// A bar is held until the release:
+    /// - the volume follows the pointer;
+    /// - the seek waits for the release, as each seek drops what is buffered, and is dropped
+    ///   when another track plays by then.
+    fn click(
+        &mut self,
+        area: Rect,
+        target: Target,
+        pressed: Position,
+        view: &View,
+        now: Instant,
+    ) -> Outcome {
+        if !matches!(target, Target::Row(..)) {
+            self.clicks.forget();
+        }
+        match target {
+            Target::Action(action) => self.page_action(action, view, now),
+            Target::Seek => {
+                if Now::of(view.session, view.details).duration().is_none() {
+                    return Outcome::Ignored;
+                }
+                self.targets.grab(target);
+                self.seeking = current(view).cloned();
+                Outcome::Redraw
+            }
+            Target::Volume => {
+                self.targets.grab(target);
+                set_volume(area, pressed, view).unwrap_or(Outcome::Redraw)
+            }
+            Target::Row(pane, at) => {
+                let double = self.clicks.click(target, now);
+                self.point(pane, Some(at), view);
+                if pane.toggles() {
+                    self.list_action(pane, Action::Select, view, now)
+                } else if double {
+                    self.list_action(pane, Action::Confirm, view, now)
+                } else {
+                    Outcome::Redraw
+                }
+            }
+            Target::Pane(pane) => {
+                self.point(pane, None, view);
+                Outcome::Redraw
+            }
+            Target::Hint(pane, key) => {
+                if let Some(pane) = pane {
+                    self.point(pane, None, view);
+                }
+                match self.press(key, view, now) {
+                    Outcome::Ignored if pane.is_some() => Outcome::Redraw,
+                    outcome => outcome,
+                }
+            }
+        }
+    }
+
+    /// Focuses the list `pane` and, given a row, puts its cursor there, as keys moving to it
+    /// would.
+    fn point(&mut self, pane: Pane, at: Option<usize>, view: &View) {
+        match (pane, &mut self.overlay) {
+            (Pane::NextUp | Pane::Queue, _) => self.queue.point(pane, at, view.session),
+            (Pane::Playlists | Pane::Entries, _) => self.playlists.point(pane, at),
+            (Pane::Local, _) => self.local.point(at),
+            (Pane::SearchGroup(_) | Pane::SearchList, _) => self.search.point(pane, at),
+            (Pane::Picker, Some(Overlay::AddTo(picker))) => picker.point(at),
+            (Pane::Relink, Some(Overlay::Relink(relink))) => relink.point(at),
+            (Pane::Dimensions | Pane::Values, Some(Overlay::Filter(dialog))) => {
+                dialog.point(pane, at, &self.local);
+            }
+            _ => {}
+        }
+    }
+
+    /// A wheel notch over the list `pane`: focuses it and moves its cursor by `action`
+    /// `WHEEL_ROWS` times, as that many key presses would.
+    fn wheel(&mut self, pane: Pane, action: Action, view: &View, now: Instant) -> Outcome {
+        self.point(pane, None, view);
+        // A cursor move only ever redraws, or asks for the next page of a Search group.
+        for _ in 0..mouse::WHEEL_ROWS {
+            self.list_action(pane, action, view, now);
+        }
+        Outcome::Redraw
+    }
+
+    /// Runs a list action on the list `pane`, where its key would.
+    fn list_action(&mut self, pane: Pane, action: Action, view: &View, now: Instant) -> Outcome {
+        if !pane.in_overlay() {
+            return self.page_action(action, view, now);
+        }
+        let outcome = match &mut self.overlay {
+            Some(Overlay::AddTo(picker)) => picker.act(action),
+            Some(Overlay::Relink(relink)) => relink.act(action),
+            Some(Overlay::Filter(dialog)) => dialog.act(action, &mut self.local),
+            Some(Overlay::Help(help)) => help.act(action, self.page, &view.config.keymap),
+            _ => return Outcome::Ignored,
+        };
+        self.overlay_outcome(outcome)
+    }
+}
+
+/// The track playing.
+fn current<'a>(view: &View<'a>) -> Option<&'a TrackRef> {
+    view.session.and_then(|session| session.player().queue().current()).map(|pick| &pick.track)
+}
+
+/// The seek to where `at` falls along the progress bar drawn in `area`; `None` without a
+/// track to seek in.
+fn seek(area: Rect, at: Position, view: &View) -> Option<Outcome> {
+    let duration = Now::of(view.session, view.details).duration()?;
+    let to = mouse::seek_to(duration, mouse::share(area, at.x));
+    Some(Outcome::Run(Command::Playback(Playback::SeekTo(to))))
+}
+
+/// Sets the volume to where `at` falls along the volume bar drawn in `area`; `None` when it
+/// is there already.
+fn set_volume(area: Rect, at: Position, view: &View) -> Option<Outcome> {
+    let percent = mouse::volume_percent(mouse::share(area, at.x));
+    let current = Now::of(view.session, view.details).volume;
+    (mouse::volume_percent(f64::from(current)) != percent)
+        .then_some(Outcome::Run(Command::Playback(Playback::SetVolume { percent })))
+}
