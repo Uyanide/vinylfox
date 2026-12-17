@@ -73,6 +73,23 @@ impl provider::Search for Mock {
                     more: false,
                 });
             }
+            if query == "only" {
+                let items = match kind {
+                    Kind::Tracks => {
+                        return Ok(SearchPage {
+                            items: SearchItems::Tracks(
+                                (offset..(offset + limit).min(32)).map(track).collect(),
+                            ),
+                            total: 32,
+                            more: offset == 0,
+                        });
+                    }
+                    Kind::Albums => SearchItems::Albums(vec![]),
+                    Kind::Artists => SearchItems::Artists(vec![]),
+                    Kind::Playlists => SearchItems::Playlists(vec![]),
+                };
+                return Ok(SearchPage { items, total: 0, more: false });
+            }
             assert_eq!(query, "ab");
             let items = match kind {
                 Kind::Tracks => {
@@ -632,5 +649,38 @@ fn expand_key_toggles_group_collapse() {
     assert!(collapsed.contains("v 展开") && !collapsed.contains("已折叠"), "{collapsed}");
     // Cursor returns to the item selected before expansion.
     assert_eq!(f.ui.search.sources[0].groups[0].list.selected(), 0);
+    f.store.close();
+}
+
+#[test]
+fn truncated_groups_and_single_group_paging() {
+    let mut f = Fixture::remote();
+    // Tracks are capped at 10 of 32 while the other three groups fit their single hit.
+    let overview = f.draw(120, 30);
+    assert!(overview.contains("曲目  显示 10 / 32"), "{overview}");
+    assert!(overview.contains("专辑  1 ") && !overview.contains("专辑  显示"), "{overview}");
+
+    // A single-group result scrolls and pages directly without offering v to expand.
+    f.key(Char('/'));
+    f.key(Backspace);
+    f.key(Backspace);
+    f.ui.paste("only");
+    f.key(Enter);
+    f.finish();
+    let single = f.draw(120, 30);
+    assert!(single.contains("曲目  1 / 32") && !single.contains("v 展开"), "{single}");
+
+    // While typing over a single truncated group, the title shows how many rows fit.
+    f.key(Char('/'));
+    let typing = f.draw(120, 30);
+    assert!(typing.contains("曲目  显示 23 / 32"), "{typing}");
+    f.key(Esc);
+
+    // Reaching the end pages directly without pressing v.
+    f.key(End);
+    assert!(f.draw(120, 30).contains("加载中"));
+    f.finish();
+    f.key(Down);
+    assert!(f.draw(120, 30).contains("31 / 32"));
     f.store.close();
 }

@@ -212,12 +212,15 @@ impl Search {
             chrome::empty(frame, rest, &message, &[], theme);
             return;
         }
+        let full = b.full();
         for (i, g) in b.groups.iter_mut().enumerate() {
             let selected = i == b.selected;
             let state = if g.height == 0 {
                 strings::FOLDED.to_owned()
-            } else if b.before.is_some() {
+            } else if b.before.is_some() || (full && ctx.focused && g.truncated()) {
                 strings::search_position(g.list.selected() + 1, g.total)
+            } else if g.truncated() {
+                strings::search_shown(g.height.min(g.len()), g.total)
             } else {
                 g.total.to_string()
             };
@@ -256,7 +259,7 @@ impl Search {
                 }
                 _ => None,
             }
-            .filter(|_| b.before.is_some());
+            .filter(|_| full);
             let range = g.list.window(g.len(), g.height - usize::from(tail.is_some()));
             for (y, at) in (y..).zip(range) {
                 let selected = title.focused && g.list.selected() == at;

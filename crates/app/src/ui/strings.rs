@@ -707,6 +707,11 @@ pub fn search_position(at: usize, total: usize) -> String {
     format!("{at} / {total}")
 }
 
+/// Overview group state when not every hit fits in the group's visible rows.
+pub fn search_shown(shown: usize, total: usize) -> String {
+    if total > shown { format!("显示 {shown} / {total}") } else { format!("显示 {shown}+") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

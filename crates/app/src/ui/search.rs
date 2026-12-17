@@ -189,6 +189,10 @@ impl Group {
         }
     }
 
+    fn truncated(&self) -> bool {
+        self.len() > self.height || self.more
+    }
+
     fn cap(&self) -> usize {
         match self.kind {
             Kind::Tracks => TRACK_CAP,
@@ -356,15 +360,21 @@ impl Browser {
         Outcome::Redraw
     }
 
+    /// Whether the active group occupies the whole list area and scrolls directly.
+    fn full(&self) -> bool {
+        self.before.is_some() || self.groups.len() == 1
+    }
+
     fn expandable(&self) -> bool {
         self.before.is_none()
             && self.sub.is_none()
+            && self.groups.len() > 1
             && matches!(self.status, Status::Ready)
-            && self.groups.get(self.selected).is_some_and(|g| g.len() > g.height || g.more)
+            && self.groups.get(self.selected).is_some_and(Group::truncated)
     }
 
     fn more(&mut self) {
-        if self.before.is_some()
+        if self.full()
             && matches!(self.status, Status::Ready)
             && let Some(g) = self.groups.get(self.selected)
             && g.more
@@ -375,7 +385,7 @@ impl Browser {
     }
 
     fn navigate(&mut self, action: Action) -> bool {
-        if self.before.is_some() || self.groups.len() == 1 {
+        if self.full() {
             let g = &mut self.groups[self.selected];
             return g.list.act(action, g.len(), |_| true);
         }
