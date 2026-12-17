@@ -22,7 +22,7 @@ toml.workspace = true
 
 [features]
 # Test data for the tests of crates that depend on the store.
-fixtures = []
+test-support = []
 
 [dev-dependencies]
 tempfile.workspace = true

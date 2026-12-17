@@ -19,7 +19,7 @@ mod resample;
 mod shared;
 mod source;
 mod tap;
-#[cfg(any(test, feature = "test-output"))]
+#[cfg(any(test, feature = "test-support"))]
 mod test_output;
 #[cfg(test)]
 mod tests;
@@ -39,7 +39,7 @@ pub use measure::measure;
 pub use output::{OutputConfig, OutputDevice, devices, hosts};
 pub use probe::{Probe, Tags, probe};
 pub use tap::HEARD_MAX;
-#[cfg(any(test, feature = "test-output"))]
+#[cfg(any(test, feature = "test-support"))]
 pub use test_output::TestOutput;
 
 use consts::OUTPUT_CHANNELS;
@@ -126,7 +126,7 @@ impl Engine {
     }
 
     /// An engine whose output the caller drives; events fire during `TestOutput::render`.
-    #[cfg(any(test, feature = "test-output"))]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn with_test_output(
         rate: u32,
         events: impl Fn(Event) + Send + Sync + 'static,

@@ -13,6 +13,7 @@ workspace = true
 name = "playback"
 
 [features]
+# Blocking session adapters for tests that run without the application loop.
 test-support = []
 
 [dependencies]

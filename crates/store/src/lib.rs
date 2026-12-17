@@ -227,5 +227,5 @@ mod tests {
     }
 }
 
-#[cfg(any(test, feature = "fixtures"))]
+#[cfg(any(test, feature = "test-support"))]
 pub mod fixture;

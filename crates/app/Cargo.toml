@@ -35,5 +35,5 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+engine = { workspace = true, features = ["test-support"] }
 playback = { workspace = true, features = ["test-support"] }
-engine = { workspace = true, features = ["test-output"] }

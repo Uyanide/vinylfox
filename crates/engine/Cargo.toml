@@ -15,7 +15,7 @@ name = "engine"
 
 [features]
 # An output without a sound card that the caller drives by hand; for tests.
-test-output = []
+test-support = []
 
 [dependencies]
 provider.workspace = true
