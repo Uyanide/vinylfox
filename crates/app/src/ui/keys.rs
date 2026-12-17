@@ -79,6 +79,7 @@ table! {
         page_local: PageLocal ["5"],
         quit: Quit ["q"],
         help: Help ["?"],
+        settings: Settings [","],
         play_pause: PlayPause ["p"],
         next: Next [">"],
         previous: Previous ["<"],
@@ -133,6 +134,13 @@ table! {
         relink: Relink ["e"],
         rescan: Rescan ["u"],
     }
+    settings: SettingsOverlay, SettingsOverrides {
+        switch_pane: SettingsSwitch ["tab","shift+tab"],
+        previous: Decrease ["left"],
+        next: Increase ["right"],
+        add: SettingsAdd ["a"],
+        delete: SettingsDelete ["d","delete"],
+    }
     help: HelpOverlay, HelpOverrides {
         search: HelpSearch ["/"],
         close: HelpClose ["?"],
@@ -162,7 +170,7 @@ impl Scope {
     }
 
     pub fn is_overlay(self) -> bool {
-        matches!(self, Self::HelpOverlay | Self::FilterOverlay)
+        matches!(self, Self::HelpOverlay | Self::FilterOverlay | Self::SettingsOverlay)
     }
 
     /// The table of `page`'s own actions, if it has any.

@@ -29,6 +29,7 @@ pub const OVERLAY_MARGIN: Margin = Margin { horizontal: 2, vertical: 1 };
 const DIALOG_MAX_WIDTH: u16 = 64;
 
 pub enum Overlay {
+    Settings(super::settings::Settings),
     Help(Help),
     Filter(FilterDialog),
     Prompt(Prompt),

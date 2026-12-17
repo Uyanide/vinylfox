@@ -36,7 +36,7 @@ const RUNTIME_WORKERS: usize = 2;
 
 /// Runs until quit, then shuts down: input and library threads, the final playback save,
 /// engine, tokio runtime, terminal, database.
-pub fn run(store: Store, db: &Path, config: &Config, config_file: &Path) -> Result<()> {
+pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(RUNTIME_WORKERS)
@@ -56,7 +56,7 @@ pub fn run(store: Store, db: &Path, config: &Config, config_file: &Path) -> Resu
         .and_then(|mut tui| {
             // Input starts only once raw mode is on.
             let result = event::spawn_input(tx, Arc::clone(&stop)).and_then(|input| {
-                let mut ui = Ui::new(&config.ui, config.keymap.clone(), config_file, &providers);
+                let mut ui = Ui::new(config, config_file, &providers);
                 let lookup = store::open_reader(db)
                     .map(|conn| Lookup::new(conn, names, runtime.handle().clone(), lookup_tx));
                 let handle = store.handle();
@@ -291,6 +291,23 @@ fn event_loop(
                     dirty = true;
                 }
                 match outcome {
+                    Outcome::Applied(setting) => {
+                        use crate::config::Setting::*;
+                        let config = ui.config();
+                        match setting {
+                            Roots | Separators => library.configure(&config.library),
+                            Mode | Preamp | Untagged => {
+                                if let Some(session) = session.as_deref() {
+                                    session
+                                        .player()
+                                        .engine()
+                                        .set_replaygain((&config.playback.replaygain).into());
+                                }
+                            }
+                            Accent | Spectrum | Device | Level => {}
+                        }
+                        dirty = true;
+                    }
                     Outcome::Quit => return Ok(QuitReason::Key),
                     Outcome::Redraw => dirty = true,
                     Outcome::Run(command) => {

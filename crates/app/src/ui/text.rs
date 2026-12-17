@@ -35,6 +35,25 @@ pub fn fit(text: &str, cells: u16) -> String {
     cut
 }
 
+/// Keep the distinguishing end of paths and device ids with a shared prefix.
+pub fn fit_middle(text: &str, cells: u16) -> String {
+    if width(text) <= usize::from(cells) {
+        return text.to_owned();
+    }
+    let mut head = fit(text, cells.div_ceil(2));
+    let mut room = usize::from(cells) - width(&head);
+    let mut cut = text.len();
+    for part in text.graphemes(true).rev() {
+        if part.width() > room {
+            break;
+        }
+        room -= part.width();
+        cut -= part.len();
+    }
+    head.push_str(&text[cut..]);
+    head
+}
+
 /// Styled `spans` within `cells`, cut as [`fit`] cuts; the ellipsis takes the style of the
 /// span it ends.
 pub fn fit_spans(spans: Vec<Span<'static>>, cells: u16) -> Vec<Span<'static>> {

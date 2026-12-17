@@ -24,7 +24,7 @@ use crate::ui::keys::{Action, Keymap};
 use crate::ui::layout::Column;
 use crate::ui::list::List;
 use crate::ui::overlay::{AddTo, Confirm, Naming, Overlay, Prompt, Relink, phrases};
-use crate::ui::strings::{self, Phrase};
+use crate::ui::strings;
 use crate::ui::table::{self, Look};
 use crate::ui::text;
 use crate::ui::theme::{GAP, Theme};
@@ -406,7 +406,7 @@ impl LocalPage {
             // Until a sync tells the roots, the empty library has no explanation yet.
             let Some(roots) = self.roots else { return };
             let (message, guide) = if roots.configured == 0 {
-                (strings::NO_ROOTS, vec![Phrase::Word(strings::NO_ROOTS_GUIDE.to_owned())])
+                (strings::NO_ROOTS, strings::add_roots(key(Action::Settings)))
             } else if roots.offline == roots.configured {
                 (
                     strings::ROOTS_OFFLINE,

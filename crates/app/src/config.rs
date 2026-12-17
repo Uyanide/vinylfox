@@ -70,24 +70,19 @@ impl Default for LibraryConfig {
 /// Expands a leading `~` and requires the result to be absolute.
 fn root_paths<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PathBuf>, D::Error> {
     let raw = Vec::<String>::deserialize(deserializer)?;
-    raw.into_iter()
-        .map(|path| {
-            let expanded = match path.strip_prefix('~') {
-                Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
-                    let home = dirs::home_dir()
-                        .ok_or_else(|| de::Error::custom("cannot determine the home directory"))?;
-                    home.join(rest.trim_start_matches(['/', '\\']))
-                }
-                _ => PathBuf::from(&path),
-            };
-            if expanded.is_absolute() {
-                // Same root spelled `/music/` or `/music/.` must yield the same stored path.
-                Ok(expanded.components().collect())
-            } else {
-                Err(de::Error::custom(format!("`{path}` is not an absolute path")))
-            }
-        })
-        .collect()
+    raw.into_iter().map(|path| expand_root(&path).map_err(de::Error::custom)).collect()
+}
+
+pub fn expand_root(path: &str) -> Result<PathBuf> {
+    let expanded = match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+            let home = dirs::home_dir().context("cannot determine the home directory")?;
+            home.join(rest.trim_start_matches(['/', '\\']))
+        }
+        _ => PathBuf::from(path),
+    };
+    anyhow::ensure!(expanded.is_absolute(), "`{path}` is not an absolute path");
+    Ok(expanded.components().collect())
 }
 
 fn separators<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {

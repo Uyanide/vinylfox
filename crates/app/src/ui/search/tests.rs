@@ -192,7 +192,7 @@ impl Fixture {
         if remote {
             providers.insert("mock", Arc::new(Mock::default()));
         }
-        let mut ui = Ui::new(&Default::default(), Default::default(), Path::new(""), &providers);
+        let mut ui = Ui::new(Default::default(), Path::new(""), &providers);
         ui.set_index(Arc::new(index));
         ui.set_catalog(Arc::new(catalog));
         ui.playlists_listed(0, lists);
@@ -521,7 +521,7 @@ fn remote_empty_and_rebound_keys() {
     let config =
         toml::from_str("[search]\nswitch_source='z'\nexpand=[]\nsearch='x'\n[list]\nconfirm='t'")
             .unwrap();
-    f.ui.keymap = crate::ui::keys::Keymap::build(&config).unwrap();
+    f.ui.config.keymap = crate::ui::keys::Keymap::build(&config).unwrap();
     f.key(Char('z'));
     let unfocused = f.draw(120, 30);
     assert!(

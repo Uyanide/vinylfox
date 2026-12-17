@@ -70,6 +70,12 @@ pub fn action(action: Action) -> &'static str {
         Action::PageLocal => "本地页",
         Action::Quit => QUIT,
         Action::Help => "帮助",
+        Action::Settings => "设置",
+        Action::SettingsSwitch => "切换窗格",
+        Action::Decrease => "上一个选项或减小数值",
+        Action::Increase => "下一个选项或增大数值",
+        Action::SettingsAdd => "添加",
+        Action::SettingsDelete => "删除",
         Action::PlayPause => "播放/暂停",
         Action::Next => "下曲",
         Action::Previous => "上曲",
@@ -148,6 +154,7 @@ pub fn scope(scope: Scope) -> &'static str {
         Scope::Playlists => page_label(Page::Playlists),
         Scope::Local => page_label(Page::Local),
         Scope::HelpOverlay => "帮助窗口",
+        Scope::SettingsOverlay => "设置窗口",
         Scope::FilterOverlay => "筛选窗口",
     }
 }
@@ -477,8 +484,9 @@ pub fn filtered_count(matched: usize, all: usize) -> String {
     format!("{matched} / {all} 首")
 }
 pub const NO_ROOTS: &str = "未配置曲库目录";
-// TODO: point to Settings, where roots are managed, once it exists.
-pub const NO_ROOTS_GUIDE: &str = "占位文字";
+pub fn add_roots(key: Option<String>) -> Vec<Phrase> {
+    press(key, "打开设置, 添加曲库目录")
+}
 pub const ROOTS_OFFLINE: &str = "曲库目录都无法访问";
 pub const LIBRARY_EMPTY: &str = "曲库目录里没有可播放的曲目";
 pub const MOUNTED: &str = "确认目录已挂载后";
@@ -769,5 +777,86 @@ mod tests {
         assert_eq!(quality(&mp3), "MP3 ~152k");
         assert_eq!(clock(Duration::from_secs(187)), "3:07");
         assert_eq!(clock(Duration::from_secs(3723)), "1:02:03");
+    }
+}
+
+pub const SAVE_FAILED: &str = "设置未保存, 请检查配置文件和写入权限";
+pub mod settings {
+    use crate::config::{REPLAYGAIN_DB_RANGE, SYSTEM, Setting, Value};
+    use crate::consts::LOG_ENV_VAR;
+    pub const CATEGORIES: [&str; 4] = ["播放", "曲库", "界面", "日志"];
+    pub const PENDING: &str = "重启后生效";
+    pub const ENTER: &str = "进入";
+    pub const EDIT: &str = "编辑";
+    pub const SWITCH: &str = "切换窗格";
+    pub const ADJUST: &str = "调整";
+    pub const CANCEL: &str = "取消";
+    pub const CLOSE: &str = "关闭";
+    pub const SAVE: &str = "保存";
+    pub const ADD: &str = "添加";
+    pub const EMPTY: &str = "列表为空";
+    pub const PROMPT: &str = "输入 › ";
+    pub const DEVICES_FAILED: &str = "无法读取输出设备列表";
+    pub const INVALID_ROOT: &str = "请输入绝对路径或以 ~/ 开头的目录";
+    pub const INVALID_SEPARATOR: &str = "分隔符不能为空";
+    pub fn info(key: Setting) -> (&'static str, &'static str) {
+        use Setting::*;
+        match key {
+            Device => ("输出设备", "选择播放设备。指定设备不可用时，使用系统默认设备。"),
+            Mode => ("响度均衡", "按单曲或专辑标签调整音量。"),
+            Preamp => ("预增益", "在响度均衡的基础上调整音量。"),
+            Untagged => ("无标签增益", "用于没有响度标签的曲目。"),
+            Roots => ("曲库目录", "递归扫描这些目录。移除目录会更新曲库，保留磁盘上的文件。"),
+            Separators => {
+                ("艺人分隔符", "按列表顺序匹配，保留首尾空格。保存后重新拆分艺人和专辑艺人。")
+            }
+            Accent => ("强调色", "选择终端调色板中用于突出显示的颜色。"),
+            Spectrum => ("频谱", "在播放页显示实时频谱。关闭可减少终端重绘。"),
+            Level => ("日志级别", "记录所选级别及更严重的事件。"),
+        }
+    }
+    pub fn item(key: Setting, value: &str) -> String {
+        match (key, value) {
+            (Setting::Device, SYSTEM) => "跟随系统默认".into(),
+            (Setting::Separators, _) => format!("「{value}」"),
+            (Setting::Mode, "track") => "单曲".into(),
+            (Setting::Mode, "album") => "专辑".into(),
+            (Setting::Mode, "off") => "关闭".into(),
+            _ => value.into(),
+        }
+    }
+    pub fn value(key: Setting, v: &Value) -> String {
+        match v {
+            Value::Choice(s) => item(key, s),
+            Value::Gain(db) => format!("{db} dB"),
+            Value::Index(n) => n.to_string(),
+            Value::Toggle(true) => "开启".into(),
+            Value::Toggle(false) => "关闭".into(),
+            Value::List(items) if items.is_empty() => "无".into(),
+            Value::List(items) => items.iter().map(|s| item(key, s)).collect::<Vec<_>>().join("  "),
+        }
+    }
+    pub fn range(key: Setting) -> String {
+        match key {
+            Setting::Preamp | Setting::Untagged => {
+                format!("{} 至 {} dB", REPLAYGAIN_DB_RANGE.start(), REPLAYGAIN_DB_RANGE.end())
+            }
+            Setting::Accent => format!("{} 至 {}", u8::MIN, u8::MAX),
+            Setting::Level if std::env::var_os(LOG_ENV_VAR).is_some_and(|s| !s.is_empty()) => {
+                format!("受 {LOG_ENV_VAR} 覆盖")
+            }
+            Setting::Spectrum => "开启 / 关闭".into(),
+            _ => key.choices().iter().map(|v| item(key, v)).collect::<Vec<_>>().join(" / "),
+        }
+    }
+    pub fn default_value(key: Setting, v: &Value) -> String {
+        let when = if key.restart() { PENDING } else { "即时生效" };
+        format!("{when}    默认 {}", value(key, v))
+    }
+    pub fn missing(id: &str) -> String {
+        format!("不可用  {id}")
+    }
+    pub fn device(name: &str, id: &str) -> String {
+        format!("{name}  {id}")
     }
 }
