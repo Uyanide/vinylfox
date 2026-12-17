@@ -9,10 +9,10 @@ use anyhow::Result;
 use provider::TrackRef;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::consts::LOCAL_PROVIDER;
-use crate::library::filter::{self, FilterSet};
-use crate::queue::EntryId;
+use crate::LOCAL_PROVIDER;
+use crate::filter::{self, FilterSet};
 use crate::refs::{self, Total, TrackInfo};
+use queue::EntryId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PlaylistId(pub i64);
@@ -160,7 +160,7 @@ pub fn delete(conn: &mut Connection, id: PlaylistId) -> Result<()> {
         return Err(Refusal::Builtin.into());
     }
     tx.execute("DELETE FROM playlists WHERE id = ?1", [id.0])?;
-    refs::release(&tx)?;
+    crate::release(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -251,7 +251,7 @@ pub fn remove(conn: &mut Connection, id: PlaylistId, entries: &[EntryId]) -> Res
             [entry_row(*entry), id.0],
         )?;
     }
-    refs::release(&tx)?;
+    crate::release(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -327,7 +327,7 @@ pub fn set_favorite(
             [favorites.0, ref_id],
         )?;
     }
-    refs::release(&tx)?;
+    crate::release(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -379,10 +379,10 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
-    use crate::library::index::{Scanned, path_blob, upsert};
-    use crate::library::meta::TrackMeta;
-    use crate::library::scan::{FileClass, FoundFile};
-    use crate::store::{MIGRATIONS, migrate};
+    use crate::index::{Scanned, path_blob, upsert};
+    use crate::model::TrackMeta;
+    use crate::model::{FileClass, FoundFile};
+    use crate::{MIGRATIONS, migrate};
 
     fn db() -> Connection {
         let mut conn = Connection::open_in_memory().unwrap();

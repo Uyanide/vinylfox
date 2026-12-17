@@ -9,8 +9,7 @@ use anyhow::Result;
 use provider::TrackRef;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-use crate::consts::LOCAL_PROVIDER;
-use crate::library::index;
+use crate::LOCAL_PROVIDER;
 
 /// Joins the artist names of a stored track snapshot; never part of a name.
 const REF_ARTIST_SEPARATOR: char = '\u{1f}';
@@ -144,7 +143,7 @@ pub fn describe(conn: &Connection, track: &TrackRef) -> Result<Option<TrackInfo>
             // An untagged track goes by its file name, as in listings and search.
             let title = match title {
                 Some(title) => title,
-                None => index::file_stem(row.get(1)?),
+                None => crate::path::file_stem(row.get(1)?),
             };
             let duration: Option<i64> = row.get(3)?;
             Ok((title, row.get::<_, Option<String>>(2)?, duration))
@@ -177,26 +176,6 @@ pub fn info(
     TrackInfo { title, artists, album, duration }
 }
 
-/// Deletes refs nothing points at.
-pub fn drop_dangling(tx: &Transaction<'_>) -> Result<()> {
-    // A NULL in a `NOT IN` list makes it match nothing, so nullable columns skip theirs.
-    let pointed: Vec<String> = REFERENCING
-        .iter()
-        .map(|(table, column)| format!("SELECT {column} FROM {table} WHERE {column} IS NOT NULL"))
-        .collect();
-    tx.execute(
-        &format!("DELETE FROM track_refs WHERE id NOT IN ({})", pointed.join(" UNION ")),
-        [],
-    )?;
-    Ok(())
-}
-
-/// Deletes refs nothing points at, then the lost library tracks they kept.
-pub fn release(tx: &Transaction<'_>) -> Result<()> {
-    drop_dangling(tx)?;
-    index::drop_unreferenced(tx)
-}
-
 /// Points every reference to `from` at `to`, then releases what `from` kept.
 pub fn retarget(tx: &Transaction<'_>, from: &TrackRef, to: &TrackRef) -> Result<()> {
     let Some(old) = find(tx, from)? else { return Ok(()) };
@@ -224,5 +203,18 @@ pub fn retarget(tx: &Transaction<'_>, from: &TrackRef, to: &TrackRef) -> Result<
             )?;
         }
     }
-    release(tx)
+    crate::release(tx)
+}
+/// Deletes refs nothing points at.
+pub fn drop_dangling(tx: &Transaction<'_>) -> Result<()> {
+    // A NULL in a `NOT IN` list makes it match nothing, so nullable columns skip theirs.
+    let pointed: Vec<String> = REFERENCING
+        .iter()
+        .map(|(table, column)| format!("SELECT {column} FROM {table} WHERE {column} IS NOT NULL"))
+        .collect();
+    tx.execute(
+        &format!("DELETE FROM track_refs WHERE id NOT IN ({})", pointed.join(" UNION ")),
+        [],
+    )?;
+    Ok(())
 }

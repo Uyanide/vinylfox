@@ -9,9 +9,9 @@ use provider::{AudioQuality, Codec};
 use rusqlite::types::ToSql;
 use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 
-use super::meta::TrackMeta;
 use super::names::{fold, split_artists};
-use super::scan::{FileClass, FoundFile, SheetFile};
+use crate::model::TrackMeta;
+use crate::model::{FileClass, FoundFile, SheetFile};
 use crate::refs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -491,38 +491,7 @@ pub fn mtime_ns(mtime: SystemTime) -> i64 {
         .map_or(0, |since| i64::try_from(since.as_nanos()).unwrap_or(i64::MAX))
 }
 
-#[cfg(unix)]
-pub fn path_blob(path: &Path) -> Result<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Ok(path.as_os_str().as_bytes().to_vec())
-}
-
-/// Encoded OS bytes are not stable across Rust versions off unix, so require UTF-8.
-#[cfg(not(unix))]
-pub fn path_blob(path: &Path) -> Result<Vec<u8>> {
-    let text =
-        path.to_str().ok_or_else(|| anyhow::anyhow!("non-Unicode path {}", path.display()))?;
-    Ok(text.as_bytes().to_vec())
-}
-
-/// Inverse of [`path_blob`].
-#[cfg(unix)]
-pub fn blob_path(blob: Vec<u8>) -> std::path::PathBuf {
-    use std::os::unix::ffi::OsStringExt;
-    std::ffi::OsString::from_vec(blob).into()
-}
-
-#[cfg(not(unix))]
-pub fn blob_path(blob: Vec<u8>) -> std::path::PathBuf {
-    String::from_utf8_lossy(&blob).into_owned().into()
-}
-
-/// The file name of a stored path without its extension; stands in for a missing title.
-pub fn file_stem(path: Vec<u8>) -> String {
-    let path = blob_path(path);
-    path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
+pub use crate::path::{blob_path, file_stem, path_blob};
 /// The codec stored as `name`; `None` for one this version does not name.
 pub fn codec_by_name(name: &str) -> Option<Codec> {
     use Codec::*;
@@ -557,8 +526,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::config::DEFAULT_ARTIST_SEPARATORS;
-    use crate::store::{MIGRATIONS, migrate};
+    use crate::{MIGRATIONS, migrate};
+    use config::DEFAULT_ARTIST_SEPARATORS;
 
     fn scanned(path: &str, album: &str, album_artist: Option<&str>) -> Scanned {
         let meta = TrackMeta {

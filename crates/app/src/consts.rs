@@ -12,8 +12,7 @@ pub const LOCK_FILE_NAME: &str = "lock";
 pub const DB_FILE_NAME: &str = "store.db";
 pub const LOG_DIR_NAME: &str = "log";
 
-/// Provider identity of library tracks, stored in track refs.
-pub const LOCAL_PROVIDER: &str = "local";
+pub use store::LOCAL_PROVIDER;
 
 // Shutdown budget: together these keep quitting under 300 ms.
 /// Input thread poll timeout; bounds how long shutdown waits for that thread.

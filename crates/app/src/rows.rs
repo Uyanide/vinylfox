@@ -3,15 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
-use provider::{AudioQuality, TrackRef};
-use rusqlite::{Connection, OptionalExtension};
-
-use crate::consts::LOCAL_PROVIDER;
-use crate::library::index::{self, Mark};
-use crate::player::ProviderNames;
-use crate::refs::{self, TrackInfo};
-
+use provider::TrackRef;
+pub use store::read::TrackRow;
 pub const ROW_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 /// Rows kept at most; past it the cache starts over, as the rows on screen come back at once.
@@ -90,52 +83,4 @@ impl Rows {
         self.failed.clear();
         self.generation += 1;
     }
-}
-
-/// One track as a list row shows it.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct TrackRow {
-    /// A title of `None` is a track the store no longer knows.
-    pub info: TrackInfo,
-    /// Its provider's name; `None` for a provider this build does not have.
-    pub source: Option<&'static str>,
-    /// Known for library tracks only.
-    pub quality: Option<AudioQuality>,
-    pub mark: Option<Mark>,
-}
-
-/// `track` as a row shows it; a track the store no longer knows has no title.
-pub fn read(conn: &Connection, names: &ProviderNames, track: &TrackRef) -> Result<TrackRow> {
-    let info = refs::describe(conn, track)?.unwrap_or_default();
-    let source = names.get(track.provider.as_str()).copied();
-    let Some(id) =
-        (track.provider == LOCAL_PROVIDER).then(|| track.id.parse::<i64>().ok()).flatten()
-    else {
-        return Ok(TrackRow { info, source, quality: None, mark: None });
-    };
-    let row = conn
-        .prepare_cached(
-            "SELECT codec, lossless, bitrate_kbps, bits, sample_rate, status, lost \
-             FROM tracks WHERE id = ?1",
-        )?
-        .query_row([id], |row| {
-            let codec: Option<String> = row.get(0)?;
-            let lossless: Option<bool> = row.get(1)?;
-            let (bitrate, bits, rate): (Option<u32>, Option<u8>, Option<u32>) =
-                (row.get(2)?, row.get(3)?, row.get(4)?);
-            let codec = codec.as_deref().and_then(index::codec_by_name);
-            let quality = match (codec, lossless, rate) {
-                (Some(codec), Some(true), Some(sample_rate)) => {
-                    Some(AudioQuality::Lossless { codec, bits, sample_rate })
-                }
-                (Some(codec), Some(false), _) => {
-                    Some(AudioQuality::Lossy { codec, bitrate_kbps: bitrate })
-                }
-                _ => None,
-            };
-            Ok((quality, Mark::of(row.get(6)?, row.get(5)?)))
-        })
-        .optional()?;
-    let (quality, mark) = row.unwrap_or_default();
-    Ok(TrackRow { info, source, quality, mark })
 }

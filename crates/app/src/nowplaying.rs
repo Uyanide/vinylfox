@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use anyhow::Result;
 use provider::TrackRef;
 use rusqlite::Connection;
 use tokio::runtime::Handle;
@@ -13,31 +12,13 @@ use tokio::runtime::Handle;
 use crate::event::AppEvent;
 use crate::library::catalog::Catalog;
 use crate::library::filter::FilterSet;
-use crate::library::index::blob_path;
-use crate::library::lost;
+
 use crate::player::ProviderNames;
 use crate::playlists::{self, PlaylistId};
-use crate::refs::{self, TrackInfo};
-use crate::rows;
+use crate::refs;
 
-/// The stored side of a track: its tags or snapshot, and whether it is a favorite.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Details {
-    /// `None` when the store no longer knows the track.
-    pub info: Option<TrackInfo>,
-    pub favorite: bool,
-}
-
-/// A present track a lost one may have become.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Candidate {
-    pub id: i64,
-    /// Below its root.
-    pub path: String,
-    /// Its number in a CUE sheet, for a virtual track.
-    pub cue_track: Option<u32>,
-}
-
+pub use store::read::{Candidate, Details};
+use store::read::{candidates, details, entries};
 /// Looks up details on the blocking pool; a sleeping disk then stalls no loop.
 pub struct Lookup {
     /// A read-only connection.
@@ -82,8 +63,11 @@ impl Lookup {
             let mut failed = Vec::new();
             let found = tracks
                 .into_iter()
-                .filter_map(|track| match rows::read(&conn, &names, &track) {
-                    Ok(row) => Some((track, row)),
+                .filter_map(|track| match store::read::read(&conn, &track) {
+                    Ok(mut row) => {
+                        row.source = names.get(track.provider.as_str()).copied();
+                        Some((track, row))
+                    }
                     Err(err) => {
                         tracing::warn!("cannot read the row of {track:?}: {err:#}");
                         failed.push(track);
@@ -164,40 +148,6 @@ pub enum EntriesRead {
     Found(Vec<playlists::Entry>, refs::Total),
     Gone,
     Failed,
-}
-
-/// The entries of playlist `id` with their total, read in one snapshot so the total counts
-/// the entries read.
-fn entries(conn: &Connection, id: PlaylistId) -> Result<(Vec<playlists::Entry>, refs::Total)> {
-    let snapshot = conn.unchecked_transaction()?;
-    let entries = playlists::entries(&snapshot, id)?;
-    let total = playlists::total(&snapshot, id)?;
-    Ok((entries, total))
-}
-
-/// Candidates of lost track `lost` with their paths below their roots.
-fn candidates(conn: &Connection, lost: i64) -> Result<Vec<Candidate>> {
-    let mut found = Vec::new();
-    for id in lost::candidates(conn, lost)? {
-        let (path, root, cue_track): (Vec<u8>, Vec<u8>, i64) = conn.query_row(
-            "SELECT t.path, r.path, t.cue_track FROM tracks t JOIN roots r ON r.id = t.root_id \
-             WHERE t.id = ?1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?;
-        let (path, root) = (blob_path(path), blob_path(root));
-        let path = path.strip_prefix(&root).unwrap_or(&path).display().to_string();
-        let cue_track = u32::try_from(cue_track).ok().filter(|&n| n > 0);
-        found.push(Candidate { id, path, cue_track });
-    }
-    Ok(found)
-}
-
-fn details(conn: &Connection, track: &TrackRef) -> Result<Details> {
-    Ok(Details {
-        info: refs::describe(conn, track)?,
-        favorite: playlists::is_favorite(conn, track)?,
-    })
 }
 
 #[cfg(test)]

@@ -7,12 +7,13 @@ use std::time::Duration;
 use anyhow::Result;
 use provider::TrackRef;
 
+use crate::library::Library;
 use crate::library::filter::{Dimension, FilterSet};
-use crate::library::{Library, lost};
 use crate::playlists::{self, Added, PlaylistId, Refusal};
 use crate::queue::{EntryId, Repeat, StackId};
 use crate::session::Session;
 use crate::store::StoreHandle;
+use store::lost;
 
 /// Distance one seek step moves.
 const SEEK_STEP: Duration = Duration::from_secs(5);

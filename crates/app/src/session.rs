@@ -7,7 +7,6 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use crate::library::lost;
 use crate::player::{Notice, Player, PlayerEvent};
 use crate::playlists::{self, Entry, Kind, PlaylistId};
 use crate::queue::{Changes, EntryId, Queue, Repeat, SourceEntry, StackId};
@@ -17,6 +16,7 @@ use crate::store::StoreHandle;
 use anyhow::Result;
 use provider::TrackRef;
 use rusqlite::Connection;
+use store::lost;
 
 /// Longest a change of position or cursor waits to be written; what `kill -9` can lose.
 const STATE_FLUSH_INTERVAL: Duration = Duration::from_secs(5);

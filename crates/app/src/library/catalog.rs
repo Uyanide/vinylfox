@@ -4,7 +4,7 @@
 //! Selects what [`filter::query`] selects, in the same order; a test holds the two together.
 
 use std::collections::{BTreeSet, HashMap};
-use std::path::{self, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use rusqlite::Connection;
@@ -442,7 +442,7 @@ impl Catalog {
             .directories
             .iter()
             .filter(|dir| !dir.is_empty())
-            .map(|dir| prefix(dir))
+            .map(|dir| filter::prefix(dir))
             .collect();
         Selection { filter, chosen, prefixes }
     }
@@ -481,16 +481,6 @@ impl Selection<'_> {
         }
         bits
     }
-}
-
-/// The bytes every path below `dir` starts with: `dir` and a separator.
-fn prefix(dir: &[u8]) -> Vec<u8> {
-    let separator = path::MAIN_SEPARATOR as u8;
-    let mut prefix = dir.to_vec();
-    if prefix.last() != Some(&separator) {
-        prefix.push(separator);
-    }
-    prefix
 }
 
 /// A directory by its path below its root, the root by its label; with several roots,
@@ -568,7 +558,7 @@ fn position(at: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::filter::tests::{dir, library, lossy};
+    use crate::library::fixture::{dir, library, lossy};
     use crate::library::index::{Lost, Status};
 
     fn ids(catalog: &Catalog, filter: &FilterSet) -> Vec<i64> {

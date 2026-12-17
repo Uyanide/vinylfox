@@ -14,6 +14,7 @@ workspace = true
 name = "app"
 
 [dependencies]
+store.workspace = true
 config.workspace = true
 text.workspace = true
 queue.workspace = true

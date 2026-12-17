@@ -1,5 +1,17 @@
 //! SQLite store: one write connection, schema migrations keyed by `user_version`.
 
+pub mod filter;
+pub mod index;
+pub mod lost;
+pub mod model;
+mod names;
+pub mod path;
+pub mod playlists;
+pub mod read;
+pub mod refs;
+mod release;
+pub use release::release;
+pub const LOCAL_PROVIDER: &str = "local";
 use std::path::Path;
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
@@ -174,7 +186,7 @@ mod tests {
     #[test]
     fn open_non_sqlite_file_names_path() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(crate::consts::DB_FILE_NAME);
+        let path = dir.path().join("store.db");
         std::fs::write(&path, vec![b'x'; 4096]).unwrap();
         let err = open(&path).unwrap_err();
         assert!(format!("{err:#}").contains(&path.display().to_string()), "{err:#}");
@@ -213,3 +225,8 @@ mod tests {
         assert!(has_table(&conn, "a"));
     }
 }
+
+#[cfg(test)]
+extern crate self as store;
+#[cfg(test)]
+mod fixture;

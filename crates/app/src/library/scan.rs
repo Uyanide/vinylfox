@@ -24,35 +24,11 @@ const UNSUPPORTED_EXTENSIONS: &[&str] =
 /// CUE sheets split an audio file into virtual tracks; lowercase.
 const CUE_EXTENSION: &str = "cue";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum FileClass {
-    Decodable,
-    Unsupported,
-}
-
+pub use store::model::{FileClass, FoundFile, SheetFile};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Audio(FileClass),
     CueSheet,
-}
-
-#[derive(Debug, Clone)]
-pub struct FoundFile {
-    /// Index into the walked roots.
-    pub root: usize,
-    /// Logical path under the root, possibly through symlinks.
-    pub path: PathBuf,
-    pub size: u64,
-    pub mtime: SystemTime,
-    pub class: FileClass,
-}
-
-/// A CUE sheet found by the walk.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SheetFile {
-    pub path: PathBuf,
-    pub size: u64,
-    pub mtime: SystemTime,
 }
 
 #[derive(Debug, Default)]

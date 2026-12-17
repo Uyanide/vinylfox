@@ -2,6 +2,7 @@
 
 use std::io::{Seek, SeekFrom};
 use std::path::Path;
+#[cfg(test)]
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
@@ -15,21 +16,7 @@ use provider::{AudioQuality, Codec, Gain, ReplayGain};
 
 use super::scan::PROBED_EXTENSIONS;
 
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct TrackMeta {
-    pub title: Option<String>,
-    /// Unsplit tag values; splitting happens at index time.
-    pub artists: Vec<String>,
-    pub album: Option<String>,
-    pub album_artists: Vec<String>,
-    pub disc: Option<u32>,
-    pub track: Option<u32>,
-    pub duration: Duration,
-    /// `None` when the container does not reveal the codec.
-    pub quality: Option<AudioQuality>,
-    pub gain: ReplayGain,
-}
-
+pub use store::model::TrackMeta;
 pub fn read(path: &Path) -> Result<TrackMeta> {
     let probe = || engine::probe(path).map(from_probe);
     let ext = path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);

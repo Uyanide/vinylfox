@@ -2,12 +2,13 @@
 
 pub mod catalog;
 pub mod cue;
-pub mod filter;
-pub mod index;
+pub use store::filter;
+pub use store::index;
 pub mod local;
-pub mod lost;
+#[cfg(test)]
+mod lost_tests;
 pub mod meta;
-pub mod names;
+
 pub mod scan;
 pub mod search;
 mod service;
@@ -672,7 +673,7 @@ mod tests {
         assert_eq!(ids.len(), 4);
         assert_eq!(sync(&roots), stats(0, 4));
         assert_eq!(changes(), written, "unchanged rescan must not write");
-        let measure_again = include_str!("../../migrations/007_lossy_measure.sql");
+        let measure_again = include_str!("../../../store/migrations/007_lossy_measure.sql");
         handle.call(move |conn| conn.execute_batch(measure_again)).unwrap().unwrap();
         assert_eq!(sync(&roots), stats(1, 3), "lossy files alone are read again");
         assert_eq!(track_ids(&handle, dir.path()), ids);
@@ -700,3 +701,7 @@ mod tests {
         store.close();
     }
 }
+
+#[cfg(test)]
+#[path = "../../../store/src/fixture.rs"]
+mod fixture;

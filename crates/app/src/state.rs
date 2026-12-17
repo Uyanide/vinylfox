@@ -307,7 +307,7 @@ pub fn save(conn: &mut Connection, write: &Write) -> Result<()> {
     if let Some(skipped) = &write.skipped {
         tx.execute("UPDATE playback_state SET skipped = ?1", [encode_ids(skipped)])?;
     }
-    refs::release(&tx)?;
+    store::release(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -491,7 +491,7 @@ mod tests {
         conn.execute("INSERT INTO track_refs (provider, track_id) VALUES ('remote', 'gone')", [])
             .unwrap();
         let tx = conn.transaction().unwrap();
-        refs::release(&tx).unwrap();
+        store::release(&tx).unwrap();
         tx.commit().unwrap();
         let left: i64 =
             conn.query_row("SELECT count(*) FROM track_refs", [], |row| row.get(0)).unwrap();
