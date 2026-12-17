@@ -40,7 +40,8 @@ impl Provider for Mock {
         Box::pin(async {
             Ok(Playback::Engine(provider::Source {
                 input: provider::Input::File(
-                    Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/tests/fixtures/audio/flac16.flac"),
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../app/tests/fixtures/audio/flac16.flac"),
                 ),
                 segment: None,
                 gain: Default::default(),
@@ -174,8 +175,9 @@ impl Fixture {
         )
         .unwrap();
         for (id, file) in [(1, "flac16.flac"), (2, "flac24.flac"), (3, "pcm.wav")] {
-            let path =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/tests/fixtures/audio").join(file);
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../app/tests/fixtures/audio")
+                .join(file);
             conn.execute(
                 "UPDATE tracks SET path=? WHERE id=?",
                 (store::path::path_blob(&path).unwrap(), id),

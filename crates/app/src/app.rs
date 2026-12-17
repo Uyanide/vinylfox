@@ -62,60 +62,51 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
         .enable_all()
         .build()?;
     let (library, thread) = start_library(store.handle(), db, &config.library, tx.clone())?;
-    let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
-    let providers = Providers::from([(local.id(), local)]);
-    let names = player::provider_names(&providers);
-    let mut session = start_playback(&store, providers.clone(), &config.playback, &runtime, &tx);
     let stop = Arc::new(AtomicBool::new(false));
-    let lookup_tx = tx.clone();
-    let loop_tx = tx.clone();
-    let mut join_by = None;
-    let result = event::spawn_signals(&runtime, tx.clone())
-        .and_then(|()| terminal::enter())
-        .and_then(|mut tui| {
-            // Input starts only once raw mode is on.
-            let result = event::spawn_input(tx, Arc::clone(&stop)).and_then(|input| {
-                let mut ui = Ui::new(
-                    &config,
-                    std::env::var_os(crate::consts::LOG_ENV_VAR)
-                        .filter(|s| !s.is_empty())
-                        .map(|_| crate::consts::LOG_ENV_VAR),
-                    &providers,
-                );
-                let lookup = store::open_reader(db)
-                    .map(|conn| Lookup::new(conn, names, runtime.handle().clone(), lookup_tx));
-                let handle = store.handle();
-                let result = lookup.and_then(|lookup| {
-                    let mut last_frame = None;
-                    event_loop(
-                        |ui, view, now| {
-                            terminal::draw(&mut tui, &mut last_frame, |frame| {
-                                ui.draw(frame, view, now)
-                            })
-                        },
-                        &mut ui,
-                        (config, config_file),
-                        (&loop_tx, &rx),
-                        session.as_mut(),
-                        (&library, &handle),
-                        &lookup,
-                    )
-                });
-                // Both threads stop concurrently and share one join deadline.
-                let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
-                stop.store(true, Ordering::SeqCst);
-                join_by = Some(deadline);
-                library.stop();
-                input.finish(deadline);
-                result
-            });
-            terminal::release(tui);
-            result
-        });
-    thread.finish(join_by.unwrap_or_else(|| {
-        library.stop();
-        Instant::now() + THREAD_JOIN_TIMEOUT
-    }));
+    let mut session = None;
+    let mut input = None;
+    let mut terminal = None;
+    let result = (|| {
+        let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
+        let providers = Providers::from([(local.id(), local)]);
+        let names = player::provider_names(&providers);
+        session = start_playback(&store, providers.clone(), &config.playback, &runtime, &tx);
+
+        event::spawn_signals(&runtime, tx.clone())?;
+        let tui = terminal.insert(terminal::enter()?);
+        input = Some(event::spawn_input(tx.clone(), Arc::clone(&stop))?);
+        let mut ui = Ui::new(
+            &config,
+            std::env::var_os(crate::consts::LOG_ENV_VAR)
+                .filter(|s| !s.is_empty())
+                .map(|_| crate::consts::LOG_ENV_VAR),
+            &providers,
+        );
+
+        let lookup =
+            Lookup::new(store::open_reader(db)?, names, runtime.handle().clone(), tx.clone());
+        let handle = store.handle();
+        let mut last_frame = None;
+        event_loop(
+            |ui, view, now| terminal::draw(tui, &mut last_frame, |frame| ui.draw(frame, view, now)),
+            &mut ui,
+            (config, config_file),
+            (&tx, &rx),
+            session.as_mut(),
+            (&library, &handle),
+            &lookup,
+        )
+    })();
+    let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
+    stop.store(true, Ordering::SeqCst);
+    library.stop();
+    if let Some(input) = input {
+        input.finish(deadline);
+    }
+    if let Some(tui) = terminal {
+        terminal::release(tui);
+    }
+    thread.finish(deadline);
     // Dropping the player stops the engine.
     drop(session.map(Session::shutdown));
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
@@ -130,8 +121,6 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
     result.map(|_| ())
 }
 
-/// Starts the engine on the configured device and restores the saved playback state; without
-/// an engine the app runs without playback and leaves that state alone.
 fn replaygain(config: &config::ReplayGainConfig) -> engine::ReplayGainSettings {
     use config::ReplayGainMode;
     let mode = match config.mode {
