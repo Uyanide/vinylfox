@@ -11,7 +11,6 @@ use ratatui::text::{Line, Span};
 use crate::library::catalog::Choice;
 use crate::library::filter::FilterSet;
 use crate::library::filter::{Dimension, Value};
-use crate::text;
 use crate::ui::chrome::Hint;
 use crate::ui::input::{self, Input};
 use crate::ui::key::Key;

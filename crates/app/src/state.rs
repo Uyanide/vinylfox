@@ -503,7 +503,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("root");
         std::fs::create_dir(&root).unwrap();
-        std::fs::copy(crate::library::fixture("flac16.flac"), root.join("x.flac")).unwrap();
+        std::fs::copy(
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/audio/flac16.flac"),
+            root.join("x.flac"),
+        )
+        .unwrap();
         let store = Store::spawn(store::open(&dir.path().join("store.db")).unwrap()).unwrap();
         let handle = store.handle();
         let roots = [root.clone()];

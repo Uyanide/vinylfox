@@ -1,6 +1,5 @@
 //! Library thread: startup sync, manual rescans and debounced file watching.
 
-use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,17 +14,22 @@ use rusqlite::hooks::Action;
 use super::catalog::Catalog;
 use super::search::SearchIndex;
 use super::{SyncFailure, SyncReport, scan};
-use crate::config::LibraryConfig;
-use crate::consts::THREAD_JOIN_TIMEOUT;
-use crate::event::AppEvent;
-use crate::store::{self, StoreHandle};
-use crate::worker::Worker;
-
+use store::{self, StoreHandle};
+#[derive(Clone)]
+pub struct Settings {
+    pub roots: Vec<PathBuf>,
+    pub separators: Vec<String>,
+}
+#[derive(Debug)]
+pub enum LibraryEvent {
+    Changed { index: Arc<SearchIndex>, catalog: Arc<Catalog> },
+    Synced(SyncReport),
+}
 /// Quiet period after the last file change before a rescan; a file still being copied waits.
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(500);
 
 enum Request {
-    Configure(LibraryConfig),
+    Configure(Settings),
     Rescan,
     /// Something under a watched root changed.
     Changed,
@@ -46,23 +50,19 @@ enum Due {
 }
 
 pub struct Library {
-    worker: Worker,
     tx: Sender<Request>,
     stop: Arc<AtomicBool>,
-    stopped_at: Cell<Option<Instant>>,
 }
 
 impl Library {
-    /// Starts the thread, which syncs right away and again after every change or rescan.
-    ///
     /// A fresh search index and catalog go to `events` at start, after every sync that
     /// changed rows and after track rows were deleted; every sync's report follows them.
-    pub fn spawn(
+    pub fn prepare<F: Fn(LibraryEvent) -> bool + Send + 'static>(
         store: StoreHandle,
         db: &Path,
-        config: &LibraryConfig,
-        events: Sender<AppEvent>,
-    ) -> Result<Self> {
+        config: &Settings,
+        events: F,
+    ) -> Result<(Self, impl FnOnce() + Send + 'static + use<F>)> {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let deleted = Arc::new(AtomicBool::new(false));
@@ -70,18 +70,16 @@ impl Library {
         let thread = LibraryThread {
             store,
             db: db.to_owned(),
-            events,
+            events: Box::new(events),
             roots: config.roots.clone(),
-            separators: config.artist_separators.clone(),
+            separators: config.separators.clone(),
             stop: Arc::clone(&stop),
             deleted,
         };
         let watcher_tx = tx.clone();
-        let worker = Worker::spawn("library", move || thread.run(&rx, watcher_tx))?;
-        Ok(Self { worker, tx, stop, stopped_at: Cell::new(None) })
+        Ok((Self { tx, stop }, move || thread.run(&rx, watcher_tx)))
     }
-
-    pub fn configure(&self, config: &LibraryConfig) {
+    pub fn configure(&self, config: &Settings) {
         let _ = self.tx.send(Request::Configure(config.clone()));
     }
 
@@ -92,25 +90,14 @@ impl Library {
 
     /// Asks the thread to stop, abandoning a sync in progress.
     pub fn stop(&self) {
-        if self.stopped_at.get().is_none() {
-            self.stopped_at.set(Some(Instant::now()));
-        }
         self.stop.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Request::Stop);
     }
-
-    /// Stops the thread, waiting up to `THREAD_JOIN_TIMEOUT` from the first stop request.
-    pub fn finish(self) {
-        self.stop();
-        let stopped_at = self.stopped_at.get().unwrap_or_else(Instant::now);
-        self.worker.finish(stopped_at + THREAD_JOIN_TIMEOUT);
-    }
 }
-
 struct LibraryThread {
     store: StoreHandle,
     db: PathBuf,
-    events: Sender<AppEvent>,
+    events: Box<dyn Fn(LibraryEvent) -> bool + Send>,
     roots: Vec<PathBuf>,
     separators: Vec<String>,
     stop: Arc<AtomicBool>,
@@ -127,7 +114,7 @@ impl LibraryThread {
                 .ok()
         };
         let mut watcher = watch();
-        let mut pending: Option<LibraryConfig> = None;
+        let mut pending: Option<Settings> = None;
         let mut first = true;
         let mut split_due = true;
         let mut sync_due = true;
@@ -142,8 +129,8 @@ impl LibraryThread {
                     sync_due = true;
                     configured = true;
                 }
-                if self.separators != config.artist_separators {
-                    self.separators = config.artist_separators;
+                if self.separators != config.separators {
+                    self.separators = config.separators;
                     split_due = true;
                     configured = true;
                 }
@@ -223,7 +210,7 @@ impl LibraryThread {
             if let Some(outcome) = outcome {
                 let roots = self.roots.len();
                 let report = SyncReport { manual, roots, regrouped, outcome };
-                let _ = self.events.send(AppEvent::Synced(report));
+                let _ = (self.events)(LibraryEvent::Synced(report));
             }
             match wait(rx, &mut pending) {
                 Some(next) => due = next,
@@ -251,7 +238,7 @@ impl LibraryThread {
             Ok((index, catalog)) => {
                 tracing::debug!(tracks = index.track_count(), elapsed = ?started.elapsed(), "library read");
                 let (index, catalog) = (Arc::new(index), Arc::new(catalog));
-                self.events.send(AppEvent::LibraryChanged { index, catalog }).is_ok()
+                (self.events)(LibraryEvent::Changed { index, catalog })
             }
             Err(err) => {
                 tracing::error!("cannot read the library: {err:#}");
@@ -328,7 +315,7 @@ fn watch_deletions(
 /// index rebuild; `None` on stop.
 ///
 /// When a sync is due, requests queued by then are covered by it and dropped, except a stop.
-fn wait(rx: &Receiver<Request>, pending: &mut Option<LibraryConfig>) -> Option<Due> {
+fn wait(rx: &Receiver<Request>, pending: &mut Option<Settings>) -> Option<Due> {
     let mut changed = false;
     let mut manual = false;
     loop {
@@ -373,26 +360,33 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::consts::DB_FILE_NAME;
-    use crate::library::SYNC_BATCH;
-    use crate::library::tests::{
+    const JOIN_LIMIT: Duration = Duration::from_millis(150);
+    use crate::SYNC_BATCH;
+    use crate::tests::{
         REFERENCED, SCENARIOS, SHEET, lost_ids, open_store, reference, rows, scenario_root,
         separators, track_ids,
     };
-    use crate::library::{fixture, sheet_fixture};
-    use crate::store::Store;
-    use crate::{playlists, refs};
+    use crate::{fixture, sheet_fixture};
+    use store::Store;
+    use store::{playlists, refs};
 
-    fn config(root: &Path) -> LibraryConfig {
-        LibraryConfig { roots: vec![root.to_owned()], artist_separators: separators() }
+    fn config(root: &Path) -> Settings {
+        Settings { roots: vec![root.to_owned()], separators: separators() }
     }
 
     /// Starts a library over `root` whose store lives in `dir`.
-    fn spawn(store: &Store, dir: &Path, root: &Path) -> (Library, Receiver<AppEvent>) {
+    fn spawn(
+        store: &Store,
+        dir: &Path,
+        root: &Path,
+    ) -> (Library, std::thread::JoinHandle<()>, Receiver<LibraryEvent>) {
         let (tx, rx) = mpsc::channel();
-        let library =
-            Library::spawn(store.handle(), &dir.join(DB_FILE_NAME), &config(root), tx).unwrap();
-        (library, rx)
+        let (library, task) =
+            Library::prepare(store.handle(), &dir.join("store.db"), &config(root), move |event| {
+                tx.send(event).is_ok()
+            })
+            .unwrap();
+        (library, std::thread::spawn(task), rx)
     }
 
     /// Polls `done` until it holds; panics after `timeout`.
@@ -449,7 +443,7 @@ mod tests {
             let root = scenario_root(dir.path());
             let store = open_store(dir.path());
             let handle = store.handle();
-            let (library, _events) = spawn(&store, dir.path(), &root);
+            let (library, thread, _events) = spawn(&store, dir.path(), &root);
             wait_until("startup sync", STARTUP, || track_ids(&handle, &root).len() == 2);
             if referenced {
                 reference(&handle, &root, REFERENCED);
@@ -459,7 +453,8 @@ mod tests {
             wait_until(scenario.name, WATCH_DEBOUNCE + Duration::from_secs(1), || {
                 scenario.holds(referenced, &before, &track_ids(&handle, &root), &lost_ids(&handle))
             });
-            library.finish();
+            library.stop();
+            thread.join().unwrap();
             store.close();
         }
     }
@@ -470,7 +465,7 @@ mod tests {
         let root = scenario_root(dir.path());
         let store = open_store(dir.path());
         let handle = store.handle();
-        let (library, _events) = spawn(&store, dir.path(), &root);
+        let (library, thread, _events) = spawn(&store, dir.path(), &root);
         wait_until("startup sync", STARTUP, || track_ids(&handle, &root).len() == 2);
         let id = reference(&handle, &root, REFERENCED);
         let away = dir.path().join("away.flac");
@@ -480,7 +475,8 @@ mod tests {
         fs::rename(&away, root.join(REFERENCED)).unwrap();
         wait_until("returned", settle, || lost_ids(&handle).is_empty());
         assert_eq!(track_ids(&handle, &root)[Path::new(REFERENCED)], id);
-        library.finish();
+        library.stop();
+        thread.join().unwrap();
         store.close();
     }
 
@@ -489,22 +485,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = scenario_root(dir.path());
         let store = open_store(dir.path());
-        let (library, events) = spawn(&store, dir.path(), &root);
+        let (library, thread, events) = spawn(&store, dir.path(), &root);
         let next = || events.recv_timeout(STARTUP).unwrap();
-        while !matches!(next(), AppEvent::Synced(_)) {}
+        while !matches!(next(), LibraryEvent::Synced(_)) {}
         let mut settings = config(&root);
-        settings.artist_separators.clear();
+        settings.separators.clear();
         library.configure(&settings);
-        assert!(matches!(next(), AppEvent::LibraryChanged { .. }));
+        assert!(matches!(next(), LibraryEvent::Changed { .. }));
         let regrouped = SyncReport { manual: true, roots: 1, regrouped: true, outcome: Ok(None) };
-        assert!(matches!(next(), AppEvent::Synced(report) if report == regrouped));
+        assert!(matches!(next(), LibraryEvent::Synced(report) if report == regrouped));
         settings.roots.clear();
         library.configure(&settings);
-        let AppEvent::LibraryChanged { index, .. } = next() else { panic!("expected empty index") };
+        let LibraryEvent::Changed { index, .. } = next() else { panic!("expected empty index") };
         assert_eq!(index.track_count(), 0);
         let scanned = |r: &SyncReport| r.manual && r.roots == 0 && matches!(r.outcome, Ok(Some(_)));
-        assert!(matches!(next(), AppEvent::Synced(report) if scanned(&report)));
-        library.finish();
+        assert!(matches!(next(), LibraryEvent::Synced(report) if scanned(&report)));
+        library.stop();
+        thread.join().unwrap();
         store.close();
     }
 
@@ -514,23 +511,24 @@ mod tests {
         let root = scenario_root(dir.path());
         let store = open_store(dir.path());
         let handle = store.handle();
-        let (library, events) = spawn(&store, dir.path(), &root);
+        let (library, thread, events) = spawn(&store, dir.path(), &root);
         let next = || events.recv_timeout(STARTUP).unwrap();
-        while !matches!(next(), AppEvent::Synced(_)) {}
+        while !matches!(next(), LibraryEvent::Synced(_)) {}
         let before = track_ids(&handle, &root).len();
         handle
             .call(|conn| conn.execute("UPDATE tracks SET raw_artists = 'not toml'", []))
             .unwrap()
             .unwrap();
         let mut settings = config(&root);
-        settings.artist_separators.clear();
+        settings.separators.clear();
         library.configure(&settings);
         let failed = |r: &SyncReport| r.outcome == Err(SyncFailure::Regroup);
-        while !matches!(next(), AppEvent::Synced(report) if failed(&report)) {}
+        while !matches!(next(), LibraryEvent::Synced(report) if failed(&report)) {}
         fs::copy(fixture("flac16.flac"), root.join("new.flac")).unwrap();
         library.rescan();
         wait_until("rescan", STARTUP, || track_ids(&handle, &root).len() == before + 1);
-        library.finish();
+        library.stop();
+        thread.join().unwrap();
         store.close();
     }
 
@@ -540,12 +538,11 @@ mod tests {
         let root = scenario_root(dir.path());
         let store = open_store(dir.path());
         let handle = store.handle();
-        let (library, events) = spawn(&store, dir.path(), &root);
+        let (library, thread, events) = spawn(&store, dir.path(), &root);
         let next_count = || loop {
             match events.recv_timeout(STARTUP).unwrap() {
-                AppEvent::LibraryChanged { index, .. } => break index.track_count(),
-                AppEvent::Synced(_) => {}
-                other => panic!("unexpected {other:?}"),
+                LibraryEvent::Changed { index, .. } => break index.track_count(),
+                LibraryEvent::Synced(_) => {}
             }
         };
         assert_eq!(next_count(), 0, "published before the first sync");
@@ -562,7 +559,8 @@ mod tests {
         assert_eq!(next_count(), 1, "the lost track went with its last reference");
         fs::remove_file(root.join("a/keep.mp3")).unwrap();
         assert_eq!(next_count(), 0);
-        library.finish();
+        library.stop();
+        thread.join().unwrap();
         store.close();
     }
 
@@ -575,13 +573,14 @@ mod tests {
         fs::copy(sheet_fixture("utf8.cue"), root.join("a.cue")).unwrap();
         let store = open_store(dir.path());
         let handle = store.handle();
-        let (library, _events) = spawn(&store, dir.path(), &root);
+        let (library, thread, _events) = spawn(&store, dir.path(), &root);
         wait_until("startup sync", STARTUP, || rows(&handle, &root).len() == 2);
         fs::write(root.join("a.cue"), SHEET.replace("二", "贰")).unwrap();
         wait_until("edited sheet", WATCH_DEBOUNCE + Duration::from_secs(1), || {
             rows(&handle, &root)[1].2.as_deref() == Some("贰")
         });
-        library.finish();
+        library.stop();
+        thread.join().unwrap();
         store.close();
     }
 
@@ -591,7 +590,7 @@ mod tests {
         let root = dir.path().join("root");
         let store = open_store(dir.path());
         let handle = store.handle();
-        let (library, _events) = spawn(&store, dir.path(), &root);
+        let (library, thread, _events) = spawn(&store, dir.path(), &root);
         fs::create_dir(&root).unwrap();
         fs::copy(fixture("flac16.flac"), root.join("one.flac")).unwrap();
         library.rescan();
@@ -600,7 +599,8 @@ mod tests {
         wait_until("watched change", WATCH_DEBOUNCE + Duration::from_secs(1), || {
             track_ids(&handle, &root).len() == 2
         });
-        library.finish();
+        library.stop();
+        thread.join().unwrap();
         store.close();
     }
 
@@ -610,7 +610,7 @@ mod tests {
         let root = scenario_root(dir.path());
         let store = open_store(dir.path());
         let handle = store.handle();
-        let (library, _events) = spawn(&store, dir.path(), &root);
+        let (library, thread, _events) = spawn(&store, dir.path(), &root);
         wait_until("startup sync", STARTUP, || track_ids(&handle, &root).len() == 2);
         fs::rename(&root, dir.path().join("old")).unwrap();
         fs::create_dir(&root).unwrap();
@@ -618,7 +618,8 @@ mod tests {
         wait_until("replacement", settle, || track_ids(&handle, &root).is_empty());
         fs::copy(fixture("flac16.flac"), root.join("new.flac")).unwrap();
         wait_until("change in the new root", settle, || track_ids(&handle, &root).len() == 1);
-        library.finish();
+        library.stop();
+        thread.join().unwrap();
         store.close();
     }
 
@@ -633,15 +634,16 @@ mod tests {
         }
         let store = open_store(dir.path());
         let handle = store.handle();
-        let (library, _events) = spawn(&store, dir.path(), &root);
+        let (library, thread, _events) = spawn(&store, dir.path(), &root);
         wait_until("first batch", STARTUP, || !track_ids(&handle, &root).is_empty());
         let started = Instant::now();
         library.stop();
         // Counted after the stop request, so only a batch already sent may still land.
         let indexed = track_ids(&handle, &root).len();
-        library.finish();
+        library.stop();
+        thread.join().unwrap();
         let elapsed = started.elapsed();
-        assert!(elapsed < THREAD_JOIN_TIMEOUT, "{elapsed:?}");
+        assert!(elapsed < JOIN_LIMIT, "{elapsed:?}");
         let after = track_ids(&handle, &root).len();
         assert!(after <= indexed + SYNC_BATCH && after < FILES, "{indexed} -> {after}");
         store.close();

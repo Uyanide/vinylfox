@@ -9,7 +9,7 @@ use provider::{BoxFuture, Error, Gain, Input, Playback, Provider, ReplayGain, Se
 use rusqlite::{Connection, OptionalExtension};
 
 use super::index::{Status, blob_path};
-use crate::consts::LOCAL_PROVIDER;
+use store::LOCAL_PROVIDER;
 
 pub struct LocalProvider {
     /// A read-only connection, shared with lookups on the blocking pool.
@@ -108,9 +108,9 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     use super::*;
-    use crate::library::tests::{open_store, separators};
-    use crate::library::{fixture, sheet_fixture, sync};
-    use crate::store::{self, StoreHandle};
+    use crate::tests::{open_store, separators};
+    use crate::{fixture, sheet_fixture, sync};
+    use store::{self, StoreHandle};
 
     fn resolve(provider: &dyn Provider, id: i64) -> Result<Playback, Error> {
         let id = id.to_string();
@@ -120,7 +120,7 @@ mod tests {
 
     /// Row id of `name` (and CUE track `number`) under `root`.
     fn id(store: &StoreHandle, root: &Path, name: &str, number: u32) -> i64 {
-        let path = crate::library::index::path_blob(&root.join(name)).unwrap();
+        let path = crate::index::path_blob(&root.join(name)).unwrap();
         store
             .call(move |conn| {
                 conn.query_row(

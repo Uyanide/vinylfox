@@ -9,7 +9,6 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
-use crate::text;
 use crate::ui::chrome::{self, Hint};
 use crate::ui::input::{self, EDIT_KEYS, Input};
 use crate::ui::key::Key;

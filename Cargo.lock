@@ -3222,6 +3222,7 @@ dependencies = [
  "unicode-width",
  "vinylfox-config",
  "vinylfox-engine",
+ "vinylfox-library",
  "vinylfox-provider",
  "vinylfox-queue",
  "vinylfox-store",
@@ -3257,6 +3258,26 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vinylfox-provider",
+]
+
+[[package]]
+name = "vinylfox-library"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "encoding_rs",
+ "lofty",
+ "notify",
+ "rusqlite",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "vinylfox-config",
+ "vinylfox-engine",
+ "vinylfox-provider",
+ "vinylfox-store",
+ "vinylfox-text",
+ "walkdir",
 ]
 
 [[package]]

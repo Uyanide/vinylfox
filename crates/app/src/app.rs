@@ -34,8 +34,26 @@ const LOOP_TICK: Duration = Duration::from_millis(50);
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const RUNTIME_WORKERS: usize = 2;
 
-/// Runs until quit, then shuts down: input and library threads, the final playback save,
-/// engine, tokio runtime, terminal, database.
+fn settings(c: &config::LibraryConfig) -> library::Settings {
+    library::Settings { roots: c.roots.clone(), separators: c.artist_separators.clone() }
+}
+fn start_library(
+    store: StoreHandle,
+    db: &Path,
+    c: &config::LibraryConfig,
+    tx: Sender<AppEvent>,
+) -> Result<(Library, crate::worker::Worker)> {
+    let (library, task) = Library::prepare(store, db, &settings(c), move |event| {
+        tx.send(match event {
+            library::LibraryEvent::Changed { index, catalog } => {
+                AppEvent::LibraryChanged { index, catalog }
+            }
+            library::LibraryEvent::Synced(report) => AppEvent::Synced(report),
+        })
+        .is_ok()
+    })?;
+    Ok((library, crate::worker::Worker::spawn("library", task)?))
+}
 pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -43,7 +61,7 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
         .thread_name("tokio")
         .enable_all()
         .build()?;
-    let library = Library::spawn(store.handle(), db, &config.library, tx.clone())?;
+    let (library, thread) = start_library(store.handle(), db, &config.library, tx.clone())?;
     let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
     let providers = Providers::from([(local.id(), local)]);
     let names = player::provider_names(&providers);
@@ -51,6 +69,7 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
     let stop = Arc::new(AtomicBool::new(false));
     let lookup_tx = tx.clone();
     let loop_tx = tx.clone();
+    let mut join_by = None;
     let result = event::spawn_signals(&runtime, tx.clone())
         .and_then(|()| terminal::enter())
         .and_then(|mut tui| {
@@ -78,6 +97,7 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
                 // Both threads stop concurrently and share one join deadline.
                 let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
                 stop.store(true, Ordering::SeqCst);
+                join_by = Some(deadline);
                 library.stop();
                 input.finish(deadline);
                 result
@@ -85,7 +105,10 @@ pub fn run(store: Store, db: &Path, config: Config, config_file: &Path) -> Resul
             terminal::release(tui);
             result
         });
-    library.finish();
+    thread.finish(join_by.unwrap_or_else(|| {
+        library.stop();
+        Instant::now() + THREAD_JOIN_TIMEOUT
+    }));
     // Dropping the player stops the engine.
     drop(session.map(Session::shutdown));
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
@@ -359,7 +382,9 @@ fn event_loop(
                         }
                         let changed = setting.read(config) != before;
                         match setting {
-                            Roots | Separators if changed => library.configure(&config.library),
+                            Roots | Separators if changed => {
+                                library.configure(&settings(&config.library))
+                            }
                             Mode | Preamp | Untagged => {
                                 if let Some(session) = session.as_deref() {
                                     session
@@ -495,7 +520,7 @@ mod tests {
             tx.send(AppEvent::Key(key)).unwrap();
         }
         tx.send(AppEvent::Quit(QuitReason::Signal("test"))).unwrap();
-        let library = Library::spawn(store.handle(), &db, &config.library, tx.clone())?;
+        let (library, thread) = start_library(store.handle(), &db, &config.library, tx.clone())?;
         let mut ui = Ui::new(config, dir.path(), &providers);
         let now = Instant::now();
         ui.playlists_listed(0, Some(summaries), now);
@@ -514,7 +539,7 @@ mod tests {
             &lookup,
         );
         library.stop();
-        library.finish();
+        thread.finish(Instant::now() + THREAD_JOIN_TIMEOUT);
         result?;
         let entries = store.handle().call(move |conn| playlists::entries(conn, id))??;
         store.close();

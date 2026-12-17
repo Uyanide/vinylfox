@@ -149,7 +149,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::library::fixture;
+    use crate::fixture;
 
     fn relative(walk: &Walk, base: &Path) -> Vec<(String, usize, FileClass)> {
         let mut files: Vec<_> = walk
@@ -209,7 +209,7 @@ mod tests {
     fn follows_symlinks_once_and_writes_nothing() {
         use std::os::unix::fs::symlink;
 
-        use crate::library::meta;
+        use crate::meta;
 
         let dir = tempfile::tempdir().unwrap();
         let (root, outside) = (dir.path().join("root"), dir.path().join("outside"));

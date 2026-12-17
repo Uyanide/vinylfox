@@ -558,8 +558,8 @@ fn position(at: usize) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::fixture::{dir, library, lossy};
-    use crate::library::index::{Lost, Status};
+    use crate::fixture::{dir, library, lossy};
+    use crate::index::{Lost, Status};
 
     fn ids(catalog: &Catalog, filter: &FilterSet) -> Vec<i64> {
         catalog.filter(filter)

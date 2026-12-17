@@ -9,7 +9,7 @@ use rusqlite::Connection;
 
 use super::filter::{ORDERED_TRACKS, TRACK_ORDER, Value};
 use super::index::file_stem;
-use crate::text::{self, MAX_TERM};
+use text::{self, MAX_TERM};
 
 /// Rows to index, each list in library order.
 #[derive(Debug, Default)]

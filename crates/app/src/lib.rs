@@ -6,7 +6,7 @@ mod cli;
 use config;
 mod consts;
 mod event;
-mod library;
+use library;
 mod logging;
 mod nowplaying;
 mod panic;
@@ -22,7 +22,7 @@ mod spectrum;
 pub mod state;
 pub use store;
 mod terminal;
-use text;
+
 mod ui;
 mod worker;
 

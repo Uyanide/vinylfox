@@ -1,0 +1,31 @@
+[package]
+name = "vinylfox-library"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "library"
+
+[dependencies]
+tokio.workspace = true
+engine.workspace = true
+store.workspace = true
+text.workspace = true
+provider.workspace = true
+anyhow.workspace = true
+rusqlite.workspace = true
+notify.workspace = true
+lofty.workspace = true
+encoding_rs.workspace = true
+walkdir.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+config.workspace = true

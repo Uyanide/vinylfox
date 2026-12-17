@@ -27,7 +27,6 @@ use crate::refs;
 use crate::rows::Rows;
 use crate::search::{Job, Reply, Request, Response};
 use crate::state::Source;
-use crate::text;
 
 const TRACK_CAP: usize = 10;
 const ALBUM_CAP: usize = 5;

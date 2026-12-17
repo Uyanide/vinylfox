@@ -3,10 +3,10 @@ mod tests {
     use std::path::Path;
     use std::sync::atomic::AtomicBool;
 
-    use crate::library::tests::{
+    use crate::tests::{
         REFERENCED, SCENARIOS, open_store, reference, scenario_root, separators, track_ids,
     };
-    use crate::playlists;
+    use store::playlists;
     use store::{lost::*, refs};
 
     #[test]
@@ -16,7 +16,7 @@ mod tests {
         let store = open_store(dir.path());
         let handle = store.handle();
         let roots = [root.clone()];
-        let sync = || crate::library::sync(&handle, &roots, &separators(), &AtomicBool::new(false));
+        let sync = || crate::sync(&handle, &roots, &separators(), &AtomicBool::new(false));
         sync().unwrap();
         let broken = reference(&handle, &root, REFERENCED);
         let ambiguous = SCENARIOS.iter().find(|s| s.name.contains("two identical")).unwrap();

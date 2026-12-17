@@ -193,7 +193,7 @@ pub(super) fn parse_number(value: &str) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::fixture;
+    use crate::fixture;
 
     /// The tags written into `flac16.flac` and `tagged.mka`.
     fn tagged() -> TrackMeta {

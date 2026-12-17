@@ -17,10 +17,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::store::StoreHandle;
 use anyhow::Result;
 use index::{CueTrack, Known, Lost, Scanned, TrackKey, Vanished};
-pub use service::Library;
+pub use service::{Library, LibraryEvent, Settings};
+use store::StoreHandle;
 
 /// Rows per write transaction while syncing; bounds how long other store jobs wait.
 pub const SYNC_BATCH: usize = 256;
@@ -243,13 +243,13 @@ fn is_under(path: &[u8], dir: &[u8]) -> bool {
 /// Path of a committed audio fixture (`tests/fixtures/generate.sh`).
 #[cfg(test)]
 pub fn fixture(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio").join(name)
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/tests/fixtures/audio").join(name)
 }
 
 /// Path of a committed CUE sheet fixture.
 #[cfg(test)]
 pub fn sheet_fixture(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cue").join(name)
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/tests/fixtures/cue").join(name)
 }
 
 #[cfg(test)]
@@ -259,8 +259,8 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::config::DEFAULT_ARTIST_SEPARATORS;
-    use crate::store::{self, Store};
+    use config::DEFAULT_ARTIST_SEPARATORS;
+    use store::{self, Store};
 
     pub(super) fn separators() -> Vec<String> {
         DEFAULT_ARTIST_SEPARATORS.iter().map(|s| (*s).to_owned()).collect()
@@ -306,7 +306,7 @@ mod tests {
         let id = track_ids(store, base)[Path::new(path)];
         store
             .call(move |conn| {
-                crate::playlists::set_favorite(conn, &crate::refs::local(id), None, true)
+                store::playlists::set_favorite(conn, &store::refs::local(id), None, true)
             })
             .unwrap()
             .unwrap();
@@ -463,7 +463,7 @@ mod tests {
         fs::remove_file(root.join(REFERENCED)).unwrap();
         sync();
         let unlike = move |conn: &mut rusqlite::Connection| {
-            crate::playlists::set_favorite(conn, &crate::refs::local(id), None, false)
+            store::playlists::set_favorite(conn, &store::refs::local(id), None, false)
         };
         handle.call(unlike).unwrap().unwrap();
         assert!(!track_ids(&handle, &root).values().any(|&row| row == id));
@@ -522,7 +522,7 @@ mod tests {
     }
 
     /// Two tracks of `img.flac`: 9 frames are exactly 120 ms.
-    pub(super) const SHEET: &str = include_str!("../../tests/fixtures/cue/utf8.cue");
+    pub(super) const SHEET: &str = include_str!("../../app/tests/fixtures/cue/utf8.cue");
 
     #[test]
     fn cue_sheets_index_as_virtual_tracks() {
@@ -673,7 +673,7 @@ mod tests {
         assert_eq!(ids.len(), 4);
         assert_eq!(sync(&roots), stats(0, 4));
         assert_eq!(changes(), written, "unchanged rescan must not write");
-        let measure_again = include_str!("../../../store/migrations/007_lossy_measure.sql");
+        let measure_again = include_str!("../../store/migrations/007_lossy_measure.sql");
         handle.call(move |conn| conn.execute_batch(measure_again)).unwrap().unwrap();
         assert_eq!(sync(&roots), stats(1, 3), "lossy files alone are read again");
         assert_eq!(track_ids(&handle, dir.path()), ids);
@@ -703,5 +703,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "../../../store/src/fixture.rs"]
+#[path = "../../store/src/fixture.rs"]
 mod fixture;
