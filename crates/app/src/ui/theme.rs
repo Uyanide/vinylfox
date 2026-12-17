@@ -112,6 +112,11 @@ impl Theme {
         Style::new().fg(STRUCTURE)
     }
 
+    /// Border of an input box while it holds keyboard focus.
+    pub fn focused_border(self) -> Style {
+        Style::new().fg(self.accent)
+    }
+
     /// The line between two table columns.
     pub fn divider(self) -> Style {
         Style::new().fg(STRUCTURE)

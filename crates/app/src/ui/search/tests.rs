@@ -513,3 +513,21 @@ fn search_actions_keep_the_snapshot() {
     assert_eq!(tracks, [(track(0).track, track(0).info)]);
     f.store.close();
 }
+
+#[test]
+fn input_border_tracks_focus() {
+    let mut f = Fixture::new(false);
+    let corner_fg = |f: &mut Fixture| {
+        let mut term = Terminal::new(TestBackend::new(60, 16)).unwrap();
+        term.draw(|frame| f.ui.draw(frame, &View::default(), Instant::now())).unwrap();
+        let buf = term.backend().buffer();
+        (0..60).find(|&x| buf[(x, 1)].symbol() == "┌").map(|x| buf[(x, 1)].style().fg).unwrap()
+    };
+    let theme = crate::ui::theme::Theme::new(crate::config::UiConfig::default().accent);
+    assert_eq!(corner_fg(&mut f), theme.focused_border().fg);
+    f.key(Esc);
+    assert_eq!(corner_fg(&mut f), theme.border().fg);
+    f.key(Char('/'));
+    assert_eq!(corner_fg(&mut f), theme.focused_border().fg);
+    f.store.close();
+}

@@ -102,7 +102,8 @@ impl Search {
         wanted: &mut Vec<TrackRef>,
     ) {
         let input = Rect { height: INPUT_HEIGHT as u16, ..area };
-        let block = Block::bordered().border_style(theme.border());
+        let border = if self.focused { theme.focused_border() } else { theme.border() };
+        let block = Block::bordered().border_style(border);
         let inner = block.inner(input).inner(Margin::new(CONTENT_INSET, 0));
         frame.render_widget(block, input);
         frame.render_widget(
