@@ -135,7 +135,7 @@ table! {
         rescan: Rescan ["u"],
     }
     settings: SettingsOverlay, SettingsOverrides {
-        switch_pane: SettingsSwitch ["tab","shift+tab"],
+        switch_pane: SettingsSwitch ["tab"],
         previous: Decrease ["left"],
         next: Increase ["right"],
         close: SettingsClose [","],

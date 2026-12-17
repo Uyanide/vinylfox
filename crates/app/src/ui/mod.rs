@@ -762,13 +762,7 @@ impl Ui {
             }
             None => {}
         }
-        let mut notices = page_area;
-        if matches!(self.overlay, Some(Overlay::Settings(_))) {
-            let offset = notices.height / 2;
-            notices.y += offset;
-            notices.height -= offset;
-        }
-        self.notices.draw(frame, notices, self.theme, &mut self.targets);
+        self.notices.draw(frame, page_area, self.theme, &mut self.targets);
     }
 }
 

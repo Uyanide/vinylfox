@@ -781,7 +781,7 @@ mod tests {
     }
 }
 
-pub const SAVE_FAILED: &str = "设置未保存, 请检查配置文件和写入权限";
+pub const SAVE_FAILED: &str = "设置保存失败, 原因见日志";
 pub mod settings {
     use crate::config::{REPLAYGAIN_DB_RANGE, ReplayGainMode, SYSTEM, Setting, Value};
     use crate::consts::LOG_ENV_VAR;
