@@ -1,0 +1,77 @@
+use config::{REPLAYGAIN_DB_RANGE, ReplayGainMode, Setting, Value};
+
+pub const CATEGORIES: [&str; 4] = ["播放", "曲库", "界面", "日志"];
+pub const PENDING: &str = "重启后生效";
+pub const LIVE: &str = "即时生效";
+pub const EDIT: &str = "编辑";
+pub const SWITCH: &str = "切换";
+pub const ADJUST: &str = "调整";
+pub const CANCEL: &str = "取消";
+pub const EMPTY: &str = "列表为空";
+pub const PROMPT: &str = "输入 › ";
+pub const DEVICES_FAILED: &str = "无法读取输出设备列表";
+pub const INVALID_ROOT: &str = "请输入绝对路径或以 ~/ 开头的目录";
+pub const INVALID_SEPARATOR: &str = "分隔符不能为空";
+pub fn info(key: Setting) -> (&'static str, &'static str) {
+    use Setting::*;
+    match key {
+        Device => ("输出设备", "选择播放设备。指定设备不可用时，使用系统默认设备。"),
+        Mode => ("响度均衡", "按单曲或专辑标签调整音量。"),
+        Preamp => ("预增益", "在响度均衡的基础上调整音量。"),
+        Untagged => ("无标签增益", "用于没有响度标签的曲目。"),
+        Roots => ("曲库目录", "递归扫描这些目录。移除目录会更新曲库，保留磁盘上的文件。"),
+        Separators => {
+            ("艺人分隔符", "按列表顺序匹配，保留首尾空格。保存后重新拆分艺人和专辑艺人。")
+        }
+        Accent => ("强调色", "选择终端调色板中用于突出显示的颜色。"),
+        Spectrum => ("频谱", "在播放页显示实时频谱。关闭可减少终端重绘。"),
+        Level => ("日志级别", "记录所选级别及更严重的事件。"),
+    }
+}
+/// A list entry; separators are quoted, as their spaces count.
+pub fn entry(key: Setting, entry: &str) -> String {
+    match key {
+        Setting::Separators => format!("「{entry}」"),
+        _ => entry.into(),
+    }
+}
+pub fn value(key: Setting, v: &Value) -> String {
+    match v {
+        Value::Device(None) => "跟随系统默认".into(),
+        Value::Device(Some(id)) => id.clone(),
+        Value::Mode(ReplayGainMode::Track) => "单曲".into(),
+        Value::Mode(ReplayGainMode::Album) => "专辑".into(),
+        Value::Mode(ReplayGainMode::Off) => "关闭".into(),
+        // Shown as the config writes them.
+        Value::Level(level) => level.as_str().into(),
+        Value::Gain(db) => format!("{db} dB"),
+        Value::Index(n) => n.to_string(),
+        Value::Toggle(true) => "开启".into(),
+        Value::Toggle(false) => "关闭".into(),
+        Value::List(items) if items.is_empty() => "无".into(),
+        Value::List(items) => items.iter().map(|s| entry(key, s)).collect::<Vec<_>>().join("  "),
+    }
+}
+pub fn range(key: Setting, log_override: Option<&str>) -> String {
+    match key {
+        Setting::Preamp | Setting::Untagged => {
+            format!("{} 至 {} dB", REPLAYGAIN_DB_RANGE.start(), REPLAYGAIN_DB_RANGE.end())
+        }
+        Setting::Accent => format!("{} 至 {}", u8::MIN, u8::MAX),
+        Setting::Level if log_override.is_some() => {
+            format!("受 {} 覆盖", log_override.unwrap_or_default())
+        }
+        Setting::Spectrum => "开启 / 关闭".into(),
+        _ => key.choices().iter().map(|v| value(key, v)).collect::<Vec<_>>().join(" / "),
+    }
+}
+pub fn default_value(key: Setting, v: &Value) -> String {
+    let when = if key.restart() { PENDING } else { LIVE };
+    format!("{when}    默认 {}", value(key, v))
+}
+pub fn missing(id: &str) -> String {
+    format!("不可用  {id}")
+}
+pub fn device(name: &str, id: &str) -> String {
+    format!("{name}  {id}")
+}
