@@ -77,13 +77,14 @@ pub fn sync(
 ) -> Result<Option<SyncStats>> {
     let Ok(walk) = scan::walk(roots, stop) else { return Ok(None) };
     let known = store.call(|conn| index::known_files(conn))??;
-    let root_keys = roots.iter().map(|root| index::path_blob(root)).collect::<Result<Vec<_>>>()?;
+    let root_keys =
+        roots.iter().map(|root| store::path::path_blob(root)).collect::<Result<Vec<_>>>()?;
     // A path without a key cannot have indexed rows below it, so nothing needs protecting.
     let unreachable: Vec<_> =
-        walk.unreachable.iter().filter_map(|path| index::path_blob(path).ok()).collect();
+        walk.unreachable.iter().filter_map(|path| store::path::path_blob(path).ok()).collect();
     let mut files = Vec::with_capacity(walk.files.len());
     for file in walk.files {
-        match index::path_blob(&file.path) {
+        match store::path::path_blob(&file.path) {
             Ok(key) => files.push((key, file)),
             Err(err) => tracing::warn!("skipped: {err:#}"),
         }

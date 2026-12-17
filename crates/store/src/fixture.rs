@@ -7,9 +7,10 @@ use provider::{AudioQuality, Codec};
 
 use config::DEFAULT_ARTIST_SEPARATORS;
 use store::filter::*;
-use store::index::{Scanned, path_blob, upsert};
+use store::index::{Scanned, upsert};
 use store::model::TrackMeta;
 use store::model::{FileClass, FoundFile};
+use store::path::path_blob;
 use store::{MIGRATIONS, migrate};
 
 struct Track {

@@ -8,9 +8,9 @@ use anyhow::{Context, Result, bail, ensure};
 use encoding_rs::{Encoding, GB18030};
 use provider::{Gain, ReplayGain};
 
-use super::index::path_blob;
 use super::meta::{TrackMeta, parse_number};
 use super::scan::{FoundFile, SheetFile};
+use store::path::path_blob;
 
 /// CD frames per second, the unit of CUE timestamps.
 const FRAMES_PER_SECOND: u64 = 75;

@@ -11,8 +11,9 @@ use std::time::Duration;
 use provider::{BoxFuture, Error, Input, Playback, Provider, Source};
 use rusqlite::Connection;
 
-use super::index::{Status, blob_path};
+use super::index::Status;
 use store::LOCAL_PROVIDER;
+use store::path::blob_path;
 
 pub struct LocalProvider {
     /// A read-only connection, shared with lookups on the blocking pool.
@@ -91,7 +92,7 @@ mod tests {
 
     /// Row id of `name` (and CUE track `number`) under `root`.
     fn id(store: &StoreHandle, root: &Path, name: &str, number: u32) -> i64 {
-        let path = crate::index::path_blob(&root.join(name)).unwrap();
+        let path = store::path::path_blob(&root.join(name)).unwrap();
         store
             .call(move |conn| {
                 conn.query_row(

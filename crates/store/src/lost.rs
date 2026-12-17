@@ -30,6 +30,7 @@ pub fn relink(conn: &mut Connection, id: i64, to: i64) -> Result<bool> {
         return Ok(false);
     }
     refs::retarget(&tx, &refs::local(id), &refs::local(to))?;
+    crate::release(&tx)?;
     tx.commit()?;
     Ok(true)
 }

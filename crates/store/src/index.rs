@@ -12,6 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_i
 use super::names::{fold, split_artists};
 use crate::model::TrackMeta;
 use crate::model::{FileClass, FoundFile, SheetFile};
+use crate::path::{blob_path, path_blob};
 use crate::refs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -491,7 +492,6 @@ pub fn mtime_ns(mtime: SystemTime) -> i64 {
         .map_or(0, |since| i64::try_from(since.as_nanos()).unwrap_or(i64::MAX))
 }
 
-pub use crate::path::{blob_path, file_stem, path_blob};
 /// The codec stored as `name`; `None` for one this version does not name.
 pub fn codec_by_name(name: &str) -> Option<Codec> {
     use Codec::*;

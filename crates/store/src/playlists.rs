@@ -383,9 +383,10 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
-    use crate::index::{Scanned, path_blob, upsert};
+    use crate::index::{Scanned, upsert};
     use crate::model::TrackMeta;
     use crate::model::{FileClass, FoundFile};
+    use crate::path::path_blob;
     use crate::{MIGRATIONS, migrate};
 
     fn db() -> Connection {

@@ -10,9 +10,9 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 use super::filter::{self, Dimension, FilterSet, Quality, State, Value};
-use super::index::{blob_path, path_blob};
 use super::search::SearchIndex;
 use store::browse;
+use store::path::{blob_path, path_blob};
 
 #[derive(Debug, Default)]
 pub struct Catalog {

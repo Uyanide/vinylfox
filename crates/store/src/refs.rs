@@ -176,7 +176,7 @@ pub fn info(
     TrackInfo { title, artists, album, duration }
 }
 
-/// Points every reference to `from` at `to`, then releases what `from` kept.
+/// Points every reference to `from` at `to`; what `from` kept stays until a release.
 pub fn retarget(tx: &Transaction<'_>, from: &TrackRef, to: &TrackRef) -> Result<()> {
     let Some(old) = find(tx, from)? else { return Ok(()) };
     match find(tx, to)? {
@@ -203,8 +203,9 @@ pub fn retarget(tx: &Transaction<'_>, from: &TrackRef, to: &TrackRef) -> Result<
             )?;
         }
     }
-    crate::release(tx)
+    Ok(())
 }
+
 /// Deletes refs nothing points at.
 pub fn drop_dangling(tx: &Transaction<'_>) -> Result<()> {
     // A NULL in a `NOT IN` list makes it match nothing, so nullable columns skip theirs.
