@@ -4,6 +4,9 @@ set -euo pipefail
 CLAUDE_PROJECT_DIR=$(realpath "$(dirname "$0")/..")
 export CLAUDE_PROJECT_DIR
 hooks="$CLAUDE_PROJECT_DIR/.claude/hooks"
+if [[ $1 == session-start ]]; then
+    exec "$hooks/docs-index.sh"
+fi
 input=$(cat)
 
 if [[ $(jq -r .tool_name <<<"$input") == Bash ]]; then
