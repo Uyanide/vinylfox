@@ -117,6 +117,10 @@ struct Supervisor {
     retry_at: Instant,
     /// A rebuild failed since the loss; later failures log quietly.
     failing: bool,
+    /// The stream ended with its default device: WASAPI never moves a stream to the next.
+    ///
+    /// Kept until the change under check settles; a rebuild would restart the check.
+    ended: bool,
 }
 
 impl Supervisor {
@@ -135,6 +139,7 @@ impl Supervisor {
             refresh_at: now,
             retry_at: now,
             failing: false,
+            ended: false,
         }
     }
 
@@ -163,6 +168,10 @@ impl Supervisor {
             ErrorKind::DeviceChanged => {
                 self.watch.changed(Instant::now(), self.consumed());
             }
+            ErrorKind::StreamInvalidated if self.target.device.is_none() => {
+                self.watch.changed(Instant::now(), self.consumed());
+                self.ended = true;
+            }
             ErrorKind::DeviceNotAvailable
             | ErrorKind::StreamInvalidated
             | ErrorKind::HostUnavailable => self.lose(message, self.consumed()),
@@ -189,12 +198,16 @@ impl Supervisor {
         // A failed listing would make every device look gone; the next poll lists again.
         let Some(listed) = self.listed_ids() else { return };
         match self.watch.check(listed, now) {
-            Check::Pending => {}
+            Check::Pending => return,
             Check::Switched => tracing::info!("default output device switched, following"),
             Check::Vanished { ids, consumed } => {
-                // The stream already follows the new default; only playback stops.
+                // The stream follows the new default; only playback stops.
                 self.pause(format!("{} went away", ids.join(", ")), consumed);
             }
+        }
+        if std::mem::take(&mut self.ended) {
+            self.stream = None;
+            self.retry_at = now;
         }
     }
 
@@ -234,6 +247,7 @@ impl Supervisor {
     fn lose(&mut self, why: String, consumed: u64) {
         self.pause(why, consumed);
         self.stream = None;
+        self.ended = false;
         self.watch.cancel();
         self.target.device = None;
         self.retry_at = Instant::now() + REBUILD_DELAY;
@@ -302,7 +316,8 @@ impl Supervisor {
     }
 }
 
-/// Tells a switch of the default device from its removal: cpal reports both as `DeviceChanged`.
+/// Tells a switch of the default device from its removal: cpal reports both alike, as
+/// `DeviceChanged` where the stream moves along and `StreamInvalidated` where it ends.
 ///
 /// A device that leaves the list within `DEVICE_SETTLE` of the change counts as removed; the
 /// list lags the change, so it is polled for that long.
