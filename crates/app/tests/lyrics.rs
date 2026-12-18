@@ -2,7 +2,7 @@ mod common;
 
 use common::{CHUNK, Library, Rig, app_fixture};
 use crossterm::event::KeyCode;
-use lyrics::lookup::{Cancellation, Chain, Source, Status};
+use lyrics::lookup::{Cancellation, Chain, Prepared, Source, State, Status};
 use playback::session::Session;
 use provider::{
     BoxFuture, Error, LyricAnswer, LyricCandidate, LyricDocument, LyricsSearch, TrackInfo,
@@ -81,10 +81,15 @@ fn choose_adjust_restore_offline_and_reload() {
     let service = Arc::new(Service::default());
     let source = Source::Service { id: "test", name: "test", search: service.clone() };
     let chain = Chain::new(library.store(), vec![source]);
-    let run = |online, reload| {
-        runtime.block_on(chain.run(&track, online, reload, Cancellation::default()))
+    let run_on = |chain: &Chain, online, reload| {
+        let mut prepared = Prepared::default();
+        let cancel = Cancellation::default();
+        let result =
+            runtime.block_on(chain.run(&track, online, reload, cancel, |p| prepared = p.clone()));
+        (prepared, result)
     };
-    let result = run(true, false);
+    let run = |online, reload| run_on(&chain, online, reload);
+    let (prepared, result) = run(true, false);
     let timeline = result.timeline.as_ref().unwrap();
     assert_eq!(&*timeline.groups()[0].lines[0], "wrong");
     let config = config::Config::default();
@@ -100,7 +105,7 @@ fn choose_adjust_restore_offline_and_reload() {
         rows: None,
         total: None,
         lyrics: Some((timeline, Some(0))),
-        lyric_state: Some((&result, 0)),
+        lyric_state: Some(State { result: &result, prepared: Some(&prepared), offset: 0 }),
         position: rig.player.player().position(),
     };
     let key = |ui: &mut Ui, code: KeyCode| ui.key(code.into(), &view, Instant::now());
@@ -158,24 +163,26 @@ fn choose_adjust_restore_offline_and_reload() {
     save(key(&mut ui, KeyCode::Char('(')));
     let before = service.0.load(Ordering::Relaxed);
     let offline = Chain::new(library.store(), vec![]);
-    let restored = runtime.block_on(offline.run(&track, false, false, Cancellation::default()));
-    assert_eq!(restored.settings.offset, 100);
+    let (stored, restored) = run_on(&offline, false, false);
+    assert_eq!(stored.settings.offset, 100);
     assert_eq!(&*restored.timeline.as_ref().unwrap().groups()[0].lines[0], "correct");
-    let restore = |ui: &mut Ui, result: &lyrics::lookup::ResultSet| {
-        let current = View { lyric_state: Some((result, result.settings.offset)), ..view };
+    let restore = |ui: &mut Ui, (prepared, result): &(Prepared, lyrics::lookup::ResultSet)| {
+        let offset = prepared.settings.offset;
+        let state = State { result, prepared: Some(prepared), offset };
+        let current = View { lyric_state: Some(state), ..view };
         ui.key(KeyCode::Char('y').into(), &current, Instant::now());
         save(ui.key(KeyCode::Enter.into(), &current, Instant::now()))
     };
-    let cleared = restore(&mut ui, &restored);
+    let cleared = restore(&mut ui, &(stored, restored));
     assert_eq!(cleared, Default::default());
-    assert_eq!(run(false, false).status, Status::Found);
+    assert_eq!(run(false, false).1.status, Status::Found);
     assert_eq!(service.0.load(Ordering::Relaxed), before);
-    assert_eq!(run(true, true).status, Status::Found);
+    assert_eq!(run(true, true).1.status, Status::Found);
     assert_eq!(service.0.load(Ordering::Relaxed), before + 1);
     key(&mut ui, KeyCode::Char('y'));
     save(key(&mut ui, KeyCode::Enter));
     let hidden = run(true, false);
-    assert_eq!(hidden.status, Status::Hidden);
+    assert_eq!(hidden.1.status, Status::Hidden);
     assert_eq!(restore(&mut ui, &hidden), Default::default());
     assert_eq!(service.0.load(Ordering::Relaxed), before + 1);
 }

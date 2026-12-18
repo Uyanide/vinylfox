@@ -39,8 +39,7 @@ enum Read {
 pub struct Lookup {
     jobs: Sender<Read>,
     latest: Arc<Latest>,
-    pub runtime: Handle,
-    pub lyrics: Option<lyrics::lookup::Chain>,
+    runtime: Handle,
     tx: Sender<AppEvent>,
 }
 
@@ -59,7 +58,7 @@ impl Lookup {
     ) -> std::io::Result<(Self, Worker)> {
         let (jobs, rx) = mpsc::channel();
         let latest = Arc::new(Latest::default());
-        let lookup = Self { lyrics: None, jobs, latest: latest.clone(), runtime, tx: tx.clone() };
+        let lookup = Self { jobs, latest: latest.clone(), runtime, tx: tx.clone() };
         let worker = Worker::spawn("reader", move || {
             for job in rx {
                 if latest.stopped.load(Ordering::Relaxed) {

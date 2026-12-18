@@ -2,6 +2,7 @@
 
 use crate::{Timeline, matcher, timeline};
 use provider::{LyricAnswer, LyricCandidate, LyricsSearch, Provider, TrackInfo, TrackRef};
+use rusqlite::Connection;
 use std::{
     sync::{
         Arc,
@@ -11,7 +12,7 @@ use std::{
 };
 use store::{
     StoreHandle,
-    lyrics::{self as db, Cached, Override, Pin},
+    lyrics::{self as db, Cached, Choice, Override, Pin},
 };
 use tokio::sync::{Semaphore, oneshot};
 
@@ -44,6 +45,39 @@ impl Source {
     }
 }
 
+/// One source asked one way: for the track's own documents, or by its metadata.
+#[derive(Clone, Copy)]
+pub struct Step<'a> {
+    pub source: &'a Source,
+    pub own: bool,
+}
+
+impl Step<'_> {
+    /// Every step but the local provider's own files asks a service, so only those are
+    /// cached and only those run while online lyrics are off.
+    pub fn remote(self) -> bool {
+        !self.own || self.source.id() != store::LOCAL_PROVIDER
+    }
+
+    fn key(self, track: &TrackRef, info: &TrackInfo) -> Vec<u8> {
+        let source = self.source.id();
+        if self.own {
+            serde_json::to_vec(&(MATCHER_VERSION, source, "get", &track.id))
+        } else {
+            serde_json::to_vec(&(
+                MATCHER_VERSION,
+                source,
+                "lookup",
+                &info.title,
+                &info.artists,
+                &info.album,
+                info.duration.map(|d| d.as_millis()),
+            ))
+        }
+        .expect("serializable lyric query")
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Status {
     #[default]
@@ -57,24 +91,50 @@ pub enum Status {
     Failed,
 }
 
+/// What the store holds for a track before any source is asked.
+#[derive(Clone, Debug, Default)]
+pub struct Prepared {
+    /// Tags or snapshot, never a display fallback.
+    pub info: TrackInfo,
+    pub settings: Override,
+}
+
 #[derive(Debug, Default)]
 pub struct ResultSet {
     pub status: Status,
     pub timeline: Option<Timeline>,
     pub source: Option<String>,
-    pub settings: Override,
-    pub info: TrackInfo,
 }
 
 impl ResultSet {
-    fn show(&mut self, pin: &Pin) -> bool {
-        self.timeline = pin.document().as_ref().and_then(timeline);
-        if pin.text.is_some() && self.timeline.is_none() {
-            return false;
+    fn of(status: Status) -> Self {
+        Self { status, ..Default::default() }
+    }
+
+    /// `None` for stored text the parser rejects.
+    fn shown(pin: &Pin) -> Option<Self> {
+        let timeline = pin.document().as_ref().and_then(timeline);
+        if pin.text.is_some() && timeline.is_none() {
+            return None;
         }
-        self.source = Some(pin.source.clone());
-        self.status = if self.timeline.is_some() { Status::Found } else { Status::Instrumental };
-        true
+        let status = if timeline.is_some() { Status::Found } else { Status::Instrumental };
+        Some(Self { status, timeline, source: Some(pin.source.clone()) })
+    }
+}
+
+/// The current track's lyrics as the views read them.
+#[derive(Clone, Copy, Debug)]
+pub struct State<'a> {
+    pub result: &'a ResultSet,
+    /// `None` until the store has answered.
+    pub prepared: Option<&'a Prepared>,
+    /// The offset in effect, including edits not yet stored.
+    pub offset: i64,
+}
+
+impl State<'_> {
+    pub fn choice(&self) -> Option<&Choice> {
+        self.prepared.and_then(|p| p.settings.pin.as_ref())
     }
 }
 
@@ -101,21 +161,18 @@ fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64
 }
 
-fn key(source: &str, track: &TrackRef, info: &TrackInfo, own: bool) -> Vec<u8> {
-    if own {
-        serde_json::to_vec(&(MATCHER_VERSION, source, "get", &track.id))
-    } else {
-        serde_json::to_vec(&(
-            MATCHER_VERSION,
-            source,
-            "lookup",
-            &info.title,
-            &info.artists,
-            &info.album,
-            info.duration.map(|d| d.as_millis()),
-        ))
-    }
-    .expect("serializable lyric query")
+/// Runs `job` on the store thread; `None` once the store has stopped.
+async fn ask<R: Send + 'static>(
+    store: &StoreHandle,
+    job: impl FnOnce(&mut Connection) -> R + Send + 'static,
+) -> Option<R> {
+    let (tx, rx) = oneshot::channel();
+    store
+        .submit(move |conn| {
+            let _ = tx.send(job(conn));
+        })
+        .ok()?;
+    rx.await.ok()
 }
 
 pub fn pin(source: &str, id: &str, label: String, answer: LyricAnswer) -> Option<Pin> {
@@ -146,6 +203,12 @@ pub async fn resolve(
     }
 }
 
+enum Reply {
+    /// Several candidates qualify; left to the user and never cached.
+    Ambiguous,
+    Answer(Option<Pin>),
+}
+
 impl Chain {
     pub fn new(store: StoreHandle, sources: Vec<Source>) -> Self {
         Self { sources, store, local: Arc::new(Semaphore::new(1)) }
@@ -165,21 +228,25 @@ impl Chain {
         &'a self,
         track: &TrackRef,
         info: &TrackInfo,
-    ) -> impl Iterator<Item = (&'a Source, bool)> + 'a {
+    ) -> impl Iterator<Item = Step<'a>> + 'a {
         let queryable = crate::queryable(info);
         let provider = track.provider.clone();
-        self.sources.iter().flat_map(move |s| {
-            let own = s.id() == provider && matches!(s, Source::Audio(p) if p.lyrics().is_some());
-            let search = queryable && s.search().is_some();
-            own.then_some((s, true)).into_iter().chain(search.then_some((s, false)))
+        self.sources.iter().flat_map(move |source| {
+            let own = source.id() == provider
+                && matches!(source, Source::Audio(p) if p.lyrics().is_some());
+            let search = queryable && source.search().is_some();
+            [(own, true), (search, false)]
+                .into_iter()
+                .filter_map(move |(take, own)| take.then_some(Step { source, own }))
         })
     }
 
-    pub async fn own(
-        &self,
-        provider: Arc<dyn Provider>,
-        id: String,
-    ) -> Result<LyricAnswer, provider::Error> {
+    /// The documents of an own step's provider for `track_id`.
+    pub async fn own(&self, source: &Source, id: String) -> Result<LyricAnswer, provider::Error> {
+        let Source::Audio(provider) = source else {
+            return Ok(LyricAnswer::Documents(Vec::new()));
+        };
+        let provider = provider.clone();
         let local = provider.id() == store::LOCAL_PROVIDER;
         let get = async move {
             match provider.lyrics() {
@@ -202,126 +269,134 @@ impl Chain {
         }
     }
 
+    async fn prepare(&self, track: &TrackRef) -> Prepared {
+        let target = track.clone();
+        let read = ask(&self.store, move |conn| {
+            (db::load(conn, &target), store::refs::tags(conn, &target))
+        })
+        .await;
+        let Some((settings, info)) = read else { return Prepared::default() };
+        let settings = settings
+            .inspect_err(|err| tracing::warn!(%err, "cannot load lyric preferences"))
+            .unwrap_or_default();
+        let info = info
+            .inspect_err(|err| tracing::warn!(%err, "cannot read lyric query tags"))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        Prepared { info, settings }
+    }
+
+    async fn cached(&self, key: &[u8]) -> Option<Cached> {
+        let key = key.to_vec();
+        match ask(&self.store, move |conn| db::cached(conn, &key, now())).await? {
+            Ok(found) => found,
+            Err(err) => {
+                tracing::warn!(%err, "cannot read lyric cache");
+                None
+            }
+        }
+    }
+
+    async fn forget(&self, keys: Vec<Vec<u8>>) -> bool {
+        let cleared =
+            ask(&self.store, move |conn| keys.iter().try_for_each(|k| db::forget(conn, k))).await;
+        let ok = matches!(cleared, Some(Ok(())));
+        if !ok {
+            tracing::warn!(?cleared, "cannot clear lyric cache");
+        }
+        ok
+    }
+
+    /// The store thread checks `cancel` itself: a queued job can outlive its request.
+    fn remember(&self, key: Vec<u8>, pin: Option<Pin>, cancel: Cancellation) {
+        let _ = self.store.submit(move |conn| {
+            if cancel.active()
+                && let Err(err) = db::cache(conn, &key, pin.as_ref(), now())
+            {
+                tracing::warn!(%err, "cannot cache lyrics");
+            }
+        });
+    }
+
+    async fn query(
+        &self,
+        step: Step<'_>,
+        track: &TrackRef,
+        info: &TrackInfo,
+    ) -> Result<Reply, provider::Error> {
+        let source = step.source;
+        if step.own {
+            let answer = self.own(source, track.id.clone()).await?;
+            return Ok(Reply::Answer(pin(source.id(), "", source.name().into(), answer)));
+        }
+        let Some(search) = source.search() else { return Ok(Reply::Answer(None)) };
+        let list = search.lookup(info).await?;
+        match matcher::select(info, &list) {
+            Err(matcher::Ambiguous) => Ok(Reply::Ambiguous),
+            Ok(None) => Ok(Reply::Answer(None)),
+            Ok(Some(c)) => {
+                let answer = resolve(source, c).await?;
+                Ok(Reply::Answer(pin(source.id(), &c.id, source.name().into(), answer)))
+            }
+        }
+    }
+
+    /// `progress` gets the stored metadata and choice before any source is asked, so the
+    /// offset can be adjusted while a slow service answers.
     pub async fn run(
         &self,
         track: &TrackRef,
         online: bool,
         reload: bool,
         cancel: Cancellation,
+        progress: impl FnOnce(&Prepared),
     ) -> ResultSet {
-        self.run_with(track, online, reload, cancel, |_, _| {}).await
-    }
-
-    /// Publish metadata and the saved offset before a slow service can delay
-    /// the editor or the first adjustment of an existing offset.
-    pub async fn run_with(
-        &self,
-        track: &TrackRef,
-        online: bool,
-        reload: bool,
-        cancel: Cancellation,
-        ready: impl FnOnce(&TrackInfo, i64),
-    ) -> ResultSet {
-        let mut result = ResultSet::default();
-        let (tx, rx) = oneshot::channel();
-        let target = track.clone();
-        let _ = self.store.submit(move |conn| {
-            let _ = tx.send((db::load(conn, &target), store::refs::tags(conn, &target)));
-        });
-        if let Ok((settings, info)) = rx.await {
-            result.info = info.unwrap_or_default().unwrap_or_default();
-            match settings {
-                Ok(settings) => {
-                    let pinned = match &settings.pin {
-                        Some(db::Choice::Pinned(pin)) => result.show(pin),
-                        Some(db::Choice::Hidden) => {
-                            result.status = Status::Hidden;
-                            true
-                        }
-                        None => false,
-                    };
-                    result.settings = settings;
-                    if pinned {
-                        return result;
-                    }
+        let prepared = self.prepare(track).await;
+        progress(&prepared);
+        match &prepared.settings.pin {
+            Some(Choice::Pinned(pin)) => {
+                if let Some(shown) = ResultSet::shown(pin) {
+                    return shown;
                 }
-                Err(err) => tracing::warn!(%err,"cannot load lyric preferences"),
             }
+            Some(Choice::Hidden) => return ResultSet::of(Status::Hidden),
+            None => {}
         }
-        ready(&result.info, result.settings.offset);
-        let mut failed = false;
-        let mut offline = false;
-        let steps: Vec<_> = self.steps(track, &result.info).collect();
+        let info = &prepared.info;
+        let steps: Vec<_> = self.steps(track, info).collect();
         // Clear all matching requests before the first hit can short-circuit lookup.
-        if reload {
-            let keys: Vec<_> = steps
-                .iter()
-                .filter(|(s, own)| !own || s.id() != store::LOCAL_PROVIDER)
-                .map(|(s, own)| key(s.id(), track, &result.info, *own))
-                .collect();
-            let (tx, rx) = oneshot::channel();
-            let _ = self.store.submit(move |conn| {
-                let _ = tx.send(keys.iter().try_for_each(|k| db::forget(conn, k)));
-            });
-            let cleared = rx.await;
-            if !matches!(cleared, Ok(Ok(()))) {
-                tracing::warn!(?cleared, "cannot clear lyric cache");
-                result.status = Status::Failed;
-                return result;
-            }
+        let stale = steps.iter().filter(|s| s.remote()).map(|s| s.key(track, info)).collect();
+        if reload && !self.forget(stale).await {
+            return ResultSet::of(Status::Failed);
         }
-        for (source, own) in steps {
+        let (mut failed, mut offline) = (false, false);
+        for step in steps {
             if !cancel.active() {
                 break;
             }
-            let remote = !own || source.id() != store::LOCAL_PROVIDER;
-            let key = key(source.id(), track, &result.info, own);
-            if remote && !reload {
-                let (tx, rx) = oneshot::channel();
-                let k = key.clone();
-                let _ = self.store.submit(move |conn| {
-                    let _ = tx.send(db::cached(conn, &k, now()));
-                });
-                match rx.await {
-                    Ok(Ok(Some(Cached::Miss))) => continue,
-                    Ok(Ok(Some(Cached::Found(pin)))) => {
-                        if result.show(&pin) {
-                            return result;
+            let key = step.key(track, info);
+            if step.remote() && !reload {
+                match self.cached(&key).await {
+                    Some(Cached::Miss) => continue,
+                    Some(Cached::Found(pin)) => {
+                        if let Some(shown) = ResultSet::shown(&pin) {
+                            return shown;
                         }
-                        let k = key.clone();
-                        let _ = self.store.submit(move |conn| {
-                            let _ = db::forget(conn, &k);
-                        });
+                        let _ = self.forget(vec![key.clone()]).await;
                     }
-                    Ok(Err(err)) => tracing::warn!(%err,"cannot read lyric cache"),
-                    _ => {}
+                    None => {}
                 }
             }
-            if remote && !online {
+            if step.remote() && !online {
                 offline = true;
                 continue;
             }
-            let answer = if own {
-                let Source::Audio(p) = source else { unreachable!() };
-                self.own(p.clone(), track.id.clone())
-                    .await
-                    .map(|a| pin(source.id(), "", source.name().into(), a))
-            } else {
-                match source.search().unwrap().lookup(&result.info).await {
-                    Err(e) => Err(e),
-                    Ok(list) => match matcher::select(&result.info, &list) {
-                        Err(_) => continue,
-                        Ok(None) => Ok(None),
-                        Ok(Some(c)) => resolve(source, c)
-                            .await
-                            .map(|a| pin(source.id(), &c.id, source.name().into(), a)),
-                    },
-                }
-            };
-            let answer = match answer {
-                Ok(value) => value,
+            let pin = match self.query(step, track, info).await {
+                Ok(Reply::Answer(pin)) => pin,
+                Ok(Reply::Ambiguous) => continue,
                 Err(err) => {
-                    tracing::warn!(%err,source=source.id(),"lyric lookup failed");
+                    tracing::warn!(%err, source = step.source.id(), "lyric lookup failed");
                     failed = true;
                     continue;
                 }
@@ -329,29 +404,21 @@ impl Chain {
             if !cancel.active() {
                 break;
             }
-            let found = answer.as_ref().is_some_and(|p| result.show(p));
-            if remote {
-                let token = cancel.clone();
-                let _ = self.store.submit(move |conn| {
-                    if token.active()
-                        && let Err(err) = db::cache(conn, &key, answer.as_ref(), now())
-                    {
-                        tracing::warn!(%err,"cannot cache lyrics");
-                    }
-                });
+            let shown = pin.as_ref().and_then(ResultSet::shown);
+            if step.remote() {
+                self.remember(key, pin, cancel.clone());
             }
-            if found {
-                return result;
+            if let Some(shown) = shown {
+                return shown;
             }
         }
-        result.status = if failed {
+        ResultSet::of(if failed {
             Status::Failed
         } else if offline {
             Status::Offline
         } else {
             Status::Missing
-        };
-        result
+        })
     }
 }
 
@@ -440,9 +507,9 @@ mod tests {
         let fake = Fake { cancel: Some(cancel.clone()), ..Default::default() };
         let chain = Chain::new(store.handle(), vec![Source::Audio(Arc::new(fake))]);
         let track = store::refs::local(1);
-        chain.run(&track, true, true, cancel).await;
+        chain.run(&track, true, true, cancel, |_| {}).await;
         assert_eq!(
-            chain.run(&track, false, false, Cancellation::default()).await.status,
+            chain.run(&track, false, false, Cancellation::default(), |_| {}).await.status,
             Status::Offline
         );
         store.close();
@@ -465,21 +532,25 @@ mod tests {
         let preferred = chain.configured(Some(&["other".into(), "local".into()]));
         fake.local.store(true, Ordering::Relaxed);
         assert_eq!(
-            preferred.run(&track, true, false, Cancellation::default()).await.source.as_deref(),
+            preferred
+                .run(&track, true, false, Cancellation::default(), |_| {})
+                .await
+                .source
+                .as_deref(),
             Some("other")
         );
         let disabled = chain.configured(Some(&[]));
         assert_eq!(
-            disabled.run(&track, true, false, Cancellation::default()).await.status,
+            disabled.run(&track, true, false, Cancellation::default(), |_| {}).await.status,
             Status::Missing
         );
         assert_eq!(
-            chain.run(&track, true, true, Cancellation::default()).await.source.as_deref(),
+            chain.run(&track, true, true, Cancellation::default(), |_| {}).await.source.as_deref(),
             Some("local")
         );
         let remote = chain.configured(Some(&["other".into()]));
         assert_eq!(
-            remote.run(&track, false, false, Cancellation::default()).await.status,
+            remote.run(&track, false, false, Cancellation::default(), |_| {}).await.status,
             Status::Offline
         );
         assert_eq!(fake.calls.load(Ordering::Relaxed), 1);
@@ -494,7 +565,7 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let chain = Chain::new(store.handle(), vec![Source::Audio(fake.clone())]);
         let track = store::refs::local(1);
-        let run = |online| chain.run(&track, online, false, Cancellation::default());
+        let run = |online| chain.run(&track, online, false, Cancellation::default(), |_| {});
         assert_eq!(run(false).await.status, Status::Offline);
         assert_eq!(run(true).await.status, Status::Found);
         assert_eq!(run(false).await.status, Status::Found);

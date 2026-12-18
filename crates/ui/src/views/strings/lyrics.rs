@@ -1,4 +1,4 @@
-use lyrics::lookup::{ResultSet, Status};
+use lyrics::lookup::{State, Status};
 use provider::TrackInfo;
 
 pub const INTERLUDE: &str = "♫";
@@ -83,9 +83,10 @@ pub fn label(source: &str, info: &TrackInfo) -> String {
             .join(super::SEPARATOR),
     )
 }
-pub fn status(result: &ResultSet, ms: i64, name: Option<&str>) -> [(&'static str, String); 3] {
+pub fn status(state: State, name: Option<&str>) -> [(&'static str, String); 3] {
     use store::lyrics::Choice;
-    let mode = match &result.settings.pin {
+    let (result, ms) = (state.result, state.offset);
+    let mode = match state.choice() {
         Some(Choice::Hidden) => "手动隐藏",
         Some(Choice::Pinned(_)) => "手动指定",
         None => AUTO,

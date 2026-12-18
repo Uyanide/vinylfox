@@ -1,16 +1,18 @@
 //! Follow the committed pick and cancel work that cannot update it.
 
-use crate::{action::Commands, event::AppEvent, reader::Lookup};
+use crate::{action::Commands, event::AppEvent};
 use lyrics::{
     Timeline,
-    lookup::{Cancellation, ResultSet, Status},
+    lookup::{Cancellation, Chain, Prepared, ResultSet, State, Status},
 };
 use provider::TrackRef;
 use std::{sync::mpsc::Sender, time::Duration};
-use tokio::task::JoinHandle;
+use tokio::{runtime::Handle, task::JoinHandle};
 
 #[derive(Default)]
 pub struct Lyrics {
+    /// Absent where no lookup can run, as in tests of the event loop.
+    services: Option<(Chain, Handle)>,
     track: Option<TrackRef>,
     seq: u64,
     task: Option<JoinHandle<()>>,
@@ -18,6 +20,8 @@ pub struct Lyrics {
     pending: bool,
     config: config::LyricsConfig,
     reload: bool,
+    /// The track's tags and stored choice; saved edits keep the choice current.
+    prepared: Option<Prepared>,
     result: ResultSet,
     current: Option<usize>,
     offset: i64,
@@ -27,7 +31,13 @@ pub struct Lyrics {
 pub struct Reply {
     seq: u64,
     track: TrackRef,
-    result: ResultSet,
+    update: Update,
+}
+
+#[derive(Debug)]
+enum Update {
+    Prepared(Prepared),
+    Done(ResultSet),
 }
 
 impl Drop for Lyrics {
@@ -37,6 +47,10 @@ impl Drop for Lyrics {
 }
 
 impl Lyrics {
+    pub fn attach(&mut self, chain: Chain, runtime: Handle) {
+        self.services = Some((chain, runtime));
+    }
+
     fn stop(&mut self) {
         self.cancel.cancel();
         if let Some(task) = self.task.take() {
@@ -45,6 +59,7 @@ impl Lyrics {
         self.seq += 1;
     }
 
+    /// Looks up again; the shown timeline stays until the new result replaces it.
     fn request(&mut self) {
         self.stop();
         self.pending = self.track.is_some();
@@ -72,6 +87,7 @@ impl Lyrics {
         let current = current.filter(|_| self.config.enabled);
         if current != self.track.as_ref() {
             self.track = current.cloned();
+            self.prepared = None;
             self.result = ResultSet::default();
             self.current = None;
             self.reload = false;
@@ -79,37 +95,32 @@ impl Lyrics {
         }
     }
 
-    pub fn refresh(&mut self, current: Option<&TrackRef>, lookup: &Lookup, tx: &Sender<AppEvent>) {
+    pub fn refresh(&mut self, current: Option<&TrackRef>, tx: &Sender<AppEvent>) {
         self.follow(current);
         if !std::mem::take(&mut self.pending) {
             return;
         }
         let Some(track) = self.track.clone() else { return };
-        let Some(chain) = &lookup.lyrics else { return };
+        let Some((chain, runtime)) = &self.services else { return };
         let chain = chain.configured(self.config.sources.as_deref());
-        let seq = self.seq;
-        let tx = tx.clone();
-        let online = self.config.online;
+        let (seq, tx, online) = (self.seq, tx.clone(), self.config.online);
         let reload = std::mem::take(&mut self.reload);
         self.cancel = Cancellation::default();
         let cancel = self.cancel.clone();
-        self.task = Some(lookup.runtime.spawn(async move {
+        self.task = Some(runtime.spawn(async move {
+            let send = |update| {
+                let _ = tx.send(AppEvent::Lyrics(Box::new(Reply {
+                    seq,
+                    track: track.clone(),
+                    update,
+                })));
+            };
             let result = chain
-                .run_with(&track, online, reload, cancel, |info, offset| {
-                    let result = ResultSet {
-                        status: Status::Loading,
-                        info: info.clone(),
-                        settings: store::lyrics::Override { offset, pin: None },
-                        ..Default::default()
-                    };
-                    let _ = tx.send(AppEvent::Lyrics(Box::new(Reply {
-                        seq,
-                        track: track.clone(),
-                        result,
-                    })));
+                .run(&track, online, reload, cancel, |prepared| {
+                    send(Update::Prepared(prepared.clone()));
                 })
                 .await;
-            let _ = tx.send(AppEvent::Lyrics(Box::new(Reply { seq, track, result })));
+            send(Update::Done(result));
         }));
     }
 
@@ -117,14 +128,18 @@ impl Lyrics {
         if reply.seq != self.seq || Some(&reply.track) != self.track.as_ref() {
             return false;
         }
-        let mut result = reply.result;
-        if result.status == Status::Loading {
-            result.timeline = self.result.timeline.take();
-        } else if self.result.status == Status::Loading {
-            // An offset edit can commit while the network request is pending.
-            result.settings.offset = self.result.settings.offset;
+        match reply.update {
+            Update::Prepared(prepared) => {
+                self.result.status = Status::Loading;
+                match &mut self.prepared {
+                    // Saved edits keep the known choice current; a store read queued before
+                    // the last edit committed would bring back the old one.
+                    Some(known) => known.info = prepared.info,
+                    None => self.prepared = Some(prepared),
+                }
+            }
+            Update::Done(result) => self.result = result,
         }
-        self.result = result;
         true
     }
 
@@ -132,18 +147,21 @@ impl Lyrics {
         if self.track.as_ref() != Some(&track) {
             return;
         }
-        if settings.pin != self.result.settings.pin || self.result.status == Status::Preparing {
+        let Some(prepared) = &mut self.prepared else {
+            // The running lookup may have read the store before this edit; read again.
+            self.request();
+            return;
+        };
+        let chosen = prepared.settings.pin != settings.pin;
+        prepared.settings = settings;
+        if chosen {
             self.request();
         }
-        self.result.settings = settings;
     }
 
     pub fn tick(&mut self, position: Option<Duration>, commands: &Commands) -> bool {
-        self.offset = self
-            .track
-            .as_ref()
-            .and_then(|t| commands.offset(t))
-            .unwrap_or(self.result.settings.offset);
+        let stored = self.prepared.as_ref().map_or(0, |p| p.settings.offset);
+        self.offset = self.track.as_ref().and_then(|t| commands.offset(t)).unwrap_or(stored);
         let next = self.result.timeline.as_ref().and_then(|t| t.current(position, self.offset));
         let changed = next != self.current;
         self.current = next;
@@ -151,14 +169,15 @@ impl Lyrics {
     }
 
     pub fn reload(&mut self) {
-        if self.result.settings.pin.is_none() {
+        if self.prepared.as_ref().is_none_or(|p| p.settings.pin.is_none()) {
             self.reload = true;
             self.request();
         }
     }
 
-    pub fn state(&self) -> Option<(&ResultSet, i64)> {
-        self.track.as_ref().map(|_| (&self.result, self.offset))
+    pub fn state(&self) -> Option<State<'_>> {
+        self.track.as_ref()?;
+        Some(State { result: &self.result, prepared: self.prepared.as_ref(), offset: self.offset })
     }
 
     pub fn view(&self) -> Option<(&Timeline, Option<usize>)> {
@@ -192,7 +211,11 @@ mod tests {
         let mut state = Lyrics::default();
         let track = store::refs::local(1);
         state.follow(Some(&track));
-        let reply = Reply { seq: state.seq, track: track.clone(), result: ResultSet::default() };
+        let reply = Reply {
+            seq: state.seq,
+            track: track.clone(),
+            update: Update::Done(ResultSet::default()),
+        };
         state.result.timeline = lyrics::parse("[0:00]line", None);
         let task = runtime.spawn(std::future::pending());
         let handle = task.abort_handle();
@@ -220,10 +243,10 @@ mod tests {
         let reply = |seq| Reply {
             seq,
             track: a.clone(),
-            result: ResultSet {
+            update: Update::Done(ResultSet {
                 timeline: lyrics::parse("[0:00]a\n[0:00.1]b", None),
                 ..Default::default()
-            },
+            }),
         };
         state.follow(Some(&a));
         let old = reply(state.seq);

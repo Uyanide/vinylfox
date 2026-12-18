@@ -49,7 +49,7 @@ impl Model {
         }
         let current = session.player().queue().current();
         let current = current.map(|pick| &pick.track);
-        self.lyrics.refresh(current, lookup, tx);
+        self.lyrics.refresh(current, tx);
         if current != self.asked.as_ref() {
             self.details_retry = None;
             self.details_seq += 1;

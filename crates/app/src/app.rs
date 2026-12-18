@@ -10,6 +10,10 @@ use config::{Config, PlaybackConfig};
 use engine::{Engine, OutputConfig};
 use library::Library;
 use library::local::LocalProvider;
+use lyrics::{
+    lookup::{Chain, Source},
+    lrclib,
+};
 use playback::player::{self, Player, PlayerEvent, Providers};
 use playback::session::{Restore, Session};
 use provider::Provider;
@@ -19,7 +23,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use store::{self, Store, StoreHandle};
-use tokio::runtime::Runtime;
+use tokio::runtime::{Handle, Runtime};
 use ui::notice::Tone;
 use ui::{self, Outcome, Ui, View};
 
@@ -98,22 +102,9 @@ pub fn run(
             &providers,
         );
 
-        let (mut lookup, worker) =
+        let (lookup, worker) =
             Lookup::spawn(store::open_reader(db)?, names, runtime.handle().clone(), tx.clone())?;
-        use lyrics::{
-            lookup::{Chain, Source},
-            lrclib,
-        };
-        let mut sources = vec![Source::Audio(local)];
-        match crate::http::client() {
-            Ok(client) => sources.push(Source::Service {
-                id: lrclib::ID,
-                name: lrclib::NAME,
-                search: Arc::new(lrclib::Lrclib::new(client)),
-            }),
-            Err(err) => tracing::warn!(%err,"cannot initialize lyric service"),
-        }
-        lookup.lyrics = Some(Chain::new(store.handle(), sources));
+        let lyrics = (lyric_chain(store.handle(), local), runtime.handle().clone());
         reader = Some(worker);
         let handle = store.handle();
         let mut last_frame = None;
@@ -124,7 +115,7 @@ pub fn run(
             (&tx, &rx),
             active,
             (&library, &handle, &mut commands),
-            &lookup,
+            (&lookup, Some(lyrics)),
         )
     })();
     let quitting = Instant::now();
@@ -190,6 +181,20 @@ fn start_playback(
     Session::from_saved(player, store.handle(), saved)
 }
 
+/// Lyric sources in default priority: the track's own provider, then metadata services.
+fn lyric_chain(store: StoreHandle, local: Arc<dyn Provider>) -> Chain {
+    let mut sources = vec![Source::Audio(local)];
+    match crate::http::client() {
+        Ok(client) => sources.push(Source::Service {
+            id: lrclib::ID,
+            name: lrclib::NAME,
+            search: Arc::new(lrclib::Lrclib::new(client)),
+        }),
+        Err(err) => tracing::warn!(%err, "cannot initialize lyric service"),
+    }
+    Chain::new(store, sources)
+}
+
 fn event_loop(
     mut draw: impl FnMut(&mut Ui, &View, Instant) -> Result<()>,
     ui: &mut Ui,
@@ -197,13 +202,14 @@ fn event_loop(
     (tx, rx): (&Sender<AppEvent>, &Receiver<AppEvent>),
     session: &mut Session,
     (library, store, commands): (&Library, &StoreHandle, &mut Commands),
-    lookup: &Lookup,
+    (lookup, lyrics): (&Lookup, Option<(Chain, Handle)>),
 ) -> Result<QuitReason> {
     let mut dirty = true;
     let mut next_frame = Instant::now();
     let mut model = crate::model::Model::default();
-    if let Some(chain) = lookup.lyrics.clone() {
-        ui.enable_lyrics(chain, lookup.runtime.clone());
+    if let Some((chain, runtime)) = lyrics {
+        ui.enable_lyrics(chain.clone(), runtime.clone());
+        model.lyrics.attach(chain, runtime);
     }
     let mut shown_second = None;
     let mut device_seq = 0;
@@ -625,7 +631,7 @@ mod tests {
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut commands),
-            &lookup,
+            (&lookup, None),
         );
         assert!(commands.busy());
         assert!(draws >= 6);

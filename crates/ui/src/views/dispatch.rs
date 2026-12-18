@@ -202,8 +202,8 @@ impl Ui {
                 if session.relinking() {
                     return Outcome::Ignored;
                 }
-                let Some((result, ms)) = view.lyric_state else { return Outcome::Ignored };
-                if result.status == lyrics::lookup::Status::Preparing {
+                let Some(state) = view.lyric_state else { return Outcome::Ignored };
+                if state.prepared.is_none() {
                     self.notify(strings::LOADING.into(), Tone::Plain, now);
                     return Outcome::Redraw;
                 }
@@ -212,7 +212,8 @@ impl Ui {
                 } else {
                     -LYRICS_OFFSET_STEP
                 };
-                let ms = ms
+                let ms = state
+                    .offset
                     .saturating_add(step)
                     .clamp(*LYRICS_OFFSET_RANGE.start(), *LYRICS_OFFSET_RANGE.end());
                 self.notices.offset(ms, now);

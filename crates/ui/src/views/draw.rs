@@ -30,7 +30,8 @@ impl Ui {
             let page_area = chrome::play(frame, area, view.config, self.theme, &mut self.targets);
             let block = Block { now: &playing, keys: Some(&view.config.keymap), theme: self.theme };
             let spectrum = self.spectrum.is_some() && playing.playback;
-            let empty = view.lyric_state.and_then(|(r, _)| strings::lyrics::empty(r.status));
+            let empty =
+                view.lyric_state.and_then(|state| strings::lyrics::empty(state.result.status));
             let areas =
                 play::layout(page_area, spectrum, view.lyrics.is_some() || empty.is_some(), |w| {
                     block.rows(w)

@@ -34,12 +34,28 @@ enum Switch {
 fn switches(view: &View) -> &'static [Switch] {
     use Switch::*;
     match view.lyric_state {
-        Some((result, _)) if result.status != Status::Preparing => match result.settings.pin {
+        Some(state) if state.result.status != Status::Preparing => match state.choice() {
             None => &[Hide],
             Some(Choice::Hidden) => &[Restore],
             Some(Choice::Pinned(_)) => &[Restore, Hide],
         },
         _ => &[],
+    }
+}
+
+/// One selectable row: the switches first, then each group's candidates.
+enum Entry<'a> {
+    Switch(Switch),
+    Candidate(&'a Source, &'a Row),
+}
+
+impl<'a> Entry<'a> {
+    fn label(&self) -> &'a str {
+        match self {
+            Self::Switch(Switch::Restore) => s::RESTORE,
+            Self::Switch(Switch::Hide) => s::HIDE,
+            Self::Candidate(_, row) => &row.label,
+        }
     }
 }
 
@@ -105,6 +121,25 @@ impl Group {
     }
 }
 
+fn documents(name: &str, answer: LyricAnswer) -> Vec<Row> {
+    let LyricAnswer::Documents(docs) = answer else { return Vec::new() };
+    docs.into_iter()
+        .enumerate()
+        .filter_map(|(n, doc)| {
+            let timeline = lyrics::timeline(&doc)?;
+            let preview = timeline.groups().iter().find_map(|g| g.lines.first())?;
+            let label = s::local(name, n + 1, &text::fit(preview, PREVIEW_WIDTH));
+            let candidate = LyricCandidate {
+                id: doc.id.clone(),
+                info: doc.info.clone(),
+                matched: false,
+                inline: Some(LyricAnswer::Documents(vec![doc])),
+            };
+            Some(Row { label, candidate })
+        })
+        .collect()
+}
+
 fn candidates(source: &Source, list: Vec<LyricCandidate>) -> Vec<Row> {
     list.into_iter()
         .filter_map(|candidate| {
@@ -166,43 +201,20 @@ impl Picker {
         self.groups.clear();
         self.list = List::default();
         self.query = None;
-        for (source, own) in self.chain.steps(&self.track, info) {
-            if !self.online && (!own || source.id() != store::LOCAL_PROVIDER) {
+        for step in self.chain.steps(&self.track, info) {
+            if !self.online && step.remote() {
                 continue;
             }
-            if own {
-                let Source::Audio(p) = source else { unreachable!() };
-                let (chain, p, id) = (self.chain.clone(), p.clone(), self.track.id.clone());
-                let task = Task::new(&self.runtime, async move {
-                    let name = p.name();
-                    let answer = chain.own(p, id).await?;
-                    let LyricAnswer::Documents(docs) = answer else { return Ok(Vec::new()) };
-                    Ok(docs
-                        .into_iter()
-                        .enumerate()
-                        .filter_map(|(n, doc)| {
-                            let timeline = lyrics::timeline(&doc)?;
-                            let preview = timeline.groups().iter().find_map(|g| g.lines.first())?;
-                            let label = s::local(name, n + 1, &text::fit(preview, PREVIEW_WIDTH));
-                            let candidate = LyricCandidate {
-                                id: doc.id.clone(),
-                                info: doc.info.clone(),
-                                matched: false,
-                                inline: Some(LyricAnswer::Documents(vec![doc])),
-                            };
-                            Some(Row { label, candidate })
-                        })
-                        .collect())
-                });
-                self.groups.push(Group::new(source.clone(), task));
-            } else {
-                let (s, info) = (source.clone(), info.clone());
-                let task = Task::new(&self.runtime, async move {
-                    let list = s.search().unwrap().lookup(&info).await?;
-                    Ok(candidates(&s, list))
-                });
-                self.groups.push(Group::new(source.clone(), task));
-            }
+            let (chain, source, own) = (self.chain.clone(), step.source.clone(), step.own);
+            let (id, info) = (self.track.id.clone(), info.clone());
+            let task = Task::new(&self.runtime, async move {
+                if own {
+                    return Ok(documents(source.name(), chain.own(&source, id).await?));
+                }
+                let Some(search) = source.search() else { return Ok(Vec::new()) };
+                Ok(candidates(&source, search.lookup(&info).await?))
+            });
+            self.groups.push(Group::new(step.source.clone(), task));
         }
     }
 
@@ -222,6 +234,15 @@ impl Picker {
         });
         self.groups = vec![Group::new(source, task)];
         self.list = List::default();
+    }
+
+    fn entries(&self) -> impl Iterator<Item = Entry<'_>> {
+        let switches = self.switches.iter().map(|&switch| Entry::Switch(switch));
+        let rows = self
+            .groups
+            .iter()
+            .flat_map(|g| g.rows.iter().map(move |row| Entry::Candidate(&g.source, row)));
+        switches.chain(rows)
     }
 
     pub fn paste(&mut self, text: &str) -> bool {
@@ -280,21 +301,19 @@ impl Picker {
             }
             Action::LyricsReload => return Outcome::ReloadLyrics,
             Action::Confirm if !self.editing => {
-                let at = self.list.selected();
-                if let Some(switch) = self.switches.get(at) {
-                    let pin = match switch {
-                        Switch::Restore => None,
-                        Switch::Hide => Some(Choice::Hidden),
-                    };
-                    return Outcome::Run(Command::Lyrics(self.track.clone(), Edit::Choose(pin)));
-                }
-                let Some((source, row)) = self
-                    .groups
-                    .iter()
-                    .flat_map(|g| g.rows.iter().map(|r| (&g.source, r)))
-                    .nth(at - self.switches.len())
-                else {
-                    return Outcome::Ignored;
+                let (source, row) = match self.entries().nth(self.list.selected()) {
+                    None => return Outcome::Ignored,
+                    Some(Entry::Switch(switch)) => {
+                        let pin = match switch {
+                            Switch::Restore => None,
+                            Switch::Hide => Some(Choice::Hidden),
+                        };
+                        return Outcome::Run(Command::Lyrics(
+                            self.track.clone(),
+                            Edit::Choose(pin),
+                        ));
+                    }
+                    Some(Entry::Candidate(source, row)) => (source, row),
                 };
                 let (source, candidate, label) =
                     (source.clone(), row.candidate.clone(), row.label.clone());
@@ -308,8 +327,7 @@ impl Picker {
                 }));
             }
             _ => {
-                let count =
-                    self.switches.len() + self.groups.iter().map(|g| g.rows.len()).sum::<usize>();
+                let count = self.entries().count();
                 if !self.list.act(action, count, |_| true) {
                     return Outcome::Ignored;
                 }
@@ -325,18 +343,21 @@ impl Picker {
         {
             return Outcome::Close;
         }
-        let Some((result, _)) = view.lyric_state else { return Outcome::Close };
+        let Some(state) = view.lyric_state else { return Outcome::Close };
+        let info = state.prepared.map(|p| &p.info);
         let next = switches(view);
         let mut dirty = self.switches != next;
         if dirty {
             self.switches = next;
             self.list = List::default();
         }
-        if !self.started && result.status != Status::Preparing {
+        if !self.started
+            && let Some(info) = info.filter(|_| state.result.status != Status::Preparing)
+        {
             if self.input.text().is_empty() && !self.editing {
-                self.input.paste(&s::seed(&result.info));
+                self.input.paste(&s::seed(info));
             }
-            self.automatic(&result.info);
+            self.automatic(info);
             dirty = true;
         }
         let mut first = self.switches.len();
@@ -372,7 +393,8 @@ impl Picker {
         targets: &mut Targets,
     ) {
         let keys = &view.config.keymap;
-        let Some((result, ms)) = view.lyric_state else { return };
+        let Some(state) = view.lyric_state else { return };
+        let result = state.result;
         let mut hints = Vec::new();
         if self.editing {
             hints.push(Hint::new(input::fixed_key(input::SUBMIT_KEY), strings::SUBMIT_SEARCH));
@@ -413,7 +435,12 @@ impl Picker {
             theme,
             targets,
         );
-        let info = view.details.and_then(|d| d.info.as_ref()).unwrap_or(&result.info);
+        let fallback = TrackInfo::default();
+        let info = view
+            .details
+            .and_then(|d| d.info.as_ref())
+            .or(state.prepared.map(|p| &p.info))
+            .unwrap_or(&fallback);
         let name = self
             .chain
             .sources
@@ -429,7 +456,7 @@ impl Picker {
             }
         };
         line(Line::styled(text::fit(&s::track(info), width), theme.title()));
-        for (label, value) in s::status(result, ms, name) {
+        for (label, value) in s::status(state, name) {
             let room = width.saturating_sub(text::width(label) as u16 + GAP);
             line(Line::from(vec![
                 Span::styled(label, theme.text()),
@@ -456,25 +483,18 @@ impl Picker {
             line(Line::styled(note, theme.text()));
         }
         targets.add(inner, Target::Pane(Pane::Lyrics));
-        let labels = self
-            .groups
-            .iter()
-            .flat_map(|g| g.rows.iter().map(|r| r.label.as_str()))
-            .collect::<Vec<_>>();
-        let count = self.switches.len() + labels.len();
+        let count = self.entries().count();
         let range = self.list.window(count, usize::from(inner.height.saturating_sub(1 + SPACING)));
+        let labels: Vec<&str> = self.entries().map(|e| e.label()).collect();
+        let switches = self.switches.len();
         let mut row = |area: Rect, at: usize, label: &str| {
             targets.add(area, Target::Row(Pane::Lyrics, at));
             let style = if at == self.list.selected() { theme.selected() } else { theme.text() };
             frame.render_widget(Line::styled(text::fit(label, area.width), style), area);
         };
         let mut y = inner.y;
-        for at in range.clone().take_while(|&i| i < self.switches.len()) {
-            let label = match self.switches[at] {
-                Switch::Restore => s::RESTORE,
-                Switch::Hide => s::HIDE,
-            };
-            row(Rect { y, height: 1, ..inner }, at, label);
+        for at in range.clone().take_while(|&i| i < switches) {
+            row(Rect { y, height: 1, ..inner }, at, labels[at]);
             y += 1;
         }
         if y != inner.y {
@@ -483,8 +503,8 @@ impl Picker {
         let header = self.query.as_deref().map(s::query).unwrap_or_else(|| s::LOOKUP.into());
         let header_area = Rect { y, height: 1, ..inner };
         y += 1;
-        for at in range.filter(|&i| i >= self.switches.len()) {
-            row(Rect { y, height: 1, ..inner }, at, labels[at - self.switches.len()]);
+        for at in range.filter(|&i| i >= switches) {
+            row(Rect { y, height: 1, ..inner }, at, labels[at]);
             y += 1;
         }
         frame.render_widget(

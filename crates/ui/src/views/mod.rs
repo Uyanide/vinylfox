@@ -102,7 +102,7 @@ pub struct View<'a> {
     pub details: Option<&'a Details>,
     pub position: Option<std::time::Duration>,
     pub lyrics: Option<(&'a lyrics::Timeline, Option<usize>)>,
-    pub lyric_state: Option<(&'a lyrics::lookup::ResultSet, i64)>,
+    pub lyric_state: Option<lyrics::lookup::State<'a>>,
     /// Rows of listed tracks looked up so far.
     pub rows: Option<&'a Rows>,
     /// The queue's source's total length, once summed for its current entries.
