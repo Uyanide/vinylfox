@@ -78,6 +78,7 @@ fn available(action: Action, lyrics_enabled: bool) -> bool {
 static NO_ROWS: std::sync::LazyLock<Rows> = std::sync::LazyLock::new(Rows::default);
 
 pub use crate::views::local::Request as FilterRequest;
+pub use crate::views::play::{CoverPlace, MAX_COVER_ROWS};
 pub use crate::views::playlists::{EntriesRead, Request as PlaylistsRequest};
 
 /// What an input did: a key, a click, a paste.
@@ -85,6 +86,7 @@ pub use crate::views::playlists::{EntriesRead, Request as PlaylistsRequest};
 pub enum Outcome {
     Ignored,
     Redraw,
+    Repaint,
     Quit,
     Run(Command),
     Save(Setting, Value),
@@ -107,6 +109,15 @@ pub struct View<'a> {
     pub rows: Option<&'a Rows>,
     /// The queue's source's total length, once summed for its current entries.
     pub total: Option<Total>,
+    pub cover: CoverArt,
+}
+
+/// The current track's artwork as far as the frame needs it; the image itself is drawn
+/// outside the UI, into the slot `Ui::cover` gives.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CoverArt {
+    /// An image is encoded for the slot and can be drawn.
+    pub shown: bool,
 }
 
 pub struct Ui {
@@ -126,6 +137,7 @@ pub struct Ui {
     clicks: Clicks,
     /// The track playing when the progress bar was pressed; the seek on release is for it.
     seeking: Option<TrackRef>,
+    cover: CoverPlace,
     live_bitrate: LiveBitrate,
     queue: QueuePage,
     search: search::Search,
@@ -210,6 +222,7 @@ impl Ui {
             targets: Targets::default(),
             clicks: Clicks::default(),
             seeking: None,
+            cover: CoverPlace::default(),
             live_bitrate: LiveBitrate::default(),
             queue: QueuePage::default(),
             search: search::Search::new(providers),

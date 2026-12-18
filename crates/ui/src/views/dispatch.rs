@@ -159,6 +159,7 @@ impl Ui {
             Action::PagePlaylists => self.show(Page::Playlists),
             Action::PageLocal => self.show(Page::Local),
             Action::Quit => Outcome::Quit,
+            Action::Redraw => Outcome::Repaint,
             Action::Settings => {
                 let sources = self
                     .lyric_services

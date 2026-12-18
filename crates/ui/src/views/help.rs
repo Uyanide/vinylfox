@@ -132,7 +132,7 @@ impl Help {
         footer.push_span(Span::raw(" ".repeat(GAP.into())));
         footer.push_span(Span::styled(path, theme.detail()));
         let rect = area.inner(OVERLAY_MARGIN);
-        let inner = overlay::window(frame, rect, strings::HELP_TITLE, footer, theme);
+        let inner = overlay::window(frame, rect, strings::HELP_TITLE, footer, theme, pointer);
         hints.take_pointer(frame, overlay::footer_at(rect), None, theme, pointer);
 
         let mut table = inner;

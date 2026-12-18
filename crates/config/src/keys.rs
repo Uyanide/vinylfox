@@ -77,6 +77,7 @@ table! {
         page_playlists: PagePlaylists ["4"],
         page_local: PageLocal ["5"],
         quit: Quit ["q"],
+        redraw: Redraw ["ctrl+l"],
         help: Help ["?"],
         settings: Settings [","],
         play_pause: PlayPause ["p"],

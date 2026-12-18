@@ -131,6 +131,9 @@ impl Clicks {
 
 #[derive(Debug, Default)]
 pub struct Targets {
+    /// Windows drawn over the page this frame, which what is drawn after the frame (the cover
+    /// image) has to leave clear.
+    windows: Vec<Rect>,
     /// In drawing order; a later one lies on top, and `None` hides what lies under it.
     drawn: Vec<(Rect, Option<Target>)>,
     /// Where the pointer was last seen, if over the terminal.
@@ -144,6 +147,7 @@ pub struct Targets {
 impl Targets {
     /// Starts a frame; `inert` while what is drawn until `cover` lies under an overlay.
     pub fn clear(&mut self, inert: bool) {
+        self.windows.clear();
         self.drawn.clear();
         self.inert = inert;
     }
@@ -157,6 +161,17 @@ impl Targets {
     pub fn cover(&mut self, area: Rect) {
         self.drawn.push((area, None));
         self.inert = false;
+    }
+
+    /// Records a window drawn over the page: it hides what lies under it, from the pointer
+    /// and from the cover image.
+    pub fn window(&mut self, area: Rect) {
+        self.windows.push(area);
+        self.cover(area);
+    }
+
+    pub fn windows(&self) -> &[Rect] {
+        &self.windows
     }
 
     /// The topmost target at `at`, with the area it was drawn in.

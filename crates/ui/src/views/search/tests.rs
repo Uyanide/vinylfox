@@ -838,5 +838,6 @@ fn empty(config: &config::Config) -> View<'_> {
         lyric_state: None,
         rows: None,
         total: None,
+        cover: Default::default(),
     }
 }

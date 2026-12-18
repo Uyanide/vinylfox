@@ -12,6 +12,7 @@ pub fn action(action: Action) -> &'static str {
         Action::PagePlaylists => "歌单页",
         Action::PageLocal => "本地页",
         Action::Quit => QUIT,
+        Action::Redraw => "清屏重绘",
         Action::Help => "帮助",
         Action::Settings => "设置",
         Action::SettingsSwitch => "切换窗格",

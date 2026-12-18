@@ -107,6 +107,7 @@ fn choose_adjust_restore_offline_and_reload() {
         lyrics: Some((timeline, Some(0))),
         lyric_state: Some(State { result: &result, prepared: Some(&prepared), offset: 0 }),
         position: rig.player.player().position(),
+        cover: Default::default(),
     };
     let key = |ui: &mut Ui, code: KeyCode| ui.key(code.into(), &view, Instant::now());
     let wait = |ui: &mut Ui| {

@@ -38,6 +38,7 @@ pub fn info(key: Setting) -> (&'static str, &'static str) {
         ),
         LyricsEnabled => ("启用歌词", "关闭后停止查找和显示歌词，保留缓存、单曲选择和时间偏移。"),
         Online => ("在线歌词", "开启后会向歌词服务发送曲目标签和时长。关闭后仍可使用缓存。"),
+        Cover => ("封面", "在播放页和侧栏显示专辑封面。"),
         Spectrum => ("频谱", "在播放页显示实时频谱。关闭可减少终端重绘。"),
         Graphics => ("图像协议", "选择终端显示封面的方式。auto 在启动时探测。"),
         Background => ("背景色", "auto 读取终端背景色。dark 按黑色处理，light 按白色处理。"),
@@ -82,9 +83,11 @@ pub fn range(key: Setting, log_override: Option<&str>) -> String {
         Setting::Level if log_override.is_some() => {
             format!("受 {} 覆盖", log_override.unwrap_or_default())
         }
-        Setting::Spectrum | Setting::Translation | Setting::LyricsEnabled | Setting::Online => {
-            "开启 / 关闭".into()
-        }
+        Setting::Cover
+        | Setting::Spectrum
+        | Setting::Translation
+        | Setting::LyricsEnabled
+        | Setting::Online => "开启 / 关闭".into(),
         _ => key.choices().iter().map(|v| value(key, v)).collect::<Vec<_>>().join(" / "),
     }
 }

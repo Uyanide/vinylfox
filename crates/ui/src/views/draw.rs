@@ -3,6 +3,11 @@
 use super::*;
 
 impl Ui {
+    /// Where this frame places the cover, and the windows drawn over the page.
+    pub fn cover(&self) -> (CoverPlace, &[Rect]) {
+        (self.cover, self.targets.windows())
+    }
+
     /// Whether the page moves on its own and needs frames at the animation rate: the
     /// spectrum, while it is drawn, while playing and until its bars are down.
     pub fn animating(&self, view: &View) -> bool {
@@ -15,6 +20,7 @@ impl Ui {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, view: &View, now: Instant) {
+        self.cover = CoverPlace::default();
         self.targets.clear(self.overlay.is_some());
         if let Some(bars) = &mut self.spectrum {
             bars.shown = false;
@@ -32,10 +38,14 @@ impl Ui {
             let spectrum = self.spectrum.is_some() && playing.playback;
             let empty =
                 view.lyric_state.and_then(|state| strings::lyrics::empty(state.result.status));
-            let areas =
-                play::layout(page_area, spectrum, view.lyrics.is_some() || empty.is_some(), |w| {
-                    block.rows(w)
-                });
+            let areas = play::layout(
+                page_area,
+                spectrum,
+                view.lyrics.is_some() || empty.is_some(),
+                view.config.ui.cover,
+                |w| block.rows(w),
+            );
+            self.cover = areas.cover;
             if view.lyrics.is_none()
                 && let (Some(rect), Some(message)) = (areas.lyrics, empty)
             {
@@ -74,7 +84,14 @@ impl Ui {
                 let inner = chrome::card(frame, card, self.theme);
                 let block = Block { now: &playing, keys: None, theme: self.theme };
                 let inner = inner.inner(Margin::new(CONTENT_INSET, 0));
-                let areas = play::card(inner, view.lyrics.is_some(), |w| block.rows(w));
+                let areas = play::card(
+                    inner,
+                    view.lyrics.is_some(),
+                    view.config.ui.cover,
+                    view.cover.shown,
+                    |w| block.rows(w),
+                );
+                self.cover = areas.cover;
                 block.draw(frame, areas.block, &mut self.targets);
                 words::draw(
                     frame,

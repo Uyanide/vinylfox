@@ -4,6 +4,7 @@ pub mod action;
 mod app;
 mod cli;
 mod consts;
+mod cover;
 mod event;
 mod http;
 mod logging;

@@ -218,6 +218,7 @@ mod tests {
             lyric_state: None,
             rows: None,
             total: None,
+            cover: Default::default(),
         };
         let local: std::sync::Arc<dyn provider::Provider> = std::sync::Arc::new(
             library::local::LocalProvider::new(store::open(":memory:".as_ref()).unwrap()),

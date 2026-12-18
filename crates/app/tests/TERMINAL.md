@@ -28,3 +28,21 @@ These use a simulated outer terminal on a Linux PTY. It answers the kitty query,
 | PTY with kitty and sixel replies | Kitty / 11x22 / 18,52,86 | Kitty / 11x22 / 18,52,86 |
 
 Withhold all replies for a second. Expect Halfblocks and black, then check that the first normal quit key works. Repeat with replies delayed by 1.03 seconds. Characters inside the kitty and background replies must not trigger actions.
+
+## Cover rendering
+
+Use a fresh library with four playable tracks long enough to pause. Give the first two identical cover bytes, the third a landscape image and the fourth no art. For example, copy untagged audio into three directories and place a cover.jpg in each of the first two directories. Disable online lyrics. Start at 150 columns by 42 rows.
+
+Run these checks once per supported protocol below. Set `terminal.graphics` and restart for each run. Confirm the selected protocol in the log.
+
+1. Play the first track, pause, then visit Local and Play. Both show a centered cover. Advance to the second track. The cover stays in place without flashing. Skip rapidly among tracks and stop on the third. The landscape image fits with its aspect intact. On the fourth, Play leaves the square blank.
+2. With the third track paused, make the window narrower and shorter, then restore it. Check the image fits at each size and returns after the slot disappears. Press `ctrl+l` and check that the screen clears and the cover returns. In tmux repeat after reattaching from a new terminal.
+3. On Play, open and close Help. Trigger a notice over the image, e.g. adjust the lyric offset with `)` on a track with timed lyrics in a narrow window. Check the overlap against the table during and after the notice. Help on Local leaves the separate card visible.
+4. Toggle 封面 in Settings. On a narrow Play page with stacked lyrics, disabling it makes more room for lyrics. Re-enable it while paused and check the same image returns without a track change.
+
+| graphics | Expected while a window overlaps |
+| --- | --- |
+| `kitty` | Only covered cells disappear. Closing the window restores the placeholders. |
+| `sixel` | The entire image disappears and returns when clear. |
+| `iterm2` | The entire image disappears and returns when clear. |
+| `halfblocks` | Only covered cells disappear. Repeat with `terminal.colors` set to `truecolor`, `256` and `16`. Expect RGB, indexed colors and a blank slot respectively. |

@@ -2,6 +2,7 @@
 
 use crate::action::Commands;
 use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
+use crate::cover::Cover;
 use crate::event::{self, AppEvent, QuitReason};
 use crate::reader::Lookup;
 use crate::terminal;
@@ -77,6 +78,7 @@ pub fn run(
     let mut session = None;
     let mut input = None;
     let mut reader = None;
+    let mut artwork = None;
     let mut terminal = None;
     let result = (|| {
         let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
@@ -112,15 +114,24 @@ pub fn run(
         let lyrics = (lyric_chain(store.handle(), local), runtime.handle().clone());
         reader = Some(worker);
         let handle = store.handle();
+        let (cover, worker) =
+            Cover::spawn(capabilities, providers, runtime.handle().clone(), tx.clone())?;
+        artwork = Some(worker);
         let mut last_frame = None;
         event_loop(
-            |ui, view, now| terminal::draw(tui, &mut last_frame, |frame| ui.draw(frame, view, now)),
+            |ui, view, now, cover, repaint| {
+                terminal::draw(tui, &mut last_frame, repaint, |frame| {
+                    ui.draw(frame, view, now);
+                    let (place, windows) = ui.cover();
+                    cover.draw(frame.buffer_mut(), place, windows);
+                })
+            },
             &mut ui,
             (config, config_file),
             (&tx, &rx),
             active,
             (&library, &handle, &mut commands),
-            (&lookup, Some(lyrics)),
+            (&lookup, Some(lyrics), cover),
         )
     })();
     let quitting = Instant::now();
@@ -140,6 +151,9 @@ pub fn run(
     thread.finish(deadline);
     if let Some(reader) = reader {
         reader.finish(deadline);
+    }
+    if let Some(worker) = artwork {
+        worker.finish(deadline);
     }
     // Dropping the player stops the engine.
     drop(session.map(Session::shutdown));
@@ -201,17 +215,18 @@ fn lyric_chain(store: StoreHandle, local: Arc<dyn Provider>) -> Chain {
 }
 
 fn event_loop(
-    mut draw: impl FnMut(&mut Ui, &View, Instant) -> Result<()>,
+    mut draw: impl FnMut(&mut Ui, &View, Instant, &mut Cover, bool) -> Result<()>,
     ui: &mut Ui,
     (mut config, config_file): (Config, &Path),
     (tx, rx): (&Sender<AppEvent>, &Receiver<AppEvent>),
     session: &mut Session,
     (library, store, commands): (&Library, &StoreHandle, &mut Commands),
-    (lookup, lyrics): (&Lookup, Option<(Chain, Handle)>),
+    (lookup, lyrics, mut cover): (&Lookup, Option<(Chain, Handle)>, Cover),
 ) -> Result<QuitReason> {
     let mut dirty = true;
     let mut next_frame = Instant::now();
     let mut model = crate::model::Model::default();
+    let mut repaint = false;
     if let Some((chain, runtime)) = lyrics {
         ui.enable_lyrics(chain.clone(), runtime.clone());
         model.lyrics.attach(chain, runtime);
@@ -224,10 +239,10 @@ fn event_loop(
         commands.dispatch(session, store, tx, now);
         dirty |= model.rows.retry_due(now);
         model.lyrics.configure(&config.lyrics);
-        model.refresh(session, lookup, tx, now);
+        model.refresh(session, lookup, &mut cover, tx, now);
         model.position = session.player().position();
         dirty |= model.lyrics.tick(model.position, commands);
-        match ui.poll_lyrics(&model.view(&config, config_file, session)) {
+        match ui.poll_lyrics(&model.view(&config, config_file, session, &cover)) {
             Outcome::Run(command) => {
                 commands.run(command, session, library, ui);
                 dirty = true;
@@ -238,7 +253,7 @@ fn event_loop(
         let second = model.position.map(|at| at.as_secs());
         dirty |= second != shown_second;
         let animating = {
-            let view = model.view(&config, config_file, session);
+            let view = model.view(&config, config_file, session, &cover);
             ui.animating(&view)
         };
         let now = Instant::now();
@@ -247,8 +262,11 @@ fn event_loop(
             for request in ui.search_requests(now) {
                 lookup.search(request);
             }
-            let view = model.view(&config, config_file, session);
-            if let Err(err) = draw(ui, &view, now) {
+            let view = model.view(&config, config_file, session, &cover);
+            if repaint {
+                cover.repaint();
+            }
+            if let Err(err) = draw(ui, &view, now, &mut cover, std::mem::take(&mut repaint)) {
                 break Err(err);
             }
             let wanted = model.rows.ask(ui.take_wanted());
@@ -283,7 +301,11 @@ fn event_loop(
             dirty = true;
         }
         match event {
-            Ok(AppEvent::Resize) => dirty = true,
+            Ok(AppEvent::Resize) => {
+                repaint = true;
+                dirty = true;
+            }
+            Ok(AppEvent::Cover(reply)) => dirty |= cover.receive(reply),
             Ok(AppEvent::Stored(reply)) => {
                 match commands.complete(*reply, session, Some(ui), now) {
                     Ok(effects) => {
@@ -365,7 +387,7 @@ fn event_loop(
                 dirty = true;
             }
             Ok(AppEvent::Key(_) | AppEvent::Mouse(_)) => {
-                let view = model.view(&config, config_file, session);
+                let view = model.view(&config, config_file, session, &cover);
                 let outcome = match event {
                     Ok(AppEvent::Key(key)) => ui.key(key, &view, now),
                     Ok(AppEvent::Mouse(mouse)) => ui.mouse(mouse, &view, now),
@@ -399,6 +421,10 @@ fn event_loop(
                             ui,
                             now,
                         );
+                        dirty = true;
+                    }
+                    Outcome::Repaint => {
+                        repaint = true;
                         dirty = true;
                     }
                     Outcome::Quit => break Ok(QuitReason::Key),
@@ -625,7 +651,7 @@ mod tests {
         blocked.recv()?;
         let mut draws = 0;
         let result = event_loop(
-            |ui, _, now| {
+            |ui, _, now, _, _| {
                 draws += 1;
                 // The next loop tick must expire this notice even with a write in flight.
                 ui.notify("expired".into(), Tone::Plain, now - Duration::from_secs(60));
@@ -636,7 +662,7 @@ mod tests {
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut commands),
-            (&lookup, None),
+            (&lookup, None, Cover::default()),
         );
         assert!(commands.busy());
         assert!(draws >= 6);

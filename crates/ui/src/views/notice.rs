@@ -98,7 +98,7 @@ impl Notices {
             let block =
                 Block::bordered().border_style(border).padding(Padding::horizontal(POPUP_PADDING));
             frame.render_widget(Clear, rect);
-            targets.cover(rect);
+            targets.window(rect);
             frame.render_widget(Paragraph::new(line).block(block), rect);
             y += HEIGHT;
         }

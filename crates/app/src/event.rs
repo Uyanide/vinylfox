@@ -32,6 +32,7 @@ pub enum AppEvent {
     Paste(String),
     /// Size is read at draw time.
     Resize,
+    Cover(crate::cover::Reply),
     Quit(QuitReason),
     /// The library changed; carries what searching and browsing read of it.
     LibraryChanged {

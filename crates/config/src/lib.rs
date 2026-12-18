@@ -54,12 +54,14 @@ pub struct UiConfig {
     pub accent: u8,
     /// Spectrum on the Play page; off spares slow terminals and remote links its redraws.
     pub spectrum: bool,
+    /// Cover art on the Play page and the now-playing card, in the terminal's best graphics.
+    pub cover: bool,
     pub lyrics_translation: bool,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
-        Self { accent: DEFAULT_ACCENT, spectrum: true, lyrics_translation: true }
+        Self { accent: DEFAULT_ACCENT, spectrum: true, cover: true, lyrics_translation: true }
     }
 }
 

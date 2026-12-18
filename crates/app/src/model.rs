@@ -38,6 +38,7 @@ impl Model {
         &mut self,
         session: &Session,
         lookup: &Lookup,
+        cover: &mut crate::cover::Cover,
         tx: &Sender<AppEvent>,
         now: Instant,
     ) {
@@ -50,6 +51,7 @@ impl Model {
         let current = session.player().queue().current();
         let current = current.map(|pick| &pick.track);
         self.lyrics.refresh(current, tx);
+        cover.refresh(current);
         if current != self.asked.as_ref() {
             self.details_retry = None;
             self.details_seq += 1;
@@ -117,6 +119,7 @@ impl Model {
         config: &'a Config,
         config_file: &'a Path,
         session: &'a Session,
+        cover: &crate::cover::Cover,
     ) -> View<'a> {
         let current = session.player().queue().current().map(|p| &p.track);
         let shown = self
@@ -138,6 +141,7 @@ impl Model {
             lyric_state: self.lyrics.state(),
             rows: Some(&self.rows),
             total: duration,
+            cover: cover.art(),
         }
     }
 }

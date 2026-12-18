@@ -60,10 +60,18 @@ pub fn enter() -> Result<Tui> {
 pub fn draw(
     tui: &mut Tui,
     last: &mut Option<Buffer>,
+    repaint: bool,
     render: impl FnOnce(&mut Frame),
 ) -> Result<()> {
     if !ACTIVE.load(Ordering::SeqCst) {
         return Ok(());
+    }
+    if repaint {
+        // Fullscreen resize clears both the screen and the diff baseline. Terminal::clear
+        // queries the cursor position, racing the input thread for the reply.
+        let size = tui.size()?;
+        tui.resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))?;
+        *last = None;
     }
     let completed = tui.draw(|frame| {
         render(frame);

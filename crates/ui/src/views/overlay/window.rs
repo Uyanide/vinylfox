@@ -51,7 +51,7 @@ pub(super) fn hinted(
 ) -> Rect {
     let room = footer_room(rect);
     let hints = chrome::fitting(hints, room, theme, true);
-    let inner = window(frame, rect, title, hints.line(), theme);
+    let inner = window(frame, rect, title, hints.line(), theme, pointer);
     hints.take_pointer(frame, footer_at(rect), None, theme, pointer);
     inner
 }
@@ -88,9 +88,11 @@ pub fn window(
     title: &str,
     footer: Line<'static>,
     theme: Theme,
+    pointer: &mut Targets,
 ) -> Rect {
     let block = Block::bordered().border_style(theme.popup_border());
     let inner = block.inner(window).inner(Margin::new(CONTENT_INSET, 0));
+    pointer.window(window);
     frame.render_widget(Clear, window);
     frame.render_widget(block, window);
     let title = chrome::padded(vec![Span::raw(title.to_owned())]).style(theme.heading());
