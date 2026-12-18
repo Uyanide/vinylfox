@@ -4351,6 +4351,7 @@ dependencies = [
  "vinylfox-store",
  "vinylfox-text",
  "walkdir",
+ "windows 0.62.2",
 ]
 
 [[package]]

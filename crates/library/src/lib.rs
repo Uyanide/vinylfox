@@ -75,6 +75,7 @@ pub fn sync(
     separators: &[String],
     stop: &AtomicBool,
 ) -> Result<Option<SyncStats>> {
+    let roots = &roots.iter().map(|root| scan::spelled(root)).collect::<Vec<_>>();
     let Ok(walk) = scan::walk(roots, stop) else { return Ok(None) };
     let known = store.call(|conn| index::known_files(conn))??;
     let root_keys =

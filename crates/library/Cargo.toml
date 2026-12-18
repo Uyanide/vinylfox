@@ -26,6 +26,9 @@ encoding_rs.workspace = true
 walkdir.workspace = true
 tracing.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
 [dev-dependencies]
 lyrics.workspace = true
 store = { workspace = true, features = ["test-support"] }
