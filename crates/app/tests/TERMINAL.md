@@ -1,5 +1,7 @@
 # Terminal probe checks
 
+Linux under niri: `scripts/terminal-matrix` runs the Linux rows and the cover checks, saving screenshots and `results.md` to `target/terminal-matrix/`. The steps below cover the rest.
+
 1. Build with `cargo build -p vinylfox`. Use a fresh data directory and an empty config file. Run `target/debug/vinylfox --config FILE --data-dir DIR` with `VINYLFOX_LOG` unset.
 2. Quit with `q`. Read the `terminal probe` line in `DIR/log/latest.log` before the next run. Record the terminal version, `graphics`, `cell` (width x height in pixels), `background` (RGB), `colors` and `fallback`.
 3. Repeat in a fresh tmux session started from the same terminal. Check `tmux=true`. The picker enables passthrough for the pane. Compare with the direct run at the same font size. An explicit pane background takes precedence inside tmux.
@@ -8,15 +10,21 @@
 
 Record each run as protocol / cell / RGB. Use a fresh session per emulator to avoid stale environment variables. For Windows Terminal, run the tmux check in WSL.
 
+Linux rows: niri 26.04, 11 pt, output scale 1, tmux 3.8a. "Also": other protocols that work when forced.
+
 | Terminal | Direct | In tmux | Check |
 | --- | --- | --- | --- |
-| Kitty | | | Kitty with a cell reply |
-| Ghostty | | | Kitty takes precedence over sixel |
+| Kitty 0.51.1 (Linux) | Kitty / 9x20 / 29,31,33 | Kitty / 9x20 / 29,31,33 | Kitty with a cell reply |
+| Kitty (macOS) | | | Kitty with a cell reply |
+| Ghostty 1.4.0 (Linux) | Kitty / 9x20 / 29,31,33 | Kitty / 9x20 / 29,31,33 | Kitty takes precedence over sixel |
+| Ghostty (macOS) | | | Kitty takes precedence over sixel |
 | iTerm2 | | | No automatic Kitty selection with the iTerm2 session hints |
-| WezTerm | | | Kitty and sixel excluded with WEZTERM_EXECUTABLE |
-| Konsole | | | Kitty and sixel excluded with KONSOLE_VERSION |
-| foot | | | Sixel when advertised with a cell size |
-| Alacritty | | | Halfblocks without a graphics protocol |
+| WezTerm 20260716 | Iterm2 / 9x20 / 29,31,33 | Iterm2 / 9x20 / 29,31,33 | Kitty and sixel excluded with WEZTERM_EXECUTABLE. Also: sixel |
+| Konsole 26.12.0 | Halfblocks / 9x20 / 0,0,0 | Halfblocks / 9x20 / 0,0,0 | Kitty and sixel excluded with KONSOLE_VERSION. Also: sixel, iTerm2 |
+| foot 1.28.0 | Sixel / 9x20 / 29,31,33 | Sixel / 9x20 / 29,31,33 | Sixel when advertised with a cell size |
+| Rio 0.5.32 | Kitty / 8x16 / 29,31,33 | Kitty / 8x16 / 29,31,33 | Kitty with a cell reply. Also: sixel, iTerm2 |
+| xterm 414 | Sixel / 9x20 / 29,31,33 | Sixel / 9x20 / 29,31,33 | Sixel with `-ti vt340 -fa monospace` (without `-fa` CJK shows as boxes). 16 colors under `TERM=xterm` |
+| Alacritty 0.17.0 | Halfblocks / 9x20 / 0,0,0 | Halfblocks / 9x20 / 0,0,0 | Halfblocks. No `CSI 16 t` reply, so the OSC 11 reply is dropped: background black |
 | Windows Terminal | | | Truecolor with WT_SESSION |
 
 ## Reproducible reference readings

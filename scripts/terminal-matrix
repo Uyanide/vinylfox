@@ -1,0 +1,516 @@
+#!/usr/bin/env python3
+"""Screenshot the cover and probe checks in real terminal emulators under niri.
+
+    scripts/terminal-matrix [--terminals kitty,foot] [--cases auto-dark,sixel] [--out DIR]
+
+Writes DIR/<terminal>/<case>/<scene>.png, a contact sheet per run and DIR/results.md.
+Emulators, player and library use fresh configs; keys go in through a PTY relay.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import termios
+import time
+import tty
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+APP_ID = "dev.terminal.matrix"
+TITLE = "terminal-matrix"
+# Large enough for Play's cover beside the lyrics at a typical cell size.
+WINDOW = (1500, 950)
+FONT_PT = 11
+THEMES = {
+    "dark": ("#1d1f21", "#c5c8c6"),
+    "light": ("#fafafa", "#383a42"),
+}
+TMUX_SOCKET = "terminal-matrix"
+# Seconds: the probe waits up to 1 s for replies; scanning a four-track library is quick.
+STARTUP_TIMEOUT = 15.0
+SETTLE = 1.5
+TRACK_SECONDS = 600
+
+# (terminal setting, background setting, colors setting, through tmux, theme)
+CASES = {
+    "auto-dark": ("auto", "auto", "auto", False, "dark"),
+    "auto-light": ("auto", "auto", "auto", False, "light"),
+    "tmux": ("auto", "auto", "auto", True, "dark"),
+    "kitty": ("kitty", "auto", "truecolor", False, "dark"),
+    "sixel": ("sixel", "auto", "truecolor", False, "dark"),
+    "iterm2": ("iterm2", "auto", "truecolor", False, "dark"),
+    "halfblocks": ("halfblocks", "auto", "truecolor", False, "dark"),
+    "halfblocks-256": ("halfblocks", "auto", "256", False, "dark"),
+    "halfblocks-16": ("halfblocks", "auto", "16", False, "dark"),
+}
+
+# Variables an emulator sets for its children; inherited, they would mislead the probe.
+FOREIGN_ENV = re.compile(
+    r"^(TMUX|TMUX_PANE|KITTY_.*|WEZTERM_.*|KONSOLE_.*|GHOSTTY_.*|ALACRITTY_.*|TERM_PROGRAM.*"
+    r"|TERMINFO|VTE_VERSION|WT_SESSION|COLORTERM|ITERM_.*|LC_TERMINAL.*|XTERM_.*|RIO_.*"
+    r"|WINDOWID|COLORFGBG)$"
+)
+
+# Written to the relay once the window is placed; never typed into the player.
+PLACED = b"\0"
+
+# Keys as the terminal sends them.
+KEYS = {"enter": b"\r", "esc": b"\x1b", "ctrl+l": b"\x0c"}
+
+
+def key(name):
+    return KEYS.get(name, name.encode())
+
+
+# Under 80 columns the lyrics stack under the cover, so the offset notice lies over it; at
+# least 60 columns at 9-pixel cells keep the player above its minimum size.
+NARROW = (640, 950)
+
+# Scenes: (name, keys to send before the screenshot, window size or None to keep it). Each
+# starts where the last ended.
+SCENES = [
+    ("play", ["1"], None),
+    ("play-help", ["?"], None),
+    ("play-settings", ["esc", ","], None),
+    ("local", ["esc", "5"], None),
+    ("local-help", ["?"], None),
+    ("redraw", ["esc", "1", "ctrl+l"], None),
+    ("narrow", [], NARROW),
+    ("narrow-notice", [")"], None),
+    ("restored", ["("], WINDOW),
+    ("same-album", [">"], None),
+    ("landscape", [">"], None),
+    ("no-art", [">"], None),
+]
+
+
+# --- PTY relay -----------------------------------------------------------------------------
+
+
+def relay(fifo, command):
+    """Runs `command` on a PTY the emulator's terminal mirrors; bytes written to `fifo` are
+    typed into it."""
+    stdin = sys.stdin.fileno()
+    master, slave = os.openpty()
+
+    def copy_size(*_):
+        size = fcntl.ioctl(stdin, termios.TIOCGWINSZ, b"\0" * 8)
+        fcntl.ioctl(master, termios.TIOCSWINSZ, size)
+
+    saved = termios.tcgetattr(stdin)
+    tty.setraw(stdin)
+    inject = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+    # The controller says when the window is floating at its final size, so the player starts
+    # in the layout the scenes expect.
+    while True:
+        select.select([inject], [], [])
+        if os.read(inject, 1) == PLACED:
+            break
+    ready_outer(stdin)
+    copy_size()
+    child = subprocess.Popen(
+        command,
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        start_new_session=True,
+        preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0),
+    )
+    os.close(slave)
+    signal.signal(signal.SIGWINCH, copy_size)
+    try:
+        while True:
+            try:
+                ready, _, _ = select.select([stdin, master, inject], [], [], 0.2)
+            except InterruptedError:
+                continue
+            if master in ready:
+                try:
+                    data = os.read(master, 65536)
+                except OSError:
+                    break
+                if not data:
+                    break
+                os.write(sys.stdout.fileno(), data)
+            for source in (stdin, inject):
+                if source in ready:
+                    data = os.read(source, 65536)
+                    if data:
+                        os.write(master, data)
+            if child.poll() is not None and master not in ready:
+                break
+    finally:
+        termios.tcsetattr(stdin, termios.TCSADRAIN, saved)
+    return child.wait()
+
+
+def ready_outer(stdin, timeout=10.0):
+    """Waits until the emulator answers a primary device attributes query. A player started
+    as the window's first program would otherwise probe a terminal still starting up, which
+    a user starting it from a shell never meets."""
+    os.write(sys.stdout.fileno(), b"\x1b[c")
+    deadline = time.monotonic() + timeout
+    reply = b""
+    while time.monotonic() < deadline and not re.search(rb"\x1b\[\?[\d;]*c", reply):
+        ready, _, _ = select.select([stdin], [], [], 0.1)
+        if ready:
+            reply += os.read(stdin, 1024)
+
+
+# --- Emulators -------------------------------------------------------------------------------
+
+
+def emulators(work, theme):
+    """The command that starts each emulator with `cmd`, isolated from the user's config."""
+    bg, fg = THEMES[theme]
+    plain = (bg.lstrip("#"), fg.lstrip("#"))
+
+    def foot(cmd):
+        conf = work / "foot.ini"
+        conf.write_text(
+            f"[main]\nfont=monospace:size={FONT_PT}\n"
+            f"[colors-dark]\nbackground={plain[0]}\nforeground={plain[1]}\n"
+        )
+        return ["foot", "-c", str(conf), "--app-id", APP_ID, "--title", TITLE, *cmd], {}
+
+    def rio(cmd):
+        home = work / "rio"
+        home.mkdir(exist_ok=True)
+        (home / "config.toml").write_text(
+            f"[fonts]\nsize = {FONT_PT * 4 // 3}\n"
+            f"[colors]\nbackground = '{bg}'\nforeground = '{fg}'\n"
+            "[renderer]\ndisable-unfocused-render = false\ndisable-occluded-render = false\n"
+        )
+        return ["rio", "--app-id", APP_ID, "--title", TITLE, "-e", *cmd], {
+            "RIO_CONFIG_HOME": str(home)
+        }
+
+    def konsole(cmd):
+        scheme = "BlackOnWhite" if theme == "light" else "WhiteOnBlack"
+        return [
+            "konsole", "--separate", "--builtin-profile",
+            "-p", f"ColorScheme={scheme}", "-p", f"Font=Monospace,{FONT_PT}",
+            "-p", f"LocalTabTitleFormat={TITLE}", "-e", *cmd,
+        ], {"XDG_CONFIG_HOME": str(work / "config")}
+
+    return {
+        "kitty": lambda cmd: ([
+            "kitty", "--config", "NONE", "-o", f"font_size={FONT_PT}",
+            "-o", f"background={bg}", "-o", f"foreground={fg}",
+            "--class", APP_ID, "--title", TITLE, *cmd,
+        ], {}),
+        "ghostty": lambda cmd: ([
+            "ghostty", "--config-default-files=false", f"--font-size={FONT_PT}",
+            f"--background={bg}", f"--foreground={fg}", f"--class={APP_ID}",
+            f"--title={TITLE}", "--gtk-single-instance=false", "-e", *cmd,
+        ], {}),
+        "wezterm": lambda cmd: ([
+            "wezterm", "-n", "--config", f"font_size={FONT_PT}",
+            "--config", f'colors={{background="{bg}",foreground="{fg}"}}',
+            "start", "--always-new-process", "--class", APP_ID, "--", *cmd,
+        ], {}),
+        "konsole": konsole,
+        "foot": foot,
+        "alacritty": lambda cmd: ([
+            "alacritty", "--config-file", "/dev/null", "-o", f"font.size={FONT_PT}",
+            "-o", f'colors.primary.background="{bg}"', "-o", f'colors.primary.foreground="{fg}"',
+            "--class", APP_ID, "--title", TITLE, "-e", *cmd,
+        ], {}),
+        "rio": rio,
+        # The VT340 identity turns sixel on; 256 registers keep covers in color. `-fa` picks a
+        # scalable font, as the default bitmap font has no CJK glyphs.
+        "xterm": lambda cmd: ([
+            "xterm", "-class", APP_ID, "-T", TITLE, "-bg", bg, "-fg", fg,
+            "-fa", "monospace", "-fs", str(FONT_PT),
+            "-ti", "vt340", "-xrm", "*numColorRegisters: 256", "-e", *cmd,
+        ], {}),
+    }
+
+
+# --- niri ------------------------------------------------------------------------------------
+
+
+def niri(*args):
+    out = subprocess.run(["niri", "msg", *args], check=True, capture_output=True, text=True)
+    return out.stdout
+
+
+def niri_json(what):
+    return json.loads(niri("-j", what))
+
+
+def descendants(pid):
+    found, frontier = {pid}, [pid]
+    while frontier:
+        parent = frontier.pop()
+        for child in Path(f"/proc/{parent}/task/{parent}/children").read_text().split():
+            found.add(int(child))
+            frontier.append(int(child))
+    return found
+
+
+def find_window(process, timeout=15.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            pids = descendants(process.pid)
+        except FileNotFoundError:
+            pids = set()
+        for window in niri_json("windows"):
+            if (
+                window["app_id"] == APP_ID
+                or window.get("title") == TITLE
+                or window.get("pid") in pids
+            ):
+                return window["id"]
+        time.sleep(0.2)
+    return None
+
+
+def place(window):
+    # The window stays where niri opens it: a hidden window gets fewer frame callbacks, and an
+    # emulator that answers queries from its render loop (Rio) then misses the probe timeout.
+    niri("action", "move-window-to-floating", "--id", str(window))
+    resize(window, WINDOW)
+
+
+def resize(window, size):
+    niri("action", "set-window-width", "--id", str(window), str(size[0]))
+    niri("action", "set-window-height", "--id", str(window), str(size[1]))
+
+
+def screenshot(window, path):
+    niri("action", "screenshot-window", "--id", str(window), "--write-to-disk", "true",
+         "--path", str(path))
+    deadline = time.monotonic() + 5
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+
+
+# --- Fixtures --------------------------------------------------------------------------------
+
+
+def library(root):
+    """Four silent tracks: two sharing a square cover, one with a landscape cover, one bare.
+    The covers carry a grid and labels so clipping and scaling show in a screenshot."""
+    tracks = [
+        ("a", "01", "Square One", "Album A", "square"),
+        ("a", "02", "Square Two", "Album A", None),
+        ("b", "01", "Wide", "Album B", "landscape"),
+        ("c", "01", "Bare", "Album C", None),
+    ]
+    for folder, number, title, album, cover in tracks:
+        directory = root / folder
+        directory.mkdir(parents=True, exist_ok=True)
+        subprocess.run([
+            "ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi",
+            "-i", f"anullsrc=r=44100:cl=stereo", "-t", str(TRACK_SECONDS),
+            "-metadata", f"title={title}", "-metadata", "artist=Matrix",
+            "-metadata", f"album={album}", "-metadata", f"track={number}",
+            str(directory / f"{number}.flac"),
+        ], check=True)
+        if (folder, number) == ("a", "01"):
+            lines = "".join(f"[00:{n * 5:02}.00]Line {n}\n" for n in range(12))
+            (directory / f"{number}.lrc").write_text(lines)
+        if cover:
+            size = "600x600" if cover == "square" else "900x450"
+            base = "#d0582c" if cover == "square" else "#2c7fd0"
+            subprocess.run([
+                "magick", "-size", size, f"gradient:{base}-#20202a",
+                "-stroke", "white", "-strokewidth", "3", "-fill", "none",
+                "-draw", "rectangle 4,4 %d,%d" % tuple(int(n) - 5 for n in size.split("x")),
+                "-draw", "line 0,0 %s,%s" % tuple(size.split("x")),
+                "-fill", "white", "-pointsize", "64", "-gravity", "center",
+                "-annotate", "+0+0", cover.upper(),
+                "-gravity", "northwest", "-pointsize", "40", "-annotate", "+20+10", "TL",
+                "-gravity", "southeast", "-annotate", "+20+10", "BR",
+                str(directory / "cover.png"),
+            ], check=True)
+
+
+# --- Runs ------------------------------------------------------------------------------------
+
+
+def probe_line(log):
+    for line in log.read_text(errors="replace").splitlines():
+        if "terminal probe" in line:
+            return line
+    return None
+
+
+def fields(line):
+    pairs = re.findall(r"(\w+)=(\"[^\"]*\"|\w*\([^)]*\)|\[[^\]]*\]|\S+)", line or "")
+    return dict(pairs)
+
+
+def run(binary, music, out, terminal, case):
+    graphics, background, colors, tmux, theme = CASES[case]
+    work = out / terminal / case
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    data = work / "data"
+    config = work / "config.toml"
+    config.write_text(
+        f"[library]\nroots = ['{music}']\n"
+        "[lyrics]\nonline = false\n"
+        f"[terminal]\ngraphics = '{graphics}'\nbackground = '{background}'\n"
+        f"colors = '{colors}'\n"
+    )
+    fifo = work / "keys"
+    os.mkfifo(fifo)
+    player = [str(binary), "--config", str(config), "--data-dir", str(data)]
+    command = [sys.executable, str(Path(__file__).resolve()), "relay", str(fifo), "--", *player]
+    if tmux:
+        command = ["tmux", "-L", TMUX_SOCKET, "-f", "/dev/null", "new-session", *command]
+    argv, extra = emulators(work, theme)[terminal](command)
+    env = {k: v for k, v in os.environ.items() if not FOREIGN_ENV.match(k)}
+    # The probe line is logged at the default level; a log override could hide it.
+    env = {k: v for k, v in env.items() if not k.endswith("_LOG")}
+    env.update(extra)
+    started = subprocess.Popen(argv, env=env, stdout=subprocess.DEVNULL,
+                               stderr=open(work / "emulator.log", "w"), start_new_session=True)
+    result = {"terminal": terminal, "case": case, "probe": None, "error": None}
+    window = find_window(started)
+    try:
+        if window is None:
+            result["error"] = "no window"
+            return result
+        place(window)
+        time.sleep(SETTLE)
+        with open(fifo, "wb") as keys:
+            keys.write(PLACED)
+        log = data / "log" / "latest.log"
+        deadline = time.monotonic() + STARTUP_TIMEOUT
+        while time.monotonic() < deadline and not (log.exists() and probe_line(log)):
+            time.sleep(0.2)
+        result["probe"] = probe_line(log) if log.exists() else None
+        if result["probe"] is None:
+            result["error"] = "no probe line"
+            screenshot(window, work / "startup.png")
+            return result
+        time.sleep(SETTLE * 2)
+
+        def send(*names):
+            with open(fifo, "wb") as keys:
+                for name in names:
+                    keys.write(key(name))
+                    keys.flush()
+                    time.sleep(0.3)
+
+        # The first Local row is track 01 of Album A; play it, then pause on it.
+        send("5", "enter")
+        time.sleep(SETTLE)
+        send("p")
+        for scene, keys, size in SCENES:
+            if size:
+                resize(window, size)
+                time.sleep(SETTLE)
+            send(*keys)
+            time.sleep(SETTLE)
+            screenshot(window, work / f"{scene}.png")
+        send("q")
+        try:
+            started.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        return result
+    finally:
+        if window is not None and started.poll() is None:
+            try:
+                niri("action", "close-window", "--id", str(window))
+            except subprocess.CalledProcessError:
+                pass
+        if tmux:
+            subprocess.run(["tmux", "-L", TMUX_SOCKET, "kill-server"], capture_output=True)
+        try:
+            started.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(started.pid, signal.SIGKILL)
+        shots = [work / f"{s}.png" for s, _, _ in SCENES if (work / f"{s}.png").exists()]
+        if shots:
+            subprocess.run([
+                "magick", "montage", *[f"{p}[0]" for p in shots], "-label", "%t",
+                "-tile", "4x", "-geometry", "+8+8", "-background", "#808080",
+                str(out / f"{terminal}-{case}.png"),
+            ], capture_output=True)
+
+
+def report(out, results):
+    keys = ["graphics", "detected", "cell", "osc11", "background", "colors", "tmux", "fallback"]
+    lines = [
+        "| terminal | case | " + " | ".join(keys) + " | note |",
+        "|" + " --- |" * (len(keys) + 3),
+    ]
+    for result in results:
+        probe = fields(result["probe"])
+        lines.append(
+            f"| {result['terminal']} | {result['case']} | "
+            + " | ".join(probe.get(k, "").strip('"') for k in keys)
+            + f" | {result['error'] or ''} |"
+        )
+    (out / "results.md").write_text("\n".join(lines) + "\n")
+    print("\n".join(lines))
+
+
+def build():
+    """The workspace's one binary, built for debugging."""
+    out = subprocess.run(
+        ["cargo", "build", "--bins", "--message-format=json-render-diagnostics"],
+        cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True,
+    ).stdout
+    for line in out.splitlines():
+        message = json.loads(line)
+        if message.get("reason") == "compiler-artifact" and message.get("executable"):
+            return Path(message["executable"])
+    sys.exit("cargo built no binary")
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "relay":
+        fifo, separator, *command = sys.argv[2:]
+        assert separator == "--"
+        sys.exit(relay(fifo, command))
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    names = list(emulators(Path("."), "dark"))
+    parser.add_argument("--terminals", default=",".join(names))
+    parser.add_argument("--cases", default=",".join(CASES))
+    parser.add_argument("--out", type=Path, default=ROOT / "target" / "terminal-matrix")
+    parser.add_argument("--binary", type=Path, help="skip the build and run this binary")
+    args = parser.parse_args()
+    terminals = args.terminals.split(",")
+    cases = args.cases.split(",")
+    for name in terminals:
+        if name not in names:
+            sys.exit(f"unknown terminal {name}; known: {', '.join(names)}")
+    for name in cases:
+        if name not in CASES:
+            sys.exit(f"unknown case {name}; known: {', '.join(CASES)}")
+    binary = args.binary
+    if binary is None:
+        binary = build()
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    music = out / "music"
+    if not music.exists():
+        library(music)
+    results = []
+    for terminal in terminals:
+        if shutil.which(terminal) is None:
+            results.append({"terminal": terminal, "case": "-", "probe": None,
+                            "error": "not installed"})
+            continue
+        for case in cases:
+            print(f"{terminal} {case}", file=sys.stderr)
+            results.append(run(binary, music, out, terminal, case))
+    report(out, results)
+
+
+if __name__ == "__main__":
+    main()
