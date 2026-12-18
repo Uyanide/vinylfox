@@ -7,26 +7,59 @@ use lyrics::{Group, Timeline};
 use ratatui::{Frame, layout::Rect, style::Style, text::Line};
 use unicode_segmentation::UnicodeSegmentation;
 
-fn rows(group: &Group, width: u16, style: Style, theme: Theme, translation: bool) -> Vec<Line<'_>> {
+/// Rows of `line` at most `width` cells wide, broken at word boundaries (each CJK
+/// ideograph is one) and within a word only when it alone is wider than a row.
+fn wrap(line: &str, width: usize) -> Vec<&str> {
     let mut rows = Vec::new();
-    let translated = if translation { group.translation.as_slice() } else { &[] };
-    for (lines, style) in [(group.lines.as_slice(), style), (translated, theme.detail())] {
-        for line in lines {
-            let mut start = 0;
-            let mut used = 0;
-            for (i, g) in line.grapheme_indices(true) {
-                let cells = text::width(g);
-                if used + cells > usize::from(width) && i > start {
-                    rows.push(Line::styled(&line[start..i], style).centered());
-                    start = i;
-                    used = 0;
-                }
+    let (mut start, mut end, mut used) = (0, 0, 0);
+    for (at, word) in line.split_word_bound_indices() {
+        let cells = text::width(word);
+        if word.trim().is_empty() {
+            if used == 0 {
+                start = at + word.len();
+            } else if used + cells > width {
+                rows.push(&line[start..end]);
+                (start, used) = (at + word.len(), 0);
+            } else {
                 used += cells;
             }
-            rows.push(Line::styled(&line[start..], style).centered());
+            continue;
         }
+        if used > 0 && used + cells > width {
+            rows.push(line[start..end].trim_end());
+            (start, used) = (at, 0);
+        }
+        if cells <= width {
+            (end, used) = (at + word.len(), used + cells);
+            continue;
+        }
+        for (i, g) in word.grapheme_indices(true) {
+            let cells = text::width(g);
+            if used > 0 && used + cells > width {
+                rows.push(&line[start..at + i]);
+                (start, used) = (at + i, 0);
+            }
+            used += cells;
+        }
+        end = at + word.len();
+    }
+    if used > 0 || rows.is_empty() {
+        rows.push(line[start..end.max(start)].trim_end());
     }
     rows
+}
+
+fn rows(group: &Group, width: u16, style: Style, theme: Theme, translation: bool) -> Vec<Line<'_>> {
+    let translated = if translation { group.translation.as_slice() } else { &[] };
+    [(group.lines.as_slice(), style), (translated, theme.detail())]
+        .into_iter()
+        .flat_map(|(lines, style)| lines.iter().map(move |line| (line, style)))
+        .flat_map(|(line, style)| {
+            wrap(line, usize::from(width))
+                .into_iter()
+                .map(move |row| Line::styled(row, style).centered())
+        })
+        .collect()
 }
 
 pub fn placeholder(frame: &mut Frame, area: Rect, message: &'static str, theme: Theme) {
@@ -101,6 +134,14 @@ mod tests {
             let lines: String = frame.buffer.content.iter().map(|c| c.symbol()).collect();
             assert_eq!(lines, expected);
         }
+    }
+
+    #[test]
+    fn wraps_between_words() {
+        assert_eq!(wrap("hello  world", 8), ["hello", "world"]);
+        assert_eq!(wrap("a bc", 4), ["a bc"]);
+        assert_eq!(wrap("abcdefgh x", 3), ["abc", "def", "gh", "x"]);
+        assert_eq!(wrap("一二三 go", 4), ["一二", "三", "go"]);
     }
 
     #[test]
