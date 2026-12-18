@@ -63,6 +63,6 @@ Run these checks once per supported protocol below. Set `terminal.graphics` and 
 
 Use five tracks with red, blue, green, gray and absent covers. Set `terminal.colors` to `truecolor`. Repeat on a dark and a light background with the matching `terminal.background` setting.
 
-1. With no track, check the tabs use `ui.accent`. Play each track in turn. On Play and Local check that the tabs, title, keys, meters and selection change together with the cover. The selection text should remain readable. Gray and absent covers give the configured accent.
+1. With no track and `ui.accent` unset, check the tabs use bright blue (12) on a dark background and blue (4) on a light one. Play each track in turn. On Play and Local check that the tabs, title, keys, meters and selection change together with the cover. The selection text should remain readable. Gray and absent covers give the configured accent.
 2. Pause on a colored cover. Toggle 封面配色 in Settings and check the dialog changes color immediately. Leave it on, turn off 封面 and restart. Change tracks and check the accent still follows the hidden cover.
 3. Repeat with `terminal.colors` set to `256` and then `16`, restarting each time. Expect an approximate cover color in 256 colors and the configured accent throughout in 16 colors.

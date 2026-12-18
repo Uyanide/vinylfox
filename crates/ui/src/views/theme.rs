@@ -47,12 +47,13 @@ pub enum Accent {
 }
 
 impl Theme {
-    /// The cover's accent while `ui.cover_accent` is on and the cover has one, else `ui.accent`.
-    pub fn for_frame(ui: &config::UiConfig, cover: Option<Accent>) -> Self {
+    /// The cover's accent while `ui.cover_accent` is on and the cover has one, else `ui.accent`
+    /// for a background `dark` or light.
+    pub fn for_frame(ui: &config::UiConfig, cover: Option<Accent>, dark: bool) -> Self {
         let accent = match cover.filter(|_| ui.cover_accent) {
             Some(Accent::Rgb(r, g, b)) => Color::Rgb(r, g, b),
             Some(Accent::Indexed(index)) => Color::Indexed(index),
-            None => Color::Indexed(ui.accent),
+            None => Color::Indexed(ui.accent(dark)),
         };
         Self { accent }
     }

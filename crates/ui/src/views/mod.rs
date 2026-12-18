@@ -153,6 +153,8 @@ pub struct Ui {
     wanted: Vec<TrackRef>,
     /// Cells the source column needs: its name or the widest provider name.
     source_width: u16,
+    /// The terminal background is dark; the `auto` accent follows it.
+    dark_background: bool,
 }
 
 /// The spectrum's analysis and the buffer the engine fills for it.
@@ -233,6 +235,11 @@ impl Ui {
             unreachable: 0,
             wanted: Vec::new(),
             source_width: u16::try_from(source_width).unwrap_or(u16::MAX),
+            dark_background: true,
         }
+    }
+
+    pub fn set_dark_background(&mut self, dark: bool) {
+        self.dark_background = dark;
     }
 }

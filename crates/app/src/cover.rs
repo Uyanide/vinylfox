@@ -4,6 +4,8 @@
 mod accent;
 mod color;
 
+pub use color::dark;
+
 use std::{
     io::Write,
     path::{Path, PathBuf},

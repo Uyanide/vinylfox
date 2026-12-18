@@ -44,14 +44,18 @@ impl Default for LyricsConfig {
     }
 }
 
-/// Fallback accent, a terminal palette index: 4 is ANSI blue.
-const DEFAULT_ACCENT: u8 = 4;
+/// The `auto` accent on a dark background: bright blue, since terminals' default dark
+/// palettes keep plain blue (4) too dark to read (Windows Terminal: #0037DA).
+const DARK_ACCENT: u8 = 12;
+/// The `auto` accent on a light background: plain blue.
+const LIGHT_ACCENT: u8 = 4;
 
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
-    /// Terminal palette index of the accent color.
-    pub accent: u8,
+    /// Terminal palette index of the accent color; `None` (`auto`) picks by the background.
+    #[serde(deserialize_with = "accent")]
+    pub accent: Option<u8>,
     /// Spectrum on the Play page; off spares slow terminals and remote links its redraws.
     pub spectrum: bool,
     /// Cover art on the Play page and the now-playing card, in the terminal's best graphics.
@@ -61,10 +65,45 @@ pub struct UiConfig {
     pub lyrics_translation: bool,
 }
 
+impl UiConfig {
+    /// The accent's palette index on a background `dark` or light.
+    pub fn accent(&self, dark: bool) -> u8 {
+        self.accent.unwrap_or(if dark { DARK_ACCENT } else { LIGHT_ACCENT })
+    }
+}
+
+/// The spelling of `ui.accent` that picks by the background.
+pub const AUTO_ACCENT: &str = "auto";
+
+/// `auto` or a palette index.
+fn accent<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u8>, D::Error> {
+    struct Accent;
+    impl de::Visitor<'_> for Accent {
+        type Value = Option<u8>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            write!(f, "{AUTO_ACCENT:?} or a palette index 0-255")
+        }
+
+        fn visit_i64<E: de::Error>(self, index: i64) -> Result<Self::Value, E> {
+            u8::try_from(index)
+                .map(Some)
+                .map_err(|_| E::invalid_value(de::Unexpected::Signed(index), &self))
+        }
+
+        fn visit_str<E: de::Error>(self, name: &str) -> Result<Self::Value, E> {
+            (name == AUTO_ACCENT)
+                .then_some(None)
+                .ok_or_else(|| E::invalid_value(de::Unexpected::Str(name), &self))
+        }
+    }
+    deserializer.deserialize_any(Accent)
+}
+
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
-            accent: DEFAULT_ACCENT,
+            accent: None,
             spectrum: true,
             cover: true,
             cover_accent: true,
@@ -351,6 +390,17 @@ mod tests {
         let msg = format!("{err:#}");
         assert!(msg.starts_with("/cfg/config.toml:3:"), "{msg}");
         assert!(msg.contains("key `log.level`"), "{msg}");
+    }
+
+    #[test]
+    fn accent_takes_auto_or_a_palette_index() {
+        let accent = |value: &str| parse(&format!("[ui]\naccent = {value}\n"), &file());
+        assert_eq!(accent("'auto'").unwrap().config.ui.accent, None);
+        assert_eq!(accent("12").unwrap().config.ui.accent, Some(12));
+        for bad in ["256", "-1", "'blue'"] {
+            let msg = format!("{:#}", accent(bad).unwrap_err());
+            assert!(msg.contains("ui.accent") && msg.contains("palette index"), "{msg}");
+        }
     }
 
     #[test]

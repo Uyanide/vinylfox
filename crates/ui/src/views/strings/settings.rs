@@ -31,7 +31,9 @@ pub fn info(key: Setting) -> (&'static str, &'static str) {
         Separators => {
             ("艺人分隔符", "按列表顺序匹配，保留首尾空格。保存后重新拆分艺人和专辑艺人。")
         }
-        Accent => ("强调色", "未使用封面配色时，使用终端调色板中的这个颜色。"),
+        Accent => {
+            ("强调色", "未使用封面配色时，使用终端调色板中的这个颜色；auto 按终端背景深浅选择。")
+        }
         Translation => ("歌词翻译", "在原文下显示单独提供的译文。"),
         Sources => (
             "歌词来源",
@@ -68,7 +70,8 @@ pub fn value(key: Setting, v: &Value) -> String {
         Value::Colors(colors) => colors.as_str().into(),
         Value::Level(level) => level.as_str().into(),
         Value::Gain(db) => format!("{db} dB"),
-        Value::Index(n) => n.to_string(),
+        Value::Index(None) => config::AUTO_ACCENT.into(),
+        Value::Index(Some(n)) => n.to_string(),
         Value::Toggle(true) => "开启".into(),
         Value::Toggle(false) => "关闭".into(),
         Value::AllSources => unreachable!("settings expands registered sources before display"),
@@ -81,7 +84,7 @@ pub fn range(key: Setting, log_override: Option<&str>) -> String {
         Setting::Preamp | Setting::Untagged => {
             format!("{} 至 {} dB", REPLAYGAIN_DB_RANGE.start(), REPLAYGAIN_DB_RANGE.end())
         }
-        Setting::Accent => format!("{} 至 {}", u8::MIN, u8::MAX),
+        Setting::Accent => format!("{} / {} 至 {}", config::AUTO_ACCENT, u8::MIN, u8::MAX),
         Setting::Level if log_override.is_some() => {
             format!("受 {} 覆盖", log_override.unwrap_or_default())
         }

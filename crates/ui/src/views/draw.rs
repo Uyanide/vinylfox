@@ -20,7 +20,7 @@ impl Ui {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, view: &View, now: Instant) {
-        let theme = Theme::for_frame(&view.config.ui, view.cover.accent);
+        let theme = Theme::for_frame(&view.config.ui, view.cover.accent, self.dark_background);
         self.cover = CoverPlace::default();
         self.targets.clear(self.overlay.is_some());
         if let Some(bars) = &mut self.spectrum {

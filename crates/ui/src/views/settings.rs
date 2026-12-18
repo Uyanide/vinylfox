@@ -275,7 +275,9 @@ impl Settings {
             Value::AllSources => unreachable!(),
             Value::List(items) => Draft::List { items, cursor: List::default(), adding: None },
             Value::Gain(db) => number(Number::Gain, &db.to_string()),
-            Value::Index(index) => number(Number::Index, &index.to_string()),
+            Value::Index(index) => {
+                number(Number::Index, &index.map_or(config::AUTO_ACCENT.into(), |n| n.to_string()))
+            }
             current @ (Value::Mode(_)
             | Value::Level(_)
             | Value::Graphics(_)
@@ -604,7 +606,8 @@ impl Number {
             Self::Gain => {
                 text.parse().ok().filter(|db| REPLAYGAIN_DB_RANGE.contains(db)).map(Value::Gain)
             }
-            Self::Index => text.parse().ok().map(Value::Index),
+            Self::Index if text == config::AUTO_ACCENT => Some(Value::Index(None)),
+            Self::Index => text.parse().ok().map(|n| Value::Index(Some(n))),
         }
     }
 }
@@ -626,7 +629,12 @@ fn number(kind: Number, text: &str) -> Draft {
 fn stepped(setting: Setting, value: Value, up: bool) -> Option<Value> {
     Some(match value {
         Value::Toggle(on) => Value::Toggle(!on),
-        Value::Index(n) => Value::Index(if up { n.saturating_add(1) } else { n.saturating_sub(1) }),
+        // `auto` sits below 0, where the range shows it.
+        Value::Index(n) => Value::Index(match (n, up) {
+            (None, true) => Some(0),
+            (Some(0) | None, false) => None,
+            (Some(n), up) => Some(if up { n.saturating_add(1) } else { n - 1 }),
+        }),
         Value::Gain(db) => Value::Gain(
             (db + if up { GAIN_STEP } else { -GAIN_STEP })
                 .clamp(*REPLAYGAIN_DB_RANGE.start(), *REPLAYGAIN_DB_RANGE.end()),
@@ -704,7 +712,7 @@ mod tests {
                 frame.area(),
                 config,
                 &startup(config),
-                Theme::new(config.ui.accent),
+                Theme::new(config.ui.accent(true)),
                 &mut targets,
             )
         })

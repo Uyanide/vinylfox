@@ -70,8 +70,8 @@ pub enum Value {
     Device(Option<String>),
     Mode(ReplayGainMode),
     Gain(f32),
-    /// A terminal palette index.
-    Index(u8),
+    /// A terminal palette index; `None` picks by the background.
+    Index(Option<u8>),
     Toggle(bool),
     Level(LogLevel),
     Graphics(Graphics),
@@ -192,7 +192,8 @@ impl Setting {
             Value::Colors(colors) => colors.as_str().into(),
             Value::Level(level) => level.as_str().into(),
             Value::Gain(v) => v.to_string().parse::<f64>()?.into(),
-            Value::Index(v) => i64::from(v).into(),
+            Value::Index(Some(v)) => i64::from(v).into(),
+            Value::Index(None) => crate::AUTO_ACCENT.into(),
             Value::Toggle(v) => v.into(),
             Value::List(items) => {
                 let mut array = old.as_array().cloned().unwrap_or_else(Array::new);
@@ -307,7 +308,7 @@ mod tests {
         let mut config = Config::default();
         Setting::Mode.save(&mut config, &file, Value::Mode(ReplayGainMode::Album)).unwrap();
         fs::write(&file,"[ui]\naccent = 12 # custom\nspectrum = false\n[library]\nroots = ['~/A', '~/B'] # keep\n").unwrap();
-        Setting::Accent.save(&mut config, &file, Value::Index(DEFAULT_ACCENT)).unwrap();
+        Setting::Accent.save(&mut config, &file, Value::Index(Some(4))).unwrap();
         assert!(config.ui.spectrum);
         Setting::Roots
             .save(

@@ -83,6 +83,12 @@ pub fn luminance(rgb: [u8; 3]) -> f64 {
     dot(LUMA, linear(rgb))
 }
 
+/// White text reads better on it than black.
+pub fn dark(background: [u8; 3]) -> bool {
+    let bg = luminance(background);
+    contrast(1.0, bg) > contrast(0.0, bg)
+}
+
 /// WCAG contrast ratio of two relative luminances.
 pub fn contrast(a: f64, b: f64) -> f64 {
     (a.max(b) + FLARE) / (a.min(b) + FLARE)

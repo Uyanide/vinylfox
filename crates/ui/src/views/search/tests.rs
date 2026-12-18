@@ -673,7 +673,7 @@ fn input_border_tracks_focus() {
         let buf = term.backend().buffer();
         (0..60).find(|&x| buf[(x, 1)].symbol() == "┌").map(|x| buf[(x, 1)].style().fg).unwrap()
     };
-    let theme = crate::views::theme::Theme::new(config::UiConfig::default().accent);
+    let theme = crate::views::theme::Theme::new(config::UiConfig::default().accent(true));
     assert_eq!(corner_fg(&mut f), theme.border().fg);
     f.key(Char('/'));
     assert_eq!(corner_fg(&mut f), theme.focused_border().fg);

@@ -109,6 +109,7 @@ pub fn run(
                 .map(|_| crate::consts::LOG_ENV_VAR),
             &providers,
         );
+        ui.set_dark_background(crate::cover::dark(capabilities.background));
 
         let (lookup, worker) =
             Lookup::spawn(store::open_reader(db)?, names, runtime.handle().clone(), tx.clone())?;
