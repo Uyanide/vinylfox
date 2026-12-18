@@ -1,0 +1,22 @@
+[package]
+name = "spectrum-lab"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+engine = { package = "vinylfox-engine", path = "../../crates/engine", features = ["test-support"] }
+provider = { package = "vinylfox-provider", path = "../../crates/provider" }
+ratatui = "0.30.2"
+crossterm = "0.29"
+realfft = "3.5.1"
+fastrand = "2.5"
+tempfile = "3.27"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
