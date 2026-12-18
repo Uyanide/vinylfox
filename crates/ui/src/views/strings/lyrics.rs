@@ -19,6 +19,7 @@ pub const HIDE: &str = "隐藏本曲歌词";
 pub const PROMPT: &str = "搜索 › ";
 pub const INVALID: &str = "没有可用的同步歌词";
 pub const FAILED: &str = "歌词请求失败";
+pub const DISABLED: &str = "歌词已关闭";
 pub const OFFLINE: &str = "已关闭在线歌词";
 pub const PINNED: &str = "先恢复自动匹配，再清缓存重取";
 pub const NO_SEARCH: &str = "没有启用可搜索的歌词来源";

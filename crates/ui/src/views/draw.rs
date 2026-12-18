@@ -27,8 +27,7 @@ impl Ui {
         let mut playing = Now::of(view.session, view.details, view.position);
         self.live_bitrate.apply(&mut playing);
         let page_area = if self.page == Page::Play {
-            let page_area =
-                chrome::play(frame, area, &view.config.keymap, self.theme, &mut self.targets);
+            let page_area = chrome::play(frame, area, view.config, self.theme, &mut self.targets);
             let block = Block { now: &playing, keys: Some(&view.config.keymap), theme: self.theme };
             let spectrum = self.spectrum.is_some() && playing.playback;
             let empty = view.lyric_state.and_then(|(r, _)| strings::lyrics::empty(r.status));
@@ -104,7 +103,7 @@ impl Ui {
             let hints = if self.page == Page::Search {
                 self.search.prepare(page_area.height - 2, &view.config.keymap)
             } else {
-                chrome::hints(self.page, listed, self.local.scannable(), &view.config.keymap)
+                chrome::hints(self.page, listed, self.local.scannable(), view.config)
             };
             let inner = chrome::page_box(
                 frame,
@@ -154,16 +153,15 @@ impl Ui {
                 let rows = view.rows.unwrap_or(&NO_ROWS);
                 let current = view.session.and_then(|s| s.player().queue().current());
                 let current = current.map(|pick| &pick.track);
-                let (keymap, theme, wanted) = (&view.config.keymap, self.theme, &mut self.wanted);
                 self.local.draw(
                     frame,
                     content,
                     &plan.columns,
                     current,
                     rows,
-                    keymap,
-                    theme,
-                    wanted,
+                    view.config,
+                    self.theme,
+                    &mut self.wanted,
                     &mut self.targets,
                 );
             }

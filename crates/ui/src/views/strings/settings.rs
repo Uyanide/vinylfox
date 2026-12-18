@@ -36,6 +36,7 @@ pub fn info(key: Setting) -> (&'static str, &'static str) {
             "歌词来源",
             "按顺序尝试已启用的来源。停用后跳过该来源的缓存和搜索，保留手动固定的歌词。",
         ),
+        LyricsEnabled => ("启用歌词", "关闭后停止查找和显示歌词，保留缓存、单曲选择和时间偏移。"),
         Online => ("在线歌词", "开启后会向歌词服务发送曲目标签和时长。关闭后仍可使用缓存。"),
         Spectrum => ("频谱", "在播放页显示实时频谱。关闭可减少终端重绘。"),
         Level => ("日志级别", "记录所选级别及更严重的事件。"),
@@ -75,7 +76,9 @@ pub fn range(key: Setting, log_override: Option<&str>) -> String {
         Setting::Level if log_override.is_some() => {
             format!("受 {} 覆盖", log_override.unwrap_or_default())
         }
-        Setting::Spectrum | Setting::Translation | Setting::Online => "开启 / 关闭".into(),
+        Setting::Spectrum | Setting::Translation | Setting::LyricsEnabled | Setting::Online => {
+            "开启 / 关闭".into()
+        }
         _ => key.choices().iter().map(|v| value(key, v)).collect::<Vec<_>>().join(" / "),
     }
 }

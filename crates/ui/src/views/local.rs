@@ -18,7 +18,7 @@ use crate::views::Outcome;
 use crate::views::chrome::{self, Hint};
 use crate::views::filter::FilterDialog;
 use crate::views::input;
-use crate::views::keys::{Action, Keymap};
+use crate::views::keys::Action;
 use crate::views::layout::Column;
 use crate::views::list::List;
 use crate::views::mouse::{self, Target, Targets};
@@ -314,7 +314,8 @@ impl LocalPage {
     /// unsupported one has none that helps, any other is played or queued.
     ///
     /// A track outside the library plays while its file is there, and relinks too.
-    fn row_hints(&self, known: &Rows, keymap: &Keymap) -> impl Iterator<Item = Hint> {
+    fn row_hints(&self, known: &Rows, config: &config::Config) -> impl Iterator<Item = Hint> {
+        let keymap = &config.keymap;
         let hint = |action, label| Hint::of(keymap, action, label);
         let mut hints = Vec::new();
         if let Some(id) = self.under_cursor() {
@@ -325,7 +326,9 @@ impl LocalPage {
             hints.extend(track::hints(row, keymap, Action::PushTrack, Some(Action::LocalAddTo)));
             if track::can_relink(row) {
                 hints.push(hint(Action::Relink, strings::ROW_RELINK));
-                hints.push(hint(Action::ResetLyrics, strings::action(Action::ResetLyrics)));
+                if config.lyrics.enabled {
+                    hints.push(hint(Action::ResetLyrics, strings::action(Action::ResetLyrics)));
+                }
             }
         }
         hints.into_iter().flatten()
@@ -392,12 +395,13 @@ impl LocalPage {
         columns: &[(Column, u16)],
         current: Option<&TrackRef>,
         known: &Rows,
-        keymap: &Keymap,
+        config: &config::Config,
         theme: Theme,
         wanted: &mut Vec<TrackRef>,
         targets: &mut Targets,
     ) {
         let Some(catalog) = &self.catalog else { return };
+        let keymap = &config.keymap;
         let key = |action| keymap.keys(action).first().copied();
         if catalog.is_empty() {
             // Until a sync tells the roots, the empty library has no explanation yet.
@@ -439,7 +443,7 @@ impl LocalPage {
         } else {
             // The row's keys at the right, as the Queue page's pane titles carry them; they
             // take at most half the line, the filter the rest.
-            let hints = chrome::fitting(self.row_hints(known, keymap), area.width / 2, theme, true);
+            let hints = chrome::fitting(self.row_hints(known, config), area.width / 2, theme, true);
             let hints_width = hints.width();
             let gap = if hints_width == 0 { 0 } else { GAP };
             // Of the shown result, not the pending one. Drawn in its own room: a line's style
@@ -543,7 +547,7 @@ mod tests {
         page.filtered(seq, result(&[], &["a", "b", "c"]));
         page.toggle(Value::Artist("c".into()));
         let mut dialog = FilterDialog::default();
-        dialog.key("down".parse().unwrap(), &Keymap::default(), &mut page);
+        dialog.key("down".parse().unwrap(), &crate::views::keys::Keymap::default(), &mut page);
         let names = |dialog: &FilterDialog, page: &LocalPage| -> Vec<String> {
             dialog.rows(page).into_iter().map(|row| row.name).collect()
         };

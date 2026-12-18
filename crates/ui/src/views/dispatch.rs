@@ -109,6 +109,13 @@ impl Ui {
     /// Runs `action` as its key would on the page shown: list and page actions on the page,
     /// the rest everywhere.
     pub(super) fn page_action(&mut self, action: Action, view: &View, now: Instant) -> Outcome {
+        if !available(action, view.config.lyrics.enabled) {
+            if action == Action::Lyrics {
+                self.notify(strings::lyrics::DISABLED.into(), Tone::Plain, now);
+                return Outcome::Redraw;
+            }
+            return Outcome::Ignored;
+        }
         let scope = action.scope();
         let rows = view.rows.unwrap_or(&NO_ROWS);
         let done = if self.page == Page::Queue && matches!(scope, Scope::List | Scope::Queue) {
@@ -160,8 +167,11 @@ impl Ui {
                     .unwrap_or_default();
                 self.open(Overlay::Settings(settings::Settings::new(self.log_override, sources)))
             }
-            Action::Help => self
-                .open(Overlay::Help(Help::new(view.config_file, self.search.multiple_sources()))),
+            Action::Help => self.open(Overlay::Help(Help::new(
+                view.config_file,
+                self.search.multiple_sources(),
+                view.config.lyrics.enabled,
+            ))),
             Action::PlayPause => playback(Playback::PlayPause),
             Action::Next => playback(Playback::Next),
             Action::Previous => playback(Playback::Previous),

@@ -16,8 +16,7 @@ pub struct Lyrics {
     task: Option<JoinHandle<()>>,
     cancel: Cancellation,
     pending: bool,
-    online: bool,
-    sources: Option<Vec<String>>,
+    config: config::LyricsConfig,
     reload: bool,
     result: ResultSet,
     current: Option<usize>,
@@ -53,10 +52,13 @@ impl Lyrics {
     }
 
     pub fn configure(&mut self, config: &config::LyricsConfig) {
-        if self.online != config.online || self.sources != config.sources {
-            self.online = config.online;
-            self.sources.clone_from(&config.sources);
-            self.request();
+        if self.config != *config {
+            self.config.clone_from(config);
+            if config.enabled {
+                self.request();
+            } else {
+                self.follow(None);
+            }
         }
     }
 
@@ -67,6 +69,7 @@ impl Lyrics {
     }
 
     fn follow(&mut self, current: Option<&TrackRef>) {
+        let current = current.filter(|_| self.config.enabled);
         if current != self.track.as_ref() {
             self.track = current.cloned();
             self.result = ResultSet::default();
@@ -83,10 +86,10 @@ impl Lyrics {
         }
         let Some(track) = self.track.clone() else { return };
         let Some(chain) = &lookup.lyrics else { return };
-        let chain = chain.configured(self.sources.as_deref());
+        let chain = chain.configured(self.config.sources.as_deref());
         let seq = self.seq;
         let tx = tx.clone();
-        let online = self.online;
+        let online = self.config.online;
         let reload = std::mem::take(&mut self.reload);
         self.cancel = Cancellation::default();
         let cancel = self.cancel.clone();
@@ -181,6 +184,32 @@ mod tests {
         drop(state);
         runtime.shutdown_timeout(crate::consts::RUNTIME_SHUTDOWN);
         assert!(start.elapsed() < crate::consts::QUIT_BUDGET);
+    }
+
+    #[test]
+    fn disabling_cancels_lookup_until_enabled_again() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut state = Lyrics::default();
+        let track = store::refs::local(1);
+        state.follow(Some(&track));
+        let reply = Reply { seq: state.seq, track: track.clone(), result: ResultSet::default() };
+        state.result.timeline = lyrics::parse("[0:00]line", None);
+        let task = runtime.spawn(std::future::pending());
+        let handle = task.abort_handle();
+        state.task = Some(task);
+
+        state.configure(&config::LyricsConfig { enabled: false, ..Default::default() });
+        runtime.block_on(tokio::task::yield_now());
+        assert!(handle.is_finished());
+        state.follow(Some(&store::refs::local(2)));
+        state.library_changed();
+        assert!(!state.pending);
+        assert!(state.state().is_none() && state.view().is_none());
+
+        state.configure(&config::LyricsConfig::default());
+        state.follow(Some(&track));
+        assert!(state.pending);
+        assert!(!state.receive(reply));
     }
 
     #[test]

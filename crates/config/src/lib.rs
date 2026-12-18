@@ -28,9 +28,10 @@ pub struct Config {
     pub keymap: Keymap,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct LyricsConfig {
+    pub enabled: bool,
     pub online: bool,
     /// Enabled IDs in priority order. Omission follows the registry, including new sources.
     pub sources: Option<Vec<String>>,
@@ -38,7 +39,7 @@ pub struct LyricsConfig {
 
 impl Default for LyricsConfig {
     fn default() -> Self {
-        Self { online: true, sources: None }
+        Self { enabled: true, online: true, sources: None }
     }
 }
 

@@ -17,8 +17,7 @@ use crate::views::theme::{
     CONTENT_INSET, GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, SPACING, Theme,
 };
 
-pub const GLOBAL_HINTS: [Action; 4] =
-    [Action::Quit, Action::Settings, Action::Help, Action::Lyrics];
+pub const GLOBAL_HINTS: [Action; 3] = [Action::Quit, Action::Settings, Action::Help];
 
 /// Actions a page hints at its bottom, each by its first key; unbound ones are left out.
 ///
@@ -27,7 +26,7 @@ pub const GLOBAL_HINTS: [Action; 4] =
 fn hinted(page: Page, listed: bool, scannable: bool) -> &'static [Action] {
     match page {
         // Play's controls are on the page itself.
-        Page::Play => &[Action::LyricsEarlier, Action::LyricsLater],
+        Page::Play => &[Action::LyricsEarlier, Action::LyricsLater, Action::Lyrics],
         // Row actions sit in the pane titles, beside what they act on.
         Page::Queue if listed => &[Action::SwitchPane, Action::Locate, Action::ClearQueue],
         Page::Local => match (listed, scannable) {
@@ -237,13 +236,13 @@ pub fn card(frame: &mut Frame, area: Rect, theme: Theme) -> Rect {
 pub fn play(
     frame: &mut Frame,
     area: Rect,
-    keymap: &Keymap,
+    config: &config::Config,
     theme: Theme,
     targets: &mut Targets,
 ) -> Rect {
-    tabs(frame, area, Page::Play, keymap, theme, targets);
+    tabs(frame, area, Page::Play, &config.keymap, theme, targets);
     let right = area.right().saturating_sub(LABEL_INSET);
-    box_hints(frame, area, hints(Page::Play, true, true, keymap), theme, right, targets);
+    box_hints(frame, area, hints(Page::Play, true, true, config), theme, right, targets);
     Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area }
 }
 
@@ -278,11 +277,12 @@ fn tabs(
     }
 }
 
-pub fn hints(page: Page, listed: bool, scannable: bool, keymap: &Keymap) -> Vec<Hint> {
+pub fn hints(page: Page, listed: bool, scannable: bool, config: &config::Config) -> Vec<Hint> {
     hinted(page, listed, scannable)
         .iter()
         .chain(&GLOBAL_HINTS)
-        .filter_map(|&action| Hint::of(keymap, action, strings::action(action)))
+        .filter(|&&action| super::available(action, config.lyrics.enabled))
+        .filter_map(|&action| Hint::of(&config.keymap, action, strings::action(action)))
         .collect()
 }
 
@@ -440,6 +440,20 @@ impl Title {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_play_hints_lyrics_before_quit() {
+        let config = config::Config::default();
+        for page in Page::ALL {
+            let items = hints(page, true, true, &config);
+            let at = |action| items.iter().position(|hint| hint.keys == config.keymap.keys(action));
+            if page == Page::Play {
+                assert_eq!(at(Action::Lyrics).unwrap() + 1, at(Action::Quit).unwrap());
+            } else {
+                assert_eq!(at(Action::Lyrics), None);
+            }
+        }
+    }
 
     #[test]
     fn each_key_takes_the_cells_it_is_drawn_in() {

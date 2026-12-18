@@ -26,7 +26,7 @@ const GROUPS: &[&[Setting]] = &[
     &[Roots, Separators],
     &[Accent, Spectrum, Translation],
     &[Level],
-    &[Online, Sources],
+    &[LyricsEnabled, Online, Sources],
 ];
 
 /// What one press of an adjust key adds to or takes from a gain, in dB.

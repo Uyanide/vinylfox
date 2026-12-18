@@ -66,6 +66,14 @@ use store::read::Candidate;
 use store::read::Details;
 use store::refs::Total;
 
+fn available(action: Action, lyrics_enabled: bool) -> bool {
+    lyrics_enabled
+        || !(matches!(
+            action,
+            Action::Lyrics | Action::LyricsEarlier | Action::LyricsLater | Action::ResetLyrics
+        ) || action.scope() == Scope::LyricsOverlay)
+}
+
 /// Rows when the caller keeps none.
 static NO_ROWS: std::sync::LazyLock<Rows> = std::sync::LazyLock::new(Rows::default);
 

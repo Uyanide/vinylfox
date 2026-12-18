@@ -47,8 +47,8 @@ pub fn save(
                 engine.set_replaygain(replaygain(&config.playback.replaygain));
             }
         }
-        Roots | Separators | Accent | Spectrum | Translation | Sources | Online | Device
-        | Level => {}
+        Roots | Separators | Accent | Spectrum | Translation | LyricsEnabled | Sources | Online
+        | Device | Level => {}
     }
     ui.setting_saved(config, setting, changed, now);
 }

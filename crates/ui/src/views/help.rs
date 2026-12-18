@@ -30,6 +30,7 @@ pub struct Help {
     viewport: Cell<usize>,
     config_file: PathBuf,
     multiple_sources: bool,
+    lyrics_enabled: bool,
 }
 
 /// One row of the listing.
@@ -49,7 +50,7 @@ enum Row {
 }
 
 impl Help {
-    pub fn new(config_file: &Path, multiple_sources: bool) -> Self {
+    pub fn new(config_file: &Path, multiple_sources: bool, lyrics_enabled: bool) -> Self {
         Self {
             query: Input::default(),
             focused: false,
@@ -57,6 +58,7 @@ impl Help {
             viewport: Cell::new(1),
             config_file: config_file.to_owned(),
             multiple_sources,
+            lyrics_enabled,
         }
     }
 
@@ -82,9 +84,10 @@ impl Help {
     /// Runs a help or list action, as its key would.
     pub fn act(&mut self, action: Action, page: Page, keymap: &Keymap) -> Outcome {
         let page_rows = self.viewport.get().max(1);
-        let last = rows(page, keymap, self.query.text(), self.multiple_sources)
-            .len()
-            .saturating_sub(page_rows);
+        let last =
+            rows(page, keymap, self.query.text(), self.multiple_sources, self.lyrics_enabled)
+                .len()
+                .saturating_sub(page_rows);
         self.scroll = match action {
             Action::HelpClose => return Outcome::Close,
             Action::HelpSearch => {
@@ -138,7 +141,8 @@ impl Help {
             table = overlay::top_line(frame, inner, line);
         }
 
-        let rows = rows(page, keymap, self.query.text(), self.multiple_sources);
+        let rows =
+            rows(page, keymap, self.query.text(), self.multiple_sources, self.lyrics_enabled);
         self.viewport.set(usize::from(table.height));
         pointer.add(table, Target::Pane(Pane::Help));
         if rows.is_empty() {
@@ -146,7 +150,7 @@ impl Help {
             return;
         }
         // Widths from every row, so columns stay put while the query changes.
-        let all = self::rows(page, keymap, "", self.multiple_sources);
+        let all = self::rows(page, keymap, "", self.multiple_sources, self.lyrics_enabled);
         let widest = |pick: fn(&Row) -> usize| all.iter().map(pick).max().unwrap_or(0);
         let keys_width = cells(widest(|row| match row {
             Row::Binding { keys, .. } => Line::from(keys.as_str()).width(),
@@ -191,7 +195,13 @@ impl Help {
 
 /// Sections in order: the current page, global, list, the other pages in page order,
 /// overlays, the fixed input keys; with a query, only matching rows and their sections.
-fn rows(page: Page, keymap: &Keymap, query: &str, multiple_sources: bool) -> Vec<Row> {
+fn rows(
+    page: Page,
+    keymap: &Keymap,
+    query: &str,
+    multiple_sources: bool,
+    lyrics_enabled: bool,
+) -> Vec<Row> {
     let current = page.scope();
     let mut scopes: Vec<Scope> = current.into_iter().collect();
     scopes.extend([Scope::Global, Scope::List]);
@@ -211,10 +221,15 @@ fn rows(page: Page, keymap: &Keymap, query: &str, multiple_sources: bool) -> Vec
         }
     };
     for scope in scopes {
+        if scope == Scope::LyricsOverlay && !lyrics_enabled {
+            continue;
+        }
         let mut bindings: Vec<Row> = Action::ALL
             .iter()
             .filter(|action| {
-                action.scope() == scope && (multiple_sources || **action != Action::SwitchSource)
+                super::available(**action, lyrics_enabled)
+                    && action.scope() == scope
+                    && (multiple_sources || **action != Action::SwitchSource)
             })
             .map(|&action| Row::Binding {
                 keys: joined(keymap.keys(action)),
@@ -288,7 +303,7 @@ mod tests {
     use super::*;
 
     fn descriptions(page: Page, query: &str) -> Vec<&'static str> {
-        rows(page, &Keymap::default(), query, false)
+        rows(page, &Keymap::default(), query, false, true)
             .into_iter()
             .filter_map(|row| match row {
                 Row::Binding { description, .. } => Some(description),
@@ -307,8 +322,19 @@ mod tests {
     }
 
     #[test]
+    fn disabled_lyrics_leave_no_bindings_or_overlay_section() {
+        let keys = Keymap::default();
+        let listing = rows(Page::Local, &keys, "", false, false);
+        assert!(!listing.iter().any(|row| match row {
+            Row::Section { title, .. } => *title == strings::scope(Scope::LyricsOverlay),
+            Row::Binding { config_key, .. } => config_key.contains("lyrics"),
+            Row::Blank => false,
+        }));
+    }
+
+    #[test]
     fn current_page_comes_first() {
-        let rows = rows(Page::Local, &Keymap::default(), "", false);
+        let rows = rows(Page::Local, &Keymap::default(), "", false, true);
         assert!(matches!(rows[0], Row::Section { current: true, .. }));
         assert!(
             matches!(&rows[1], Row::Binding { config_key, .. } if config_key == "keybindings.local.filter")
