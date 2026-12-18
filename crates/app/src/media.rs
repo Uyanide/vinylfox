@@ -209,7 +209,12 @@ impl Snapshot {
     /// or a restart under repeat-one.
     fn jumped(&self, old: &Self) -> bool {
         let restarted = matches!((self.token, old.token), (Some(new), Some(was)) if new != was);
-        let strayed = self.clock.position.abs_diff(old.clock.at(self.clock.read)) > SEEK_TOLERANCE;
+        let strayed = if self.clock.runs || old.clock.runs {
+            self.clock.position.abs_diff(old.clock.at(self.clock.read)) > SEEK_TOLERANCE
+        } else {
+            // A clock that stood still on both reads has nothing to absorb.
+            self.clock.position != old.clock.position
+        };
         self.item().is_some()
             && self.item() == old.item()
             && self.state.can_seek
