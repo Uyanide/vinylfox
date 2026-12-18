@@ -146,6 +146,9 @@ fn choose_adjust_restore_offline_and_reload() {
     let frame = term.draw(|f| ui.draw(f, &view, Instant::now())).unwrap();
     let screen: String = frame.buffer.content.iter().map(|c| c.symbol()).collect();
     assert!(screen.contains("correct"));
+    let compact = screen.replace(' ', "");
+    assert!(compact.contains("esc关闭"));
+    assert!(compact.contains("1播放"));
     key(&mut ui, KeyCode::Down);
     key(&mut ui, KeyCode::Enter);
     let saved = save(wait(&mut ui));

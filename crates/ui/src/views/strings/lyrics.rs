@@ -16,7 +16,6 @@ pub fn empty(status: Status) -> Option<&'static str> {
 pub const AUTO: &str = "自动匹配";
 pub const RESTORE: &str = "恢复自动匹配（重置偏移）";
 pub const HIDE: &str = "隐藏本曲歌词";
-pub const PROMPT: &str = "搜索 › ";
 pub const INVALID: &str = "没有可用的同步歌词";
 pub const FAILED: &str = "歌词请求失败";
 pub const DISABLED: &str = "歌词已关闭";
@@ -84,7 +83,7 @@ pub fn label(source: &str, info: &TrackInfo) -> String {
             .join(super::SEPARATOR),
     )
 }
-pub fn status(result: &ResultSet, ms: i64, name: Option<&str>) -> [String; 3] {
+pub fn status(result: &ResultSet, ms: i64, name: Option<&str>) -> [(&'static str, String); 3] {
     use store::lyrics::Choice;
     let mode = match &result.settings.pin {
         Some(Choice::Hidden) => "手动隐藏",
@@ -92,12 +91,12 @@ pub fn status(result: &ResultSet, ms: i64, name: Option<&str>) -> [String; 3] {
         None => AUTO,
     };
     let source = if let Some(source) = name.or(result.source.as_deref()) {
-        format!("歌词来源    {}", clean(source))
+        ("歌词来源", clean(source))
     } else {
-        format!("歌词状态    {}", empty(result.status).unwrap_or("已隐藏"))
+        ("歌词状态", empty(result.status).unwrap_or("已隐藏").into())
     };
     let shift = if ms == 0 { "0".into() } else { format!("{ms:+}") };
-    [source, format!("选择方式    {mode}"), format!("时间偏移    {shift} ms")]
+    [source, ("选择方式", mode.into()), ("时间偏移", format!("{shift} ms"))]
 }
 pub fn service(name: &str, status: &str) -> String {
     format!("{name}  {status}")

@@ -10,19 +10,19 @@ use crate::views::{
     mouse::{Pane, Target, Targets},
     strings::{self, lyrics as s},
     text,
-    theme::{SPACING, Theme},
+    theme::{GAP, SPACING, Theme},
 };
 use lyrics::lookup::{self, Chain, Source, Status};
 use provider::{LyricAnswer, LyricCandidate, TrackInfo, TrackRef};
-use ratatui::{Frame, layout::Rect, text::Line};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    text::{Line, Span},
+};
 use std::sync::mpsc;
 use store::lyrics::{Choice, Edit, Pin};
 use tokio::{runtime::Handle, task::JoinHandle};
 
-const WINDOW_WIDTH: u16 = 76;
-const WINDOW_HEIGHT: u16 = 17;
-const HEADER_ROWS: u16 = 4;
-const BORDER_ROWS: u16 = 2;
 const PREVIEW_WIDTH: u16 = 60;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -383,7 +383,6 @@ impl Picker {
                     strings::action(Action::LyricsSource),
                 ));
             }
-            hints.push(Hint::new(input::fixed_key(input::LEAVE_KEY), strings::CANCEL));
         } else {
             if self.fetching.is_none() {
                 if !self.switches.is_empty() {
@@ -392,11 +391,7 @@ impl Picker {
                     hints.extend(Hint::of(keys, Action::Confirm, confirm));
                 }
                 if self.online && !self.services.is_empty() {
-                    hints.extend(Hint::of(
-                        keys,
-                        Action::LyricsSearch,
-                        strings::action(Action::LyricsSearch),
-                    ));
+                    hints.extend(Hint::of(keys, Action::LyricsSearch, strings::SUBMIT_SEARCH));
                 }
                 if self.switches == [Switch::Hide] {
                     let reload =
@@ -404,36 +399,17 @@ impl Picker {
                     hints.extend(Hint::of(keys, Action::LyricsReload, reload));
                 }
             }
-            hints.extend(Hint::of(keys, Action::LyricsClose, strings::CLOSE));
         }
-        let area = area.inner(super::OVERLAY_MARGIN);
-        let width = area.width.min(WINDOW_WIDTH);
         let suggest = self.query.is_none()
             && !self.groups.is_empty()
             && self.groups.iter().all(|g| g.note == Some(s::NO_MATCH))
             && matches!(result.status, Status::Missing | Status::Offline);
-        let results = self.groups.iter().map(|g| g.rows.len().max(1)).sum::<usize>().max(1);
-        let body = if self.editing || self.fetching.is_some() {
-            2
-        } else {
-            self.switches.len() as u16
-                + SPACING
-                + 1
-                + u16::from(self.note.is_some())
-                + results.min(usize::from(WINDOW_HEIGHT)) as u16
-        };
-        let height = area.height.min(WINDOW_HEIGHT).min(BORDER_ROWS + HEADER_ROWS + SPACING + body);
-        let rect = Rect::new(
-            area.x + (area.width - width) / 2,
-            area.y + (area.height - height) / 2,
-            width,
-            height,
-        );
-        let mut inner = super::window::hinted(
+        let mut inner = super::hinted_window(
             frame,
-            rect,
+            area,
             strings::action(Action::Lyrics),
             hints.into_iter(),
+            if self.editing { strings::CANCEL } else { strings::CLOSE },
             theme,
             targets,
         );
@@ -444,35 +420,40 @@ impl Picker {
             .iter()
             .find(|s| Some(s.id()) == result.source.as_deref())
             .map(Source::name);
-        let mut line = |value: String, style| {
+        let width = inner.width;
+        let mut line = |content: Line| {
             if inner.height > 0 {
-                frame.render_widget(
-                    Line::styled(text::fit(&value, inner.width), style),
-                    Rect { height: 1, ..inner },
-                );
+                frame.render_widget(content, Rect { height: 1, ..inner });
                 inner.y += 1;
                 inner.height -= 1;
             }
         };
-        line(s::track(info), theme.title());
-        for field in s::status(result, ms, name) {
-            line(field, theme.text());
+        line(Line::styled(text::fit(&s::track(info), width), theme.title()));
+        for (label, value) in s::status(result, ms, name) {
+            let room = width.saturating_sub(text::width(label) as u16 + GAP);
+            line(Line::from(vec![
+                Span::styled(label, theme.text()),
+                Span::raw(" ".repeat(GAP.into())),
+                Span::styled(text::fit(&value, room), theme.setting_value()),
+            ]));
         }
-        line(String::new(), theme.text());
+        for _ in 0..SPACING {
+            line(Line::default());
+        }
         if self.editing {
-            line(s::search(self.services[self.service].name()), theme.heading());
+            line(Line::styled(s::search(self.services[self.service].name()), theme.heading()));
             frame.render_widget(
-                self.input.line(s::PROMPT, true, inner.width, theme),
+                self.input.line(strings::QUERY_PROMPT, true, inner.width, theme),
                 Rect { height: 1, ..inner },
             );
             return;
         }
         if self.fetching.is_some() {
-            line(s::FETCH.into(), theme.detail());
+            line(Line::styled(s::FETCH, theme.detail()));
             return;
         }
         if let Some(note) = self.note {
-            line(note.into(), theme.text());
+            line(Line::styled(note, theme.text()));
         }
         targets.add(inner, Target::Pane(Pane::Lyrics));
         let labels = self

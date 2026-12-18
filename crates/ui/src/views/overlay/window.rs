@@ -15,16 +15,29 @@ pub const OVERLAY_MARGIN: Margin = Margin { horizontal: 2, vertical: 1 };
 /// Widest a small dialog grows, borders included.
 const DIALOG_MAX_WIDTH: u16 = 64;
 
-/// Page-sized dialog with the highest priority bindings first.
+fn footer_room(rect: Rect) -> u16 {
+    rect.width.saturating_sub(2 * (LABEL_INSET + LABEL_PADDING))
+}
+
+/// Reserve the last hint for Esc even when the page shares the terminal with the card.
 pub fn hinted_window(
     frame: &mut Frame,
     area: Rect,
     title: &str,
     hints: impl Iterator<Item = Hint>,
+    leave: &'static str,
     theme: Theme,
     pointer: &mut Targets,
 ) -> Rect {
-    hinted(frame, area.inner(OVERLAY_MARGIN), title, hints, theme, pointer)
+    let rect = area.inner(OVERLAY_MARGIN);
+    let exit = Hint::new(input::fixed_key(input::LEAVE_KEY), leave);
+    let mut room = footer_room(rect).saturating_sub(exit.width());
+    let hints = hints.take_while(|hint| {
+        let Some(left) = room.checked_sub(hint.width() + GAP) else { return false };
+        room = left;
+        true
+    });
+    hinted(frame, rect, title, hints.chain([exit]), theme, pointer)
 }
 
 /// A window at `rect` with `hints` on its bottom border, as many as fit.
@@ -36,7 +49,7 @@ pub(super) fn hinted(
     theme: Theme,
     pointer: &mut Targets,
 ) -> Rect {
-    let room = rect.width.saturating_sub(2 * (LABEL_INSET + LABEL_PADDING));
+    let room = footer_room(rect);
     let hints = chrome::fitting(hints, room, theme, true);
     let inner = window(frame, rect, title, hints.line(), theme);
     hints.take_pointer(frame, footer_at(rect), None, theme, pointer);

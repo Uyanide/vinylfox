@@ -173,8 +173,7 @@ impl Ui {
         }
         match &mut self.overlay {
             Some(Overlay::Lyrics(picker)) => {
-                frame.render_widget(ratatui::widgets::Clear, area);
-                picker.draw(frame, area, view, self.theme, &mut self.targets)
+                picker.draw(frame, page_area, view, self.theme, &mut self.targets)
             }
             Some(Overlay::Settings(settings)) => {
                 let (config, startup) = (view.config, &self.startup);

@@ -300,9 +300,9 @@ impl Settings {
                 Draft::Sources { .. } => {
                     add(Action::SettingsAdd, s::ENABLE);
                     add(Action::SettingsDelete, s::DISABLE);
+                    add(Action::Confirm, strings::SAVE);
                     add(Action::Decrease, s::EARLIER);
                     add(Action::Increase, s::LATER);
-                    add(Action::Confirm, strings::SAVE);
                 }
                 Draft::Number { .. } => hints.push(submit(strings::SAVE)),
                 Draft::List { adding: Some(_), .. } => {
@@ -331,9 +331,9 @@ impl Settings {
             Focus::Categories => add(Action::SettingsSwitch, s::SWITCH),
         }
         let close = if matches!(self.focus, Focus::Edit(_)) { s::CANCEL } else { strings::CLOSE };
-        hints.push(Hint::new(input::fixed_key(input::LEAVE_KEY), close));
         let title = strings::action(Action::Settings);
-        let body = overlay::hinted_window(frame, area, title, hints.into_iter(), theme, pointer);
+        let body =
+            overlay::hinted_window(frame, area, title, hints.into_iter(), close, theme, pointer);
         if body.is_empty() {
             return;
         }

@@ -58,6 +58,10 @@ impl Hint {
         keymap.keys(action).first().map(|&key| Self::new(key, label))
     }
 
+    pub fn width(&self) -> u16 {
+        cells(&self.keys_text()) + 1 + cells(self.label)
+    }
+
     fn keys_text(&self) -> String {
         let keys: Vec<String> = self.keys.iter().map(ToString::to_string).collect();
         keys.join(strings::KEY_JOINER)
