@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 use image::DynamicImage;
 use ui::Accent;
 
-use super::color::{contrast, linear_from_oklab, luminance, nearest, oklab, srgb};
+use super::color::{contrast, linear_from_oklab, luminance, nearest_oklab, oklab, srgb};
 use crate::terminal::probe::ColorDepth;
 
 const EDGE: u32 = 64;
@@ -98,7 +98,7 @@ pub(super) fn extract(
         ColorDepth::Truecolor => Some(Accent::Rgb(r, g, b)),
         // Quantization can undo the fit, so the entry has to meet the contrast too.
         ColorDepth::Indexed => {
-            nearest(rgb, |entry| contrast(luminance(entry), bg) >= ACCENT_CONTRAST)
+            nearest_oklab(rgb, |entry| contrast(luminance(entry), bg) >= ACCENT_CONTRAST)
                 .map(Accent::Indexed)
         }
         ColorDepth::Ansi => None,

@@ -100,7 +100,7 @@ pub fn palette(index: u8) -> [u8; 3] {
 }
 
 /// The palette entry nearest `rgb` in Oklab among those `accept` lets through.
-pub fn nearest(rgb: [u8; 3], accept: impl Fn([u8; 3]) -> bool) -> Option<u8> {
+pub fn nearest_oklab(rgb: [u8; 3], accept: impl Fn([u8; 3]) -> bool) -> Option<u8> {
     let [l, a, b] = oklab(rgb);
     (PALETTE_START..=u8::MAX)
         .filter(|&index| accept(palette(index)))
@@ -110,4 +110,15 @@ pub fn nearest(rgb: [u8; 3], accept: impl Fn([u8; 3]) -> bool) -> Option<u8> {
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(index, _)| index)
+}
+
+pub fn nearest_srgb(rgb: [u8; 3]) -> u8 {
+    (PALETTE_START..=u8::MAX)
+        .min_by_key(|&index| {
+            rgb.into_iter()
+                .zip(palette(index))
+                .map(|(a, b)| u32::from(a.abs_diff(b)).pow(2))
+                .sum::<u32>()
+        })
+        .expect("the palette contains the color cube and gray ramp")
 }

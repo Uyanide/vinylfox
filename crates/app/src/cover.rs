@@ -353,7 +353,7 @@ fn kitty_delete(transfer: &str, tmux: bool) -> String {
 fn quantize(color: ratatui::style::Color) -> ratatui::style::Color {
     use ratatui::style::Color;
     let Color::Rgb(r, g, b) = color else { return color };
-    color::nearest([r, g, b], |_| true).map_or(color, Color::Indexed)
+    Color::Indexed(color::nearest_srgb([r, g, b]))
 }
 
 #[cfg(test)]
@@ -407,11 +407,12 @@ mod tests {
 
     #[test]
     fn halfblocks_follow_the_color_depth() {
-        let mut cache = Cache::default();
+        // This gradient sample maps to brown (94) in sRGB and red (88) in Oklab.
+        let source = image::RgbImage::from_pixel(1, 1, image::Rgb([128, 62, 43]));
+        let mut cache = Cache { source: Some(source.into()), ..Default::default() };
         let caps = capabilities(ProtocolType::Halfblocks, ColorDepth::Indexed);
-        cache.replace(Some(RED.to_vec()), &caps);
         let image = cache.encode(SLOT.as_size(), &caps).unwrap();
-        assert_eq!(image.cells[(0, 0)].bg, ratatui::style::Color::Indexed(196));
+        assert_eq!(image.cells[(0, 0)].bg, ratatui::style::Color::Indexed(94));
         let caps = capabilities(ProtocolType::Halfblocks, ColorDepth::Ansi);
         let mut cache = Cache::default();
         cache.replace(Some(RED.to_vec()), &caps);
