@@ -5,6 +5,7 @@ mod filter;
 mod frame;
 mod keys;
 mod local;
+pub mod lyrics;
 mod playback;
 mod playlists;
 mod queue;

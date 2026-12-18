@@ -51,6 +51,7 @@ settings! {
     Accent: ui.accent,
     Spectrum: ui.spectrum,
     Online: lyrics.online,
+    Translation: ui.lyrics_translation,
     Level: log.level,
 }
 
@@ -97,6 +98,7 @@ impl Setting {
             }
             Self::Separators => Value::List(config.library.artist_separators.clone()),
             Self::Accent => Value::Index(config.ui.accent),
+            Self::Translation => Value::Toggle(config.ui.lyrics_translation),
             Self::Online => Value::Toggle(config.lyrics.online),
             Self::Spectrum => Value::Toggle(config.ui.spectrum),
             Self::Level => Value::Level(config.log.level.unwrap_or(DEFAULT_LOG_LEVEL)),

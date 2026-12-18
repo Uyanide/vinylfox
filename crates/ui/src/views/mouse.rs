@@ -44,6 +44,7 @@ pub enum Pane {
     SearchList,
     Picker,
     Relink,
+    Lyrics,
     /// The categories of Settings.
     Categories,
     /// The settings of the chosen category, down to the description under them.
@@ -75,6 +76,7 @@ impl Pane {
         matches!(
             self,
             Self::Picker
+                | Self::Lyrics
                 | Self::Relink
                 | Self::Dimensions
                 | Self::Values

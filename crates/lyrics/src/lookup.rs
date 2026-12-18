@@ -47,9 +47,11 @@ impl Source {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Status {
     #[default]
+    Preparing,
     Loading,
     Found,
     Instrumental,
+    Hidden,
     Missing,
     Offline,
     Failed,
@@ -183,6 +185,19 @@ impl Chain {
         reload: bool,
         cancel: Cancellation,
     ) -> ResultSet {
+        self.run_with(track, online, reload, cancel, |_, _| {}).await
+    }
+
+    /// Publish metadata and the saved offset before a slow service can delay
+    /// the editor or the first adjustment of an existing offset.
+    pub async fn run_with(
+        &self,
+        track: &TrackRef,
+        online: bool,
+        reload: bool,
+        cancel: Cancellation,
+        ready: impl FnOnce(&TrackInfo, i64),
+    ) -> ResultSet {
         let mut result = ResultSet::default();
         let (tx, rx) = oneshot::channel();
         let target = track.clone();
@@ -193,7 +208,14 @@ impl Chain {
             result.info = info.unwrap_or_default().unwrap_or_default();
             match settings {
                 Ok(settings) => {
-                    let pinned = settings.pin.as_ref().is_some_and(|pin| result.show(pin));
+                    let pinned = match &settings.pin {
+                        Some(db::Choice::Pinned(pin)) => result.show(pin),
+                        Some(db::Choice::Hidden) => {
+                            result.status = Status::Hidden;
+                            true
+                        }
+                        None => false,
+                    };
                     result.settings = settings;
                     if pinned {
                         return result;
@@ -202,6 +224,7 @@ impl Chain {
                 Err(err) => tracing::warn!(%err,"cannot load lyric preferences"),
             }
         }
+        ready(&result.info, result.settings.offset);
         let mut failed = false;
         let mut offline = false;
         let own = self

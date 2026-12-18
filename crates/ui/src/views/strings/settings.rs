@@ -24,6 +24,7 @@ pub fn info(key: Setting) -> (&'static str, &'static str) {
             ("艺人分隔符", "按列表顺序匹配，保留首尾空格。保存后重新拆分艺人和专辑艺人。")
         }
         Accent => ("强调色", "选择终端调色板中用于突出显示的颜色。"),
+        Translation => ("歌词翻译", "在原文下显示单独提供的译文。"),
         Online => ("在线歌词", "开启后会向歌词服务发送曲目标签和时长。关闭后仍可使用缓存。"),
         Spectrum => ("频谱", "在播放页显示实时频谱。关闭可减少终端重绘。"),
         Level => ("日志级别", "记录所选级别及更严重的事件。"),
@@ -62,7 +63,7 @@ pub fn range(key: Setting, log_override: Option<&str>) -> String {
         Setting::Level if log_override.is_some() => {
             format!("受 {} 覆盖", log_override.unwrap_or_default())
         }
-        Setting::Spectrum | Setting::Online => "开启 / 关闭".into(),
+        Setting::Spectrum | Setting::Translation | Setting::Online => "开启 / 关闭".into(),
         _ => key.choices().iter().map(|v| value(key, v)).collect::<Vec<_>>().join(" / "),
     }
 }

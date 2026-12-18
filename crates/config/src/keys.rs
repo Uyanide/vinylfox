@@ -89,6 +89,9 @@ table! {
         shuffle: Shuffle ["s"],
         repeat: Repeat ["r"],
         like: Like ["l"],
+        lyrics: Lyrics ["y"],
+        lyrics_earlier: LyricsEarlier ["("],
+        lyrics_later: LyricsLater [")"],
     }
     list: List, ListOverrides {
         up: Up ["up", "k"],
@@ -131,7 +134,14 @@ table! {
         add_next: PushTrack ["a"],
         add_to_playlist: LocalAddTo ["A"],
         relink: Relink ["e"],
+        reset_lyrics: ResetLyrics ["R"],
         rescan: Rescan ["u"],
+    }
+    lyrics: LyricsOverlay, LyricsOverrides {
+        search: LyricsSearch ["/"],
+        switch_source: LyricsSource ["tab"],
+        reload: LyricsReload ["u"],
+        close: LyricsClose ["y"],
     }
     settings: SettingsOverlay, SettingsOverrides {
         switch_pane: SettingsSwitch ["tab"],
@@ -170,7 +180,10 @@ impl Scope {
     }
 
     pub fn is_overlay(self) -> bool {
-        matches!(self, Self::HelpOverlay | Self::FilterOverlay | Self::SettingsOverlay)
+        matches!(
+            self,
+            Self::LyricsOverlay | Self::HelpOverlay | Self::FilterOverlay | Self::SettingsOverlay
+        )
     }
 }
 impl Action {

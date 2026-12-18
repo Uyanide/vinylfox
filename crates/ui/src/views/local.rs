@@ -283,6 +283,14 @@ impl LocalPage {
                 let tracks = tracks.into_iter().map(refs::local).collect();
                 track::add(AddTo::new(head, tracks, None))
             }
+            Action::ResetLyrics if lost && !picking => {
+                let Some(id) = track else { return page(Outcome::Ignored) };
+                let command = Command::Lyrics(refs::local(id), store::lyrics::Edit::Reset);
+                Done::Open(Box::new(Overlay::Confirm(Confirm::new(
+                    strings::lyrics::reset(&title()),
+                    command,
+                ))))
+            }
             Action::Relink => match track {
                 Some(id) if lost && !picking => {
                     self.candidates = Some(id);
@@ -317,6 +325,7 @@ impl LocalPage {
             hints.extend(track::hints(row, keymap, Action::PushTrack, Some(Action::LocalAddTo)));
             if track::can_relink(row) {
                 hints.push(hint(Action::Relink, strings::ROW_RELINK));
+                hints.push(hint(Action::ResetLyrics, strings::action(Action::ResetLyrics)));
             }
         }
         hints.into_iter().flatten()

@@ -76,7 +76,7 @@ pub struct FileRevision {
     sheet_modified: Option<i64>,
     start: Option<i64>,
     end: Option<i64>,
-    lost: bool,
+    lost: Option<i64>,
 }
 
 /// A present track a lost one may have become.

@@ -175,6 +175,7 @@ fn metadata(conn: &Connection, track: &TrackRef, use_stem: bool) -> Result<Optio
 fn missing_title_is_only_filled_for_display() {
     let conn = crate::fixture::library(&[]);
     conn.execute("UPDATE tracks SET title=NULL WHERE id=1", []).unwrap();
+    assert!(crate::read::details(&conn, &local(1)).unwrap().revision.is_some());
     assert!(tags(&conn, &local(1)).unwrap().unwrap().title.is_none());
     assert!(describe(&conn, &local(1)).unwrap().unwrap().title.is_some());
 }

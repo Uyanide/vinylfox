@@ -3,6 +3,8 @@
 
 mod add_to;
 mod confirm;
+mod lyrics;
+pub use lyrics::Picker;
 mod prompt;
 mod relink;
 mod window;
@@ -18,6 +20,7 @@ use crate::views::filter::FilterDialog;
 use crate::views::help::Help;
 
 pub enum Overlay {
+    Lyrics(Box<Picker>),
     Settings(super::settings::Settings),
     Help(Help),
     Filter(FilterDialog),
@@ -32,6 +35,7 @@ pub enum Overlay {
 pub enum Outcome {
     Save(config::Setting, config::Value),
     ListDevices,
+    ReloadLyrics,
     Close,
     Redraw,
     Ignored,

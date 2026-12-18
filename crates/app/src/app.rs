@@ -202,6 +202,9 @@ fn event_loop(
     let mut dirty = true;
     let mut next_frame = Instant::now();
     let mut model = crate::model::Model::default();
+    if let Some(chain) = lookup.lyrics.clone() {
+        ui.enable_lyrics(chain, lookup.runtime.clone());
+    }
     let mut shown_second = None;
     let mut device_seq = 0;
     let mut listing = false;
@@ -213,6 +216,14 @@ fn event_loop(
         model.refresh(session, lookup, tx, now);
         model.position = session.player().position();
         dirty |= model.lyrics.tick(model.position, commands);
+        match ui.poll_lyrics(&model.view(&config, config_file, session)) {
+            Outcome::Run(command) => {
+                commands.run(command, session, library, ui);
+                dirty = true;
+            }
+            Outcome::Redraw => dirty = true,
+            _ => {}
+        }
         let second = model.position.map(|at| at.as_secs());
         dirty |= second != shown_second;
         let animating = {
@@ -355,6 +366,10 @@ fn event_loop(
                     dirty = true;
                 }
                 match outcome {
+                    Outcome::ReloadLyrics => {
+                        model.lyrics.reload();
+                        dirty = true;
+                    }
                     Outcome::ListDevices => {
                         device_seq += 1;
                         if !listing {
@@ -495,6 +510,45 @@ mod tests {
         assert!(after <= indexed + library::SYNC_BATCH && after < FILES, "{indexed} -> {after}");
         store.close();
         assert!(quitting.elapsed() < crate::consts::QUIT_BUDGET);
+        Ok(())
+    }
+
+    #[test]
+    fn quitting_drains_the_latest_adjustment() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join(crate::consts::DB_FILE_NAME);
+        let conn = store::open(&db)?;
+        let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(&db)?));
+        let providers = Providers::from([(local.id(), local)]);
+        let config = Config::default();
+        let mut ui = Ui::new(&config, None, &providers);
+        let (tx, rx) = mpsc::channel();
+        let (store, library, worker) = start_library(conn, &db, &config.library, tx.clone())?;
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let player = Player::new(
+            None,
+            providers,
+            runtime.handle().clone(),
+            Arc::new(|_| panic!()),
+            fastrand::Rng::new(),
+        );
+        let mut session = Session::restore(player, store.handle())?;
+        let mut commands = Commands::default();
+        let track = TrackRef { provider: "remote".into(), id: "song".into() };
+        for ms in [100, 200, 300, 400] {
+            let cmd = ui::action::Command::Lyrics(track.clone(), store::lyrics::Edit::Offset(ms));
+            commands.run(cmd, &mut session, &library, &mut ui);
+            commands.dispatch(&mut session, &store.handle(), &tx, Instant::now());
+            assert_eq!(commands.offset(&track), Some(ms));
+        }
+        let start = Instant::now();
+        library.stop();
+        drain(&mut commands, &mut session, &store.handle(), &tx, &rx);
+        worker.finish(start + THREAD_JOIN_TIMEOUT);
+        drop(session.shutdown());
+        store.close();
+        assert!(start.elapsed() < crate::consts::QUIT_BUDGET);
+        assert_eq!(store::lyrics::load(&store::open_reader(&db)?, &track)?.offset, 400);
         Ok(())
     }
 

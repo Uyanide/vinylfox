@@ -135,6 +135,7 @@ impl Model {
             details: shown,
             position: self.position,
             lyrics: self.lyrics.view(),
+            lyric_state: self.lyrics.state(),
             rows: Some(&self.rows),
             total: duration,
         }

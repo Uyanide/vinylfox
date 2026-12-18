@@ -3,9 +3,10 @@ use lyrics::{Group, Timeline};
 use ratatui::{Frame, layout::Rect, style::Style, text::Line};
 use unicode_segmentation::UnicodeSegmentation;
 
-fn rows(group: &Group, width: u16, style: Style, theme: Theme) -> Vec<Line<'_>> {
+fn rows(group: &Group, width: u16, style: Style, theme: Theme, translation: bool) -> Vec<Line<'_>> {
     let mut rows = Vec::new();
-    for (lines, style) in [(&group.lines, style), (&group.translation, theme.detail())] {
+    let translated = if translation { group.translation.as_slice() } else { &[] };
+    for (lines, style) in [(group.lines.as_slice(), style), (translated, theme.detail())] {
         for line in lines {
             let mut start = 0;
             let mut used = 0;
@@ -29,6 +30,7 @@ pub fn draw(
     area: Option<Rect>,
     lyrics: Option<(&Timeline, Option<usize>)>,
     theme: Theme,
+    translation: bool,
 ) {
     let (Some(area), Some((timeline, current))) = (area, lyrics) else { return };
     if area.is_empty() {
@@ -42,7 +44,7 @@ pub fn draw(
         if y == area.y {
             break;
         }
-        for line in rows(group, area.width, theme.text(), theme).into_iter().rev() {
+        for line in rows(group, area.width, theme.text(), theme, translation).into_iter().rev() {
             if y == area.y {
                 break;
             }
@@ -57,7 +59,7 @@ pub fn draw(
             return;
         }
         let style = if Some(i) == current { theme.current() } else { theme.text() };
-        for line in rows(group, area.width, style, theme) {
+        for line in rows(group, area.width, style, theme, translation) {
             if y == area.bottom() {
                 return;
             }
@@ -76,8 +78,9 @@ mod tests {
         let t = lyrics::parse("[0:01]一二三\n[0:02]\n[0:03]end", Some("[0:01]abc")).unwrap();
         let mut term = Terminal::new(TestBackend::new(4, 7)).unwrap();
         for (index, expected) in [(None, " "), (Some(0), "一"), (Some(1), " ")] {
-            let frame =
-                term.draw(|f| draw(f, Some(f.area()), Some((&t, index)), Theme::new(5))).unwrap();
+            let frame = term
+                .draw(|f| draw(f, Some(f.area()), Some((&t, index)), Theme::new(5), true))
+                .unwrap();
             assert_eq!(frame.buffer[(0, 3)].symbol(), expected);
             if index == Some(0) {
                 assert_eq!(frame.buffer[(1, 4)].symbol(), "三");

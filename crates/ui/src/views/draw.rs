@@ -33,7 +33,13 @@ impl Ui {
             let spectrum = self.spectrum.is_some() && playing.playback;
             let areas = play::layout(page_area, spectrum, view.lyrics.is_some(), |w| block.rows(w));
             block.draw(frame, areas.block, &mut self.targets);
-            words::draw(frame, areas.lyrics, view.lyrics, self.theme);
+            words::draw(
+                frame,
+                areas.lyrics,
+                view.lyrics,
+                self.theme,
+                view.config.ui.lyrics_translation,
+            );
             // An overlay covers the whole column, bars included.
             let bars_area = areas.spectrum.filter(|_| self.overlay.is_none());
             if let (Some(bars), Some(rect)) = (&mut self.spectrum, bars_area) {
@@ -61,7 +67,13 @@ impl Ui {
                 let inner = inner.inner(Margin::new(CONTENT_INSET, 0));
                 let areas = play::card(inner, |w| block.rows(w));
                 block.draw(frame, areas.block, &mut self.targets);
-                words::draw(frame, areas.lyrics, view.lyrics, self.theme);
+                words::draw(
+                    frame,
+                    areas.lyrics,
+                    view.lyrics,
+                    self.theme,
+                    view.config.ui.lyrics_translation,
+                );
                 rest
             } else {
                 area
@@ -153,6 +165,9 @@ impl Ui {
             self.targets.cover(area);
         }
         match &mut self.overlay {
+            Some(Overlay::Lyrics(picker)) => {
+                picker.draw(frame, page_area, view, self.theme, &mut self.targets)
+            }
             Some(Overlay::Settings(settings)) => {
                 let (config, startup) = (view.config, &self.startup);
                 settings.draw(frame, page_area, config, startup, self.theme, &mut self.targets);

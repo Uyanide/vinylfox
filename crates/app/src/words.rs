@@ -48,7 +48,7 @@ impl Lyrics {
     fn request(&mut self) {
         self.stop();
         self.pending = self.track.is_some();
-        self.result.status = Status::Loading;
+        self.result.status = Status::Preparing;
     }
 
     pub fn online(&mut self, online: bool) {
@@ -88,7 +88,21 @@ impl Lyrics {
         self.cancel = Cancellation::default();
         let cancel = self.cancel.clone();
         self.task = Some(lookup.runtime.spawn(async move {
-            let result = chain.run(&track, online, reload, cancel).await;
+            let result = chain
+                .run_with(&track, online, reload, cancel, |info, offset| {
+                    let result = ResultSet {
+                        status: Status::Loading,
+                        info: info.clone(),
+                        settings: store::lyrics::Override { offset, pin: None },
+                        ..Default::default()
+                    };
+                    let _ = tx.send(AppEvent::Lyrics(Box::new(Reply {
+                        seq,
+                        track: track.clone(),
+                        result,
+                    })));
+                })
+                .await;
             let _ = tx.send(AppEvent::Lyrics(Box::new(Reply { seq, track, result })));
         }));
     }
@@ -97,7 +111,14 @@ impl Lyrics {
         if reply.seq != self.seq || Some(&reply.track) != self.track.as_ref() {
             return false;
         }
-        self.result = reply.result;
+        let mut result = reply.result;
+        if result.status == Status::Loading {
+            result.timeline = self.result.timeline.take();
+        } else if self.result.status == Status::Loading {
+            // An offset edit can commit while the network request is pending.
+            result.settings.offset = self.result.settings.offset;
+        }
+        self.result = result;
         true
     }
 
@@ -105,7 +126,7 @@ impl Lyrics {
         if self.track.as_ref() != Some(&track) {
             return;
         }
-        if settings.pin != self.result.settings.pin || self.result.status == Status::Loading {
+        if settings.pin != self.result.settings.pin || self.result.status == Status::Preparing {
             self.request();
         }
         self.result.settings = settings;
@@ -121,6 +142,17 @@ impl Lyrics {
         let changed = next != self.current;
         self.current = next;
         changed
+    }
+
+    pub fn reload(&mut self) {
+        if self.result.settings.pin.is_none() {
+            self.reload = true;
+            self.request();
+        }
+    }
+
+    pub fn state(&self) -> Option<(&ResultSet, i64)> {
+        self.track.as_ref().map(|_| (&self.result, self.offset))
     }
 
     pub fn view(&self) -> Option<(&Timeline, Option<usize>)> {

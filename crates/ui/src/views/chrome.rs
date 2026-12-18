@@ -17,7 +17,8 @@ use crate::views::theme::{
     CONTENT_INSET, GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, SPACING, Theme,
 };
 
-pub const GLOBAL_HINTS: [Action; 3] = [Action::Quit, Action::Settings, Action::Help];
+pub const GLOBAL_HINTS: [Action; 4] =
+    [Action::Quit, Action::Settings, Action::Help, Action::Lyrics];
 
 /// Actions a page hints at its bottom, each by its first key; unbound ones are left out.
 ///
@@ -26,7 +27,7 @@ pub const GLOBAL_HINTS: [Action; 3] = [Action::Quit, Action::Settings, Action::H
 fn hinted(page: Page, listed: bool, scannable: bool) -> &'static [Action] {
     match page {
         // Play's controls are on the page itself.
-        Page::Play => &[],
+        Page::Play => &[Action::LyricsEarlier, Action::LyricsLater],
         // Row actions sit in the pane titles, beside what they act on.
         Page::Queue if listed => &[Action::SwitchPane, Action::Locate, Action::ClearQueue],
         Page::Local => match (listed, scannable) {

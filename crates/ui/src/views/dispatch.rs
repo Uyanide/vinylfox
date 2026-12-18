@@ -2,6 +2,9 @@
 
 use super::*;
 
+const LYRICS_OFFSET_STEP: i64 = 100;
+const LYRICS_OFFSET_RANGE: std::ops::RangeInclusive<i64> = -60_000..=60_000;
+
 impl Ui {
     /// Any key press clears the hover: the keyboard is in use, and a hover left from the
     /// mouse would mark a stale target.
@@ -36,6 +39,7 @@ impl Ui {
     fn dispatch(&mut self, key: Key, view: &View, now: Instant) -> Outcome {
         if let Some(overlay) = &mut self.overlay {
             let outcome = match overlay {
+                Overlay::Lyrics(picker) => picker.key(key, &view.config.keymap),
                 Overlay::Settings(settings) => settings.key(key, view.config),
                 Overlay::Help(help) => help.key(key, self.page, &view.config.keymap),
                 Overlay::Filter(dialog) => dialog.key(key, &view.config.keymap, &mut self.local),
@@ -75,6 +79,7 @@ impl Ui {
             }
             overlay::Outcome::Redraw => Outcome::Redraw,
             overlay::Outcome::Save(setting, value) => Outcome::Save(setting, value),
+            overlay::Outcome::ReloadLyrics => Outcome::ReloadLyrics,
             overlay::Outcome::ListDevices => Outcome::ListDevices,
             overlay::Outcome::Ignored => Outcome::Ignored,
             overlay::Outcome::Run(command) => {
@@ -158,6 +163,43 @@ impl Ui {
             Action::VolumeUp => playback(Playback::VolumeUp),
             Action::Shuffle => playback(Playback::ToggleShuffle),
             Action::Repeat => playback(Playback::CycleRepeat),
+            Action::Lyrics | Action::LyricsEarlier | Action::LyricsLater => {
+                let Some(session) = view.session else { return Outcome::Ignored };
+                let Some(pick) = session.player().queue().current() else {
+                    self.notify(strings::NOT_PLAYING.into(), Tone::Plain, now);
+                    return Outcome::Redraw;
+                };
+                if action == Action::Lyrics {
+                    let Some((chain, handle)) = &self.lyric_services else {
+                        return Outcome::Ignored;
+                    };
+                    let picker = overlay::Picker::new(
+                        pick.track.clone(),
+                        chain.clone(),
+                        handle.clone(),
+                        view.config.lyrics.online,
+                    );
+                    return self.open(Overlay::Lyrics(Box::new(picker)));
+                }
+                if session.relinking() {
+                    return Outcome::Ignored;
+                }
+                let Some((result, ms)) = view.lyric_state else { return Outcome::Ignored };
+                if result.status == lyrics::lookup::Status::Preparing {
+                    self.notify(strings::LOADING.into(), Tone::Plain, now);
+                    return Outcome::Redraw;
+                }
+                let step = if action == Action::LyricsEarlier {
+                    LYRICS_OFFSET_STEP
+                } else {
+                    -LYRICS_OFFSET_STEP
+                };
+                let ms = ms
+                    .saturating_add(step)
+                    .clamp(*LYRICS_OFFSET_RANGE.start(), *LYRICS_OFFSET_RANGE.end());
+                self.notices.offset(ms, now);
+                Outcome::Run(Command::Lyrics(pick.track.clone(), store::lyrics::Edit::Offset(ms)))
+            }
             Action::Like => Outcome::Run(Command::ToggleFavorite),
             Action::Rescan if !self.local.scannable() => {
                 self.notify(strings::NO_ROOTS_TO_SCAN.to_owned(), Tone::Attention, now);
@@ -191,6 +233,11 @@ impl Ui {
             | Action::Filter
             | Action::SaveSmart
             | Action::PushTrack
+            | Action::ResetLyrics
+            | Action::LyricsClose
+            | Action::LyricsSearch
+            | Action::LyricsSource
+            | Action::LyricsReload
             | Action::Relink => Outcome::Ignored,
             // Pages without a list ignore list keys; overlays handle their own.
             Action::Up
@@ -223,6 +270,7 @@ impl Ui {
     pub fn paste(&mut self, text: &str) -> Outcome {
         let pasted = match &mut self.overlay {
             None if self.page == Page::Search => self.search.paste(text),
+            Some(Overlay::Lyrics(picker)) => picker.paste(text),
             Some(Overlay::Settings(settings)) => settings.paste(text),
             Some(Overlay::Help(help)) => help.paste(text),
             Some(Overlay::Filter(dialog)) => dialog.paste(text),

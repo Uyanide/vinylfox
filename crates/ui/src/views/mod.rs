@@ -81,6 +81,7 @@ pub enum Outcome {
     Run(Command),
     Save(Setting, Value),
     ListDevices,
+    ReloadLyrics,
 }
 
 use page::Done;
@@ -93,6 +94,7 @@ pub struct View<'a> {
     pub details: Option<&'a Details>,
     pub position: Option<std::time::Duration>,
     pub lyrics: Option<(&'a lyrics::Timeline, Option<usize>)>,
+    pub lyric_state: Option<(&'a lyrics::lookup::ResultSet, i64)>,
     /// Rows of listed tracks looked up so far.
     pub rows: Option<&'a Rows>,
     /// The queue's source's total length, once summed for its current entries.
@@ -100,6 +102,7 @@ pub struct View<'a> {
 }
 
 pub struct Ui {
+    lyric_services: Option<(lyrics::lookup::Chain, tokio::runtime::Handle)>,
     page: Page,
     theme: Theme,
     log_override: Option<&'static str>,
@@ -141,6 +144,16 @@ struct Bars {
 }
 
 impl Ui {
+    pub fn enable_lyrics(&mut self, chain: lyrics::lookup::Chain, handle: tokio::runtime::Handle) {
+        self.lyric_services = Some((chain, handle));
+    }
+
+    pub fn poll_lyrics(&mut self, view: &View) -> Outcome {
+        let Some(Overlay::Lyrics(picker)) = &mut self.overlay else { return Outcome::Ignored };
+        let outcome = picker.poll(view);
+        self.overlay_outcome(outcome)
+    }
+
     pub fn waiting_for_devices(&self) -> bool {
         matches!(&self.overlay, Some(Overlay::Settings(settings)) if settings.waiting)
     }
@@ -194,6 +207,7 @@ impl Ui {
             search: search::Search::new(providers),
             playlists: PlaylistsPage::new(),
             queued: None,
+            lyric_services: None,
             local: LocalPage::default(),
             unreachable: 0,
             wanted: Vec::new(),

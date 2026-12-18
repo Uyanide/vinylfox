@@ -835,6 +835,7 @@ fn empty(config: &config::Config) -> View<'_> {
         details: None,
         position: None,
         lyrics: None,
+        lyric_state: None,
         rows: None,
         total: None,
     }

@@ -24,7 +24,7 @@ use config::{self, Config, REPLAYGAIN_DB_RANGE, Setting, Value};
 const GROUPS: &[&[Setting]] = &[
     &[Device, Mode, Preamp, Untagged],
     &[Roots, Separators],
-    &[Accent, Spectrum],
+    &[Accent, Spectrum, Translation],
     &[Level],
     &[Online],
 ];

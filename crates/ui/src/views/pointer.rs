@@ -135,6 +135,7 @@ impl Ui {
             (Pane::Local, _) => self.local.point(at),
             (Pane::SearchGroup(_) | Pane::SearchList, _) => self.search.point(pane, at),
             (Pane::Picker, Some(Overlay::AddTo(picker))) => picker.point(at),
+            (Pane::Lyrics, Some(Overlay::Lyrics(picker))) => picker.point(at),
             (Pane::Relink, Some(Overlay::Relink(relink))) => relink.point(at),
             (_, Some(Overlay::Settings(settings))) => settings.point(pane, at),
             (Pane::Dimensions | Pane::Values, Some(Overlay::Filter(dialog))) => {
@@ -162,6 +163,7 @@ impl Ui {
         }
         let outcome = match &mut self.overlay {
             Some(Overlay::AddTo(picker)) => picker.act(action),
+            Some(Overlay::Lyrics(picker)) => picker.act(action),
             Some(Overlay::Relink(relink)) => relink.act(action),
             Some(Overlay::Filter(dialog)) => dialog.act(action, &mut self.local),
             Some(Overlay::Settings(settings)) => settings.act(action, view.config),
@@ -213,6 +215,7 @@ mod tests {
             details: None,
             position: None,
             lyrics: None,
+            lyric_state: None,
             rows: None,
             total: None,
         };

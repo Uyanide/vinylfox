@@ -1,0 +1,174 @@
+mod common;
+
+use common::{CHUNK, Library, Rig, app_fixture};
+use crossterm::event::KeyCode;
+use lyrics::lookup::{Cancellation, Chain, Source, Status};
+use playback::session::Session;
+use provider::{
+    BoxFuture, Error, LyricAnswer, LyricCandidate, LyricDocument, LyricsSearch, TrackInfo,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use std::time::{Duration, Instant};
+use ui::{Outcome, Ui, View, action::Command};
+
+#[derive(Default)]
+struct Service(AtomicUsize, AtomicUsize);
+
+struct Pending<'a>(&'a AtomicUsize);
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.0.store(2, Ordering::Release);
+    }
+}
+
+fn candidate(info: TrackInfo, inline: bool) -> LyricCandidate {
+    LyricCandidate {
+        id: "id".into(),
+        info,
+        matched: inline,
+        inline: inline.then(|| answer("wrong")),
+    }
+}
+
+fn answer(word: &str) -> LyricAnswer {
+    LyricAnswer::Documents(vec![LyricDocument {
+        original: format!("[0:00]{word}"),
+        ..Default::default()
+    }])
+}
+
+impl LyricsSearch for Service {
+    fn lookup<'a>(
+        &'a self,
+        info: &'a TrackInfo,
+    ) -> BoxFuture<'a, Result<Vec<LyricCandidate>, Error>> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move { Ok(vec![candidate(info.clone(), true)]) })
+    }
+    fn search<'a>(&'a self, query: &'a str) -> BoxFuture<'a, Result<Vec<LyricCandidate>, Error>> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            assert!(query.contains("Title"));
+            if query.ends_with("stall") {
+                let _guard = Pending(&self.1);
+                self.1.store(1, Ordering::Release);
+                std::future::pending::<()>().await;
+            }
+            Ok(vec![candidate(
+                TrackInfo { title: Some("cor\x1brect".into()), ..Default::default() },
+                false,
+            )])
+        })
+    }
+    fn fetch<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<LyricAnswer, Error>> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async { Ok(answer("correct")) })
+    }
+}
+
+#[test]
+fn choose_adjust_restore_offline_and_reload() {
+    let library = Library::new(&[("song.flac", app_fixture("flac16.flac"))], &[]);
+    let track = library.entries(&[("song.flac", 0)]).remove(0).track;
+    let mut rig = Rig::new(&library).map(|p| Session::restore(p, library.store()).unwrap());
+    rig.player.play_filter(&[track.id.parse().unwrap()], None, String::new());
+    rig.render(CHUNK);
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
+    let service = Arc::new(Service::default());
+    let source = Source::Service { id: "test", name: "test", search: service.clone() };
+    let chain = Chain::new(library.store(), vec![source]);
+    let run = |online, reload| {
+        runtime.block_on(chain.run(&track, online, reload, Cancellation::default()))
+    };
+    let result = run(true, false);
+    let timeline = result.timeline.as_ref().unwrap();
+    assert_eq!(&*timeline.groups()[0].lines[0], "wrong");
+    let config = config::Config::default();
+    let local: Arc<dyn provider::Provider> =
+        Arc::new(library::local::LocalProvider::new(store::open_reader(&library.db()).unwrap()));
+    let mut ui = Ui::new(&config, None, &[(local.id(), local)].into());
+    ui.enable_lyrics(chain.clone(), runtime.handle().clone());
+    let view = View {
+        config: &config,
+        config_file: "".as_ref(),
+        session: Some(&rig.player),
+        details: None,
+        rows: None,
+        total: None,
+        lyrics: Some((timeline, Some(0))),
+        lyric_state: Some((&result, 0)),
+        position: rig.player.player().position(),
+    };
+    let key = |ui: &mut Ui, code: KeyCode| ui.key(code.into(), &view, Instant::now());
+    let wait = |ui: &mut Ui| {
+        let start = Instant::now();
+        loop {
+            let outcome = ui.poll_lyrics(&view);
+            if outcome != Outcome::Ignored {
+                return outcome;
+            }
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::yield_now();
+        }
+    };
+    let save = |outcome| {
+        let Outcome::Run(Command::Lyrics(t, edit)) = outcome else {
+            panic!("unexpected outcome {outcome:?}")
+        };
+        assert_eq!(t, track);
+        library.store().call(move |db| store::lyrics::apply(db, &t, edit).unwrap()).unwrap()
+    };
+    let wait_for = |state| {
+        let start = Instant::now();
+        while service.1.load(Ordering::Acquire) != state {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::yield_now();
+        }
+    };
+    key(&mut ui, KeyCode::Char('y'));
+    wait(&mut ui);
+    key(&mut ui, KeyCode::Char('/'));
+    ui.paste(" stall");
+    key(&mut ui, KeyCode::Enter);
+    wait_for(1);
+    key(&mut ui, KeyCode::Esc);
+    wait_for(2);
+    key(&mut ui, KeyCode::Char('y'));
+    wait(&mut ui);
+    key(&mut ui, KeyCode::Char('/'));
+    key(&mut ui, KeyCode::Enter);
+    wait(&mut ui);
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(84, 24)).unwrap();
+    let frame = term.draw(|f| ui.draw(f, &view, Instant::now())).unwrap();
+    let screen: String = frame.buffer.content.iter().map(|c| c.symbol()).collect();
+    assert!(screen.contains("correct"));
+    key(&mut ui, KeyCode::Down);
+    key(&mut ui, KeyCode::Down);
+    key(&mut ui, KeyCode::Enter);
+    let saved = save(wait(&mut ui));
+    assert!(
+        matches!(saved.pin,Some(store::lyrics::Choice::Pinned(pin)) if pin.label.contains("correct"))
+    );
+    save(key(&mut ui, KeyCode::Char('(')));
+    let before = service.0.load(Ordering::Relaxed);
+    let offline = Chain::new(library.store(), vec![]);
+    let restored = runtime.block_on(offline.run(&track, false, false, Cancellation::default()));
+    assert_eq!(restored.settings.offset, 100);
+    assert_eq!(&*restored.timeline.unwrap().groups()[0].lines[0], "correct");
+    key(&mut ui, KeyCode::Char('y'));
+    let cleared = save(key(&mut ui, KeyCode::Enter));
+    assert_eq!(cleared, Default::default());
+    assert_eq!(run(false, false).status, Status::Found);
+    assert_eq!(service.0.load(Ordering::Relaxed), before);
+    assert_eq!(run(true, true).status, Status::Found);
+    assert_eq!(service.0.load(Ordering::Relaxed), before + 1);
+    key(&mut ui, KeyCode::Char('y'));
+    key(&mut ui, KeyCode::Down);
+    save(key(&mut ui, KeyCode::Enter));
+    assert_eq!(run(true, false).status, Status::Hidden);
+    assert_eq!(service.0.load(Ordering::Relaxed), before + 1);
+}

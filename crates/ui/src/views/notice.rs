@@ -42,10 +42,19 @@ impl Tone {
 #[derive(Debug, Default)]
 pub struct Notices {
     /// Oldest first.
+    offset: Option<String>,
     shown: VecDeque<(String, Tone, Instant)>,
 }
 
 impl Notices {
+    pub fn offset(&mut self, ms: i64, now: Instant) {
+        let text = super::strings::lyrics::offset(ms);
+        if let Some(old) = self.offset.replace(text.clone()) {
+            self.shown.retain(|(s, _, _)| s != &old);
+        }
+        self.push(text, Tone::Plain, now);
+    }
+
     /// The oldest notice gives way once `NOTICE_MAX_SHOWN` are up; a repeat of a shown notice
     /// replaces it as the newest.
     pub fn push(&mut self, text: String, tone: Tone, now: Instant) {

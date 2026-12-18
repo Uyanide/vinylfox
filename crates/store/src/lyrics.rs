@@ -50,10 +50,17 @@ impl Pin {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Choice {
+    Pinned(Pin),
+    Hidden,
+}
+
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Override {
     pub offset: i64,
-    pub pin: Option<Pin>,
+    pub pin: Option<Choice>,
 }
 
 pub fn load(db: &Connection, track: &TrackRef) -> Result<Override> {
@@ -70,7 +77,7 @@ pub fn load(db: &Connection, track: &TrackRef) -> Result<Override> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
     Offset(i64),
-    Choose(Option<Pin>),
+    Choose(Option<Choice>),
     Reset,
 }
 
@@ -203,12 +210,15 @@ mod tests {
         };
         cache(&mut db, b"k", Some(&pin), 0).unwrap();
         apply(&mut db, &track, Edit::Offset(100)).unwrap();
-        assert_eq!(apply(&mut db, &track, Edit::Choose(Some(pin.clone()))).unwrap().offset, 0);
+        assert_eq!(
+            apply(&mut db, &track, Edit::Choose(Some(Choice::Pinned(pin.clone())))).unwrap().offset,
+            0
+        );
         drop(db);
         let mut db = crate::open(&path).unwrap();
         assert_eq!(cached(&db, b"k", FOUND_TTL - 1).unwrap(), Some(Cached::Found(pin.clone())));
         assert_eq!(cached(&db, b"k", FOUND_TTL).unwrap(), None);
-        assert_eq!(load(&db, &track).unwrap().pin, Some(pin));
+        assert_eq!(load(&db, &track).unwrap().pin, Some(Choice::Pinned(pin)));
         cache(&mut db, b"k", None, 0).unwrap();
         assert_eq!(cached(&db, b"k", NOT_FOUND_TTL).unwrap(), None);
     }
