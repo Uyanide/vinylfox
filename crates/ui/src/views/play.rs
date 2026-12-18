@@ -2,7 +2,7 @@
 
 use std::ops::RangeInclusive;
 
-use ratatui::layout::{Rect, Size};
+use ratatui::layout::Rect;
 
 use crate::views::theme::{CONTENT_INSET, GROUP_GAP, SPACING};
 
@@ -21,19 +21,15 @@ const TWO_COLUMNS: u16 = 80;
 const LYRICS_MIN_ROWS: u16 = 3;
 const LYRICS_MAX_ROWS: u16 = 9;
 
-/// Where a frame places the cover image.
+/// Where a frame places the cover image; `None` when the layout has no cover square.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CoverPlace {
-    /// The square the image is encoded for, drawn or not: a layout that shows the square only
-    /// with an image needs the image first.
-    pub slot: Option<Size>,
-    /// Where the image goes; `None` while the layout gives the square to other content.
     pub at: Option<Rect>,
 }
 
 impl CoverPlace {
     fn drawn(at: Option<Rect>) -> Self {
-        Self { slot: at.map(Rect::as_size), at }
+        Self { at }
     }
 }
 
@@ -92,36 +88,36 @@ pub fn layout(
     Areas { cover: CoverPlace::drawn(cover), block, spectrum, lyrics }
 }
 
+/// The card's layout follows the settings only, so every track looks alike. Only the lyrics
+/// grow with the card.
+///
+/// With lyrics, the cover and block sit at the top and the lyrics take the rest; without, the
+/// cover and block are centered together.
 pub fn card(
     area: Rect,
     lyrics: bool,
     cover_enabled: bool,
-    has_cover: bool,
     block_rows: impl Fn(u16) -> u16,
 ) -> Areas {
     let block = block_rows(area.width);
-    let reserve = LYRICS_MIN_ROWS + SPACING;
+    let reserve = if lyrics { LYRICS_MIN_ROWS + SPACING } else { 0 };
     let cover = (area.width / 2).min(area.height.saturating_sub(block + 3 * SPACING + reserve));
     let cover = (cover_enabled && cover >= MIN_COVER_ROWS).then_some(cover);
-    let mut y = area.y + SPACING;
+    let top = cover.map_or(0, |rows| rows + SPACING) + block;
+    let rows = area.height.saturating_sub(top + 3 * SPACING);
+    // An odd count keeps the current line on the middle row.
+    let rows = rows.saturating_sub(1 - rows % 2);
+    // Fewer rows than this read as a cut-off fragment; the card then lays out as without lyrics.
+    let lyrics = lyrics && rows >= LYRICS_MIN_ROWS;
+    let mut y =
+        if lyrics { area.y + SPACING } else { area.y + area.height.saturating_sub(top) / 2 };
     let cover = cover.map(|rows| {
         let rect = Rect::new(area.x + (area.width - rows * 2) / 2, y, rows * 2, rows);
         y += rows + SPACING;
         rect
     });
     let block = Rect::new(area.x, y, area.width, block.min(area.bottom().saturating_sub(y)));
-    let y = block.bottom() + SPACING;
-    let rows = area.bottom().saturating_sub(y + SPACING);
-    let rows = rows.saturating_sub(1 - rows % 2);
-    if !lyrics || rows < LYRICS_MIN_ROWS {
-        if has_cover && cover.is_some() {
-            return Areas { cover: CoverPlace::drawn(cover), block, spectrum: None, lyrics: None };
-        }
-        let block = Rect { y: area.y + area.height.saturating_sub(block.height) / 2, ..block };
-        let cover = CoverPlace { slot: cover.map(Rect::as_size), at: None };
-        return Areas { cover, block, spectrum: None, lyrics: None };
-    }
-    let lyrics = Some(Rect::new(area.x, y, area.width, rows));
+    let lyrics = lyrics.then(|| Rect::new(area.x, block.bottom() + SPACING, area.width, rows));
     Areas { cover: CoverPlace::drawn(cover), block, spectrum: None, lyrics }
 }
 
@@ -130,30 +126,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn card_prioritizes_lyrics_and_centers_the_block_without_them() {
-        let area = Rect::new(0, 0, 26, 24);
-        let areas = card(area, true, true, false, |_| 12);
-        assert!(areas.cover.at.is_none());
-        assert!(areas.lyrics.unwrap().height >= LYRICS_MIN_ROWS);
-        assert!(card(Rect { height: 32, ..area }, true, true, false, |_| 12).cover.at.is_some());
-        assert!(areas.block.bottom() + SPACING <= area.bottom(), "{:?}", areas.block);
-        assert_eq!(areas.block.height, 12);
-        let centered = card(area, false, true, false, |_| 12);
-        assert_eq!(centered.block.y, 6);
-        assert!(centered.lyrics.is_none());
-        let tall = Rect { height: 36, ..area };
-        let empty = card(tall, false, true, false, |_| 12);
-        let illustrated = card(tall, false, true, true, |_| 12);
-        assert_eq!(empty.block.y, 12);
-        assert!(illustrated.block.y > illustrated.cover.at.unwrap().bottom());
-        assert!(empty.cover.at.is_none());
-        assert_eq!(empty.cover.slot, illustrated.cover.slot);
-        let off = card(tall, true, false, true, |_| 12);
+    fn card_tops_with_lyrics_and_centers_without() {
+        let area = Rect::new(0, 0, 26, 36);
+        let with = card(area, true, true, |_| 12);
+        let cover = with.cover.at.unwrap();
+        assert_eq!(cover.y, SPACING);
+        assert_eq!(with.block.y, cover.bottom() + SPACING);
+        let lyrics = with.lyrics.unwrap();
+        assert_eq!(lyrics.y, with.block.bottom() + SPACING);
+        assert!(lyrics.bottom() + SPACING <= area.bottom());
+        assert!(area.bottom() - lyrics.bottom() <= SPACING + 1);
+        let without = card(area, false, true, |_| 12);
+        let top = without.cover.at.unwrap().y;
+        assert_eq!(top - area.y, area.bottom() - without.block.bottom());
+        assert!(without.lyrics.is_none());
+        let off = card(area, true, false, |_| 12);
         assert_eq!(off.cover, CoverPlace::default());
-        assert!(
-            off.lyrics.unwrap().height
-                > card(tall, true, true, true, |_| 12).lyrics.unwrap().height
-        );
+        assert!(off.lyrics.unwrap().height > lyrics.height);
+        // Too short for lyrics: laid out as without them.
+        let short = card(Rect { height: 16, ..area }, true, false, |_| 12);
+        assert!(short.lyrics.is_none());
+        assert_eq!(short.block.y, 2);
     }
 }
 
@@ -167,5 +160,5 @@ fn lyric_columns_and_short_layouts() {
     assert_eq!(wide.lyrics.unwrap().width, wide.block.width);
     assert_eq!(layout(area(79, 14), true, true, true, |_| 10).lyrics.unwrap().height, 3);
     assert!(layout(area(79, 13), true, true, true, |_| 10).lyrics.is_none());
-    assert!(card(area(26, 12), true, true, false, |_| 10).lyrics.is_none());
+    assert!(card(area(26, 12), true, true, |_| 10).lyrics.is_none());
 }

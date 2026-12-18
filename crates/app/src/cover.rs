@@ -229,7 +229,7 @@ impl Cover {
     }
 
     pub fn draw(&mut self, buf: &mut Buffer, place: CoverPlace, windows: &[Rect]) {
-        if let Some(size) = place.slot
+        if let Some(size) = place.at.map(Rect::as_size)
             && self.wanted.size != Some(size)
         {
             self.wanted.size = Some(size);
@@ -459,7 +459,7 @@ mod tests {
     }
 
     fn place(at: Rect) -> CoverPlace {
-        CoverPlace { slot: Some(at.as_size()), at: Some(at) }
+        CoverPlace { at: Some(at) }
     }
 
     fn reply(seq: u64, cache: &mut Cache, slot: Rect, caps: &Capabilities) -> Reply {

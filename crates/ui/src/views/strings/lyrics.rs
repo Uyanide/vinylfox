@@ -9,7 +9,8 @@ pub fn empty(status: Status) -> Option<&'static str> {
         Status::Offline => "暂无离线歌词",
         Status::Failed => FAILED,
         Status::Instrumental => "纯音乐",
-        Status::Found | Status::Hidden => return None,
+        Status::Hidden => "本曲歌词已隐藏",
+        Status::Found => return None,
     })
 }
 

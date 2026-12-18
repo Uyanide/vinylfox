@@ -18,6 +18,9 @@ use crate::views::theme::{
 };
 
 pub const GLOBAL_HINTS: [Action; 3] = [Action::Quit, Action::Settings, Action::Help];
+/// Rows of a cover placeholder's vertical arms; the horizontal ones span twice as many
+/// cells, so both look alike in cells twice as tall as wide.
+const CORNER_ROWS: u16 = 2;
 
 /// Actions a page hints at its bottom, each by its first key; unbound ones are left out.
 ///
@@ -225,6 +228,34 @@ pub fn split(frame: &mut Frame, content: Rect, y: u16, theme: Theme) -> Rect {
     );
     frame.render_widget(Line::from(line).style(theme.border()), row);
     row
+}
+
+/// Marks a cover square that has no image by its four corners: the square keeps its place, and
+/// a full frame would read as a box around nothing.
+pub fn corners(frame: &mut Frame, area: Rect, theme: Theme) {
+    let (rows, cells) = (CORNER_ROWS.min(area.height / 2), (2 * CORNER_ROWS).min(area.width / 2));
+    if rows == 0 || cells == 0 {
+        return;
+    }
+    let (left, right, top, bottom) = (area.x, area.right() - 1, area.y, area.bottom() - 1);
+    let buf = frame.buffer_mut();
+    let style = theme.border();
+    for (x, y, corner, toward_x, toward_y) in [
+        (left, top, symbols::line::TOP_LEFT, 1, 1),
+        (right, top, symbols::line::TOP_RIGHT, -1, 1),
+        (left, bottom, symbols::line::BOTTOM_LEFT, 1, -1),
+        (right, bottom, symbols::line::BOTTOM_RIGHT, -1, -1),
+    ] {
+        buf[(x, y)].set_symbol(corner).set_style(style);
+        for i in 1..cells {
+            let at = x.saturating_add_signed(toward_x * i.cast_signed());
+            buf[(at, y)].set_symbol(symbols::line::HORIZONTAL).set_style(style);
+        }
+        for i in 1..rows {
+            let at = y.saturating_add_signed(toward_y * i.cast_signed());
+            buf[(x, at)].set_symbol(symbols::line::VERTICAL).set_style(style);
+        }
+    }
 }
 
 /// Frame of the now-playing card.

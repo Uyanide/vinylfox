@@ -37,23 +37,16 @@ impl Ui {
             let page_area = chrome::play(frame, area, view.config, theme, &mut self.targets);
             let block = Block { now: &playing, keys: Some(&view.config.keymap), theme };
             let spectrum = self.spectrum.is_some() && playing.playback;
-            let empty =
-                view.lyric_state.and_then(|state| strings::lyrics::empty(state.result.status));
             let areas = play::layout(
                 page_area,
                 spectrum,
-                view.lyrics.is_some() || empty.is_some(),
+                view.config.lyrics.enabled,
                 view.config.ui.cover,
                 |w| block.rows(w),
             );
             self.cover = areas.cover;
-            if view.lyrics.is_none()
-                && let (Some(rect), Some(message)) = (areas.lyrics, empty)
-            {
-                words::placeholder(frame, rect, message, theme);
-            }
             block.draw(frame, areas.block, &mut self.targets);
-            words::draw(frame, areas.lyrics, view.lyrics, theme, view.config.ui.lyrics_translation);
+            fill(frame, &areas, view, theme);
             // An overlay covers the whole column, bars included.
             let bars_area = areas.spectrum.filter(|_| self.overlay.is_none());
             if let (Some(bars), Some(rect)) = (&mut self.spectrum, bars_area) {
@@ -79,22 +72,13 @@ impl Ui {
                 let inner = chrome::card(frame, card, theme);
                 let block = Block { now: &playing, keys: None, theme };
                 let inner = inner.inner(Margin::new(CONTENT_INSET, 0));
-                let areas = play::card(
-                    inner,
-                    view.lyrics.is_some(),
-                    view.config.ui.cover,
-                    view.cover.shown,
-                    |w| block.rows(w),
-                );
+                let areas =
+                    play::card(inner, view.config.lyrics.enabled, view.config.ui.cover, |w| {
+                        block.rows(w)
+                    });
                 self.cover = areas.cover;
                 block.draw(frame, areas.block, &mut self.targets);
-                words::draw(
-                    frame,
-                    areas.lyrics,
-                    view.lyrics,
-                    theme,
-                    view.config.ui.lyrics_translation,
-                );
+                fill(frame, &areas, view, theme);
                 rest
             } else {
                 area
@@ -260,4 +244,21 @@ fn settled_bars_without_playback_draw_no_floor() {
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(5, 3)).unwrap();
     let frame = term.draw(|f| bars.draw(f, f.area(), None, Instant::now(), Theme::new(5))).unwrap();
     assert!(frame.buffer.content.iter().all(|cell| cell.symbol() == " "));
+}
+
+/// Fills the cover square and the lyrics area, which the layout reserves whatever the track has.
+/// A square without an image shows its corners, an area without lines the lookup's status.
+fn fill(frame: &mut Frame, areas: &play::Areas, view: &View, theme: Theme) {
+    if !view.cover.shown
+        && let Some(at) = areas.cover.at
+    {
+        chrome::corners(frame, at, theme);
+    }
+    let status = view.lyric_state.and_then(|state| strings::lyrics::empty(state.result.status));
+    if view.lyrics.is_none()
+        && let (Some(rect), Some(message)) = (areas.lyrics, status)
+    {
+        words::placeholder(frame, rect, message, theme);
+    }
+    words::draw(frame, areas.lyrics, view.lyrics, theme, view.config.ui.lyrics_translation);
 }
