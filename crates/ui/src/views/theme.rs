@@ -38,7 +38,25 @@ pub struct Theme {
     accent: Color,
 }
 
+/// An accent taken from outside the palette index the config names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accent {
+    Rgb(u8, u8, u8),
+    /// An entry of the terminal's 256-color palette.
+    Indexed(u8),
+}
+
 impl Theme {
+    /// The cover's accent while `ui.cover_accent` is on and the cover has one, else `ui.accent`.
+    pub fn for_frame(ui: &config::UiConfig, cover: Option<Accent>) -> Self {
+        let accent = match cover.filter(|_| ui.cover_accent) {
+            Some(Accent::Rgb(r, g, b)) => Color::Rgb(r, g, b),
+            Some(Accent::Indexed(index)) => Color::Indexed(index),
+            None => Color::Indexed(ui.accent),
+        };
+        Self { accent }
+    }
+
     /// `accent` is a palette index.
     pub fn new(accent: u8) -> Self {
         Self { accent: Color::Indexed(accent) }

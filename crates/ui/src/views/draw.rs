@@ -20,6 +20,7 @@ impl Ui {
     }
 
     pub fn draw(&mut self, frame: &mut Frame, view: &View, now: Instant) {
+        let theme = Theme::for_frame(&view.config.ui, view.cover.accent);
         self.cover = CoverPlace::default();
         self.targets.clear(self.overlay.is_some());
         if let Some(bars) = &mut self.spectrum {
@@ -27,14 +28,14 @@ impl Ui {
         }
         let area = frame.area();
         if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
-            chrome::too_small(frame, area, self.theme);
+            chrome::too_small(frame, area, theme);
             return;
         }
         let mut playing = Now::of(view.session, view.details, view.position);
         self.live_bitrate.apply(&mut playing);
         let page_area = if self.page == Page::Play {
-            let page_area = chrome::play(frame, area, view.config, self.theme, &mut self.targets);
-            let block = Block { now: &playing, keys: Some(&view.config.keymap), theme: self.theme };
+            let page_area = chrome::play(frame, area, view.config, theme, &mut self.targets);
+            let block = Block { now: &playing, keys: Some(&view.config.keymap), theme };
             let spectrum = self.spectrum.is_some() && playing.playback;
             let empty =
                 view.lyric_state.and_then(|state| strings::lyrics::empty(state.result.status));
@@ -49,23 +50,17 @@ impl Ui {
             if view.lyrics.is_none()
                 && let (Some(rect), Some(message)) = (areas.lyrics, empty)
             {
-                words::placeholder(frame, rect, message, self.theme);
+                words::placeholder(frame, rect, message, theme);
             }
             block.draw(frame, areas.block, &mut self.targets);
-            words::draw(
-                frame,
-                areas.lyrics,
-                view.lyrics,
-                self.theme,
-                view.config.ui.lyrics_translation,
-            );
+            words::draw(frame, areas.lyrics, view.lyrics, theme, view.config.ui.lyrics_translation);
             // An overlay covers the whole column, bars included.
             let bars_area = areas.spectrum.filter(|_| self.overlay.is_none());
             if let (Some(bars), Some(rect)) = (&mut self.spectrum, bars_area) {
                 let heard = (playing.state() == State::Playing)
                     .then(|| view.session.and_then(|session| session.player().engine()))
                     .flatten();
-                bars.draw(frame, rect, heard, now, self.theme);
+                bars.draw(frame, rect, heard, now, theme);
             }
             page_area
         } else {
@@ -81,8 +76,8 @@ impl Ui {
                 let [card, rest] =
                     Layout::horizontal([Constraint::Length(CARD_WIDTH), Constraint::Fill(1)])
                         .areas(area);
-                let inner = chrome::card(frame, card, self.theme);
-                let block = Block { now: &playing, keys: None, theme: self.theme };
+                let inner = chrome::card(frame, card, theme);
+                let block = Block { now: &playing, keys: None, theme };
                 let inner = inner.inner(Margin::new(CONTENT_INSET, 0));
                 let areas = play::card(
                     inner,
@@ -97,7 +92,7 @@ impl Ui {
                     frame,
                     areas.lyrics,
                     view.lyrics,
-                    self.theme,
+                    theme,
                     view.config.ui.lyrics_translation,
                 );
                 rest
@@ -128,14 +123,14 @@ impl Ui {
                 page_area,
                 self.page,
                 &view.config.keymap,
-                self.theme,
+                theme,
                 chrome::Footer { hints, counts },
                 &mut self.targets,
             );
             let content = inner.inner(Margin::new(CONTENT_INSET, 0));
             if self.page == Page::Queue {
                 let rows = view.rows.unwrap_or(&NO_ROWS);
-                let (session, keymap, theme) = (view.session, &view.config.keymap, self.theme);
+                let (session, keymap) = (view.session, &view.config.keymap);
                 let columns = &plan.columns;
                 let wanted = &mut self.wanted;
                 let targets = &mut self.targets;
@@ -143,7 +138,7 @@ impl Ui {
                 queue.draw(frame, content, columns, session, rows, keymap, theme, wanted, targets);
             } else if self.page == Page::Playlists {
                 let rows = view.rows.unwrap_or(&NO_ROWS);
-                let (keymap, theme, wanted) = (&view.config.keymap, self.theme, &mut self.wanted);
+                let (keymap, wanted) = (&view.config.keymap, &mut self.wanted);
                 self.playlists.draw(
                     frame,
                     content,
@@ -163,7 +158,7 @@ impl Ui {
                     &plan.columns,
                     view,
                     &view.config.keymap,
-                    self.theme,
+                    theme,
                     &mut self.wanted,
                     &mut self.targets,
                 );
@@ -178,7 +173,7 @@ impl Ui {
                     current,
                     rows,
                     view.config,
-                    self.theme,
+                    theme,
                     &mut self.wanted,
                     &mut self.targets,
                 );
@@ -191,35 +186,35 @@ impl Ui {
         }
         match &mut self.overlay {
             Some(Overlay::Lyrics(picker)) => {
-                picker.draw(frame, page_area, view, self.theme, &mut self.targets)
+                picker.draw(frame, page_area, view, theme, &mut self.targets)
             }
             Some(Overlay::Settings(settings)) => {
                 let (config, startup) = (view.config, &self.startup);
-                settings.draw(frame, page_area, config, startup, self.theme, &mut self.targets);
+                settings.draw(frame, page_area, config, startup, theme, &mut self.targets);
             }
             Some(Overlay::Help(help)) => {
                 let keymap = &view.config.keymap;
-                help.draw(frame, page_area, self.page, keymap, self.theme, &mut self.targets);
+                help.draw(frame, page_area, self.page, keymap, theme, &mut self.targets);
             }
             Some(Overlay::Filter(dialog)) => {
                 let keymap = &view.config.keymap;
-                dialog.draw(frame, page_area, &self.local, keymap, self.theme, &mut self.targets);
+                dialog.draw(frame, page_area, &self.local, keymap, theme, &mut self.targets);
             }
             Some(Overlay::Prompt(prompt)) => {
-                prompt.draw(frame, page_area, self.theme, &mut self.targets);
+                prompt.draw(frame, page_area, theme, &mut self.targets);
             }
             Some(Overlay::Confirm(confirm)) => {
-                confirm.draw(frame, page_area, &view.config.keymap, self.theme, &mut self.targets);
+                confirm.draw(frame, page_area, &view.config.keymap, theme, &mut self.targets);
             }
             Some(Overlay::Relink(relink)) => {
-                relink.draw(frame, page_area, &view.config.keymap, self.theme, &mut self.targets);
+                relink.draw(frame, page_area, &view.config.keymap, theme, &mut self.targets);
             }
             Some(Overlay::AddTo(picker)) => {
-                picker.draw(frame, page_area, &view.config.keymap, self.theme, &mut self.targets);
+                picker.draw(frame, page_area, &view.config.keymap, theme, &mut self.targets);
             }
             None => {}
         }
-        self.notices.draw(frame, page_area, self.theme, &mut self.targets);
+        self.notices.draw(frame, page_area, theme, &mut self.targets);
     }
 }
 

@@ -1,6 +1,7 @@
 //! Current artwork. A worker reads, decodes and encodes it; the main thread draws the encoded
 //! cells into the slot the UI lays out.
 
+mod accent;
 mod color;
 
 use std::sync::{
@@ -18,7 +19,7 @@ use ratatui::{
 };
 use ratatui_image::{Image, Resize, picker::ProtocolType, picker::cap_parser::Parser};
 use tokio::runtime::Handle;
-use ui::{CoverArt, CoverPlace};
+use ui::{Accent, CoverArt, CoverPlace};
 
 use crate::{
     event::AppEvent,
@@ -41,9 +42,10 @@ struct Request {
 #[derive(Debug)]
 pub struct Reply {
     seq: u64,
-    /// The artwork generation the image belongs to.
+    /// The artwork generation the image and accent belong to.
     source: u64,
     image: Option<Arc<Encoded>>,
+    accent: Option<Accent>,
 }
 
 #[derive(Debug)]
@@ -72,10 +74,11 @@ struct Shown {
 pub struct Cover {
     jobs: Option<Sender<Request>>,
     wanted: Request,
-    /// The artwork generation `images` belong to.
+    /// The artwork generation `images` and `accent` belong to.
     source: u64,
     /// Encodings of the current artwork, most recent first.
     images: Vec<Shown>,
+    accent: Option<Accent>,
     /// Kitty deletions of dropped images, sent with the next cell drawn.
     deletions: String,
 }
@@ -109,7 +112,12 @@ impl Cover {
                     cache.replace(bytes, &caps);
                 }
                 let image = request.size.and_then(|size| cache.encode(size, &caps));
-                let reply = Reply { seq: request.seq, source: cache.generation, image };
+                let reply = Reply {
+                    seq: request.seq,
+                    source: cache.generation,
+                    image,
+                    accent: cache.accent,
+                };
                 if tx.send(AppEvent::Cover(reply)).is_err() {
                     break;
                 }
@@ -124,6 +132,7 @@ impl Cover {
             self.wanted.track = current.cloned();
             if current.is_none() {
                 self.drop_images(0);
+                self.accent = None;
             }
             self.request();
         }
@@ -150,7 +159,8 @@ impl Cover {
         if reply.seq != self.wanted.seq {
             return false;
         }
-        let mut changed = false;
+        let mut changed = reply.accent != self.accent;
+        self.accent = reply.accent;
         if reply.source != self.source {
             self.source = reply.source;
             changed |= !self.images.is_empty();
@@ -176,7 +186,7 @@ impl Cover {
     }
 
     pub fn art(&self) -> CoverArt {
-        CoverArt { shown: !self.images.is_empty() }
+        CoverArt { shown: !self.images.is_empty(), accent: self.accent }
     }
 
     /// The terminal was cleared: kitty images are sent again with their next draw.
@@ -248,6 +258,7 @@ struct Cache {
     source: Option<DynamicImage>,
     /// Most recent first, at most `KEPT_SLOTS`.
     encoded: Vec<Arc<Encoded>>,
+    accent: Option<Accent>,
 }
 
 impl Cache {
@@ -258,10 +269,12 @@ impl Cache {
         self.generation += 1;
         self.bytes = bytes;
         self.encoded.clear();
+        self.accent = None;
         self.source = self.bytes.as_ref().and_then(|bytes| {
             let image = image::load_from_memory(bytes)
                 .inspect_err(|err| tracing::warn!(%err, "cannot decode artwork"))
                 .ok()?;
+            self.accent = accent::extract(&image, caps.background, caps.colors);
             let cell = caps.picker.font_size();
             let rows = u32::from(ui::MAX_COVER_ROWS);
             let width = rows * 2 * u32::from(cell.width);
@@ -365,7 +378,7 @@ mod tests {
 
     fn reply(seq: u64, cache: &mut Cache, slot: Rect, caps: &Capabilities) -> Reply {
         let image = cache.encode(slot.as_size(), caps);
-        Reply { seq, source: cache.generation, image }
+        Reply { seq, source: cache.generation, image, accent: cache.accent }
     }
 
     #[test]
@@ -379,14 +392,16 @@ mod tests {
         assert!(cover.receive(reply(1, &mut cache, SLOT, &caps)));
         cover.refresh(Some(&track("b")));
         cover.refresh(Some(&track("a")));
-        assert!(!cover.receive(Reply { seq: 2, source: 9, image: None }));
+        assert!(!cover.receive(Reply { seq: 2, source: 9, image: None, accent: None }));
         assert!(cover.art().shown);
+        assert!(cover.art().accent.is_some());
         cache.replace(Some(RED.to_vec()), &caps);
         assert!(!cover.receive(reply(3, &mut cache, SLOT, &caps)));
         cover.refresh(None);
+        assert!(cover.art().accent.is_none());
         cache.replace(None, &caps);
         assert!(!cover.receive(reply(4, &mut cache, SLOT, &caps)));
-        assert!(!cover.receive(Reply { seq: 3, source: 1, image: None }));
+        assert!(!cover.receive(Reply { seq: 3, source: 1, image: None, accent: None }));
         assert!(!cover.art().shown);
     }
 

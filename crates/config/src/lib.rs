@@ -56,12 +56,20 @@ pub struct UiConfig {
     pub spectrum: bool,
     /// Cover art on the Play page and the now-playing card, in the terminal's best graphics.
     pub cover: bool,
+    /// The cover's dominant color replaces `accent` while a cover has one.
+    pub cover_accent: bool,
     pub lyrics_translation: bool,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
-        Self { accent: DEFAULT_ACCENT, spectrum: true, cover: true, lyrics_translation: true }
+        Self {
+            accent: DEFAULT_ACCENT,
+            spectrum: true,
+            cover: true,
+            cover_accent: true,
+            lyrics_translation: true,
+        }
     }
 }
 

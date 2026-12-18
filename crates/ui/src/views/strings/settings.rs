@@ -30,7 +30,7 @@ pub fn info(key: Setting) -> (&'static str, &'static str) {
         Separators => {
             ("艺人分隔符", "按列表顺序匹配，保留首尾空格。保存后重新拆分艺人和专辑艺人。")
         }
-        Accent => ("强调色", "选择终端调色板中用于突出显示的颜色。"),
+        Accent => ("强调色", "未使用封面配色时，使用终端调色板中的这个颜色。"),
         Translation => ("歌词翻译", "在原文下显示单独提供的译文。"),
         Sources => (
             "歌词来源",
@@ -38,6 +38,7 @@ pub fn info(key: Setting) -> (&'static str, &'static str) {
         ),
         LyricsEnabled => ("启用歌词", "关闭后停止查找和显示歌词，保留缓存、单曲选择和时间偏移。"),
         Online => ("在线歌词", "开启后会向歌词服务发送曲目标签和时长。关闭后仍可使用缓存。"),
+        CoverAccent => ("封面配色", "强调色跟随专辑封面。隐藏封面时仍生效，16 色终端除外。"),
         Cover => ("封面", "在播放页和侧栏显示专辑封面。"),
         Spectrum => ("频谱", "在播放页显示实时频谱。关闭可减少终端重绘。"),
         Graphics => ("图像协议", "选择终端显示封面的方式。auto 在启动时探测。"),
@@ -84,6 +85,7 @@ pub fn range(key: Setting, log_override: Option<&str>) -> String {
             format!("受 {} 覆盖", log_override.unwrap_or_default())
         }
         Setting::Cover
+        | Setting::CoverAccent
         | Setting::Spectrum
         | Setting::Translation
         | Setting::LyricsEnabled

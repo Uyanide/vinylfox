@@ -80,6 +80,7 @@ static NO_ROWS: std::sync::LazyLock<Rows> = std::sync::LazyLock::new(Rows::defau
 pub use crate::views::local::Request as FilterRequest;
 pub use crate::views::play::{CoverPlace, MAX_COVER_ROWS};
 pub use crate::views::playlists::{EntriesRead, Request as PlaylistsRequest};
+pub use crate::views::theme::Accent;
 
 /// What an input did: a key, a click, a paste.
 #[derive(Debug, Clone, PartialEq)]
@@ -118,12 +119,13 @@ pub struct View<'a> {
 pub struct CoverArt {
     /// An image is encoded for the slot and can be drawn.
     pub shown: bool,
+    /// Needs only the decoded artwork, so it exists with the slot hidden too.
+    pub accent: Option<Accent>,
 }
 
 pub struct Ui {
     lyric_services: Option<(lyrics::lookup::Chain, tokio::runtime::Handle)>,
     page: Page,
-    theme: Theme,
     log_override: Option<&'static str>,
     startup: Vec<(Setting, Value)>,
     notices: Notices,
@@ -196,7 +198,6 @@ impl Ui {
             settings.saved();
         }
         match setting {
-            Setting::Accent => self.theme = Theme::new(config.ui.accent),
             Setting::Spectrum => self.spectrum = config.ui.spectrum.then(Bars::default),
             Setting::Roots if changed => {
                 self.notify(strings::RESCAN_STARTED.to_owned(), Tone::Plain, now);
@@ -213,7 +214,6 @@ impl Ui {
         let source_width = names.map(text::width).max().unwrap_or(0);
         Self {
             page: Page::Play,
-            theme: Theme::new(config.ui.accent),
             notices: Notices::default(),
             overlay: None,
             log_override,
