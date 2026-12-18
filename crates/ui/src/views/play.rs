@@ -35,7 +35,8 @@ pub fn layout(area: Rect, spectrum: bool, lyrics: bool, block_rows: impl Fn(u16)
     let used = if wide { 2 * width + GROUP_GAP } else { width };
     let x = area.x + (area.width - used) / 2;
     let block = block_rows(width);
-    let stacked = lyrics && !wide && block + SPACING < area.height;
+    // Fewer rows than this read as a cut-off fragment; the page then lays out as without lyrics.
+    let stacked = lyrics && !wide && block + SPACING + LYRICS_MIN_ROWS <= area.height;
     let margin =
         if stacked && area.height < block + 3 * SPACING + LYRICS_MIN_ROWS { 0 } else { SPACING };
     let height = area.height.saturating_sub(2 * margin);
@@ -121,5 +122,6 @@ fn lyric_columns_and_short_layouts() {
     assert_eq!(wide.lyrics.unwrap().x, wide.block.right() + GROUP_GAP);
     assert_eq!(wide.lyrics.unwrap().width, wide.block.width);
     assert_eq!(layout(area(79, 14), true, true, |_| 10).lyrics.unwrap().height, 3);
+    assert!(layout(area(79, 13), true, true, |_| 10).lyrics.is_none());
     assert!(card(area(26, 12), true, |_| 10).lyrics.is_none());
 }
