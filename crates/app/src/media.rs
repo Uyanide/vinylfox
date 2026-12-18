@@ -254,7 +254,12 @@ impl Publisher {
         #[cfg(target_os = "macos")]
         let backend = {
             let _ = (instance, runtime);
-            now_playing::NowPlaying::start(tx)
+            // Shows `current` from the start, as the Linux channel does; the first read can
+            // equal it and send nothing.
+            now_playing::NowPlaying::start(tx).map(|mut backend| {
+                backend.publish(&current);
+                backend
+            })
         };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let backend: Option<Backend> = {

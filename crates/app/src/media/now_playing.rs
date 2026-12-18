@@ -5,6 +5,9 @@
 //!
 //! The app creates no `NSApplication`: that registers the process as a GUI app, and without an
 //! AppKit event loop to answer quit Apple Events, quit and logout requests hang.
+//!
+//! Without it no autorelease pool on the main thread ever drains, so every call into
+//! Objective-C here runs in a pool of its own.
 
 use super::{Request, Snapshot, Status, Track};
 use crate::{action::Playback, cover::Location, event::AppEvent};
@@ -74,47 +77,69 @@ impl NowPlaying {
             return None;
         };
         let item = Arc::new(Mutex::new(None));
-        // SAFETY: MediaPlayer's shared objects; every handler below returns a status value.
-        unsafe {
-            let shared = MPRemoteCommandCenter::sharedCommandCenter();
+        autoreleasepool(|_| {
+            // SAFETY: MediaPlayer's shared object.
+            let shared = unsafe { MPRemoteCommandCenter::sharedCommandCenter() };
             let control = |command: Retained<MPRemoteCommand>, action: Playback| {
                 let tx = tx.clone();
-                add(command, RcBlock::new(move |_| send(&tx, Request::Control(action))))
+                let handler = RcBlock::new(move |_| send(&tx, Request::Control(action)));
+                // SAFETY: the handler returns a status value.
+                unsafe { add(command, handler) }
             };
-            let commands = Commands {
-                play: control(shared.playCommand(), Playback::Play),
-                pause: control(shared.pauseCommand(), Playback::Pause),
-                toggle: control(shared.togglePlayPauseCommand(), Playback::PlayPause),
-                next: control(shared.nextTrackCommand(), Playback::Next),
-                previous: control(shared.previousTrackCommand(), Playback::Previous),
-                position: {
-                    let (tx, item) = (tx.clone(), Arc::clone(&item));
-                    let handler = RcBlock::new(move |event: NonNull<MPRemoteCommandEvent>| {
-                        let event = event.as_ref();
-                        let Some(event) =
-                            event.downcast_ref::<MPChangePlaybackPositionCommandEvent>()
-                        else {
-                            return MPRemoteCommandHandlerStatus::CommandFailed;
-                        };
-                        let to = Duration::try_from_secs_f64(event.positionTime().max(0.0));
-                        match (*item.lock().unwrap_or_else(|e| e.into_inner()), to) {
-                            (Some(current), Ok(to)) => send(&tx, Request::SeekTo(current, to)),
-                            (None, _) => MPRemoteCommandHandlerStatus::NoActionableNowPlayingItem,
-                            (_, Err(_)) => MPRemoteCommandHandlerStatus::CommandFailed,
-                        }
-                    });
+            let position = {
+                let (tx, item) = (tx.clone(), Arc::clone(&item));
+                let handler = RcBlock::new(move |event: NonNull<MPRemoteCommandEvent>| {
+                    // SAFETY: MediaPlayer passes an event that lives for the call.
+                    let event = unsafe { event.as_ref() };
+                    let Some(event) = event.downcast_ref::<MPChangePlaybackPositionCommandEvent>()
+                    else {
+                        return MPRemoteCommandHandlerStatus::CommandFailed;
+                    };
+                    // SAFETY: a plain getter.
+                    let secs = unsafe { event.positionTime() };
+                    // Clamped at the start; NaN stays an error.
+                    let to = if secs < 0.0 {
+                        Ok(Duration::ZERO)
+                    } else {
+                        Duration::try_from_secs_f64(secs)
+                    };
+                    match (*item.lock().unwrap_or_else(|e| e.into_inner()), to) {
+                        (Some(current), Ok(to)) => send(&tx, Request::SeekTo(current, to)),
+                        (None, _) => MPRemoteCommandHandlerStatus::NoActionableNowPlayingItem,
+                        (_, Err(_)) => MPRemoteCommandHandlerStatus::CommandFailed,
+                    }
+                });
+                // SAFETY: a getter of the shared object; the handler returns a status value.
+                unsafe {
                     add(Retained::into_super(shared.changePlaybackPositionCommand()), handler)
-                },
+                }
             };
-            let center = MPNowPlayingInfoCenter::defaultCenter();
+            // SAFETY: getters of MediaPlayer's shared objects.
+            let (commands, center) = unsafe {
+                let commands = Commands {
+                    play: control(shared.playCommand(), Playback::Play),
+                    pause: control(shared.pauseCommand(), Playback::Pause),
+                    toggle: control(shared.togglePlayPauseCommand(), Playback::PlayPause),
+                    next: control(shared.nextTrackCommand(), Playback::Next),
+                    previous: control(shared.previousTrackCommand(), Playback::Previous),
+                    position,
+                };
+                (commands, MPNowPlayingInfoCenter::defaultCenter())
+            };
             Some(Self { center, commands, item, artwork: None, _main: main })
-        }
+        })
     }
 
     pub fn publish(&mut self, snapshot: &Snapshot) {
         let state = &snapshot.state;
         *self.item.lock().unwrap_or_else(|e| e.into_inner()) = snapshot.item();
-        let info = state.track.as_ref().map(|track| self.info(snapshot, track));
+        let artwork = match state.track.as_ref().and_then(|track| track.cover.as_ref()) {
+            Some(Location::File(path)) => self.artwork(path),
+            _ => {
+                self.artwork = None;
+                None
+            }
+        };
         let enabled = [
             (&self.commands.play, state.can_play),
             (&self.commands.pause, state.can_pause),
@@ -128,56 +153,21 @@ impl NowPlaying {
             Status::Paused => MPNowPlayingPlaybackState::Paused,
             Status::Playing => MPNowPlayingPlaybackState::Playing,
         };
-        // SAFETY: plain setters of MediaPlayer's shared objects, called on the main thread.
-        unsafe {
-            for (command, on) in enabled {
-                command.command.setEnabled(on);
+        autoreleasepool(|_| {
+            let info = state.track.as_ref().map(|track| info(snapshot, track, artwork.as_deref()));
+            // SAFETY: plain setters of MediaPlayer's shared objects, called on the main thread.
+            unsafe {
+                for (command, on) in enabled {
+                    command.command.setEnabled(on);
+                }
+                self.center.setNowPlayingInfo(info.as_deref().map(|info| &**info));
+                self.center.setPlaybackState(playback);
             }
-            self.center.setNowPlayingInfo(info.as_deref().map(|info| &**info));
-            self.center.setPlaybackState(playback);
-        }
+        });
     }
 
-    fn info(
-        &mut self,
-        snapshot: &Snapshot,
-        Track { info, cover, .. }: &Track,
-    ) -> Retained<NSMutableDictionary<NSString, AnyObject>> {
-        let fields = NSMutableDictionary::<NSString, AnyObject>::new();
-        let text = |key: &NSString, value: &str| fields.insert(key, &NSString::from_str(value));
-        let number = |key: &NSString, value: f64| fields.insert(key, &NSNumber::new_f64(value));
-        // Control Center extrapolates the position from the elapsed time and the rate; without
-        // the rate it stands still between updates.
-        let rate = if snapshot.clock.runs { 1.0 } else { 0.0 };
-        let elapsed = snapshot.clock.at(Instant::now()).as_secs_f64();
-        // SAFETY: the keys are constant strings MediaPlayer exports.
-        unsafe {
-            if let Some(title) = &info.title {
-                text(MPMediaItemPropertyTitle, title);
-            }
-            if !info.artists.is_empty() {
-                text(MPMediaItemPropertyArtist, &info.artists.join(ui::strings::ARTIST_JOINER));
-            }
-            if let Some(album) = &info.album {
-                text(MPMediaItemPropertyAlbumTitle, album);
-            }
-            if let Some(duration) = info.duration {
-                number(MPMediaItemPropertyPlaybackDuration, duration.as_secs_f64());
-            }
-            number(MPNowPlayingInfoPropertyElapsedPlaybackTime, elapsed);
-            number(MPNowPlayingInfoPropertyPlaybackRate, rate);
-            if let Some(Location::File(path)) = cover
-                && let Some(artwork) = self.artwork(path)
-            {
-                fields.insert(MPMediaItemPropertyArtwork, artwork);
-            }
-        }
-        fields
-    }
-
-    /// Only a file can be read later from another thread; the cover worker exports every
-    /// artwork to one.
-    fn artwork(&mut self, path: &Path) -> Option<&MPMediaItemArtwork> {
+    /// Only a file can be read later from another thread; a cover given by URL is not shown.
+    fn artwork(&mut self, path: &Path) -> Option<Retained<MPMediaItemArtwork>> {
         if self.artwork.as_ref().is_none_or(|(shown, _)| shown != path) {
             self.artwork = None;
             // Reads only the header; the image is decoded when MediaPlayer asks for it.
@@ -203,11 +193,10 @@ impl NowPlaying {
             };
             self.artwork = Some((path.to_owned(), artwork));
         }
-        self.artwork.as_ref().map(|(_, artwork)| &**artwork)
+        self.artwork.as_ref().map(|(_, artwork)| artwork.clone())
     }
 
-    /// Runs what the main run loop has pending, without waiting. Without `NSApplication`
-    /// there is no per-turn autorelease pool, so objects autoreleased by callbacks would pile up.
+    /// Runs what the main run loop has pending, without waiting.
     pub fn pump(&self) {
         autoreleasepool(|_| {
             // SAFETY: a constant CoreFoundation exports.
@@ -220,15 +209,50 @@ impl NowPlaying {
 impl Drop for NowPlaying {
     fn drop(&mut self) {
         // SAFETY: removes the targets this backend added; clears what it published.
-        unsafe {
+        autoreleasepool(|_| unsafe {
             for command in self.commands.all() {
                 command.command.removeTarget(Some(&command.target));
                 command.command.setEnabled(false);
             }
             self.center.setNowPlayingInfo(None);
             self.center.setPlaybackState(MPNowPlayingPlaybackState::Stopped);
+        });
+    }
+}
+
+fn info(
+    snapshot: &Snapshot,
+    Track { info, .. }: &Track,
+    artwork: Option<&MPMediaItemArtwork>,
+) -> Retained<NSMutableDictionary<NSString, AnyObject>> {
+    let fields = NSMutableDictionary::<NSString, AnyObject>::new();
+    let text = |key: &NSString, value: &str| fields.insert(key, &NSString::from_str(value));
+    let number = |key: &NSString, value: f64| fields.insert(key, &NSNumber::new_f64(value));
+    // Control Center extrapolates the position from the elapsed time and the rate; without
+    // the rate it stands still between updates.
+    let rate = if snapshot.clock.runs { 1.0 } else { 0.0 };
+    let elapsed = snapshot.clock.at(Instant::now()).as_secs_f64();
+    // SAFETY: the keys are constant strings MediaPlayer exports.
+    unsafe {
+        if let Some(title) = &info.title {
+            text(MPMediaItemPropertyTitle, title);
+        }
+        if !info.artists.is_empty() {
+            text(MPMediaItemPropertyArtist, &info.artists.join(ui::strings::ARTIST_JOINER));
+        }
+        if let Some(album) = &info.album {
+            text(MPMediaItemPropertyAlbumTitle, album);
+        }
+        if let Some(duration) = info.duration {
+            number(MPMediaItemPropertyPlaybackDuration, duration.as_secs_f64());
+        }
+        number(MPNowPlayingInfoPropertyElapsedPlaybackTime, elapsed);
+        number(MPNowPlayingInfoPropertyPlaybackRate, rate);
+        if let Some(artwork) = artwork {
+            fields.insert(MPMediaItemPropertyArtwork, artwork);
         }
     }
+    fields
 }
 
 /// # Safety
