@@ -123,11 +123,18 @@ fn separators<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>,
     Ok(raw)
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct PlaybackConfig {
+    pub media_controls: bool,
     pub output_device: Option<String>,
     pub replaygain: ReplayGainConfig,
+}
+
+impl Default for PlaybackConfig {
+    fn default() -> Self {
+        Self { media_controls: true, output_device: None, replaygain: ReplayGainConfig::default() }
+    }
 }
 
 /// Accepted ReplayGain preamp and untagged gain; beyond it a typo could blast the speakers.

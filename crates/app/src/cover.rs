@@ -4,9 +4,13 @@
 mod accent;
 mod color;
 
-use std::sync::{
-    Arc,
-    mpsc::{self, Sender},
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        mpsc::{self, Sender},
+    },
 };
 
 use image::DynamicImage;
@@ -22,6 +26,7 @@ use tokio::runtime::Handle;
 use ui::{Accent, CoverArt, CoverPlace};
 
 use crate::{
+    consts::COVER_DIR_NAME,
     event::AppEvent,
     terminal::probe::{Capabilities, ColorDepth},
     worker::Worker,
@@ -41,6 +46,7 @@ struct Request {
 
 #[derive(Debug)]
 pub struct Reply {
+    location: Option<Location>,
     seq: u64,
     /// The artwork generation the image and accent belong to.
     source: u64,
@@ -72,6 +78,7 @@ struct Shown {
 
 #[derive(Default)]
 pub struct Cover {
+    location: Option<Location>,
     jobs: Option<Sender<Request>>,
     wanted: Request,
     /// The artwork generation `images` and `accent` belong to.
@@ -84,25 +91,42 @@ pub struct Cover {
 }
 
 impl Cover {
+    /// With `export`, the data dir, the current artwork is also kept where media controls
+    /// can point the OS to it.
     pub fn spawn(
+        export: Option<&Path>,
         caps: Capabilities,
         providers: Providers,
         runtime: Handle,
         tx: Sender<AppEvent>,
     ) -> std::io::Result<(Self, Worker)> {
         let (jobs, rx) = mpsc::channel::<Request>();
+        let export = export.map(Path::to_owned);
         let worker = Worker::spawn("cover", move || {
+            let mut export = export.as_deref().map(Export::new);
+            let mut location = None;
             let mut cache = Cache::default();
             let mut track_seq = 0;
             while let Ok(first) = rx.recv() {
                 let request = rx.try_iter().last().unwrap_or(first);
                 if track_seq != request.track_seq {
                     track_seq = request.track_seq;
+                    location = None;
+                    if let Some(export) = &mut export {
+                        export.clear();
+                    }
                     let bytes = request.track.as_ref().and_then(|track| {
                         let source = providers.get(track.provider.as_str())?.artwork()?;
                         match runtime.block_on(source.get(&track.id)) {
-                            Ok(Some(ArtworkSource::Bytes(bytes))) => Some(bytes),
-                            Ok(Some(ArtworkSource::Url(_)) | None) => None,
+                            Ok(Some(ArtworkSource::Bytes(bytes))) => {
+                                location = export.as_mut().and_then(|e| e.write(&bytes));
+                                Some(bytes)
+                            }
+                            Ok(Some(ArtworkSource::Url(url))) => {
+                                location = export.is_some().then_some(Location::Url(url));
+                                None
+                            }
+                            Ok(None) => None,
                             Err(err) => {
                                 tracing::warn!(?track, %err, "cannot read artwork");
                                 None
@@ -113,6 +137,7 @@ impl Cover {
                 }
                 let image = request.size.and_then(|size| cache.encode(size, &caps));
                 let reply = Reply {
+                    location: location.clone(),
                     seq: request.seq,
                     source: cache.generation,
                     image,
@@ -128,6 +153,7 @@ impl Cover {
 
     pub fn refresh(&mut self, current: Option<&TrackRef>) {
         if self.wanted.track.as_ref() != current {
+            self.location = None;
             self.wanted.track_seq += 1;
             self.wanted.track = current.cloned();
             if current.is_none() {
@@ -159,6 +185,7 @@ impl Cover {
         if reply.seq != self.wanted.seq {
             return false;
         }
+        self.location = reply.location;
         let mut changed = reply.accent != self.accent;
         self.accent = reply.accent;
         if reply.source != self.source {
@@ -183,6 +210,11 @@ impl Cover {
             }
         }
         changed
+    }
+
+    /// Where the current artwork can be read from outside, once the worker exported it.
+    pub fn location(&self) -> Option<&Location> {
+        self.location.as_ref()
     }
 
     pub fn art(&self) -> CoverArt {
@@ -246,6 +278,60 @@ impl Cover {
             shown.transmitted &= prefix.len() == deletions;
             prefix.truncate(deletions);
             self.deletions = prefix;
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Location {
+    File(PathBuf),
+    Url(String),
+}
+
+/// The current artwork as a file of its own directory, a new name per track: OS media
+/// panels cache images by URL.
+struct Export {
+    dir: PathBuf,
+    file: Option<tempfile::NamedTempFile>,
+}
+
+impl Export {
+    fn new(data: &Path) -> Self {
+        let data = std::path::absolute(data).unwrap_or_else(|_| data.to_owned());
+        let dir = data.join(COVER_DIR_NAME);
+        // The data lock keeps other instances out, so whatever is here a crash left behind.
+        if let Err(err) = std::fs::remove_dir_all(&dir)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%err, "cannot clear exported covers");
+        }
+        Self { dir, file: None }
+    }
+
+    fn clear(&mut self) {
+        self.file = None;
+    }
+
+    /// The suffix names the format: readers such as SMTC go by it rather than the content.
+    /// An image of no known format is not exported, as nothing could show it.
+    fn write(&mut self, bytes: &[u8]) -> Option<Location> {
+        let format = image::guess_format(bytes).ok()?;
+        let suffix = format!(".{}", format.extensions_str().first()?);
+        let written = std::fs::create_dir_all(&self.dir).and_then(|()| {
+            let mut file = tempfile::Builder::new().suffix(&suffix).tempfile_in(&self.dir)?;
+            file.write_all(bytes)?;
+            Ok(file)
+        });
+        match written {
+            Ok(file) => {
+                let location = Location::File(file.path().to_owned());
+                self.file = Some(file);
+                Some(location)
+            }
+            Err(err) => {
+                tracing::warn!(%err, "cannot export cover");
+                None
+            }
         }
     }
 }
@@ -378,7 +464,7 @@ mod tests {
 
     fn reply(seq: u64, cache: &mut Cache, slot: Rect, caps: &Capabilities) -> Reply {
         let image = cache.encode(slot.as_size(), caps);
-        Reply { seq, source: cache.generation, image, accent: cache.accent }
+        Reply { location: None, seq, source: cache.generation, image, accent: cache.accent }
     }
 
     #[test]
@@ -392,7 +478,13 @@ mod tests {
         assert!(cover.receive(reply(1, &mut cache, SLOT, &caps)));
         cover.refresh(Some(&track("b")));
         cover.refresh(Some(&track("a")));
-        assert!(!cover.receive(Reply { seq: 2, source: 9, image: None, accent: None }));
+        assert!(!cover.receive(Reply {
+            location: None,
+            seq: 2,
+            source: 9,
+            image: None,
+            accent: None
+        }));
         assert!(cover.art().shown);
         assert!(cover.art().accent.is_some());
         cache.replace(Some(RED.to_vec()), &caps);
@@ -401,7 +493,13 @@ mod tests {
         assert!(cover.art().accent.is_none());
         cache.replace(None, &caps);
         assert!(!cover.receive(reply(4, &mut cache, SLOT, &caps)));
-        assert!(!cover.receive(Reply { seq: 3, source: 1, image: None, accent: None }));
+        assert!(!cover.receive(Reply {
+            location: None,
+            seq: 3,
+            source: 1,
+            image: None,
+            accent: None
+        }));
         assert!(!cover.art().shown);
     }
 

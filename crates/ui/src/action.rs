@@ -148,8 +148,13 @@ pub enum QueueEdit {
     Clear,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Playback {
+    Play,
+    Pause,
+    Stop,
+    SetRepeat(queue::Repeat),
+    SetShuffle(bool),
     PlayPause,
     Next,
     Previous,
@@ -158,9 +163,7 @@ pub enum Playback {
     SeekTo(Duration),
     VolumeDown,
     VolumeUp,
-    SetVolume {
-        percent: u8,
-    },
+    SetVolume(f32),
     ToggleShuffle,
     /// Off, all, one, then off again.
     CycleRepeat,

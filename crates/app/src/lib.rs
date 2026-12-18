@@ -8,6 +8,7 @@ mod cover;
 mod event;
 mod http;
 mod logging;
+mod media;
 mod model;
 mod panic;
 mod paths;

@@ -1,0 +1,254 @@
+//! System media controls: what the OS is told about playback, and what it asks for.
+//!
+//! A platform backend only translates [`Snapshot`]s out and [`Request`]s in.
+// Until every platform has a backend, the parts only a backend reads are unused elsewhere.
+#![cfg_attr(
+    not(target_os = "linux"),
+    expect(dead_code, reason = "no media control backend on this platform yet")
+)]
+
+#[cfg(target_os = "linux")]
+mod mpris;
+
+use crate::{action::Playback, cover::Location, event::AppEvent};
+use engine::Token;
+use playback::{player::Phase, session::Session};
+use provider::TrackInfo;
+use queue::{ItemId, Repeat};
+use std::{
+    sync::{Arc, mpsc::Sender},
+    time::{Duration, Instant},
+};
+use store::read::Details;
+use tokio::{runtime::Handle, sync::watch};
+
+/// How far the position may stray from the extrapolated clock before it counts as a jump.
+/// Covers output buffering and the time between engine position reports.
+const SEEK_TOLERANCE: Duration = Duration::from_millis(200);
+
+#[derive(Debug)]
+pub enum Request {
+    Control(Playback),
+    /// Moves from the current position; past the end of the track it acts as next.
+    SeekBy {
+        by: Duration,
+        backward: bool,
+    },
+    /// Goes to a position of `item`; dropped once another item plays, or past the end.
+    SeekTo(ItemId, Duration),
+}
+
+impl Request {
+    /// The command to run, or `None` when the request does not apply to the current state.
+    pub fn action(self, session: &Session, details: Option<&Details>) -> Option<Playback> {
+        let player = session.player();
+        let end = length(session, details);
+        let past_end = |to: Duration| end.is_some_and(|end| to > end);
+        let action = match self {
+            Self::Control(action) => action,
+            Self::SeekTo(item, to) => {
+                // A queued next can have taken effect since the backend checked the item.
+                if player.queue().current_id() != Some(item) || past_end(to) {
+                    return None;
+                }
+                player.position()?;
+                Playback::SeekTo(to)
+            }
+            Self::SeekBy { by, backward } => {
+                let at = player.position()?;
+                let to = if backward { at.saturating_sub(by) } else { at.saturating_add(by) };
+                if past_end(to) { Playback::Next } else { Playback::SeekTo(to) }
+            }
+        };
+        match action {
+            Playback::Play if player.is_running() => None,
+            Playback::Pause if !player.is_running() => None,
+            Playback::Next if !player.queue().can_advance() => None,
+            _ => Some(action),
+        }
+    }
+}
+
+fn length(session: &Session, details: Option<&Details>) -> Option<Duration> {
+    let measured = session.player().heard_info().and_then(|info| info.duration);
+    measured.or_else(|| details?.info.as_ref()?.duration)
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Status {
+    /// Nothing loaded, as the UI shows it.
+    #[default]
+    Stopped,
+    Paused,
+    Playing,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Track {
+    pub item: ItemId,
+    pub info: TrackInfo,
+    pub cover: Option<Location>,
+}
+
+/// What the OS shows apart from the position.
+#[derive(Default, PartialEq)]
+pub struct State {
+    pub status: Status,
+    pub track: Option<Track>,
+    pub volume: f32,
+    pub shuffle: bool,
+    pub repeat: Repeat,
+    pub can_next: bool,
+    pub can_previous: bool,
+    pub can_seek: bool,
+    pub can_play: bool,
+    pub can_pause: bool,
+}
+
+/// The position as last read; OSes extrapolate it while it runs.
+pub struct Clock {
+    position: Duration,
+    read: Instant,
+    runs: bool,
+}
+
+impl Clock {
+    pub fn at(&self, now: Instant) -> Duration {
+        let elapsed =
+            if self.runs { now.saturating_duration_since(self.read) } else { Duration::ZERO };
+        self.position.saturating_add(elapsed)
+    }
+
+    pub fn position(&self) -> Duration {
+        self.position
+    }
+}
+
+pub struct Snapshot {
+    pub state: State,
+    pub clock: Clock,
+    /// The engine's name for the heard track: a new one on the same item is a restart.
+    token: Option<Token>,
+    /// Position jumps so far. A backend can miss snapshots, so it compares counts.
+    pub jumps: u64,
+}
+
+impl Snapshot {
+    fn empty() -> Self {
+        let clock = Clock { position: Duration::ZERO, read: Instant::now(), runs: false };
+        Self { state: State::default(), clock, token: None, jumps: 0 }
+    }
+
+    /// `None` while the state is between two stable ones, which would mislead if published:
+    /// - a track is lined up but its position is unknown: the token telling a restart is lost;
+    /// - the current item's details are still being looked up: it would show without a title.
+    fn read(
+        session: &Session,
+        details: Option<&Details>,
+        position: Option<Duration>,
+        cover: Option<&Location>,
+    ) -> Option<Self> {
+        let read = Instant::now();
+        let player = session.player();
+        let queue = player.queue();
+        let phase = player.phase();
+        if position.is_none() && phase != Phase::Idle {
+            return None;
+        }
+        let track = match queue.current_id() {
+            Some(item) => {
+                let mut info = details?.info.clone().unwrap_or_default();
+                info.duration = length(session, details);
+                Some(Track { item, info, cover: cover.cloned() })
+            }
+            None => None,
+        };
+        let running = player.is_running();
+        let status = match phase {
+            Phase::Idle => Status::Stopped,
+            _ if running => Status::Playing,
+            _ => Status::Paused,
+        };
+        let enabled = player.engine().is_some();
+        let can_next = enabled && queue.can_advance();
+        let can_previous = enabled && queue.current().is_some();
+        let state = State {
+            status,
+            track,
+            volume: session.volume(),
+            shuffle: queue.shuffle(),
+            repeat: queue.repeat(),
+            can_next,
+            can_previous,
+            can_seek: enabled && position.is_some(),
+            can_play: can_next || can_previous,
+            can_pause: enabled && phase != Phase::Idle,
+        };
+        let runs = phase == Phase::Loaded && running;
+        let clock = Clock { position: position.unwrap_or_default(), read, runs };
+        Some(Self { state, clock, token: player.heard_token(), jumps: 0 })
+    }
+
+    pub fn item(&self) -> Option<ItemId> {
+        self.state.track.as_ref().map(|track| track.item)
+    }
+
+    /// Whether playback moved within one item other than by running: a seek from any source,
+    /// or a restart under repeat-one.
+    fn jumped(&self, old: &Self) -> bool {
+        let restarted = matches!((self.token, old.token), (Some(new), Some(was)) if new != was);
+        let strayed = self.clock.position.abs_diff(old.clock.at(self.clock.read)) > SEEK_TOLERANCE;
+        self.item().is_some()
+            && self.item() == old.item()
+            && self.state.can_seek
+            && old.state.can_seek
+            && (restarted || strayed)
+    }
+}
+
+/// Keeps the platform backend told; snapshots go out only when something besides the running
+/// position changed, as every OS extrapolates that itself.
+pub struct Publisher(watch::Sender<Arc<Snapshot>>);
+
+impl Publisher {
+    /// Starts the platform's backend; `None` where this platform has none.
+    pub fn start(instance: u32, runtime: &Handle, tx: Sender<AppEvent>) -> Option<Self> {
+        let (send, receive) = watch::channel(Arc::new(Snapshot::empty()));
+        #[cfg(target_os = "linux")]
+        {
+            runtime.spawn(async move {
+                if let Err(err) = mpris::serve(instance, tx, receive).await {
+                    tracing::warn!(%err, "MPRIS unavailable");
+                }
+            });
+            Some(Self(send))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (instance, runtime, tx, receive, send);
+            None
+        }
+    }
+
+    pub fn update(
+        &self,
+        session: &Session,
+        details: Option<&Details>,
+        position: Option<Duration>,
+        cover: Option<&Location>,
+    ) {
+        if self.0.is_closed() {
+            return;
+        }
+        let Some(mut new) = Snapshot::read(session, details, position, cover) else { return };
+        let old = self.0.borrow();
+        let jumped = new.jumped(&old);
+        // A track that starts being heard keeps its state from loading, where the clock stood.
+        if !jumped && new.state == old.state && new.clock.runs == old.clock.runs {
+            return;
+        }
+        new.jumps = old.jumps + u64::from(jumped);
+        drop(old);
+        self.0.send_replace(Arc::new(new));
+    }
+}

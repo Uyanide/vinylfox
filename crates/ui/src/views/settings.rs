@@ -22,7 +22,7 @@ use config::{self, Config, REPLAYGAIN_DB_RANGE, Setting, Value};
 
 /// Settings by category, in `s::CATEGORIES` order.
 const GROUPS: &[&[Setting]] = &[
-    &[Device, Mode, Preamp, Untagged],
+    &[Device, Mode, Preamp, Untagged, MediaControls],
     &[Roots, Separators],
     &[Accent, Spectrum, Translation, Cover, CoverAccent],
     &[Level],

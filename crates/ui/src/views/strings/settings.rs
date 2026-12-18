@@ -22,6 +22,7 @@ pub const INVALID_SEPARATOR: &str = "分隔符不能为空";
 pub fn info(key: Setting) -> (&'static str, &'static str) {
     use Setting::*;
     match key {
+        MediaControls => ("系统媒体控制", "允许通过系统媒体面板和媒体键控制播放。"),
         Device => ("输出设备", "选择播放设备。指定设备不可用时，使用系统默认设备。"),
         Mode => ("响度均衡", "按单曲或专辑标签调整音量。"),
         Preamp => ("预增益", "在响度均衡的基础上调整音量。"),

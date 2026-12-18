@@ -222,7 +222,10 @@ impl Commands {
                 | Command::PlaySearch { .. }
                 | Command::Queue(QueueEdit::Pick(_) | QueueEdit::PlayNow(_) | QueueEdit::Clear)
                 | Command::Playback(
-                    Playback::PlayPause
+                    Playback::Play
+                        | Playback::Pause
+                        | Playback::Stop
+                        | Playback::PlayPause
                         | Playback::Next
                         | Playback::Previous
                         | Playback::SeekBackward
@@ -408,6 +411,11 @@ impl Commands {
 pub fn run_playback(playback: Playback, session: &mut Session) {
     let player = session.player();
     match playback {
+        Playback::Play => session.play(),
+        Playback::Pause => session.pause(),
+        Playback::Stop => session.stop(),
+        Playback::SetRepeat(mode) => session.set_repeat(mode),
+        Playback::SetShuffle(on) => session.set_shuffle(on),
         Playback::PlayPause => {
             if player.is_running() {
                 session.pause();
@@ -432,7 +440,7 @@ pub fn run_playback(playback: Playback, session: &mut Session) {
         Playback::SeekTo(to) => session.seek(to),
         Playback::VolumeDown => session.set_volume(volume_step(session.volume(), -1.0)),
         Playback::VolumeUp => session.set_volume(volume_step(session.volume(), 1.0)),
-        Playback::SetVolume { percent } => session.set_volume(f32::from(percent) / 100.0),
+        Playback::SetVolume(level) => session.set_volume(level),
         Playback::ToggleShuffle => {
             let on = !player.queue().shuffle();
             session.set_shuffle(on);

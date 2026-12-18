@@ -43,6 +43,7 @@ macro_rules! settings {
 
 settings! {
     Device: playback.output_device,
+    MediaControls: playback.media_controls,
     Mode: playback.replaygain.mode,
     Preamp: playback.replaygain.preamp_db,
     Untagged: playback.replaygain.untagged_db,
@@ -86,7 +87,12 @@ impl Setting {
     pub fn restart(self) -> bool {
         matches!(
             self,
-            Self::Device | Self::Level | Self::Graphics | Self::Background | Self::Colors
+            Self::Device
+                | Self::MediaControls
+                | Self::Level
+                | Self::Graphics
+                | Self::Background
+                | Self::Colors
         )
     }
 
@@ -107,6 +113,7 @@ impl Setting {
         let gain = &config.playback.replaygain;
         match self {
             Self::Device => Value::Device(config.playback.device().map(str::to_owned)),
+            Self::MediaControls => Value::Toggle(config.playback.media_controls),
             Self::Mode => Value::Mode(gain.mode),
             Self::Preamp => Value::Gain(gain.preamp_db),
             Self::Untagged => Value::Gain(gain.untagged_db),

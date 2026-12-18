@@ -25,6 +25,12 @@ use ui::rows::TrackRow;
 pub enum AppEvent {
     Stored(Box<Result<crate::action::Reply>>),
     Devices(u64, Option<Vec<engine::OutputDevice>>),
+    /// A request from the OS media controls.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "no media control backend on this platform yet")
+    )]
+    Media(crate::media::Request),
     Key(KeyEvent),
     /// Pointer moves and clicks; motion arrives without a button held too.
     Mouse(MouseEvent),
@@ -87,6 +93,11 @@ pub enum AppEvent {
 #[derive(Debug, Clone, Copy)]
 pub enum QuitReason {
     Key,
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "no media control backend on this platform yet")
+    )]
+    MediaControls,
     Signal(&'static str),
     /// Terminal input failed, e.g. the terminal was closed.
     InputClosed,
@@ -96,6 +107,7 @@ impl fmt::Display for QuitReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Key => f.write_str("quit key"),
+            Self::MediaControls => f.write_str("media controls"),
             Self::Signal(name) => f.write_str(name),
             Self::InputClosed => f.write_str("terminal input closed"),
         }

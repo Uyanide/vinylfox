@@ -114,8 +114,17 @@ pub fn run(
         let lyrics = (lyric_chain(store.handle(), local), runtime.handle().clone());
         reader = Some(worker);
         let handle = store.handle();
-        let (cover, worker) =
-            Cover::spawn(capabilities, providers, runtime.handle().clone(), tx.clone())?;
+        let media = config.playback.media_controls.then(|| {
+            crate::media::Publisher::start(std::process::id(), runtime.handle(), tx.clone())
+        });
+        let media = media.flatten();
+        let (cover, worker) = Cover::spawn(
+            media.as_ref().and(db.parent()),
+            capabilities,
+            providers,
+            runtime.handle().clone(),
+            tx.clone(),
+        )?;
         artwork = Some(worker);
         let mut last_frame = None;
         event_loop(
@@ -131,7 +140,7 @@ pub fn run(
             (&tx, &rx),
             active,
             (&library, &handle, &mut commands),
-            (&lookup, Some(lyrics), cover),
+            (&lookup, Some(lyrics), cover, media.as_ref()),
         )
     })();
     let quitting = Instant::now();
@@ -221,7 +230,12 @@ fn event_loop(
     (tx, rx): (&Sender<AppEvent>, &Receiver<AppEvent>),
     session: &mut Session,
     (library, store, commands): (&Library, &StoreHandle, &mut Commands),
-    (lookup, lyrics, mut cover): (&Lookup, Option<(Chain, Handle)>, Cover),
+    (lookup, lyrics, mut cover, media): (
+        &Lookup,
+        Option<(Chain, Handle)>,
+        Cover,
+        Option<&crate::media::Publisher>,
+    ),
 ) -> Result<QuitReason> {
     let mut dirty = true;
     let mut next_frame = Instant::now();
@@ -241,6 +255,9 @@ fn event_loop(
         model.lyrics.configure(&config.lyrics);
         model.refresh(session, lookup, &mut cover, tx, now);
         model.position = session.player().position();
+        if let Some(media) = media {
+            media.update(session, model.details(session), model.position, cover.location());
+        }
         dirty |= model.lyrics.tick(model.position, commands);
         match ui.poll_lyrics(&model.view(&config, config_file, session, &cover)) {
             Outcome::Run(command) => {
@@ -301,6 +318,12 @@ fn event_loop(
             dirty = true;
         }
         match event {
+            Ok(AppEvent::Media(request)) => {
+                if let Some(action) = request.action(session, model.details(session)) {
+                    commands.run(ui::action::Command::Playback(action), session, library, ui);
+                    dirty = true;
+                }
+            }
             Ok(AppEvent::Resize) => {
                 repaint = true;
                 dirty = true;
@@ -662,7 +685,7 @@ mod tests {
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut commands),
-            (&lookup, None, Cover::default()),
+            (&lookup, None, Cover::default(), None),
         );
         assert!(commands.busy());
         assert!(draws >= 6);
@@ -770,3 +793,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod mpris_test;

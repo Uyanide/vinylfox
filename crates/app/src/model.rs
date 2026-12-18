@@ -24,6 +24,14 @@ pub struct Model {
 }
 
 impl Model {
+    pub fn details(&self, session: &Session) -> Option<&Details> {
+        let current = session.player().queue().current()?;
+        self.details
+            .as_ref()
+            .filter(|(track, _)| track == &current.track)
+            .map(|(_, details)| details)
+    }
+
     pub fn invalidate_details(&mut self) {
         self.asked = None;
     }
@@ -121,12 +129,6 @@ impl Model {
         session: &'a Session,
         cover: &crate::cover::Cover,
     ) -> View<'a> {
-        let current = session.player().queue().current().map(|p| &p.track);
-        let shown = self
-            .details
-            .as_ref()
-            .filter(|(track, _)| Some(track) == current)
-            .map(|(_, value)| value);
         let duration = self
             .total
             .filter(|(writes, _)| !session.relinking() && *writes == session.source_writes())
@@ -135,7 +137,7 @@ impl Model {
             config,
             config_file,
             session: Some(session),
-            details: shown,
+            details: self.details(session),
             position: self.position,
             lyrics: self.lyrics.view(),
             lyric_state: self.lyrics.state(),

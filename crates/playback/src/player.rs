@@ -252,7 +252,7 @@ impl Player {
         self.heard_position()?.bitrate_kbps
     }
 
-    pub(crate) fn heard_token(&self) -> Option<Token> {
+    pub fn heard_token(&self) -> Option<Token> {
         match &self.current {
             Current::Running(Running { heard: Some(heard), .. }) => Some(heard.token),
             _ => None,

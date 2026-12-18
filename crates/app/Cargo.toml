@@ -42,3 +42,11 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 engine = { workspace = true, features = ["test-support"] }
 playback = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+url.workspace = true
+zbus.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+futures-util.workspace = true
+zbus = { workspace = true, features = ["proxy"] }

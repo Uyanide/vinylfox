@@ -48,7 +48,8 @@ pub fn save(
             }
         }
         Roots | Separators | Accent | Cover | CoverAccent | Spectrum | Translation
-        | LyricsEnabled | Sources | Online | Device | Level | Graphics | Background | Colors => {}
+        | LyricsEnabled | Sources | Online | MediaControls | Device | Level | Graphics
+        | Background | Colors => {}
     }
     ui.setting_saved(config, setting, changed, now);
 }

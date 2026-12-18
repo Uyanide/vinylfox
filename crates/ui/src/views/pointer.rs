@@ -193,7 +193,7 @@ fn set_volume(area: Rect, at: Position, view: &View) -> Option<Outcome> {
     let percent = mouse::volume_percent(mouse::share(area, at.x));
     let current = Now::of(view.session, view.details, view.position).volume;
     (mouse::volume_percent(f64::from(current)) != percent)
-        .then_some(Outcome::Run(Command::Playback(Playback::SetVolume { percent })))
+        .then_some(Outcome::Run(Command::Playback(Playback::SetVolume(f32::from(percent) / 100.0))))
 }
 
 #[cfg(test)]

@@ -67,6 +67,7 @@ enum LeftOut {
 
 #[derive(Debug)]
 pub struct Queue {
+    source_generation: u64,
     entries: Vec<SourceEntry>,
     /// Source index of each entry, rebuilt whenever `entries` changes.
     index: HashMap<EntryId, usize>,
@@ -91,9 +92,17 @@ pub struct Queue {
     changes: Changes,
 }
 
+/// Stable across replays. Entry ids are local to a source, stack ids to the whole queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemId {
+    Source(u64, EntryId),
+    Stack(u64),
+}
+
 impl Queue {
     pub fn new(rng: fastrand::Rng) -> Self {
         Self {
+            source_generation: 0,
             entries: Vec::new(),
             index: HashMap::new(),
             cursor: None,
@@ -152,6 +161,7 @@ impl Queue {
             .map(|id| (id, LeftOut::Skipped))
             .collect();
         let mut queue = Self {
+            source_generation: 0,
             entries,
             index,
             cursor,
@@ -241,6 +251,7 @@ impl Queue {
     ///
     /// Without a pick (no entries, or `start` is not among them), nothing is current.
     pub fn replace(&mut self, entries: Vec<SourceEntry>, start: Option<EntryId>) -> Option<Pick> {
+        self.source_generation += 1;
         self.index = index_of(&entries);
         self.entries = entries;
         self.cursor = None;
@@ -444,6 +455,14 @@ impl Queue {
         self.current.as_ref()
     }
 
+    pub fn current_id(&self) -> Option<ItemId> {
+        match self.current()?.origin {
+            Origin::Source(id) => Some(ItemId::Source(self.source_generation, id)),
+            Origin::Stack(id) => Some(ItemId::Stack(id.0)),
+            Origin::Again => unreachable!("replay keeps the committed pick"),
+        }
+    }
+
     pub fn push_next(&mut self, track: TrackRef) -> StackId {
         self.changes.stack = true;
         self.stack.push(track)
@@ -540,26 +559,31 @@ impl Queue {
         Some(Pick { slot: Some(slot), new_pass, ..source_pick(self.entry(id)?) })
     }
 
+    fn remaining(&self) -> impl Iterator<Item = &SourceEntry> {
+        let order = self.play_order();
+        (order.played..order.len())
+            .filter_map(move |at| order.get(at))
+            .filter(|entry| !self.left_out.contains_key(&entry.id))
+    }
+
+    fn following_pass(&self) -> impl Iterator<Item = &SourceEntry> {
+        let shuffled = self.deck.iter().flat_map(Deck::next_order).filter_map(|&id| self.entry(id));
+        let wraps = self.deck.is_none() && self.cursor.is_some() && self.repeat != Repeat::Off;
+        let sequential = wraps.then_some(&self.entries).into_iter().flatten();
+        shuffled.chain(sequential).filter(|entry| !self.failed_next.contains(&entry.id))
+    }
+
+    pub fn can_advance(&self) -> bool {
+        !self.stack().is_empty()
+            || self.remaining().next().is_some()
+            || self.following_pass().next().is_some()
+    }
+
     /// Up to `n` source entries that follow the cursor in play order, as next would reach
     /// them.
     pub fn ahead(&self, n: usize) -> Ahead<'_> {
-        let order = self.play_order();
-        let kept = (order.played..order.len())
-            .filter_map(|at| order.get(at))
-            .filter(|entry| !self.left_out.contains_key(&entry.id));
-        let this_pass: Vec<&SourceEntry> = kept.take(n).collect();
-        let rest = n - this_pass.len();
-        let next_pass = match &self.deck {
-            Some(deck) => {
-                let next = deck.next_order().iter().filter_map(|&id| self.entry(id));
-                next.filter(|entry| !self.failed_next.contains(&entry.id)).take(rest).collect()
-            }
-            None if self.cursor.is_some() && self.repeat != Repeat::Off => {
-                let next = self.entries.iter();
-                next.filter(|entry| !self.failed_next.contains(&entry.id)).take(rest).collect()
-            }
-            None => Vec::new(),
-        };
+        let this_pass: Vec<_> = self.remaining().take(n).collect();
+        let next_pass = self.following_pass().take(n - this_pass.len()).collect();
         Ahead { this_pass, next_pass }
     }
 

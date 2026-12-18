@@ -5,7 +5,7 @@ use provider::TrackRef;
 use super::retarget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct StackId(u64);
+pub struct StackId(pub(super) u64);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StackEntry {
