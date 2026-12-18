@@ -175,7 +175,11 @@ impl Player {
             fdo::Properties::properties_changed(emitter, Self::name(), changed, Default::default())
                 .await?;
         }
-        if self.current.jumps != old.jumps && self.current.item() == old.item() {
+        // While a track loads it shows as playing with its clock standing, and clients extrapolate
+        // past it: the rate cannot be 0, the spec saves that for pausing.
+        let started =
+            old.state.status == Status::Playing && !old.clock.runs && self.current.clock.runs;
+        if (self.current.jumps != old.jumps || started) && self.current.item() == old.item() {
             Self::seeked(emitter, micros(self.current.clock.position())).await?;
         }
         Ok(())
