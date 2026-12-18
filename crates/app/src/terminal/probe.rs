@@ -46,14 +46,17 @@ pub fn run(config: &TerminalConfig) -> Capabilities {
     }
     // The kitty shared memory probe stays off: the cover splits the in-band transfer from the
     // placeholder cells, and a shared memory transfer has no such prefix to split.
+    let iterm2 = is_iterm2(
+        program.as_deref(),
+        env::var("LC_TERMINAL").ok().as_deref(),
+        env::var("ITERM_SESSION_ID").ok().as_deref(),
+    );
+    // iTerm2 answers the kitty query but can delay image display by seconds.
     let options = QueryStdioOptions {
         timeout_ms: PROBE_TIMEOUT_MS,
         terminal_background_color_osc: !tmux,
-        blacklist_protocols: blacklist(
-            program.as_deref(),
-            env::var("LC_TERMINAL").ok().as_deref(),
-            env::var("ITERM_SESSION_ID").ok().as_deref(),
-        ),
+        blacklist_protocols: if iterm2 { vec![ProtocolType::Kitty] } else { Vec::new() },
+        iterm2_cell_scale: iterm2,
         ..Default::default()
     };
     let start = Instant::now();
@@ -138,20 +141,10 @@ fn color_depth(colorterm: Option<&str>, windows_terminal: bool, term: Option<&st
     }
 }
 
-// iTerm2 answers the kitty query but can delay image display by seconds.
 // tmux replaces TERM_PROGRAM, and LC_TERMINAL alone can survive a remote login.
-fn blacklist(
-    program: Option<&str>,
-    terminal: Option<&str>,
-    session: Option<&str>,
-) -> Vec<ProtocolType> {
-    if program == Some("iTerm.app")
+fn is_iterm2(program: Option<&str>, terminal: Option<&str>, session: Option<&str>) -> bool {
+    program == Some("iTerm.app")
         || (terminal == Some("iTerm2") && session.is_some_and(|s| !s.is_empty()))
-    {
-        vec![ProtocolType::Kitty]
-    } else {
-        Vec::new()
-    }
 }
 
 /// Crossterm delivers late kitty and OSC replies as Alt-prefixed keys through ST or BEL.
@@ -192,11 +185,10 @@ mod tests {
 
     #[test]
     fn iterm_needs_a_session_when_only_the_locale_identifies_it() {
-        let kitty = [ProtocolType::Kitty];
-        assert_eq!(blacklist(Some("iTerm.app"), None, None), kitty);
-        assert_eq!(blacklist(Some("tmux"), Some("iTerm2"), Some("id")), kitty);
-        assert!(blacklist(Some("tmux"), Some("iTerm2"), Some("")).is_empty());
-        assert!(blacklist(Some("tmux"), None, Some("id")).is_empty());
+        assert!(is_iterm2(Some("iTerm.app"), None, None));
+        assert!(is_iterm2(Some("tmux"), Some("iTerm2"), Some("id")));
+        assert!(!is_iterm2(Some("tmux"), Some("iTerm2"), Some("")));
+        assert!(!is_iterm2(Some("tmux"), None, Some("id")));
     }
 
     #[test]

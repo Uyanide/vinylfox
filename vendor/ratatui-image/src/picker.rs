@@ -476,8 +476,9 @@ fn interpret_parser_responses(
     let mut capabilities = Vec::new();
 
     let mut proto = None;
-    let mut font_size = None;
+    let mut font_size: Option<FontSize> = None;
 
+    let mut scale = None;
     let mut cursor_position_reports = vec![];
     for response in &responses {
         if let Some(capability) = match response {
@@ -506,10 +507,19 @@ fn interpret_parser_responses(
                 None
             }
             Response::Background(r, g, b) => Some(Capability::Background(*r, *g, *b)),
+            Response::CellScale(s) => {
+                scale = Some(*s);
+                None
+            }
             Response::Status => None,
         } {
             capabilities.push(capability);
         }
+    }
+
+    if let (Some(size), Some(scale)) = (font_size.as_mut(), scale) {
+        let scaled = |n: u16| (f64::from(n) * scale).round() as u16;
+        *size = FontSize::new(scaled(size.width), scaled(size.height));
     }
 
     if let [(x1, _y1), (x2, _y2), (x3, _y3)] = cursor_position_reports[..] {
@@ -804,6 +814,19 @@ mod tests {
     #[test]
     fn test_from_query_stdio_no_hang() {
         let _ = Picker::from_query_stdio();
+    }
+
+    #[test]
+    fn test_iterm2_cell_size_scales_to_device_pixels() {
+        // iTerm2 3.7.10 on a Retina display.
+        let mut parser = crate::picker::cap_parser::Parser::new();
+        let responses = "\x1b[6;17;7t\x1b]1337;ReportCellSize=17.0;7.0;2.0\x1b\\\x1b[0n"
+            .chars()
+            .flat_map(|c| parser.push(c))
+            .collect();
+        let (_, font_size, _) = interpret_parser_responses(responses).unwrap();
+        let font_size = font_size.unwrap();
+        assert_eq!((font_size.width, font_size.height), (14, 34));
     }
 
     #[test]

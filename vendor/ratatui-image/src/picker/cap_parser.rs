@@ -26,6 +26,8 @@ pub enum Response {
     KittyCompression,
     KittySharedMemory,
     CellSize(Option<(u16, u16)>),
+    /// Device pixels per cell-size unit, from iTerm2's `ReportCellSize`.
+    CellScale(f64),
     CursorPositionReport(u16, u16),
     Background(u8, u8, u8),
     Status,
@@ -54,6 +56,10 @@ pub struct QueryStdioOptions {
     /// is the only ProtocolType that can have any effect here.
     /// [`crate::picker::Picker`] currently sets ProtocolType::Kitty for WezTerm and Konsole.
     pub blacklist_protocols: Vec<ProtocolType>,
+    /// Ask iTerm2 for its cell size scale (`OSC 1337 ; ReportCellSize`). iTerm2 reports the
+    /// `CSI 16 t` cell size in points but places image pixels on device pixels, so on a Retina
+    /// display images would show at half size. Only for iTerm2: other terminals may print it.
+    pub iterm2_cell_scale: bool,
     /// Probe for, and use, kitty's `o=z` zlib transmission compression.
     ///
     /// **Off by default, and you probably want it off.** It optimises for
@@ -135,6 +141,7 @@ impl Default for QueryStdioOptions {
             text_sizing_protocol: false,
             terminal_background_color_osc: false,
             blacklist_protocols: Vec::new(),
+            iterm2_cell_scale: false,
             kitty_compression: false,
             kitty_shared_memory_object: None,
             #[cfg(not(windows))]
@@ -220,10 +227,14 @@ impl Parser {
         // Font size in pixels
         write!(buf, "{escape}[16t").unwrap();
 
+        const BEL: &str = "\u{7}";
+
+        if options.iterm2_cell_scale {
+            write!(buf, "{escape}]1337;ReportCellSize{BEL}").unwrap();
+        }
+
         // iTerm2 proprietary, unknown response, untested so far.
         //write!(buf, "{escape}[1337n").unwrap();
-
-        const BEL: &str = "\u{7}";
 
         if options.terminal_background_color_osc {
             // Background color
@@ -335,6 +346,18 @@ impl Parser {
             ResponseParseState::OSCResponse => {
                 self.data.push(next);
                 if next == '\u{7}' || self.data.ends_with("\x1b\\") {
+                    // `]1337;ReportCellSize=height;width;scale`; the scale is missing before
+                    // iTerm2 3.0.
+                    if let Some(size) = self.data.strip_prefix("]1337;ReportCellSize=") {
+                        let size = size.trim_end_matches(['\x07', '\x1b', '\\']);
+                        let scale = size.split(';').nth(2).and_then(|s| s.parse::<f64>().ok());
+                        self.restart();
+                        return scale
+                            .filter(|s| s.is_finite() && *s > 0.0)
+                            .map(Response::CellScale)
+                            .into_iter()
+                            .collect();
+                    }
                     let Some(rgb) = self.data.split("rgb:").nth(1) else {
                         return self.restart();
                     };

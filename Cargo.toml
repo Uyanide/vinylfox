@@ -94,7 +94,8 @@ opt-level = 1
 opt-level = 3
 
 [patch.crates-io]
-# ratatui-image 12.0.0 drops OSC 11 when the terminal omits the cell size.
+# ratatui-image 12.0.0 drops OSC 11 when the terminal omits the cell size, and takes iTerm2's
+# cell size in points for device pixels, halving images on Retina displays.
 ratatui-image = { path = "vendor/ratatui-image" }
 # symphonia-bundle-mp3 0.6.1 trims every packet past its estimated length of an MPEG stream
 # without a frame count (pdeljanov/Symphonia#638); the copy keeps the estimate as a duration.
