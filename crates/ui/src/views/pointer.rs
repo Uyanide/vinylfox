@@ -31,12 +31,12 @@ impl Ui {
                 }
             }
             // Some terminals report plain motion while the button is held.
-            MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Moved
-                if let Some((area, Target::Volume)) = self.targets.held() =>
-            {
+            MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Moved => {
+                let Some((area, Target::Volume)) = self.targets.held() else { return unchanged };
                 set_volume(area, at, view).unwrap_or(unchanged)
             }
-            MouseEventKind::Up(MouseButton::Left) if let Some(held) = self.targets.release() => {
+            MouseEventKind::Up(MouseButton::Left) => {
+                let Some(held) = self.targets.release() else { return unchanged };
                 let seeking = self.seeking.take();
                 let done = match held {
                     (area, Target::Seek) if seeking.as_ref() == current(view) => {

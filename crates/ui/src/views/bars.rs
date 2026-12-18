@@ -63,15 +63,11 @@ pub fn draw(frame: &mut Frame, area: Rect, levels: &[f32], peaks: &[f32], theme:
             if i > 0 {
                 spans.push(Span::raw(gap.clone()));
             }
-            let (cell, style) = match filled.saturating_sub(below) {
-                _ if let Some((cell, glyph)) = *mark
-                    && cell == below / 8 =>
-                {
-                    (glyph, theme.meter_peak())
-                }
-                0 if below == 0 => (FLOOR, theme.meter_track()),
-                0 => (' ', theme.meter()),
-                part @ 1..8 => (PARTIAL[part as usize - 1], theme.meter()),
+            let (cell, style) = match (*mark, filled.saturating_sub(below)) {
+                (Some((cell, glyph)), _) if cell == below / 8 => (glyph, theme.meter_peak()),
+                (_, 0) if below == 0 => (FLOOR, theme.meter_track()),
+                (_, 0) => (' ', theme.meter()),
+                (_, part @ 1..8) => (PARTIAL[part as usize - 1], theme.meter()),
                 _ => (FULL, theme.meter()),
             };
             spans.push(Span::styled(cell.to_string().repeat(usize::from(BAR_WIDTH)), style));
