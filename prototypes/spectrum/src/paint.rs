@@ -13,34 +13,32 @@ const MAX_BODY: i32 = 27;
 const INFO_ROWS: i32 = 6;
 const MAX_BAR: i32 = 36;
 const BANDS: usize = 32;
-const HISTORY: usize = 96;
-const FLOW: usize = 1;
+const MIN_SPEED: f32 = 0.5;
+const SPEED_RANGE: f32 = 1.5;
+const BASE_TRAVEL_SECONDS: f32 = 0.4;
 const BLUR_RADIUS: i32 = 5;
 const BLUR_SIGMA: f32 = 1.65;
-const INERTIA_FRAMES: f32 = 7.;
+const MIN_INERTIA_SECONDS: f32 = 1. / 30.;
+const INERTIA_RANGE_SECONDS: f32 = 7. / 30.;
 const FRONT_WIDTH: f32 = 0.36;
 const TEXT_FADE: f32 = 3.;
 const DEPTH_SHARE: f32 = 0.44;
 
 const MIN_WIDTH: u16 = 60;
 const MIN_HEIGHT: u16 = 18;
-const SHADES: [char; 5] = ['░', '▒', '▓', '█', '█'];
-const DUST: [char; 4] = ['▖', '▘', '▝', '▗'];
-const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-
 struct Sample {
-    bands: Vec<f32>,
+    time: Instant,
+    bands: [f32; BANDS],
 }
 pub struct Canvas {
     fft: Spectrum,
     pcm: Vec<f32>,
     history: VecDeque<Sample>,
-    ticks: usize,
 }
 impl Canvas {
     pub fn new(rate: u32) -> Self {
         let fft = Spectrum::new(rate);
-        Self { pcm: vec![0.; fft.window_len()], fft, history: VecDeque::new(), ticks: 0 }
+        Self { pcm: vec![0.; fft.window_len()], fft, history: VecDeque::new() }
     }
     pub fn advance(&mut self, engine: &engine::Engine, now: Instant, v: &View) {
         if v.paused {
@@ -50,14 +48,24 @@ impl Canvas {
         }
         self.fft.update(Some(&self.pcm), BANDS, now);
         debug_assert_eq!(engine.output_rate(), self.fft.rate());
-        let bands =
-            self.fft.levels().zip(self.fft.peaks()).map(|(x, p)| x * 0.9 + p * 0.1).collect();
-        if self.fft.is_still() && self.history.is_empty() {
+        let last = self.history.front();
+        if self.fft.is_still() && last.is_none() {
             return;
         }
-        self.history.push_front(Sample { bands });
-        self.history.truncate(HISTORY);
-        self.ticks = self.ticks.wrapping_add(1);
+        let tau = MIN_INERTIA_SECONDS + v.tuning[1] as f32 / 100. * INERTIA_RANGE_SECONDS;
+        let fall = last.map_or(0., |s| (-(now - s.time).as_secs_f32() / tau).exp());
+        let mut bands = [0.; BANDS];
+        for (i, (x, p)) in self.fft.levels().zip(self.fft.peaks()).enumerate() {
+            bands[i] = (x * 0.9 + p * 0.1) * (1. - fall) + last.map_or(0., |s| s.bands[i]) * fall;
+        }
+        self.history.push_front(Sample { time: now, bands });
+        // Keep one sample beyond the longest delay for interpolation.
+        while self.history.len() > 2
+            && (now - self.history[self.history.len() - 2].time).as_secs_f32()
+                > BASE_TRAVEL_SECONDS / MIN_SPEED
+        {
+            self.history.pop_back();
+        }
     }
     pub fn draw(&self, f: &mut Frame, v: &View) {
         let area = f.area();
@@ -68,22 +76,21 @@ impl Canvas {
             f.render_widget(Line::from(SMALL).centered(), area);
             return;
         }
-        let mut modes = Vec::new();
-        for (i, name) in MODES.iter().enumerate() {
-            let label = if w >= 112 || i == v.mode { *name } else { "" };
-            let style = if i == v.mode { ACCENT.reversed().bold() } else { SOFT };
-            modes.push(Span::styled(format!(" {} {label} ", i + 1), style));
-        }
-        let modes = Line::from(modes);
+        f.render_widget(Line::styled(EFFECT, ACCENT.bold()), Rect::new(1, 0, w - 2, 1));
         let status = Line::styled(status(v), GOLD);
-        let row = u16::from(modes.width() + status.width() + 3 > w as usize);
-        f.render_widget(modes, Rect::new(1, 0, w - 2, 1));
+        let row = u16::from(EFFECT.len() + status.width() + 3 > w as usize);
         f.render_widget(status.right_aligned(), Rect::new(1, row, w - 2, 1));
+        let mut rates = Vec::new();
+        for (i, fps) in crate::RATES.into_iter().enumerate() {
+            let style = if i == v.rate { ACCENT.reversed().bold() } else { SOFT };
+            rates.push(Span::styled(rate(i + 1, fps), style));
+        }
+        rates.push(Span::styled(measured(v.measured), GOLD));
+        f.render_widget(Line::from(rates).centered(), Rect::new(0, h - 3, w, 1));
         let mut params = Vec::new();
-        let labels = if v.mode == FLOW { FLOW_PARAMS } else { PARAMS };
-        for (i, n) in v.tuning[v.mode].iter().enumerate() {
+        for (i, n) in v.tuning.iter().enumerate() {
             let style = if i == v.param { GOLD.reversed() } else { SOFT };
-            params.push(Span::styled(format!(" {} {:3} ", labels[i], n), style));
+            params.push(Span::styled(format!(" {} {:3} ", PARAMS[i], n), style));
         }
         f.render_widget(Line::from(params).centered(), Rect::new(0, h - 2, w, 1));
         f.render_widget(
@@ -95,12 +102,7 @@ impl Canvas {
             field.mock(v)
         }
         if !self.history.is_empty() {
-            match v.mode {
-                0 => field.tunnel(),
-                FLOW => field.flow(),
-                2 => field.dust(self.ticks),
-                _ => field.terrain(),
-            }
+            field.flow();
         }
     }
 }
@@ -110,41 +112,25 @@ struct Field<'a> {
     w: i32,
     h: i32,
     gain: f32,
-    decay: f32,
-    trail: f32,
+    depth: f32,
     speed: f32,
-    density: f32,
-    margin: i32,
+    glow: f32,
     body: i32,
     foreground: Vec<Rect>,
 }
 impl<'a> Field<'a> {
     fn new(buf: &'a mut Buffer, v: &View, w: u16, h: u16, history: &'a VecDeque<Sample>) -> Self {
-        let [gain, decay, trail, speed, density] = v.tuning[v.mode].map(|n| n as f32 / 100.);
+        let [gain, _, depth, speed, glow] = v.tuning.map(|n| n as f32 / 100.);
         let (w, h) = (w as i32, h as i32);
-        // All four previews share the same content rectangle, including terrain.
         let offset = (w / 4).min(MAX_COLUMN_CENTER_OFFSET);
-        let margin = if v.mock { w / 2 - offset - offset * 4 / 5 } else { w / 2 };
+
         let body = if v.mock {
             let rows = h.min(MAX_BODY).min(offset * 8 / 5 - 4 + INFO_ROWS);
             rows - (rows + 1) % 2
         } else {
             0
         };
-        Self {
-            foreground: Vec::new(),
-            buf,
-            history,
-            w,
-            h,
-            gain,
-            decay,
-            trail,
-            speed,
-            density,
-            margin,
-            body,
-        }
+        Self { foreground: Vec::new(), buf, history, w, h, gain, depth, speed, glow, body }
     }
     fn put(&mut self, x: i32, y: i32, ch: char, color: Style) {
         if x >= 0
@@ -156,108 +142,22 @@ impl<'a> Field<'a> {
             self.buf[(x as u16, y as u16 + 2)].set_char(ch).set_style(color);
         }
     }
-    fn band(&self, age: usize, freq: f32) -> f32 {
-        let Some(s) = self.history.get(age) else { return 0. };
-        let x = freq.clamp(0., 1.) * (BANDS - 1) as f32;
-        let i = x as usize;
-        (s.bands[i] + (s.bands[(i + 1).min(BANDS - 1)] - s.bands[i]) * x.fract()) * self.gain
-    }
-    fn fade(&self, d: f32) -> f32 {
-        (1. - d).max(0.).powf(2.4 - 2. * self.decay)
-    }
-    fn tunnel(&mut self) {
-        let depth = self.margin as f32;
-        for x in 0..self.margin {
-            let d = x as f32 / depth;
-            let age = d * ((12. + 65. * self.trail) / (0.5 + self.speed)).min((HISTORY - 4) as f32);
-            for y in 0..(self.h + 1) / 2 {
-                let freq = (1. - (2 * y + 1) as f32 / self.h as f32) / (1. + d * 0.48);
-                let sample = |i| self.band(i, freq);
-                let energy = sample(age as usize) * (1. - age.fract())
-                    + sample(age as usize + 1) * age.fract();
-                let edge = (energy - sample(age as usize + 3)).max(0.);
-                let value = (energy * 0.95 + edge * 1.35) * self.fade(d);
-                if value < 0.24 - 0.21 * self.density {
-                    continue;
-                }
-                let ch = SHADES[((value * 5.) as usize).min(4)];
-                for col in [self.margin - 1 - x, self.w - self.margin + x] {
-                    self.put(col, y, ch, tint(value));
-                    self.put(col, self.h - 1 - y, ch, tint(value));
-                }
-            }
-        }
-    }
-    fn terrain(&mut self) {
-        let height = ((self.h - self.body) / 2).max(2);
-        let layers = (2. + self.density * 9.) as usize;
-        for layer in (0..layers).rev() {
-            let d = layer as f32 / layers as f32;
-            let age = (d * self.trail * 50. / (0.5 + self.speed)) as usize;
-            for x in 0..self.w {
-                let freq = ((2 * x + 1 - self.w).abs() as f32 / self.w as f32 - d * 0.14).abs();
-                let energy = (self.band(age, freq) * 2.
-                    + self.band(age, freq - 0.04)
-                    + self.band(age, freq + 0.04))
-                    / 4.;
-                if energy < 0.025 {
-                    continue;
-                }
-                let level = (energy * 0.8 + d * 0.35).min(0.99) * height as f32;
-                let color = tint((0.55 + energy * 0.45) * self.fade(d));
-                let row = level as i32;
-                let ch = BLOCKS[(level.fract() * 8.) as usize];
-                self.put(x, self.h - 1 - row, ch, color);
-                self.put(x, row, if level.fract() > 0.5 { '▀' } else { '▔' }, color);
-            }
-        }
-    }
-    fn dust(&mut self, ticks: usize) {
-        let lifetime = (8. + self.trail * 84.) as usize;
-        for age in (0..lifetime.min(self.history.len())).rev() {
-            let mut rng = fastrand::Rng::with_seed(ticks.wrapping_sub(age) as u64);
-            let d = age as f32 / lifetime as f32;
-            for _ in 0..(self.density * self.h as f32 * 2.) as usize + 1 {
-                let freq = rng.f32();
-                let power = self.band(age, freq);
-                let threshold = rng.f32();
-                let velocity = 0.25 + rng.f32();
-                let drift = rng.f32() - 0.5;
-                let side = rng.bool();
-                let ch = DUST[rng.usize(..4)];
-                if power < threshold + 0.05 {
-                    continue;
-                }
-                let dist = d * (0.6 + self.speed * 2.) * velocity * (0.6 + power);
-                if dist >= 1. {
-                    continue;
-                }
-                let x = self.margin - 1 - (dist * self.margin as f32) as i32;
-                let pos = (freq * 0.75 + 0.125 + drift * dist) * self.h as f32;
-                let y = if side { pos as i32 } else { self.h - 1 - pos as i32 };
-                let color = tint((power + 0.25) * self.fade(d));
-                self.put(x, y, ch, color);
-                self.put(self.w - 1 - x, y, ch, color);
-            }
-        }
-    }
-    // Each frequency samples a delayed envelope. Increasing delay away from
-    // the bass lets transients travel outward without drawing past contours.
+    // Delay the smoothed envelope in seconds so switching rates preserves wave speed.
     fn surface(&self) -> [f32; BANDS] {
-        let tau = 1. + self.decay * INERTIA_FRAMES;
-        let fall = (-1. / tau).exp();
-        let travel = 12. / (0.5 + self.speed * 1.5);
+        let travel = BASE_TRAVEL_SECONDS / (MIN_SPEED + self.speed * SPEED_RANGE);
+        let now = self.history[0].time;
+        let mut age = 0;
         std::array::from_fn(|i| {
             let lag = travel * i as f32 / (BANDS - 1) as f32;
-            let mut weight = 1. - fall;
-            let mut level = 0.;
-            for age in lag as usize..self.history.len() {
-                let a = self.history[age].bands[i];
-                let b = self.history.get(age + 1).map_or(0., |s| s.bands[i]);
-                level += (a + (b - a) * lag.fract()) * weight;
-                weight *= fall;
+            while age + 1 < self.history.len()
+                && (now - self.history[age + 1].time).as_secs_f32() <= lag
+            {
+                age += 1
             }
-            level * self.gain
+            let a = &self.history[age];
+            let Some(b) = self.history.get(age + 1) else { return a.bands[i] * self.gain };
+            let t = (lag - (now - a.time).as_secs_f32()) / (a.time - b.time).as_secs_f32();
+            (a.bands[i] + (b.bands[i] - a.bands[i]) * t) * self.gain
         })
     }
 
@@ -274,7 +174,7 @@ impl<'a> Field<'a> {
 
     fn flow(&mut self) {
         let levels = self.surface();
-        let depth = self.h as f32 * DEPTH_SHARE * (0.25 + 0.75 * self.trail);
+        let depth = self.h as f32 * DEPTH_SHARE * (0.25 + 0.75 * self.depth);
         for x in 0..self.w {
             let f = (2 * x + 1 - self.w).abs() as f32 / self.w as f32 * (BANDS - 1) as f32;
             let mut sum = 0.;
@@ -287,7 +187,7 @@ impl<'a> Field<'a> {
             let energy = sum / mass;
             let crest = depth * (energy * 1.65).tanh();
             let strength = (energy * 3.).tanh();
-            let glow = 0.55 + self.density * 2.6;
+            let glow = 0.55 + self.glow * 2.6;
             // Each half cell integrates light from the same moving crest.
             let light = |y: f32| {
                 let d = y - crest;
@@ -295,17 +195,24 @@ impl<'a> Field<'a> {
                 let haze = (-d.abs() / glow).exp();
                 strength * (0.63 * rim + 0.37 * haze)
             };
-            for y in 0..self.h / 2 {
+            // Sample each half independently, including the shared row on odd heights.
+            for y in 0..(self.h + 1) / 2 {
                 let outer = light(y as f32 + 0.25);
                 let inner = light(y as f32 + 0.75);
-                if outer.max(inner) < 0.005 {
-                    continue;
-                }
-                for (row, a, b) in [(y, outer, inner), (self.h - 1 - y, inner, outer)] {
+                let mirror = self.h - 1 - y;
+                let mut draw = |row, a: f32, b: f32| {
                     let alpha = self.visibility(x, row);
-                    if alpha > 0. {
-                        self.put(x, row, '▀', water(a * alpha, b * alpha));
+                    if alpha > 0.
+                        && let Some(style) = water(a * alpha, b * alpha)
+                    {
+                        self.put(x, row, '▀', style);
                     }
+                };
+                if mirror == y {
+                    draw(y, outer, outer);
+                } else {
+                    draw(y, outer, inner);
+                    draw(mirror, inner, outer);
                 }
             }
         }
@@ -385,43 +292,32 @@ impl<'a> Field<'a> {
 fn preview_keeps_lyrics_and_cover_group_on_one_axis() {
     use ratatui::{Terminal, backend::TestBackend};
     let mut canvas = Canvas::new(crate::demo::RATE);
-    canvas.history.push_back(Sample { bands: vec![0.8; BANDS] });
+    canvas.history.push_back(Sample { time: Instant::now(), bands: [0.8; BANDS] });
     for (w, h) in [(60, 18), (100, 30), (160, 45)] {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        let mut previous = None;
-        for mode in 0..MODES.len() {
-            let view =
-                View { mode, mock: true, tuning: [crate::DEFAULTS; 4], ..Default::default() };
-            let frame = term.draw(|f| canvas.draw(f, &view)).unwrap();
-            let rows: Vec<String> = frame
-                .buffer
-                .content
-                .chunks(w as usize)
-                .map(|row| row.iter().map(|c| c.symbol().trim()).collect())
-                .collect();
-            let find = |text: &str| {
-                rows.iter().position(|row| row.contains(&text.replace(' ', ""))).unwrap()
-            };
-            let title = find(TITLE);
-            let current = find(WORDS[2]);
-            let bottom = find(PLAY);
-            let top = rows.iter().position(|row| row.contains("██████")).unwrap_or(title);
-            assert_eq!(current, (h as usize - 1) / 2);
-            if let Some(y) = previous {
-                assert_eq!(title, y);
-            }
-            previous = Some(title);
-            if mode == 1 {
-                assert_eq!(top + bottom, 2 * current);
-            }
-        }
+        let view = View { mock: true, tuning: crate::DEFAULTS, ..Default::default() };
+        let frame = term.draw(|f| canvas.draw(f, &view)).unwrap();
+        let rows: Vec<String> = frame
+            .buffer
+            .content
+            .chunks(w as usize)
+            .map(|row| row.iter().map(|c| c.symbol().trim()).collect())
+            .collect();
+        let find =
+            |text: &str| rows.iter().position(|row| row.contains(&text.replace(' ', ""))).unwrap();
+
+        let current = find(WORDS[2]);
+        let bottom = find(PLAY);
+        let top = rows.iter().position(|row| row.contains("██████")).unwrap();
+        assert_eq!(current, (h as usize - 1) / 2);
+        assert_eq!(top + bottom, 2 * current);
     }
 }
 
 #[test]
 fn flow_leaves_foreground_cells_intact() {
-    let v = View { mode: FLOW, mock: true, tuning: [crate::DEFAULTS; 4], ..Default::default() };
-    let history = VecDeque::from_iter((0..HISTORY).map(|_| Sample { bands: vec![0.7; BANDS] }));
+    let v = View { mock: true, tuning: crate::DEFAULTS, ..Default::default() };
+    let history = VecDeque::from([Sample { time: Instant::now(), bands: [0.7; BANDS] }]);
     for (w, h) in [(60, 18), (80, 24), (160, 45)] {
         let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
         let mut field = Field::new(&mut buf, &v, w, h - 5, &history);
@@ -435,6 +331,27 @@ fn flow_leaves_foreground_cells_intact() {
                     assert_eq!(before[(x, y + 2)], field.buf[(x, y + 2)]);
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn propagation_follows_elapsed_time_across_rates() {
+    let now = Instant::now();
+    let mut buf = Buffer::empty(Rect::new(0, 0, 80, 24));
+    let view = View { tuning: crate::DEFAULTS, ..Default::default() };
+    for fps in crate::RATES {
+        let history = (0..=fps)
+            .map(|i| {
+                let age = i as f32 / fps as f32;
+                Sample { time: now - std::time::Duration::from_secs_f32(age), bands: [age; BANDS] }
+            })
+            .collect();
+        let field = Field::new(&mut buf, &view, 80, 19, &history);
+        let travel = BASE_TRAVEL_SECONDS / (MIN_SPEED + SPEED_RANGE * field.speed);
+        for (i, sample) in field.surface().into_iter().enumerate() {
+            let expected = travel * i as f32 / (BANDS - 1) as f32;
+            assert!((sample - expected).abs() < 1e-5);
         }
     }
 }

@@ -14,7 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-const FRAME: Duration = Duration::from_millis(33);
+const RATES: [u32; 4] = [15, 20, 24, 30];
+const DEFAULT_RATE: usize = RATES.len() - 1;
+const METER_INTERVAL: Duration = Duration::from_secs(1);
+const SEEK_END_MARGIN: Duration = Duration::from_millis(33);
 const SKIP: Duration = Duration::from_secs(5);
 const VOLUME: f32 = 0.35;
 const DEFAULTS: [i32; 5] = [100, 65, 60, 55, 55];
@@ -38,10 +41,11 @@ impl Loop {
 }
 #[derive(Default)]
 struct View {
-    mode: usize,
+    rate: usize,
+    measured: Option<f64>,
     mock: bool,
     param: usize,
-    tuning: [[i32; 5]; 4],
+    tuning: [i32; 5],
     silent: bool,
     at: Duration,
     total: Option<Duration>,
@@ -80,20 +84,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     engine.set_volume(VOLUME);
     let mut token = engine.load(source.clone());
     let mut view = View {
-        mode: 1,
+        rate: DEFAULT_RATE,
         mock: true,
         silent: output.is_some(),
-        tuning: [DEFAULTS; 4],
+        tuning: DEFAULTS,
         ..Default::default()
     };
     let mut canvas = Canvas::new(engine.output_rate());
     ratatui::run(|terminal| -> Result<(), Box<dyn std::error::Error>> {
         let mut next = Instant::now();
         let mut last = next;
+        let mut meter_start = next;
+        let mut frames_drawn = 0;
+        let mut active_rate = view.rate;
         loop {
             let now = Instant::now();
             if now >= next {
-                next = now + FRAME;
+                if active_rate != view.rate {
+                    active_rate = view.rate;
+                    meter_start = now;
+                    frames_drawn = 0;
+                    view.measured = None;
+                    next = now;
+                }
+                let interval = Duration::from_secs_f64(1. / f64::from(RATES[view.rate]));
+                next += interval;
+                if next <= now {
+                    next = now + interval;
+                }
+                let elapsed = now - meter_start;
+                if elapsed >= METER_INTERVAL {
+                    view.measured = Some(f64::from(frames_drawn) / elapsed.as_secs_f64());
+                    meter_start = now;
+                    frames_drawn = 0;
+                }
                 if let Some(o) = &mut output {
                     let frames = ((now - last).as_secs_f32().min(0.1) * demo::RATE as f32) as usize;
                     o.render(frames.max(1));
@@ -125,6 +149,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 canvas.advance(&engine, now, &view);
                 terminal.draw(|f| canvas.draw(f, &view))?;
+                frames_drawn += 1;
             }
             if !event::poll(next.saturating_duration_since(Instant::now()))? {
                 continue;
@@ -136,7 +161,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             match key.code {
                 Esc | Char('q') => break,
                 Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
-                Char(c @ '1'..='4') => view.mode = c as usize - '1' as usize,
+                Char(c @ '1'..='4') => view.rate = c as usize - '1' as usize,
                 Tab => view.mock = !view.mock,
                 Char(' ') => {
                     if engine.is_paused() {
@@ -152,17 +177,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         view.at + SKIP
                     };
-                    let to = to.min(view.total.unwrap_or(Duration::MAX).saturating_sub(FRAME));
+                    let to =
+                        to.min(view.total.unwrap_or(Duration::MAX).saturating_sub(SEEK_END_MARGIN));
                     engine.seek(to);
                 }
                 Up => view.param = (view.param + DEFAULTS.len() - 1) % DEFAULTS.len(),
                 Down => view.param = (view.param + 1) % DEFAULTS.len(),
                 Char('-' | '+' | '=') => {
-                    let n = &mut view.tuning[view.mode][view.param];
+                    let n = &mut view.tuning[view.param];
                     *n = (*n + if key.code == Char('-') { -STEP } else { STEP })
                         .clamp(STEP, MAX[view.param]);
                 }
-                Char('r') => view.tuning[view.mode] = DEFAULTS,
+                Char('r') => {
+                    view.tuning = DEFAULTS;
+                    view.rate = DEFAULT_RATE;
+                }
                 _ => {}
             }
         }

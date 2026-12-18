@@ -1,8 +1,14 @@
-pub const HELP: &str = "spectrum-lab [--silent] [FILE]\n1-4 effect   tab preview   space pause   left/right seek 5s   l set A/B/clear\nup/down parameter   +/- tune   r reset effect   q quit";
-pub const MODES: [&str; 4] = ["Echo Tunnel", "Tidal Flow", "Spectral Dust", "Terrain v1"];
-pub const PARAMS: [&str; 5] = ["Gain", "Decay", "Trail", "Speed", "Density"];
-pub const HINTS: &str = "1-4 FX   tab preview   space pause   left/right seek   l A/B   up/down select   +/- tune   r reset   q quit";
-pub const SHORT: &str = "1-4 FX  tab view  space  l A/B  up/down +/-  r  q";
+pub const HELP: &str = "spectrum-lab [--silent] [FILE]\n1-4 frame rate   tab preview   space pause   left/right seek 5s   l set A/B/clear\nup/down parameter   +/- tune   r reset   q quit";
+pub const EFFECT: &str = " Tidal Flow ";
+pub const PARAMS: [&str; 5] = ["Gain", "Inertia", "Depth", "Speed", "Glow"];
+pub fn rate(key: usize, fps: u32) -> String {
+    format!(" {key} {fps} ")
+}
+pub fn measured(fps: Option<f64>) -> String {
+    fps.map_or_else(|| "  --.- FPS".into(), |n| format!("  {n:4.1} FPS"))
+}
+pub const HINTS: &str = "1-4 FPS   tab preview   space pause   left/right seek   l A/B   up/down select   +/- tune   r reset   q quit";
+pub const SHORT: &str = "1-4 FPS  tab view  space  l A/B  up/down +/-  r  q";
 pub const TITLE: &str = "Afterglow";
 pub const ARTIST: &str = "North Pier  ·  Low Tide";
 pub const WORDS: [&str; 5] =
@@ -33,5 +39,3 @@ pub fn status(v: &super::View) -> String {
     }
     s
 }
-
-pub const FLOW_PARAMS: [&str; 5] = ["Gain", "Inertia", "Depth", "Speed", "Glow"];

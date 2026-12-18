@@ -16,7 +16,7 @@ pub fn tint(value: f32) -> Style {
     Style::new().fg(Color::Rgb(mix(a, d), mix(b, e), mix(c, g)))
 }
 
-pub fn water(upper: f32, lower: f32) -> Style {
+pub fn water(upper: f32, lower: f32) -> Option<Style> {
     let light = |v: f32| {
         let v = v.clamp(0., 1.);
         let toe = (v * 16.).min(1.);
@@ -26,5 +26,6 @@ pub fn water(upper: f32, lower: f32) -> Style {
             (29. + 186. * v.sqrt() * toe) as u8,
         )
     };
-    Style::new().fg(light(upper)).bg(light(lower))
+    let (a, b) = (light(upper), light(lower));
+    (Some(a) != INK.fg || Some(b) != INK.fg).then(|| Style::new().fg(a).bg(b))
 }
