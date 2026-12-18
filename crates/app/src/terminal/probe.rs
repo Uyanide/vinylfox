@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use config::{Background, Colors, Graphics, TerminalConfig};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::terminal::{Clear, ClearType};
 use ratatui_image::picker::cap_parser::QueryStdioOptions;
 use ratatui_image::picker::{Capability, Picker, ProtocolType};
 
@@ -61,6 +62,11 @@ pub fn run(config: &TerminalConfig) -> Capabilities {
         Picker::halfblocks()
     });
     let elapsed = start.elapsed();
+    // A terminal that does not parse APC, such as Terminal.app, prints the kitty query's
+    // payload. The first frame writes only cells that differ from a blank screen, so clear it.
+    if let Err(err) = crossterm::execute!(io::stdout(), Clear(ClearType::All)) {
+        tracing::warn!("cannot clear the probe's output: {err}");
+    }
     let detected = picker.protocol_type();
     let background = picker.capabilities().iter().find_map(|cap| match cap {
         Capability::Background(r, g, b) => Some([*r, *g, *b]),
