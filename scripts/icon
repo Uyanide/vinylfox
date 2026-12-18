@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Generate the app icon: a fox in profile wearing headphones whose cup is a record.
+
+    scripts/icon [--check DIR]
+
+Writes assets/icon/icon.svg and the small sizes whose design differs from it,
+icon-32.png and icon-16.png. With --check, also writes DIR/sheet.png: every size on
+a light and a dark background, then the small sizes enlarged pixel for pixel.
+Needs resvg and Pillow.
+"""
+
+import argparse
+import math
+import subprocess
+from dataclasses import dataclass
+from io import BytesIO
+from pathlib import Path
+
+from PIL import Image
+
+OUT = Path(__file__).resolve().parent.parent / "assets" / "icon"
+
+FOX, WHITE = "#e06a33", "#e2d3be"
+PHONES, DISC, GROOVE = "#686e78", "#22252b", "#505662"
+
+# Geometry in a 64-unit box. The band lies behind the head and the cup in front of it; each
+# is parted from the head by the same width of negative space, so the band reads as joined
+# to the cup.
+CX, CY, CR = 24, 33, 10  # the cup
+TURN_R = 8  # radius of the band's centerline where it turns over the head
+TURN_Y = 17
+TIP = (40, 3)  # ear tip, the highest point
+# Where the band ends, in degrees on its turn: past the ear's back edge and short of its
+# front edge less a gap, since the ear is narrow there.
+BAND_END = 30
+# Silhouette bounds, for centering: x 7.6..55.6, y 3..57.4.
+FIT = "translate(32 32) scale(1.08) translate(-31.6 -30.2)"
+
+MUZZLE = (
+    "M58 34.5 C50 35.5 43 34 37.5 35.8 C33 37.5 30 39.5 28.2 42.2 "
+    "C27 45.5 26.2 49 26.6 52.5 L29 50.2 C29 53.5 29.6 56.5 31 60 L64 60 Z"
+)
+EAR_IN = "M39 7.6 L39.1 18 L33.6 15.2 Z"
+
+
+@dataclass
+class Variant:
+    """Detail kept at one size; a smaller size widens the gap and band so they stay apart."""
+
+    gap: float
+    band_half: float
+    housing: float  # the cup's rim in the band's color, around the record
+    detail: bool  # groove, sheen, inner ear, label hole
+    label_r: float
+
+
+FULL = Variant(gap=2.4, band_half=2.6, housing=1.5, detail=True, label_r=2.8)
+PX32 = Variant(gap=2.8, band_half=3.0, housing=1.6, detail=False, label_r=3.2)
+
+# At 16 px the vector's thin wedges (ear, snout, neck) blur into outlines, so that size is
+# drawn pixel by pixel. Its chest is orange: white there merges with light backgrounds and
+# cuts the neck off.
+PX16 = """
+...........o....
+....kkkk..oo....
+...kk..k.ooo....
+...kk...oooo....
+...kk..ooooo....
+...kk..oooooo...
+..dddd.ooooooo..
+.dddddd.oooooooo
+.ddoodd.ooowwww.
+.ddoodd.owww....
+.dddddd.oow.....
+..dddd..ooo.....
+........ooo.....
+oo....ooooo.....
+.oooooooooo.....
+...oooooooo.....
+"""
+PX16_COLORS = {"o": FOX, "w": WHITE, "k": PHONES, "d": DISC}
+
+CHECK_BACKGROUNDS = ("#f7f6f3", "#1b1b1b")
+CHECK_SIZES = (256, 64, 32, 16)
+CHECK_ZOOM = 192  # edge of each pixel-enlarged small size
+
+
+def head(v):
+    """The head outline. Behind the cup the back of the head rises one gap and half a band
+    right of the band's leg and rounds the turn about the band's own center, so the gap keeps
+    its width; then it runs straight to the ear tip as the ear's back edge."""
+    turn_x = CX + TURN_R
+    corner_r = TURN_R - v.band_half - v.gap
+    dx, dy = TIP[0] - turn_x, TIP[1] - TURN_Y
+    a = math.atan2(dy, dx) - math.acos(corner_r / math.hypot(dx, dy))
+    tx, ty = turn_x + corner_r * math.cos(a), TURN_Y + corner_r * math.sin(a)
+    return (
+        "M40 3 L40.2 19.5 C41.8 21.5 43.5 24 45 28 C47 30.5 49.5 32 52 33 "
+        "C53.5 33.4 55 33.8 55.4 34.8 C55.6 35.8 54 36.6 52.4 37 "
+        "C48 38.6 42 39.6 37.5 40.6 C35 43 34.5 47 35.6 51.5 C34 54 32.5 56 30.6 57.4 "
+        "C25 56.6 19 54.6 14.5 50.5 C12.5 48.6 10 46.6 7.6 44.8 "
+        # From the cheek tuft toward the cup's center, so it meets the gap square on.
+        f"L20 35.6 L{turn_x - corner_r} 26 L{turn_x - corner_r} {TURN_Y} "
+        f"A{corner_r} {corner_r} 0 0 1 {tx:.2f} {ty:.2f} L{TIP[0]} {TIP[1]} Z"
+    )
+
+
+def band():
+    turn_x = CX + TURN_R
+    e = math.radians(BAND_END)
+    ex, ey = turn_x + TURN_R * math.cos(e), TURN_Y - TURN_R * math.sin(e)
+    return (
+        f"M{CX} {CY - CR + 3} V{TURN_Y} "
+        f"A{TURN_R} {TURN_R} 0 0 1 {turn_x} {TURN_Y - TURN_R} "
+        f"A{TURN_R} {TURN_R} 0 0 1 {ex:.2f} {ey:.2f}"
+    )
+
+
+def sheen_arc(r, a0, a1):
+    p = lambda a: (CX + r * math.cos(math.radians(a)), CY - r * math.sin(math.radians(a)))
+    (x0, y0), (x1, y1) = p(a0), p(a1)
+    return (
+        f'<path d="M{x0:.2f} {y0:.2f}A{r} {r} 0 0 1 {x1:.2f} {y1:.2f}" fill="none" '
+        f'stroke="{WHITE}" stroke-opacity="0.85" stroke-width="1.2" stroke-linecap="round"/>'
+    )
+
+
+def svg(v):
+    h = head(v)
+    record_r = CR - v.housing
+    detail = hole = ear_in = ""
+    if v.detail:
+        detail = (
+            f'<circle cx="{CX}" cy="{CY}" r="{record_r - 2.2}" fill="none" '
+            f'stroke="{GROOVE}" stroke-width="1.1"/>\n'
+            + sheen_arc(record_r - 2.9, 150, 115)
+            + sheen_arc(record_r - 2.9, 330, 295)
+        )
+        hole = f'<circle cx="{CX}" cy="{CY}" r="0.8" fill="{DISC}"/>'
+        ear_in = f'<path d="{EAR_IN}" fill="{WHITE}"/>'
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<defs>
+<clipPath id="head"><path d="{h}"/></clipPath>
+<mask id="around-cup" maskUnits="userSpaceOnUse" x="-5" y="-5" width="75" height="75">
+<rect x="-5" y="-5" width="75" height="75" fill="#fff"/>
+<circle cx="{CX}" cy="{CY}" r="{CR + v.gap}" fill="#000"/>
+</mask>
+<mask id="around-head" maskUnits="userSpaceOnUse" x="-5" y="-5" width="75" height="75">
+<rect x="-5" y="-5" width="75" height="75" fill="#fff"/>
+<path d="{h}" fill="#000" stroke="#000" stroke-width="{2 * v.gap}"/>
+</mask>
+</defs>
+<g transform="{FIT}">
+<path d="{band()}" fill="none" stroke="{PHONES}" stroke-width="{2 * v.band_half}" stroke-linecap="round"
+ mask="url(#around-head)"/>
+<g mask="url(#around-cup)">
+<path d="{h}" fill="{FOX}"/>
+<path d="{MUZZLE}" fill="{WHITE}" clip-path="url(#head)"/>
+{ear_in}
+</g>
+<circle cx="{CX}" cy="{CY}" r="{CR}" fill="{PHONES}"/>
+<circle cx="{CX}" cy="{CY}" r="{record_r}" fill="{DISC}"/>
+{detail}
+<circle cx="{CX}" cy="{CY}" r="{v.label_r}" fill="{FOX}"/>
+{hole}
+</g>
+</svg>
+"""
+
+
+def render(source, px):
+    png = subprocess.run(
+        ["resvg", "-w", str(px), "-h", str(px), "-", "-c"],
+        input=source.encode(),
+        capture_output=True,
+        check=True,
+    ).stdout
+    return Image.open(BytesIO(png)).convert("RGBA")
+
+
+def pixels(art, colors):
+    rows = art.split()
+    im = Image.new("RGBA", (len(rows[0]), len(rows)))
+    for y, row in enumerate(rows):
+        for x, ch in enumerate(row):
+            if ch != ".":
+                im.putpixel((x, y), Image.new("RGB", (1, 1), colors[ch]).getpixel((0, 0)))
+    return im
+
+
+def check_sheet(full, small):
+    """Every size on each background, then the small sizes enlarged without smoothing."""
+    pad = 16
+    rows = []
+    for bg in CHECK_BACKGROUNDS:
+        tiles = [render(full, px) for px in CHECK_SIZES if px > 32]
+        tiles += [small[px] for px in CHECK_SIZES if px <= 32]
+        tiles += [small[px].resize((CHECK_ZOOM, CHECK_ZOOM), Image.NEAREST) for px in sorted(small)]
+        w = sum(t.width for t in tiles) + pad * (len(tiles) + 1)
+        h = max(t.height for t in tiles) + 2 * pad
+        row = Image.new("RGBA", (w, h), bg)
+        x = pad
+        for t in tiles:
+            row.alpha_composite(t, (x, h - pad - t.height))
+            x += t.width + pad
+        rows.append(row)
+    sheet = Image.new("RGBA", (max(r.width for r in rows), sum(r.height for r in rows)))
+    y = 0
+    for r in rows:
+        sheet.alpha_composite(r, (0, y))
+        y += r.height
+    return sheet
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", type=Path, metavar="DIR", help="also write DIR/sheet.png")
+    args = parser.parse_args()
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    full = svg(FULL)
+    (OUT / "icon.svg").write_text(full)
+    small = {32: render(svg(PX32), 32), 16: pixels(PX16, PX16_COLORS)}
+    for px, im in small.items():
+        im.save(OUT / f"icon-{px}.png")
+    if args.check:
+        args.check.mkdir(parents=True, exist_ok=True)
+        check_sheet(full, small).save(args.check / "sheet.png")
+
+
+if __name__ == "__main__":
+    main()
