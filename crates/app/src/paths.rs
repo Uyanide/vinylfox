@@ -22,7 +22,9 @@ impl Paths {
         };
         let data_dir = match &cli.data_dir {
             Some(path) => path.clone(),
-            None => platform_dir(dirs::data_dir(), "data")?,
+            // The local one: on Windows `data_dir` roams with the profile, which the database,
+            // log and covers must not; elsewhere the two are the same.
+            None => platform_dir(dirs::data_local_dir(), "data")?,
         };
         Ok(Self { config_file, config_explicit: cli.config.is_some(), data_dir })
     }
