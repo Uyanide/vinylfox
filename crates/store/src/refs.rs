@@ -17,6 +17,7 @@ const REF_ARTIST_SEPARATOR: char = '\u{1f}';
 /// Every column pointing at `track_refs.id`, as `(table, column)`.
 const REFERENCING: &[(&str, &str)] = &[
     ("playlist_entries", "ref_id"),
+    ("lyric_overrides", "ref_id"),
     ("queue_entries", "ref_id"),
     ("queue_stack", "ref_id"),
     ("playback_state", "current_ref"),
@@ -204,6 +205,8 @@ pub fn retarget(tx: &Transaction<'_>, from: &TrackRef, to: &TrackRef) -> Result<
                  (SELECT playlist_id FROM playlist_entries WHERE ref_id = ?2)",
                 [old, new],
             )?;
+            // The target pin and its offset describe one document and stay together.
+            tx.execute("DELETE FROM lyric_overrides WHERE ref_id=?1 AND EXISTS (SELECT 1 FROM lyric_overrides WHERE ref_id=?2)",[old,new])?;
             for (table, column) in REFERENCING {
                 tx.execute(
                     &format!("UPDATE {table} SET {column} = ?2 WHERE {column} = ?1"),

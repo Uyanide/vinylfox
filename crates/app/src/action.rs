@@ -24,16 +24,27 @@ const RESTART_AFTER: Duration = Duration::from_secs(3);
 #[derive(Debug, Default)]
 pub(crate) struct Effects {
     pub feedback: Option<Feedback>,
+    pub lyrics: Option<(TrackRef, store::lyrics::Override)>,
     pub playlists_changed: bool,
     pub details_changed: bool,
 }
 
 impl Effects {
     fn playlists(feedback: Feedback) -> Self {
-        Self { feedback: Some(feedback), playlists_changed: true, details_changed: false }
+        Self {
+            feedback: Some(feedback),
+            playlists_changed: true,
+            details_changed: false,
+            lyrics: None,
+        }
     }
     fn membership(changed: bool, favorites: bool) -> Self {
-        Self { playlists_changed: changed, details_changed: changed && favorites, feedback: None }
+        Self {
+            playlists_changed: changed,
+            details_changed: changed && favorites,
+            feedback: None,
+            lyrics: None,
+        }
     }
 }
 
@@ -46,6 +57,7 @@ enum Job {
     Remove(PlaylistId, EntryId),
     Move(PlaylistId, EntryId, usize),
     Toggle(TrackRef),
+    Lyrics(TrackRef, store::lyrics::Edit),
     Relink(i64, i64),
     Refresh(PlaylistId),
 }
@@ -65,7 +77,7 @@ pub(crate) enum Reply {
 impl Job {
     fn retarget(&mut self, from: &TrackRef, to: &TrackRef) {
         match self {
-            Self::Toggle(track) if track == from => *track = to.clone(),
+            Self::Lyrics(track, _) | Self::Toggle(track) if track == from => *track = to.clone(),
             Self::Add(_, _, tracks) if tracks.iter().any(|(t, _)| t == from) => {
                 for (track, info) in Arc::make_mut(tracks) {
                     if track == from {
@@ -80,6 +92,13 @@ impl Job {
 
     fn run(self, db: &mut Connection, bound: Option<PlaylistId>) -> Result<Reply> {
         let (effects, affected) = match self {
+            Self::Lyrics(track, edit) => {
+                let value = store::lyrics::apply(db, &track, edit)?;
+                return Ok(Reply::Edited(
+                    Effects { lyrics: Some((track, value)), ..Default::default() },
+                    None,
+                ));
+            }
             Self::Play(id, start) => {
                 return Ok(Reply::Start(
                     playlists::get(db, id)?,
@@ -150,6 +169,7 @@ impl Job {
 enum Pending {
     Start { cancelled: bool },
     Edit(PlaylistId),
+    Offset(TrackRef, i64),
     Other,
 }
 
@@ -163,6 +183,20 @@ pub(crate) struct Commands {
 }
 
 impl Commands {
+    pub fn offset(&self, track: &TrackRef) -> Option<i64> {
+        self.queue
+            .iter()
+            .rev()
+            .find_map(|job| match job {
+                Job::Lyrics(t, store::lyrics::Edit::Offset(ms)) if t == track => Some(*ms),
+                _ => None,
+            })
+            .or(match &self.pending {
+                Some(Pending::Offset(t, ms)) if t == track => Some(*ms),
+                _ => None,
+            })
+    }
+
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }
@@ -201,6 +235,20 @@ impl Commands {
         let job = match command {
             Command::Playback(playback) => return run_playback(playback, session),
             Command::Rescan => return library.rescan(),
+            Command::Lyrics(track, edit) => {
+                if session.relinking() {
+                    return;
+                }
+                if let store::lyrics::Edit::Offset(value) = &edit
+                    && let Some(Job::Lyrics(t, store::lyrics::Edit::Offset(last))) =
+                        self.queue.back_mut()
+                    && *t == track
+                {
+                    *last = *value;
+                    return;
+                }
+                Job::Lyrics(track, edit)
+            }
             Command::ToggleFavorite => {
                 let Some(pick) = session.player().queue().current() else { return };
                 Job::Toggle(pick.track.clone())
@@ -262,6 +310,9 @@ impl Commands {
             return;
         };
         self.pending = Some(match job {
+            Job::Lyrics(ref track, store::lyrics::Edit::Offset(ms)) => {
+                Pending::Offset(track.clone(), ms)
+            }
             Job::Play(..) => Pending::Start { cancelled: false },
             Job::Relink(..) => {
                 session.begin_relink();

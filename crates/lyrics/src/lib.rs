@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+pub mod lookup;
 mod lrc;
 pub mod lrclib;
 mod matcher;

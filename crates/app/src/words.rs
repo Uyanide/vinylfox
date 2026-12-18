@@ -1,97 +1,153 @@
-//! Follow the committed pick. A blocking read can outlive a track change.
+//! Follow the committed pick and cancel work that cannot update it.
 
-use crate::{event::AppEvent, reader::Lookup};
-use lyrics::Timeline;
-use provider::{LyricAnswer, TrackRef};
+use crate::{action::Commands, event::AppEvent, reader::Lookup};
+use lyrics::{
+    Timeline,
+    lookup::{Cancellation, ResultSet, Status},
+};
+use provider::TrackRef;
 use std::{sync::mpsc::Sender, time::Duration};
+use tokio::task::JoinHandle;
 
 #[derive(Default)]
 pub struct Lyrics {
     track: Option<TrackRef>,
     seq: u64,
-    busy: bool,
+    task: Option<JoinHandle<()>>,
+    cancel: Cancellation,
     pending: bool,
-    timeline: Option<Timeline>,
+    online: bool,
+    reload: bool,
+    result: ResultSet,
     current: Option<usize>,
+    offset: i64,
 }
 
 #[derive(Debug)]
 pub struct Reply {
     seq: u64,
     track: TrackRef,
-    timeline: Option<Timeline>,
+    result: ResultSet,
+}
+
+impl Drop for Lyrics {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 impl Lyrics {
+    fn stop(&mut self) {
+        self.cancel.cancel();
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        self.seq += 1;
+    }
+
+    fn request(&mut self) {
+        self.stop();
+        self.pending = self.track.is_some();
+        self.result.status = Status::Loading;
+    }
+
+    pub fn online(&mut self, online: bool) {
+        if self.online != online {
+            self.online = online;
+            self.request();
+        }
+    }
+
     pub fn library_changed(&mut self) {
         if self.track.as_ref().is_some_and(|t| t.provider == store::LOCAL_PROVIDER) {
-            self.seq += 1;
-            self.pending = true;
+            self.request();
         }
     }
 
     fn follow(&mut self, current: Option<&TrackRef>) {
         if current != self.track.as_ref() {
-            self.seq += 1;
             self.track = current.cloned();
-            self.pending = current.is_some();
-            self.timeline = None;
+            self.result = ResultSet::default();
             self.current = None;
+            self.reload = false;
+            self.request();
         }
     }
 
     pub fn refresh(&mut self, current: Option<&TrackRef>, lookup: &Lookup, tx: &Sender<AppEvent>) {
         self.follow(current);
-        if self.busy || !std::mem::take(&mut self.pending) {
+        if !std::mem::take(&mut self.pending) {
             return;
         }
         let Some(track) = self.track.clone() else { return };
-        let Some(provider) = lookup.providers.get(track.provider.as_str()).cloned() else { return };
-
+        let Some(chain) = lookup.lyrics.clone() else { return };
         let seq = self.seq;
         let tx = tx.clone();
-        self.busy = true;
-        lookup.runtime.spawn(async move {
-            let answer = match provider.lyrics() {
-                Some(source) => source.get(&track.id).await,
-                None => Ok(LyricAnswer::Documents(Vec::new())),
-            };
-            let timeline = match answer {
-                Ok(LyricAnswer::Documents(docs)) => docs.iter().find_map(lyrics::timeline),
-                Ok(LyricAnswer::Instrumental) => None,
-                Err(err) => {
-                    tracing::warn!(%err, "lyrics lookup failed");
-                    None
-                }
-            };
-            let _ = tx.send(AppEvent::Lyrics(Box::new(Reply { seq, track, timeline })));
-        });
+        let online = self.online;
+        let reload = std::mem::take(&mut self.reload);
+        self.cancel = Cancellation::default();
+        let cancel = self.cancel.clone();
+        self.task = Some(lookup.runtime.spawn(async move {
+            let result = chain.run(&track, online, reload, cancel).await;
+            let _ = tx.send(AppEvent::Lyrics(Box::new(Reply { seq, track, result })));
+        }));
     }
 
     pub fn receive(&mut self, reply: Reply) -> bool {
-        self.busy = false;
         if reply.seq != self.seq || Some(&reply.track) != self.track.as_ref() {
             return false;
         }
-        self.timeline = reply.timeline;
+        self.result = reply.result;
         true
     }
 
-    pub fn tick(&mut self, position: Option<Duration>) -> bool {
-        let next = self.timeline.as_ref().and_then(|t| t.current(position, 0));
+    pub fn saved(&mut self, track: TrackRef, settings: store::lyrics::Override) {
+        if self.track.as_ref() != Some(&track) {
+            return;
+        }
+        if settings.pin != self.result.settings.pin || self.result.status == Status::Loading {
+            self.request();
+        }
+        self.result.settings = settings;
+    }
+
+    pub fn tick(&mut self, position: Option<Duration>, commands: &Commands) -> bool {
+        self.offset = self
+            .track
+            .as_ref()
+            .and_then(|t| commands.offset(t))
+            .unwrap_or(self.result.settings.offset);
+        let next = self.result.timeline.as_ref().and_then(|t| t.current(position, self.offset));
         let changed = next != self.current;
         self.current = next;
         changed
     }
 
     pub fn view(&self) -> Option<(&Timeline, Option<usize>)> {
-        Some((self.timeline.as_ref()?, self.current))
+        Some((self.result.timeline.as_ref()?, self.current))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dropping_a_stalled_lookup_does_not_wait_for_the_service() {
+        let runtime =
+            tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut state = Lyrics::default();
+        state.task = Some(runtime.spawn(async move {
+            tx.send(()).unwrap();
+            std::future::pending::<()>().await;
+        }));
+        rx.recv().unwrap();
+        let start = std::time::Instant::now();
+        drop(state);
+        runtime.shutdown_timeout(crate::consts::RUNTIME_SHUTDOWN);
+        assert!(start.elapsed() < crate::consts::QUIT_BUDGET);
+    }
+
     #[test]
     fn late_reply_after_returning_to_the_same_track() {
         let mut state = Lyrics::default();
@@ -100,7 +156,10 @@ mod tests {
         let reply = |seq| Reply {
             seq,
             track: a.clone(),
-            timeline: lyrics::parse("[0:00]a\n[0:00.1]b", None),
+            result: ResultSet {
+                timeline: lyrics::parse("[0:00]a\n[0:00.1]b", None),
+                ..Default::default()
+            },
         };
         state.follow(Some(&a));
         let old = reply(state.seq);
@@ -108,7 +167,8 @@ mod tests {
         state.follow(Some(&a));
         assert!(!state.receive(old));
         assert!(state.receive(reply(state.seq)));
-        let tick = |s: &mut Lyrics, ms| s.tick(Some(Duration::from_millis(ms)));
+        let tick =
+            |s: &mut Lyrics, ms| s.tick(Some(Duration::from_millis(ms)), &Commands::default());
         assert!(tick(&mut state, 0));
         assert!(!tick(&mut state, 0));
         assert!(tick(&mut state, 100));

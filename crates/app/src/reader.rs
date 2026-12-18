@@ -40,8 +40,7 @@ pub struct Lookup {
     jobs: Sender<Read>,
     latest: Arc<Latest>,
     pub runtime: Handle,
-    pub providers: playback::player::Providers,
-    pub lrclib: Option<lyrics::lrclib::Lrclib>,
+    pub lyrics: Option<lyrics::lookup::Chain>,
     tx: Sender<AppEvent>,
 }
 
@@ -60,14 +59,7 @@ impl Lookup {
     ) -> std::io::Result<(Self, Worker)> {
         let (jobs, rx) = mpsc::channel();
         let latest = Arc::new(Latest::default());
-        let lookup = Self {
-            lrclib: None,
-            providers: Default::default(),
-            jobs,
-            latest: latest.clone(),
-            runtime,
-            tx: tx.clone(),
-        };
+        let lookup = Self { lyrics: None, jobs, latest: latest.clone(), runtime, tx: tx.clone() };
         let worker = Worker::spawn("reader", move || {
             for job in rx {
                 if latest.stopped.load(Ordering::Relaxed) {

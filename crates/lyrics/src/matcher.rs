@@ -45,8 +45,17 @@ pub fn automatic<'a>(
     track: &TrackInfo,
     candidates: &'a [LyricCandidate],
 ) -> Option<&'a LyricCandidate> {
+    select(track, candidates).ok().flatten()
+}
+
+pub(crate) struct Ambiguous;
+
+pub(crate) fn select<'a>(
+    track: &TrackInfo,
+    candidates: &'a [LyricCandidate],
+) -> Result<Option<&'a LyricCandidate>, Ambiguous> {
     if !queryable(track) {
-        return None;
+        return Ok(None);
     }
     let mut choice = None;
     let mut ambiguous = false;
@@ -56,7 +65,7 @@ pub fn automatic<'a>(
         }
         let Some(value) = content(candidate) else { continue };
         if candidate.matched {
-            return Some(candidate);
+            return Ok(Some(candidate));
         }
         match &choice {
             None => choice = Some((candidate, value)),
@@ -65,7 +74,7 @@ pub fn automatic<'a>(
             Some(_) => ambiguous = true,
         }
     }
-    choice.filter(|_| !ambiguous).map(|(c, _)| c)
+    if ambiguous { Err(Ambiguous) } else { Ok(choice.map(|(c, _)| c)) }
 }
 
 #[cfg(test)]

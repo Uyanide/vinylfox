@@ -18,6 +18,9 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 text.workspace = true
+store.workspace = true
+tracing.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
+store = { workspace = true, features = ["test-support"] }

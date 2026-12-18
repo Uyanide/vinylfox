@@ -47,7 +47,7 @@ pub fn save(
                 engine.set_replaygain(replaygain(&config.playback.replaygain));
             }
         }
-        Roots | Separators | Accent | Spectrum | Device | Level => {}
+        Roots | Separators | Accent | Spectrum | Online | Device | Level => {}
     }
     ui.setting_saved(config, setting, changed, now);
 }

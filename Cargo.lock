@@ -4135,7 +4135,9 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
  "vinylfox-provider",
+ "vinylfox-store",
  "vinylfox-text",
 ]
 
@@ -4178,6 +4180,7 @@ dependencies = [
  "anyhow",
  "rusqlite",
  "serde",
+ "serde_json",
  "tempfile",
  "toml",
  "vinylfox-config",

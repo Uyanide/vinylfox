@@ -76,7 +76,7 @@ pub fn run(
     let mut terminal = None;
     let result = (|| {
         let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
-        let providers = Providers::from([(local.id(), local)]);
+        let providers = Providers::from([(local.id(), local.clone())]);
         let names = player::provider_names(&providers);
         let active = session.insert(start_playback(
             &store,
@@ -100,11 +100,20 @@ pub fn run(
 
         let (mut lookup, worker) =
             Lookup::spawn(store::open_reader(db)?, names, runtime.handle().clone(), tx.clone())?;
-        lookup.providers = providers;
-        lookup.lrclib = crate::http::client()
-            .inspect_err(|err| tracing::warn!(%err, "cannot initialize lyric service"))
-            .ok()
-            .map(lyrics::lrclib::Lrclib::new);
+        use lyrics::{
+            lookup::{Chain, Source},
+            lrclib,
+        };
+        let mut sources = vec![Source::Audio(local)];
+        match crate::http::client() {
+            Ok(client) => sources.push(Source::Service {
+                id: lrclib::ID,
+                name: lrclib::NAME,
+                search: Arc::new(lrclib::Lrclib::new(client)),
+            }),
+            Err(err) => tracing::warn!(%err,"cannot initialize lyric service"),
+        }
+        lookup.lyrics = Some(Chain::new(store.handle(), sources));
         reader = Some(worker);
         let handle = store.handle();
         let mut last_frame = None;
@@ -200,9 +209,10 @@ fn event_loop(
         let now = Instant::now();
         commands.dispatch(session, store, tx, now);
         dirty |= model.rows.retry_due(now);
+        model.lyrics.online(config.lyrics.online);
         model.refresh(session, lookup, tx, now);
         model.position = session.player().position();
-        dirty |= model.lyrics.tick(model.position);
+        dirty |= model.lyrics.tick(model.position, commands);
         let second = model.position.map(|at| at.as_secs());
         dirty |= second != shown_second;
         let animating = {
@@ -255,6 +265,9 @@ fn event_loop(
             Ok(AppEvent::Stored(reply)) => {
                 match commands.complete(*reply, session, Some(ui), now) {
                     Ok(effects) => {
+                        if let Some((track, settings)) = effects.lyrics {
+                            model.lyrics.saved(track, settings);
+                        }
                         if let Some(feedback) = effects.feedback {
                             ui.feedback(feedback, now);
                         }
@@ -498,7 +511,7 @@ mod tests {
             &[(track("a"), None), (track("b"), None), (track("c"), None)],
         )?;
         let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(&db)?));
-        let providers = Providers::from([(local.id(), local)]);
+        let providers = Providers::from([(local.id(), local.clone())]);
         let config = Config::default();
         let summaries = playlists::summaries(&conn)?;
         let entries = playlists::entries(&conn, id)?;
@@ -604,7 +617,7 @@ mod tests {
             let (store, library, thread) = start_library(conn, &db, &config.library, tx.clone())?;
             let runtime = tokio::runtime::Builder::new_current_thread().build()?;
             let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(&db)?));
-            let providers = Providers::from([(local.id(), local)]);
+            let providers = Providers::from([(local.id(), local.clone())]);
             let mut ui = Ui::new(&config, None, &providers);
             let mut session = Session::restore(
                 Player::new(

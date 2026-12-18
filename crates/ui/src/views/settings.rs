@@ -21,8 +21,13 @@ use Setting::*;
 use config::{self, Config, REPLAYGAIN_DB_RANGE, Setting, Value};
 
 /// Settings by category, in `s::CATEGORIES` order.
-const GROUPS: &[&[Setting]] =
-    &[&[Device, Mode, Preamp, Untagged], &[Roots, Separators], &[Accent, Spectrum], &[Level]];
+const GROUPS: &[&[Setting]] = &[
+    &[Device, Mode, Preamp, Untagged],
+    &[Roots, Separators],
+    &[Accent, Spectrum],
+    &[Level],
+    &[Online],
+];
 
 /// What one press of an adjust key adds to or takes from a gain, in dB.
 const GAIN_STEP: f32 = 0.5;

@@ -16,6 +16,7 @@ pub enum Command {
     Rescan,
     /// Likes the current track, or unlikes it when it is in Favorites.
     ToggleFavorite,
+    Lyrics(TrackRef, store::lyrics::Edit),
     Queue(QueueEdit),
     /// Plays library tracks a filter matched, from `start`; `name` words the filter.
     PlayFilter {

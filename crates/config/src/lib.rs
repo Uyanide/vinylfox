@@ -21,10 +21,23 @@ pub struct Config {
     pub library: LibraryConfig,
     pub playback: PlaybackConfig,
     pub ui: UiConfig,
+    pub lyrics: LyricsConfig,
     keybindings: KeybindingsConfig,
     /// Built from `keybindings` while parsing, where conflicts can name their line.
     #[serde(skip)]
     pub keymap: Keymap,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct LyricsConfig {
+    pub online: bool,
+}
+
+impl Default for LyricsConfig {
+    fn default() -> Self {
+        Self { online: true }
+    }
 }
 
 /// Fallback accent, a terminal palette index: 4 is ANSI blue.
