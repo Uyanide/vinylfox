@@ -13,7 +13,7 @@ use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
 use ratatui::backend::CrosstermBackend;
-use ratatui::buffer::{Buffer, CellDiffOption, CellWidth};
+use ratatui::buffer::{Buffer, Cell, CellDiffOption, CellWidth};
 use ratatui::{Frame, Terminal};
 
 use crate::consts::APP_NAME;
@@ -84,7 +84,10 @@ pub fn draw(
 }
 
 /// Marks for rewriting every cell where `prev` had the right half of a wide character whose
-/// left half `next` covers with another wide character.
+/// left half `next` covers with another wide character or with an image.
+///
+/// Under an image the left half is only erased (sixel and iTerm2 clear their area with ECH),
+/// and Windows Terminal then keeps the right half's background.
 fn rewrite_orphans(prev: &Buffer, next: &mut Buffer) {
     if prev.area != next.area {
         return;
@@ -94,19 +97,29 @@ fn rewrite_orphans(prev: &Buffer, next: &mut Buffer) {
         let mut i = 0;
         while i < next.len() {
             let covered = (i + usize::from(next[i].cell_width()).max(1)).min(next.len());
-            // Where the old characters starting under the new one's right half end.
-            let old_end = (i + 1..covered)
-                .zip(&prev[i + 1..covered])
+            // Where the old characters starting under the new cell's right half end; an image
+            // cell prints no character, so one starting under it counts too.
+            let from = if image(&next[i]) { i } else { i + 1 };
+            let old_end = (from..covered)
+                .zip(&prev[from..covered])
                 .map(|(at, cell)| at + usize::from(cell.cell_width()))
                 .max()
                 .unwrap_or(covered)
                 .min(next.len());
             for orphan in next.get_mut(covered..old_end).into_iter().flatten() {
-                orphan.diff_option = CellDiffOption::AlwaysUpdate;
+                if !image(orphan) {
+                    orphan.diff_option = CellDiffOption::AlwaysUpdate;
+                }
             }
             i = covered;
         }
     }
+}
+
+/// A cell an over-grid image owns: ratatui-image writes its sequence into the first cell
+/// (forced to width 1) and skips the rest.
+fn image(cell: &Cell) -> bool {
+    matches!(cell.diff_option, CellDiffOption::Skip | CellDiffOption::ForcedWidth(_))
 }
 
 /// Drops the TUI without letting ratatui print to a possibly closed stderr.
@@ -143,5 +156,18 @@ mod tests {
         let always = CellDiffOption::AlwaysUpdate;
         let none = CellDiffOption::None;
         assert_eq!(marked, [none, none, always, none]);
+    }
+
+    #[test]
+    fn rewrites_the_half_an_image_edge_leaves() {
+        let area = Rect::new(0, 0, 4, 1);
+        let mut prev = Buffer::empty(area);
+        prev.set_string(1, 0, "队", Style::new().reversed());
+        let mut next = Buffer::empty(area);
+        next[(0, 0)].set_diff_option(CellDiffOption::ForcedWidth(1.try_into().unwrap()));
+        next[(1, 0)].set_diff_option(CellDiffOption::Skip);
+        rewrite_orphans(&prev, &mut next);
+        let marked: Vec<_> = next.content.iter().map(|cell| cell.diff_option).collect();
+        assert_eq!(marked[2..], [CellDiffOption::AlwaysUpdate, CellDiffOption::None]);
     }
 }
