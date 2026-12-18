@@ -66,8 +66,8 @@ pub fn run(config: &TerminalConfig) -> Capabilities {
         Capability::Background(r, g, b) => Some([*r, *g, *b]),
         _ => None,
     });
-    // The picker returns a successful fallback on timeout or a missing cell size.
-    let fallback = picker.capabilities().is_empty();
+    let fallback =
+        !picker.capabilities().iter().any(|cap| matches!(cap, Capability::CellSize(Some(_))));
     let colors = color_depth(
         env::var("COLORTERM").ok().as_deref(),
         env::var_os("WT_SESSION").is_some(),

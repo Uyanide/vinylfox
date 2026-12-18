@@ -5,7 +5,7 @@ Linux under niri: `scripts/terminal-matrix` runs the Linux rows and the cover ch
 1. Build with `cargo build -p vinylfox`. Use a fresh data directory and an empty config file. Run `target/debug/vinylfox --config FILE --data-dir DIR` with `VINYLFOX_LOG` unset.
 2. Quit with `q`. Read the `terminal probe` line in `DIR/log/latest.log` before the next run. Record the terminal version, `graphics`, `cell` (width x height in pixels), `background` (RGB), `colors` and `fallback`.
 3. Repeat in a fresh tmux session started from the same terminal. Check `tmux=true`. The picker enables passthrough for the pane. Compare with the direct run at the same font size. An explicit pane background takes precedence inside tmux.
-4. Switch between a dark and a light profile and restart. Compare `osc11` with the profile or pane color. With no usable color the default is black. With `fallback=true` the picker lacks a usable reply including cell size, so the logged dimensions may be estimates.
+4. Switch between a dark and a light profile and restart. Compare `osc11` with the profile or pane color. With no usable color the default is black. With `fallback=true` the cell size is estimated. A valid OSC 11 reply still supplies the background.
 5. In Settings, change the three terminal options. Check that they show as pending until restart. Force a protocol different from `detected`, choose `light` and `16`, then restart. Check the override warning, the forced protocol, white background and 16 colors. Restore all three to `auto`.
 
 Record each run as protocol / cell / RGB. Use a fresh session per emulator to avoid stale environment variables. For Windows Terminal, run the tmux check in WSL.
@@ -24,7 +24,7 @@ Linux rows: niri 26.04, 11 pt, output scale 1, tmux 3.8a. "Also": other protocol
 | foot 1.28.0 | Sixel / 9x20 / 29,31,33 | Sixel / 9x20 / 29,31,33 | Sixel when advertised with a cell size |
 | Rio 0.5.32 | Kitty / 8x16 / 29,31,33 | Kitty / 8x16 / 29,31,33 | Kitty with a cell reply. Also: sixel, iTerm2 |
 | xterm 414 | Sixel / 9x20 / 29,31,33 | Sixel / 9x20 / 29,31,33 | Sixel with `-ti vt340 -fa monospace` (without `-fa` CJK shows as boxes). 16 colors under `TERM=xterm` |
-| Alacritty 0.17.0 | Halfblocks / 9x20 / 0,0,0 | Halfblocks / 9x20 / 0,0,0 | Halfblocks. No `CSI 16 t` reply, so the OSC 11 reply is dropped: background black |
+| Alacritty 0.17.0 | Halfblocks / 9x22 / 29,31,33 | Halfblocks / 9x22 / 29,31,33 | Xvfb, default font. No `CSI 16 t` reply. Light profile reports 250,250,250 with `fallback=true` |
 | Windows Terminal | | | Truecolor with WT_SESSION |
 
 ## Reproducible reference readings
@@ -34,6 +34,8 @@ These use a simulated outer terminal on a Linux PTY. It answers the kitty query,
 | Terminal | Direct | In tmux 3.8a |
 | --- | --- | --- |
 | PTY with kitty and sixel replies | Kitty / 11x22 / 18,52,86 | Kitty / 11x22 / 18,52,86 |
+
+Send only OSC 11 and DSR with a PTY of 150x42 cells and 1350x840 pixels. Expect Halfblocks / 9x20 / 18,52,86 and `fallback=true`.
 
 Withhold all replies for a second. Expect Halfblocks and black, then check that the first normal quit key works. Repeat with replies delayed by 1.03 seconds. Characters inside the kitty and background replies must not trigger actions.
 
