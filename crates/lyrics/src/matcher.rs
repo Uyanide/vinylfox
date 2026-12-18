@@ -29,6 +29,20 @@ enum Content<'a> {
     Timed(&'a provider::LyricDocument),
 }
 
+impl Content<'_> {
+    /// Equal answers are one result however many records repeat them. Deferred candidates
+    /// cannot be compared before they are fetched.
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Instrumental, Self::Instrumental) => true,
+            (Self::Timed(a), Self::Timed(b)) => {
+                a.original == b.original && a.translation == b.translation && a.segment == b.segment
+            }
+            _ => false,
+        }
+    }
+}
+
 fn content(candidate: &LyricCandidate) -> Option<Content<'_>> {
     match &candidate.inline {
         None => Some(Content::Deferred),
@@ -69,8 +83,7 @@ pub(crate) fn select<'a>(
         }
         match &choice {
             None => choice = Some((candidate, value)),
-            Some((_, Content::Timed(a))) if matches!(value, Content::Timed(b) if a.original == b.original && a.translation == b.translation && a.segment == b.segment) =>
-                {}
+            Some((_, kept)) if kept.same(&value) => {}
             Some(_) => ambiguous = true,
         }
     }
@@ -106,5 +119,8 @@ mod tests {
         other.info = track.clone();
         other.info.artists.reverse();
         assert!(automatic(&track, &[other]).is_none());
+        let instrumental = LyricCandidate { inline: Some(LyricAnswer::Instrumental), ..candidate };
+        let repeated = LyricCandidate { id: "2".into(), ..instrumental.clone() };
+        assert!(automatic(&track, &[instrumental, repeated]).is_some());
     }
 }
