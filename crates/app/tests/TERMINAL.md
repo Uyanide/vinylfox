@@ -10,15 +10,16 @@ Linux under niri: `scripts/terminal-matrix` runs the Linux rows and the cover ch
 
 Record each run as protocol / cell / RGB. Use a fresh session per emulator to avoid stale environment variables. For Windows Terminal, run the tmux check in WSL.
 
-Linux rows: niri 26.04, 11 pt, output scale 1, tmux 3.8a. "Also": other protocols that work when forced.
+Linux rows: niri 26.04, 11 pt, output scale 1, tmux 3.8a. macOS rows: macOS 27.0.1, Retina display (scale 2), tmux 3.8a. "Also": other protocols that work when forced.
 
 | Terminal | Direct | In tmux | Check |
 | --- | --- | --- | --- |
 | Kitty 0.51.1 (Linux) | Kitty / 9x20 / 29,31,33 | Kitty / 9x20 / 29,31,33 | Kitty with a cell reply |
-| Kitty (macOS) | | | Kitty with a cell reply |
+| Kitty 0.51.1 (macOS) | Kitty / 14x25 / 0,0,0 | Kitty / 14x25 / 0,0,0 | Kitty with a cell reply |
 | Ghostty 1.4.0 (Linux) | Kitty / 9x20 / 29,31,33 | Kitty / 9x20 / 29,31,33 | Kitty takes precedence over sixel |
-| Ghostty (macOS) | | | Kitty takes precedence over sixel |
-| iTerm2 | | | No automatic Kitty selection with the iTerm2 session hints |
+| Ghostty 1.4.0 (macOS) | Kitty / 17x37 / 30,30,46 | Kitty / 17x37 / 30,30,46 | Kitty takes precedence over sixel |
+| iTerm2 3.7.10 | Sixel / 14x34 / 21,25,30 | Sixel / 14x34 / 21,25,30 | No automatic Kitty selection with the iTerm2 session hints. The cell reply is in points (7x17); `ReportCellSize` scales it. Also: iTerm2 |
+| Terminal.app 2.15 | Halfblocks / 7x15 / 33,39,51 | Halfblocks / 7x15 / 33,39,51 | No cell reply (`fallback=true`). Prints the kitty query as text, which the first frame must not leave behind |
 | WezTerm 20260716 | Iterm2 / 9x20 / 29,31,33 | Iterm2 / 9x20 / 29,31,33 | Kitty and sixel excluded with WEZTERM_EXECUTABLE. Also: sixel |
 | Konsole 26.12.0 | Halfblocks / 9x20 / 0,0,0 | Halfblocks / 9x20 / 0,0,0 | Kitty and sixel excluded with KONSOLE_VERSION. Also: sixel, iTerm2 |
 | foot 1.28.0 | Sixel / 9x20 / 29,31,33 | Sixel / 9x20 / 29,31,33 | Sixel when advertised with a cell size |
