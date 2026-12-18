@@ -1,0 +1,103 @@
+use super::*;
+
+#[test]
+fn times() {
+    for (tag, ms) in [
+        ("0:0", 0),
+        ("1:59.5", 119_500),
+        ("00:10,05", 10_050),
+        ("02:03:005", 123_005),
+        ("00001234:56.7899", 74_096_789),
+        ("153722867280912:55.807", i64::MAX),
+    ] {
+        let timeline = parse(&format!("[{tag}]a"), None).unwrap();
+        assert_eq!(timeline.groups()[0].at, ms, "{tag}");
+    }
+}
+
+#[test]
+fn misses_and_overflow() {
+    for input in [
+        "plain [0:00]text\n[ar:name]",
+        "[0:00]  \n[0:01]<0:01.2>\u{9b}",
+        "[0:60]a\n[+1:00]b\n[0:01.]c\n[0:01.123x]d",
+        "[153722867280912:55.808]a\n[999999999999999999999:00]b",
+        "[0:00]a\n[offset:-9223372036854775808]",
+    ] {
+        assert!(parse(input, None).is_none(), "{input}");
+    }
+    let timeline = parse("[0:60][0:01][153722867280912:55.807]a\n[offset:-1]", None).unwrap();
+    assert_eq!(timeline.groups().len(), 1);
+    assert_eq!(timeline.groups()[0].at, 1001);
+}
+
+fn strings(lines: &[Arc<str>]) -> Vec<&str> {
+    lines.iter().map(AsRef::as_ref).collect()
+}
+
+#[test]
+fn repeated_stamps_inline_lines_and_late_offset() {
+    let timeline = parse(
+        "\u{feff}[0:03] [0:01][0:01] A<0:01.5>歌<live> [0:04]\r\n\
+         [offset:-100]\r[0:01] \r[0:01]B\x1b\u{85}\x7f\n[0:01]B\n\
+         [0:02]\n[OfFsEt: +1500]\n[offset:bad]",
+        None,
+    )
+    .unwrap();
+    let [first, gap, last] = timeline.groups() else { panic!() };
+    assert_eq!([first.at, gap.at, last.at], [-500, 500, 1500]);
+    assert_eq!(strings(&first.lines), ["A歌<live> [0:04]", "B"]);
+    assert!(gap.lines.is_empty());
+    assert!(Arc::ptr_eq(&first.lines[0], &last.lines[0]));
+}
+
+#[test]
+fn translation_priority_and_order() {
+    let original = "[0:01]a\n[0:01.1]\n[0:01.4]b\n[offset:100]";
+    for (translation, first, last) in [
+        ("[0:01.2]x\n[0:01.4]y\n[offset:100]", vec!["x"], vec!["y"]),
+        ("[0:01.3]x\n[0:01.4]y", vec![], vec!["x"]),
+        ("[0:01.15]x", vec![], vec!["x"]),
+        ("[0:01.1]x", vec!["x"], vec![]),
+        ("[0:01]x\n[0:00.8]y", vec!["y"], vec!["x"]),
+        ("[0:00.4]x\n[0:01.801]y", vec!["x"], vec![]),
+        ("[0:00.9]a\n[0:00.9]x\n[0:00.9]y\n[0:01.3]b", vec!["x", "y"], vec![]),
+    ] {
+        let timeline = parse(original, Some(translation)).unwrap();
+        let [a, gap, b] = timeline.groups() else { panic!() };
+        assert_eq!([a.at, gap.at, b.at], [900, 1000, 1300]);
+        assert_eq!(strings(&a.translation), first, "{translation}");
+        assert!(gap.translation.is_empty());
+        assert_eq!(strings(&b.translation), last, "{translation}");
+    }
+}
+
+#[test]
+fn lookup_tracks_seeks_and_gaps() {
+    let timeline = parse("[0:00]a\n[0:01]\n[0:02]b", None).unwrap();
+    assert_eq!(timeline.current(None, 100), None);
+    for (ms, offset, expected) in [
+        (0, -1, None),
+        (0, 0, Some(0)),
+        (999, 1, Some(1)),
+        (2000, 0, Some(2)),
+        (999, 0, Some(0)),
+        (u64::MAX, i64::MAX, Some(2)),
+    ] {
+        assert_eq!(timeline.current(Some(Duration::from_millis(ms)), offset), expected);
+    }
+}
+
+#[test]
+fn limits_apply_per_document_before_deduplication() {
+    let mut input = "[0:00]".repeat(MAX_STAMPS);
+    input.push('a');
+    assert!(parse(&input, None).is_some());
+    input.push_str("\n[0:01]b");
+    assert!(parse(&input, None).is_none());
+    let mut long = format!("[0:00]{}", "a".repeat(MAX_DOCUMENT - 6));
+    assert!(parse(&long, None).is_some());
+    long.push('b');
+    assert!(parse(&long, None).is_none());
+    assert!(parse("[0:00]a", Some(&long)).is_some());
+}
