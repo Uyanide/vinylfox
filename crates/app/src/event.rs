@@ -27,7 +27,7 @@ pub enum AppEvent {
     Devices(u64, Option<Vec<engine::OutputDevice>>),
     /// A request from the OS media controls.
     #[cfg_attr(
-        not(target_os = "linux"),
+        not(any(target_os = "linux", target_os = "macos")),
         expect(dead_code, reason = "no media control backend on this platform yet")
     )]
     Media(crate::media::Request),
@@ -95,7 +95,7 @@ pub enum QuitReason {
     Key,
     #[cfg_attr(
         not(target_os = "linux"),
-        expect(dead_code, reason = "no media control backend on this platform yet")
+        expect(dead_code, reason = "only MPRIS asks the app to quit")
     )]
     MediaControls,
     Signal(&'static str),

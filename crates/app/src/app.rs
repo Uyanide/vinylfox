@@ -117,7 +117,7 @@ pub fn run(
         let media = config.playback.media_controls.then(|| {
             crate::media::Publisher::start(std::process::id(), runtime.handle(), tx.clone())
         });
-        let media = media.flatten();
+        let mut media = media.flatten();
         let (cover, worker) = Cover::spawn(
             media.as_ref().and(db.parent()),
             capabilities,
@@ -140,7 +140,7 @@ pub fn run(
             (&tx, &rx),
             active,
             (&library, &handle, &mut commands),
-            (&lookup, Some(lyrics), cover, media.as_ref()),
+            (&lookup, Some(lyrics), cover, media.as_mut()),
         )
     })();
     let quitting = Instant::now();
@@ -230,11 +230,11 @@ fn event_loop(
     (tx, rx): (&Sender<AppEvent>, &Receiver<AppEvent>),
     session: &mut Session,
     (library, store, commands): (&Library, &StoreHandle, &mut Commands),
-    (lookup, lyrics, mut cover, media): (
+    (lookup, lyrics, mut cover, mut media): (
         &Lookup,
         Option<(Chain, Handle)>,
         Cover,
-        Option<&crate::media::Publisher>,
+        Option<&mut crate::media::Publisher>,
     ),
 ) -> Result<QuitReason> {
     let mut dirty = true;
@@ -255,7 +255,7 @@ fn event_loop(
         model.lyrics.configure(&config.lyrics);
         model.refresh(session, lookup, &mut cover, tx, now);
         model.position = session.player().position();
-        if let Some(media) = media {
+        if let Some(media) = media.as_deref_mut() {
             media.update(session, model.details(session), model.position, cover.location());
         }
         dirty |= model.lyrics.tick(model.position, commands);
@@ -307,6 +307,9 @@ fn event_loop(
             next_frame = now + FRAME_INTERVAL;
         }
         let wait = if animating { next_frame.saturating_duration_since(now) } else { LOOP_TICK };
+        if let Some(media) = media.as_deref() {
+            media.pump();
+        }
         let event = rx.recv_timeout(wait.min(LOOP_TICK));
         let now = Instant::now();
         session.tick(now);

@@ -3,12 +3,14 @@
 //! A platform backend only translates [`Snapshot`]s out and [`Request`]s in.
 // Until every platform has a backend, the parts only a backend reads are unused elsewhere.
 #![cfg_attr(
-    not(target_os = "linux"),
+    not(any(target_os = "linux", target_os = "macos")),
     expect(dead_code, reason = "no media control backend on this platform yet")
 )]
 
 #[cfg(target_os = "linux")]
 mod mpris;
+#[cfg(target_os = "macos")]
+mod now_playing;
 
 use crate::{action::Playback, cover::Location, event::AppEvent};
 use engine::Token;
@@ -20,7 +22,9 @@ use std::{
     time::{Duration, Instant},
 };
 use store::read::Details;
-use tokio::{runtime::Handle, sync::watch};
+use tokio::runtime::Handle;
+#[cfg(target_os = "linux")]
+use tokio::sync::watch;
 
 /// How far the position may stray from the extrapolated clock before it counts as a jump.
 /// Covers output buffering and the time between engine position reports.
@@ -30,6 +34,10 @@ const SEEK_TOLERANCE: Duration = Duration::from_millis(200);
 pub enum Request {
     Control(Playback),
     /// Moves from the current position; past the end of the track it acts as next.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "only MPRIS seeks relative to the position")
+    )]
     SeekBy {
         by: Duration,
         backward: bool,
@@ -119,6 +127,10 @@ impl Clock {
         self.position.saturating_add(elapsed)
     }
 
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(dead_code, reason = "only MPRIS signals the position of a jump")
+    )]
     pub fn position(&self) -> Duration {
         self.position
     }
@@ -206,49 +218,76 @@ impl Snapshot {
     }
 }
 
+#[cfg(target_os = "linux")]
+type Backend = watch::Sender<Arc<Snapshot>>;
+#[cfg(target_os = "macos")]
+type Backend = now_playing::NowPlaying;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+type Backend = std::convert::Infallible;
+
 /// Keeps the platform backend told; snapshots go out only when something besides the running
 /// position changed, as every OS extrapolates that itself.
-pub struct Publisher(watch::Sender<Arc<Snapshot>>);
+pub struct Publisher {
+    current: Arc<Snapshot>,
+    backend: Backend,
+}
 
 impl Publisher {
-    /// Starts the platform's backend; `None` where this platform has none.
+    /// Starts the platform's backend; `None` where this platform has none or it cannot start.
     pub fn start(instance: u32, runtime: &Handle, tx: Sender<AppEvent>) -> Option<Self> {
-        let (send, receive) = watch::channel(Arc::new(Snapshot::empty()));
+        let current = Arc::new(Snapshot::empty());
         #[cfg(target_os = "linux")]
-        {
+        let backend = {
+            let (send, receive) = watch::channel(Arc::clone(&current));
             runtime.spawn(async move {
                 if let Err(err) = mpris::serve(instance, tx, receive).await {
                     tracing::warn!(%err, "MPRIS unavailable");
                 }
             });
-            Some(Self(send))
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (instance, runtime, tx, receive, send);
+            Some(send)
+        };
+        #[cfg(target_os = "macos")]
+        let backend = {
+            let _ = (instance, runtime);
+            now_playing::NowPlaying::start(tx)
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let backend: Option<Backend> = {
+            let _ = (instance, runtime, tx);
             None
-        }
+        };
+        Some(Self { current, backend: backend? })
     }
 
     pub fn update(
-        &self,
+        &mut self,
         session: &Session,
         details: Option<&Details>,
         position: Option<Duration>,
         cover: Option<&Location>,
     ) {
-        if self.0.is_closed() {
+        #[cfg(target_os = "linux")]
+        if self.backend.is_closed() {
             return;
         }
         let Some(mut new) = Snapshot::read(session, details, position, cover) else { return };
-        let old = self.0.borrow();
-        let jumped = new.jumped(&old);
+        let old = &self.current;
+        let jumped = new.jumped(old);
         // A track that starts being heard keeps its state from loading, where the clock stood.
         if !jumped && new.state == old.state && new.clock.runs == old.clock.runs {
             return;
         }
         new.jumps = old.jumps + u64::from(jumped);
-        drop(old);
-        self.0.send_replace(Arc::new(new));
+        self.current = Arc::new(new);
+        #[cfg(target_os = "linux")]
+        self.backend.send_replace(Arc::clone(&self.current));
+        #[cfg(target_os = "macos")]
+        self.backend.publish(&self.current);
+    }
+
+    /// Lets the OS deliver what it has queued for the app; called once per main loop turn.
+    pub fn pump(&self) {
+        #[cfg(target_os = "macos")]
+        self.backend.pump();
     }
 }

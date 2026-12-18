@@ -23,6 +23,7 @@ ui = { package = "vinylfox-ui", path = "crates/ui" }
 engine = { package = "vinylfox-engine", path = "crates/engine" }
 provider = { package = "vinylfox-provider", path = "crates/provider" }
 anyhow = "1.0.105"
+block2 = "0.6.2"
 crossterm = "0.29.0"
 clap = { version = "4.6.10", features = ["derive"] }
 # Linux: PipeWire first, then PulseAudio, then ALSA (cpal `default_host` order).
@@ -34,6 +35,14 @@ futures-util = { version = "0.3", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 lofty = "0.26.0"
 notify = "9.0.0"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSImage"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFRunLoop", "CFCGTypes"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDictionary", "NSString", "NSValue"] }
+objc2-media-player = { version = "0.3.2", default-features = false, features = [
+    "std", "block2", "objc2-app-kit", "objc2-core-foundation", "MPMediaItem", "MPNowPlayingInfoCenter",
+    "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent",
+] }
 # Plain readings with every heteronym; tone styles are not needed.
 pinyin = { version = "0.11.0", default-features = false, features = ["plain", "heteronym"] }
 ratatui = "0.30.2"

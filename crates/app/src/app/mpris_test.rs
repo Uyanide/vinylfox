@@ -156,7 +156,8 @@ fn mpris_round_trip() -> Result<()> {
     let (cover, worker) =
         Cover::spawn(Some(dir.path()), caps, providers, handle.clone(), tx.clone())?;
     let pid = std::process::id();
-    let media = crate::media::Publisher::start(pid, handle, tx.clone()).context("no backend")?;
+    let mut media =
+        crate::media::Publisher::start(pid, handle, tx.clone()).context("no backend")?;
     let _second = crate::media::Publisher::start(pid + 1, handle, tx.clone());
     let done = tx.clone();
     let test = runtime.spawn(async move {
@@ -186,7 +187,7 @@ fn mpris_round_trip() -> Result<()> {
         (&tx, &rx),
         &mut session,
         (&library, &store.handle(), &mut Commands::default()),
-        (&lookup, None, cover, Some(&media)),
+        (&lookup, None, cover, Some(&mut media)),
     )?;
     let response = runtime.block_on(test)?.context("D-Bus client timed out")?;
     response??;
