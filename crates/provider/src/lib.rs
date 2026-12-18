@@ -19,6 +19,10 @@ pub trait Provider: Send + Sync {
     /// language (Simplified Chinese).
     fn name(&self) -> &'static str;
 
+    fn artwork(&self) -> Option<&dyn Artwork> {
+        None
+    }
+
     fn lyrics(&self) -> Option<&dyn Lyrics> {
         None
     }
@@ -33,6 +37,18 @@ pub trait Provider: Send + Sync {
 
     /// Resolves a track on demand; results may expire (e.g. signed URLs).
     fn resolve<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<Playback, Error>>;
+}
+
+pub trait Artwork: Send + Sync {
+    /// `None` when the track has no artwork; `Err` when it may have some that cannot be read.
+    fn get<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<Option<ArtworkSource>, Error>>;
+}
+
+#[derive(Debug)]
+pub enum ArtworkSource {
+    /// Encoded image in its original format.
+    Bytes(Vec<u8>),
+    Url(String),
 }
 
 pub trait Lyrics: Send + Sync {

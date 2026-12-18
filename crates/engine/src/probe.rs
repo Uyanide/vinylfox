@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use symphonia::core::formats::Attachment;
 use symphonia::core::formats::well_known::FORMAT_ID_MKV;
 use symphonia::core::meta::{Metadata, MetadataRevision, StandardTag, Tag};
 
@@ -53,6 +54,15 @@ impl Tags {
             r128_album_gain: self.r128_album_gain.or(other.r128_album_gain),
         }
     }
+}
+
+/// Matroska stores pictures as file attachments without a picture type.
+pub fn attached_image(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    let format = source::open_format(path)?;
+    Ok(format.attachments().iter().find_map(|attachment| {
+        let Attachment::File(file) = attachment else { return None };
+        file.media_type.as_deref()?.starts_with("image/").then(|| file.data.to_vec())
+    }))
 }
 
 pub fn probe(path: &Path) -> Result<Probe, Error> {

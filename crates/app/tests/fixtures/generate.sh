@@ -35,6 +35,22 @@ gen 44100 -c:a alac -sample_fmt s16p alac.caf
 gen 44100 -c:a pcm_s16le pcm.wav
 gen 44100 -c:a wavpack -sample_fmt s16p wavpack.wv
 
+# A back cover precedes the front so a reader taking the first picture is detectable.
+mkdir -p ../artwork
+for color in red blue; do
+    ffmpeg -nostdin -hide_banner -loglevel error -y -f lavfi -i "color=$color:s=16x16" \
+        -frames:v 1 "../artwork/$color.png"
+done
+ffmpeg -nostdin -hide_banner -loglevel error -y -i flac16.flac -i ../artwork/red.png \
+    -i ../artwork/blue.png -map 0:a -map 1 -map 2 -c copy -disposition:v attached_pic \
+    -metadata:s:v:0 comment="Cover (back)" -metadata:s:v:1 comment="Cover (front)" \
+    -metadata_header_padding 0 ../artwork/both.flac
+ffmpeg -nostdin -hide_banner -loglevel error -y -i ../artwork/both.flac \
+    -map 0:a -map 0:v:0 -c copy -metadata_header_padding 0 ../artwork/back.flac
+
+ffmpeg -nostdin -hide_banner -loglevel error -y -i tagged.mka -c copy \
+    -attach ../artwork/blue.png -metadata:s:t mimetype=image/png ../artwork/attached.mka
+
 # Encoded copies of the UTF-8 sheet; the GB18030 one with Windows line endings.
 cd ../cue
 { printf '\357\273\277'; cat utf8.cue; } > bom.cue

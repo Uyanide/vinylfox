@@ -48,14 +48,15 @@ fn from_probe(probe: engine::Probe) -> TrackMeta {
 }
 
 fn read_inner(path: &Path) -> Result<TrackMeta> {
-    let probe = Probe::open(path)?.guess_file_type()?;
+    let options = ParseOptions::new().read_cover_art(false);
+    let probe = Probe::open(path)?.guess_file_type()?.options(options);
     let file_type = probe.file_type();
     // The generic `TaggedFile` hides codec details that MP4 and MPEG need.
     let (file, codec): (TaggedFile, _) = match file_type {
         Some(FileType::Mp4) => {
             let mut reader = probe.into_inner();
             reader.seek(SeekFrom::Start(0))?;
-            let file = Mp4File::read_from(&mut reader, ParseOptions::new())?;
+            let file = Mp4File::read_from(&mut reader, options)?;
             let codec = file.properties().codec().and_then(|codec| match codec {
                 Mp4Codec::AAC => Some(Codec::Aac),
                 Mp4Codec::ALAC => Some(Codec::Alac),
@@ -68,7 +69,7 @@ fn read_inner(path: &Path) -> Result<TrackMeta> {
         Some(FileType::Mpeg) => {
             let mut reader = probe.into_inner();
             reader.seek(SeekFrom::Start(0))?;
-            let file = MpegFile::read_from(&mut reader, ParseOptions::new())?;
+            let file = MpegFile::read_from(&mut reader, options)?;
             let codec = match file.properties().layer() {
                 Layer::Layer1 => Codec::Mp1,
                 Layer::Layer2 => Codec::Mp2,

@@ -13,16 +13,7 @@ use store::path::blob_path;
 
 impl Lyrics for LocalProvider {
     fn get<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<LyricAnswer, Error>> {
-        let conn = self.conn.clone();
-        let id = track_id.to_owned();
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                let row = Self::audio(&conn, &id)?;
-                read(&blob_path(row.path), row.segment)
-            })
-            .await
-            .map_err(|err| Error::Other(err.into()))?
-        })
+        self.with_audio(track_id, |row| read(&blob_path(row.path), row.segment))
     }
 }
 

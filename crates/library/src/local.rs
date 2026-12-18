@@ -15,6 +15,7 @@ use super::index::Status;
 use store::LOCAL_PROVIDER;
 use store::path::blob_path;
 
+mod artwork;
 mod lyrics;
 
 pub struct LocalProvider {
@@ -39,8 +40,23 @@ impl LocalProvider {
         Ok(row)
     }
 
-    fn lookup(conn: &Mutex<Connection>, track_id: &str) -> Result<Playback, Error> {
-        let row = Self::audio(conn, track_id)?;
+    /// Runs `read` on the track's row off the async runtime: the mutex and the files the
+    /// row names can block on a sleeping disk or a network mount.
+    fn with_audio<T: Send + 'static>(
+        &self,
+        track_id: &str,
+        read: impl FnOnce(store::read::Audio) -> Result<T, Error> + Send + 'static,
+    ) -> BoxFuture<'static, Result<T, Error>> {
+        let conn = Arc::clone(&self.conn);
+        let track_id = track_id.to_owned();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || read(Self::audio(&conn, &track_id)?))
+                .await
+                .map_err(|err| Error::Other(err.into()))?
+        })
+    }
+
+    fn lookup(row: store::read::Audio) -> Result<Playback, Error> {
         if row.status == Status::Unsupported as i64 {
             return Err(Error::Unplayable("unsupported format".into()));
         }
@@ -68,19 +84,16 @@ impl Provider for LocalProvider {
         "本地"
     }
 
+    fn artwork(&self) -> Option<&dyn provider::Artwork> {
+        Some(self)
+    }
+
     fn lyrics(&self) -> Option<&dyn provider::Lyrics> {
         Some(self)
     }
 
     fn resolve<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {
-        let conn = Arc::clone(&self.conn);
-        let track_id = track_id.to_owned();
-        Box::pin(async move {
-            // The mutex and `is_file()` can block on a sleeping disk or a network mount.
-            tokio::task::spawn_blocking(move || Self::lookup(&conn, &track_id))
-                .await
-                .map_err(|err| Error::Other(err.into()))?
-        })
+        self.with_audio(track_id, Self::lookup)
     }
 }
 
@@ -114,6 +127,54 @@ mod tests {
             })
             .unwrap()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn artwork_follows_the_audio_file_without_resyncing() {
+        use provider::ArtworkSource;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir(&root).unwrap();
+        let art = fixture("../artwork");
+        let red = fs::read(art.join("red.png")).unwrap();
+        let blue = fs::read(art.join("blue.png")).unwrap();
+        let audio = root.join("img.flac");
+        fs::copy(art.join("both.flac"), &audio).unwrap();
+        fs::copy(sheet_fixture("utf8.cue"), root.join("img.cue")).unwrap();
+        fs::copy(art.join("attached.mka"), root.join("attached.mka")).unwrap();
+        let store = open_store(dir.path());
+        let handle = store.handle();
+        sync(&handle, std::slice::from_ref(&root), &separators(), &AtomicBool::new(false)).unwrap();
+        let provider =
+            LocalProvider::new(store::open_reader(&dir.path().join("store.db")).unwrap());
+        let artwork = provider.artwork().unwrap();
+        let cue = id(&handle, &root, "img.flac", 2).to_string();
+        let mka = id(&handle, &root, "attached.mka", 0).to_string();
+        let get = async |id: &str| match artwork.get(id).await.unwrap() {
+            Some(ArtworkSource::Bytes(bytes)) => Some(bytes),
+            None => None,
+            other => panic!("unexpected local artwork {other:?}"),
+        };
+
+        fs::write(root.join("CoVeR.PnG"), &red).unwrap();
+        assert_eq!(get(&cue).await.as_ref(), Some(&blue));
+        assert_eq!(get(&mka).await.as_ref(), Some(&blue));
+        fs::write(root.join("CoVeR.PnG"), &blue).unwrap();
+        fs::copy(art.join("back.flac"), &audio).unwrap();
+        assert_eq!(get(&cue).await.as_ref(), Some(&red));
+
+        fs::copy(fixture("flac16.flac"), &audio).unwrap();
+        fs::write(root.join("folder.jpg"), &red).unwrap();
+        fs::write(root.join("FRONT.webp"), &blue).unwrap();
+        assert_eq!(get(&cue).await.as_ref(), Some(&blue));
+        fs::remove_file(root.join("CoVeR.PnG")).unwrap();
+        assert_eq!(get(&cue).await.as_ref(), Some(&red));
+        fs::remove_file(root.join("folder.jpg")).unwrap();
+        assert_eq!(get(&cue).await.as_ref(), Some(&blue));
+        fs::remove_file(root.join("FRONT.webp")).unwrap();
+        assert_eq!(get(&cue).await, None);
+        store.close();
     }
 
     #[test]
