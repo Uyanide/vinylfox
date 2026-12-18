@@ -3,7 +3,7 @@
 //! A platform backend only translates [`Snapshot`]s out and [`Request`]s in.
 // Until every platform has a backend, the parts only a backend reads are unused elsewhere.
 #![cfg_attr(
-    not(any(target_os = "linux", target_os = "macos")),
+    not(any(target_os = "linux", target_os = "macos", windows)),
     expect(dead_code, reason = "no media control backend on this platform yet")
 )]
 
@@ -11,6 +11,8 @@
 mod mpris;
 #[cfg(target_os = "macos")]
 mod now_playing;
+#[cfg(windows)]
+mod smtc;
 
 use crate::{action::Playback, cover::Location, event::AppEvent};
 use engine::Token;
@@ -227,7 +229,9 @@ impl Snapshot {
 type Backend = watch::Sender<Arc<Snapshot>>;
 #[cfg(target_os = "macos")]
 type Backend = now_playing::NowPlaying;
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+type Backend = smtc::Smtc;
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 type Backend = std::convert::Infallible;
 
 /// Keeps the platform backend told; snapshots go out only when something besides the running
@@ -261,7 +265,12 @@ impl Publisher {
                 backend
             })
         };
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(windows)]
+        let backend = {
+            let _ = (instance, runtime);
+            smtc::Smtc::start(tx).inspect(|backend| backend.publish(&current))
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         let backend: Option<Backend> = {
             let _ = (instance, runtime, tx);
             None
@@ -291,8 +300,16 @@ impl Publisher {
         self.current = Arc::new(new);
         #[cfg(target_os = "linux")]
         self.backend.send_replace(Arc::clone(&self.current));
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         self.backend.publish(&self.current);
+    }
+
+    /// Takes the app off the OS's media controls, waiting for a backend thread until `deadline`.
+    pub fn finish(self, deadline: Instant) {
+        #[cfg(windows)]
+        self.backend.finish(deadline);
+        #[cfg(not(windows))]
+        let _ = deadline;
     }
 
     /// Lets the OS deliver what it has queued for the app; called once per main loop turn.

@@ -27,6 +27,7 @@ Linux rows: niri 26.04, 11 pt, output scale 1, tmux 3.8a. macOS rows: macOS 27.0
 | xterm 414 | Sixel / 9x20 / 29,31,33 | Sixel / 9x20 / 29,31,33 | Sixel with `-ti vt340 -fa monospace` (without `-fa` CJK shows as boxes). 16 colors under `TERM=xterm` |
 | Alacritty 0.17.0 | Halfblocks / 9x22 / 29,31,33 | Halfblocks / 9x22 / 29,31,33 | Xvfb, default font. No `CSI 16 t` reply. Light profile reports 250,250,250 with `fallback=true` |
 | Windows Terminal | | | Truecolor with WT_SESSION |
+| Windows Console Host | | | Replies only where conhost injects them as key records |
 
 ## Reproducible reference readings
 

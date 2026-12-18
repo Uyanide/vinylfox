@@ -27,7 +27,7 @@ pub enum AppEvent {
     Devices(u64, Option<Vec<engine::OutputDevice>>),
     /// A request from the OS media controls.
     #[cfg_attr(
-        not(any(target_os = "linux", target_os = "macos")),
+        not(any(target_os = "linux", target_os = "macos", windows)),
         expect(dead_code, reason = "no media control backend on this platform yet")
     )]
     Media(crate::media::Request),
@@ -151,7 +151,7 @@ pub fn spawn_input(
     Ok(Worker::spawn("input", reader)?)
 }
 
-/// Turns termination signals into `Quit`; Windows equivalents are not handled yet.
+/// Turns termination signals into `Quit`.
 #[cfg(unix)]
 pub fn spawn_signals(runtime: &Runtime, tx: Sender<AppEvent>) -> Result<()> {
     use tokio::signal::unix::{SignalKind, signal};
@@ -171,7 +171,32 @@ pub fn spawn_signals(runtime: &Runtime, tx: Sender<AppEvent>) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
+/// Turns console events and the end of the session into `Quit`.
+///
+/// Windows waits a few seconds for a closed console before ending the process; tokio holds
+/// the event until then, so the normal quit runs.
+#[cfg(windows)]
+pub fn spawn_signals(runtime: &Runtime, tx: Sender<AppEvent>) -> Result<()> {
+    use tokio::signal::windows::{ctrl_break, ctrl_c, ctrl_close};
+
+    let _guard = runtime.enter();
+    let mut interrupt = ctrl_c()?;
+    let mut brk = ctrl_break()?;
+    let mut close = ctrl_close()?;
+    let signals = tx.clone();
+    runtime.spawn(async move {
+        let name = tokio::select! {
+            _ = interrupt.recv() => "Ctrl-C",
+            _ = brk.recv() => "Ctrl-Break",
+            _ = close.recv() => "console close",
+        };
+        let _ = signals.send(AppEvent::Quit(QuitReason::Signal(name)));
+    });
+    crate::session_end::spawn(tx)?;
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn spawn_signals(runtime: &Runtime, tx: Sender<AppEvent>) -> Result<()> {
     runtime.spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {

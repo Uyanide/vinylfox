@@ -6,6 +6,8 @@ mod cli;
 mod consts;
 mod cover;
 mod event;
+#[cfg(windows)]
+mod hidden_window;
 mod http;
 mod logging;
 mod media;
@@ -13,6 +15,8 @@ mod model;
 mod panic;
 mod paths;
 mod reader;
+#[cfg(windows)]
+mod session_end;
 mod settings;
 mod terminal;
 mod words;

@@ -72,7 +72,7 @@ jobs:
           cp crates/engine/tests/MANUAL.md pack/MANUAL.md
           cp crates/engine/tests/PACK.md pack/README.md
           mkdir pack/app
-          cp crates/app/tests/*.md pack/app/
+          cp crates/app/tests/*.md crates/app/tests/*.ps1 pack/app/
           ls -l pack pack/audio
 
       - uses: actions/upload-artifact@v7

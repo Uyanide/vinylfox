@@ -55,6 +55,9 @@ objc2-core-foundation.workspace = true
 objc2-foundation.workspace = true
 objc2-media-player.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 futures-util.workspace = true
 zbus = { workspace = true, features = ["proxy"] }

@@ -79,6 +79,7 @@ pub fn run(
     let mut input = None;
     let mut reader = None;
     let mut artwork = None;
+    let mut media = None;
     let mut terminal = None;
     let result = (|| {
         let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
@@ -114,10 +115,14 @@ pub fn run(
         let lyrics = (lyric_chain(store.handle(), local), runtime.handle().clone());
         reader = Some(worker);
         let handle = store.handle();
-        let media = config.playback.media_controls.then(|| {
-            crate::media::Publisher::start(std::process::id(), runtime.handle(), tx.clone())
-        });
-        let mut media = media.flatten();
+        media = config
+            .playback
+            .media_controls
+            .then(|| {
+                crate::media::Publisher::start(std::process::id(), runtime.handle(), tx.clone())
+            })
+            .flatten();
+        let media = media.as_mut();
         let (cover, worker) = Cover::spawn(
             media.as_ref().and(db.parent()),
             capabilities,
@@ -140,7 +145,7 @@ pub fn run(
             (&tx, &rx),
             active,
             (&library, &handle, &mut commands),
-            (&lookup, Some(lyrics), cover, media.as_mut()),
+            (&lookup, Some(lyrics), cover, media),
         )
     })();
     let quitting = Instant::now();
@@ -163,6 +168,9 @@ pub fn run(
     }
     if let Some(worker) = artwork {
         worker.finish(deadline);
+    }
+    if let Some(media) = media {
+        media.finish(deadline);
     }
     // Dropping the player stops the engine.
     drop(session.map(Session::shutdown));

@@ -4298,6 +4298,7 @@ dependencies = [
  "vinylfox-queue",
  "vinylfox-store",
  "vinylfox-ui",
+ "windows 0.62.2",
  "zbus",
 ]
 
