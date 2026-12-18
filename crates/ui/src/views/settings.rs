@@ -27,6 +27,7 @@ const GROUPS: &[&[Setting]] = &[
     &[Accent, Spectrum, Translation],
     &[Level],
     &[LyricsEnabled, Online, Sources],
+    &[Graphics, Background, Colors],
 ];
 
 /// What one press of an adjust key adds to or takes from a gain, in dB.
@@ -275,7 +276,11 @@ impl Settings {
             Value::List(items) => Draft::List { items, cursor: List::default(), adding: None },
             Value::Gain(db) => number(Number::Gain, &db.to_string()),
             Value::Index(index) => number(Number::Index, &index.to_string()),
-            current @ (Value::Mode(_) | Value::Level(_)) => pick(setting.choices(), &current),
+            current @ (Value::Mode(_)
+            | Value::Level(_)
+            | Value::Graphics(_)
+            | Value::Background(_)
+            | Value::Colors(_)) => pick(setting.choices(), &current),
         };
         self.focus = Focus::Edit(Editor { draft, error: None });
         Outcome::Redraw
@@ -626,7 +631,11 @@ fn stepped(setting: Setting, value: Value, up: bool) -> Option<Value> {
             (db + if up { GAIN_STEP } else { -GAIN_STEP })
                 .clamp(*REPLAYGAIN_DB_RANGE.start(), *REPLAYGAIN_DB_RANGE.end()),
         ),
-        Value::Mode(_) | Value::Level(_) => {
+        Value::Mode(_)
+        | Value::Level(_)
+        | Value::Graphics(_)
+        | Value::Background(_)
+        | Value::Colors(_) => {
             let choices = setting.choices();
             let at = choices.iter().position(|choice| *choice == value).unwrap_or_default();
             let next = if up { at + 1 } else { at + choices.len() - 1 };

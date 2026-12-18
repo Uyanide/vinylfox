@@ -1,3 +1,5 @@
+pub mod probe;
+
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 

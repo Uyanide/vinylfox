@@ -93,7 +93,12 @@ pub fn run(
 
         event::spawn_signals(&runtime, tx.clone())?;
         let tui = terminal.insert(terminal::enter()?);
-        input = Some(event::spawn_input(tx.clone(), Arc::clone(&stop))?);
+        let capabilities = terminal::probe::run(&config.terminal);
+        input = Some(event::spawn_input(
+            tx.clone(),
+            Arc::clone(&stop),
+            terminal::probe::LateReplies::new(&capabilities),
+        )?);
         let mut ui = Ui::new(
             &config,
             std::env::var_os(crate::consts::LOG_ENV_VAR)

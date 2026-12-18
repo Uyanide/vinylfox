@@ -1,6 +1,6 @@
 use config::{REPLAYGAIN_DB_RANGE, ReplayGainMode, Setting, Value};
 
-pub const CATEGORIES: [&str; 5] = ["播放", "曲库", "界面", "日志", "歌词"];
+pub const CATEGORIES: [&str; 6] = ["播放", "曲库", "界面", "日志", "歌词", "终端"];
 pub const PENDING: &str = "重启后生效";
 pub const LIVE: &str = "即时生效";
 pub const ENABLE: &str = "启用";
@@ -39,6 +39,9 @@ pub fn info(key: Setting) -> (&'static str, &'static str) {
         LyricsEnabled => ("启用歌词", "关闭后停止查找和显示歌词，保留缓存、单曲选择和时间偏移。"),
         Online => ("在线歌词", "开启后会向歌词服务发送曲目标签和时长。关闭后仍可使用缓存。"),
         Spectrum => ("频谱", "在播放页显示实时频谱。关闭可减少终端重绘。"),
+        Graphics => ("图像协议", "选择终端显示封面的方式。auto 在启动时探测。"),
+        Background => ("背景色", "auto 读取终端背景色。dark 按黑色处理，light 按白色处理。"),
+        Colors => ("色深", "选择终端支持的颜色数量。auto 根据环境变量判断。"),
         Level => ("日志级别", "记录所选级别及更严重的事件。"),
     }
 }
@@ -57,6 +60,9 @@ pub fn value(key: Setting, v: &Value) -> String {
         Value::Mode(ReplayGainMode::Album) => "专辑".into(),
         Value::Mode(ReplayGainMode::Off) => "关闭".into(),
         // Shown as the config writes them.
+        Value::Graphics(graphics) => graphics.as_str().into(),
+        Value::Background(background) => background.as_str().into(),
+        Value::Colors(colors) => colors.as_str().into(),
         Value::Level(level) => level.as_str().into(),
         Value::Gain(db) => format!("{db} dB"),
         Value::Index(n) => n.to_string(),

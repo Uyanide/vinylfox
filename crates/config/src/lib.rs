@@ -20,6 +20,7 @@ pub struct Config {
     pub log: LogConfig,
     pub library: LibraryConfig,
     pub playback: PlaybackConfig,
+    pub terminal: TerminalConfig,
     pub ui: UiConfig,
     pub lyrics: LyricsConfig,
     keybindings: KeybindingsConfig,
@@ -156,6 +157,47 @@ named! {
         Track = "track",
         Album = "album",
         Off = "off",
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct TerminalConfig {
+    pub graphics: Graphics,
+    pub background: Background,
+    pub colors: Colors,
+}
+
+named! {
+    #[derive(Default)]
+    pub enum Graphics {
+        #[default]
+        Auto = "auto",
+        Kitty = "kitty",
+        Sixel = "sixel",
+        Iterm2 = "iterm2",
+        Halfblocks = "halfblocks",
+    }
+}
+
+named! {
+    #[derive(Default)]
+    pub enum Background {
+        #[default]
+        Auto = "auto",
+        Dark = "dark",
+        Light = "light",
+    }
+}
+
+named! {
+    #[derive(Default)]
+    pub enum Colors {
+        #[default]
+        Auto = "auto",
+        Truecolor = "truecolor",
+        Indexed = "256",
+        Ansi = "16",
     }
 }
 

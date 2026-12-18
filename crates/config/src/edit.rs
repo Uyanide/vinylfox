@@ -55,6 +55,9 @@ settings! {
     Sources: lyrics.sources,
     Translation: ui.lyrics_translation,
     Level: log.level,
+    Graphics: terminal.graphics,
+    Background: terminal.background,
+    Colors: terminal.colors,
 }
 
 /// A setting's value as the session holds it; its spelling in the file is `save`'s concern.
@@ -68,6 +71,9 @@ pub enum Value {
     Index(u8),
     Toggle(bool),
     Level(LogLevel),
+    Graphics(Graphics),
+    Background(Background),
+    Colors(Colors),
     AllSources,
     /// Roots as expanded paths, separators or source IDs.
     List(Vec<String>),
@@ -76,13 +82,19 @@ pub enum Value {
 impl Setting {
     /// Whether the running session keeps the startup value until a restart.
     pub fn restart(self) -> bool {
-        matches!(self, Self::Device | Self::Level)
+        matches!(
+            self,
+            Self::Device | Self::Level | Self::Graphics | Self::Background | Self::Colors
+        )
     }
 
     /// Every value of a setting with a fixed set of them; empty for the others.
     pub fn choices(self) -> Vec<Value> {
         match self {
             Self::Mode => ReplayGainMode::ALL.iter().copied().map(Value::Mode).collect(),
+            Self::Graphics => Graphics::ALL.iter().copied().map(Value::Graphics).collect(),
+            Self::Background => Background::ALL.iter().copied().map(Value::Background).collect(),
+            Self::Colors => Colors::ALL.iter().copied().map(Value::Colors).collect(),
             Self::Level => LogLevel::ALL.iter().copied().map(Value::Level).collect(),
             _ => Vec::new(),
         }
@@ -106,6 +118,9 @@ impl Setting {
             Self::LyricsEnabled => Value::Toggle(config.lyrics.enabled),
             Self::Online => Value::Toggle(config.lyrics.online),
             Self::Spectrum => Value::Toggle(config.ui.spectrum),
+            Self::Graphics => Value::Graphics(config.terminal.graphics),
+            Self::Background => Value::Background(config.terminal.background),
+            Self::Colors => Value::Colors(config.terminal.colors),
             Self::Level => Value::Level(config.log.level.unwrap_or(DEFAULT_LOG_LEVEL)),
         }
     }
@@ -161,6 +176,9 @@ impl Setting {
             }
             Value::Device(id) => id.as_deref().unwrap_or(SYSTEM).into(),
             Value::Mode(mode) => mode.as_str().into(),
+            Value::Graphics(graphics) => graphics.as_str().into(),
+            Value::Background(background) => background.as_str().into(),
+            Value::Colors(colors) => colors.as_str().into(),
             Value::Level(level) => level.as_str().into(),
             Value::Gain(v) => v.to_string().parse::<f64>()?.into(),
             Value::Index(v) => i64::from(v).into(),

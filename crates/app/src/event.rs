@@ -105,7 +105,11 @@ impl fmt::Display for QuitReason {
 ///
 /// A hangup can make crossterm spin inside `poll` forever, past any join deadline
 /// [code: crossterm-0.29.0/src/event/source/unix/mio.rs, `try_read` inner loop].
-pub fn spawn_input(tx: Sender<AppEvent>, stop: Arc<AtomicBool>) -> Result<Worker> {
+pub fn spawn_input(
+    tx: Sender<AppEvent>,
+    stop: Arc<AtomicBool>,
+    mut replies: crate::terminal::probe::LateReplies,
+) -> Result<Worker> {
     let reader = move || {
         while !stop.load(Ordering::SeqCst) {
             let event = match event::poll(INPUT_POLL) {
@@ -114,6 +118,7 @@ pub fn spawn_input(tx: Sender<AppEvent>, stop: Arc<AtomicBool>) -> Result<Worker
                 Err(err) => Err(err),
             };
             let app_event = match event {
+                Ok(Event::Key(key)) if replies.consumes(key) => continue,
                 Ok(Event::Key(key)) => AppEvent::Key(key),
                 Ok(Event::Paste(text)) => AppEvent::Paste(text),
                 Ok(Event::Mouse(mouse)) => AppEvent::Mouse(mouse),
