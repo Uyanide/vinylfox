@@ -108,6 +108,11 @@ fn resolve(
         Background::Dark => BLACK,
         Background::Light => WHITE,
     };
+    if protocol == ProtocolType::Halfblocks {
+        // Halfblocks discard alpha after filtering the padding into edge pixels.
+        let [r, g, b] = background;
+        picker.set_background_color(Some([r, g, b, u8::MAX]));
+    }
     let colors = match config.colors {
         Colors::Auto => colors,
         Colors::Truecolor => ColorDepth::Truecolor,
@@ -211,6 +216,28 @@ mod tests {
             assert!(replies.consumes(end));
             assert!(!replies.consumes(quit));
         }
+    }
+
+    #[test]
+    fn halfblocks_blend_partial_rows_into_the_resolved_background() {
+        use ratatui::{buffer::Buffer, layout::Rect, style::Color, widgets::Widget};
+        use ratatui_image::{Image, Resize};
+
+        let caps = resolve(
+            &TerminalConfig::default(),
+            Picker::halfblocks(),
+            Some(WHITE),
+            ColorDepth::Truecolor,
+        );
+        // Three columns of square art leave the lower half of the second row empty.
+        let area = Rect::new(0, 0, 3, 2);
+        let image = image::DynamicImage::new_rgb8(60, 60);
+        let proto = caps.picker.new_protocol(image, area.as_size(), Resize::Scale(None)).unwrap();
+        let mut cells = Buffer::empty(area);
+        Image::new(&proto).render(area, &mut cells);
+        let edge = &cells[(1, 1)];
+        let lower = if edge.symbol() == "▄" { edge.fg } else { edge.bg };
+        assert!(matches!(lower, Color::Rgb(200.., 200.., 200..)));
     }
 
     #[test]
