@@ -833,6 +833,8 @@ fn empty(config: &config::Config) -> View<'_> {
         config_file: Path::new(""),
         session: None,
         details: None,
+        position: None,
+        lyrics: None,
         rows: None,
         total: None,
     }

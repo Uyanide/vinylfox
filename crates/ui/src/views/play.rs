@@ -4,7 +4,7 @@ use std::ops::RangeInclusive;
 
 use ratatui::layout::Rect;
 
-use crate::views::theme::{CONTENT_INSET, SPACING};
+use crate::views::theme::{CONTENT_INSET, GROUP_GAP, SPACING};
 
 /// Widest the column grows; wider, the lines get too long to read at a glance.
 const COLUMN_MAX: u16 = 64;
@@ -15,7 +15,12 @@ const MIN_COVER_ROWS: u16 = 6;
 const SPECTRUM_SHARE: u16 = 5;
 const SPECTRUM_ROWS: RangeInclusive<u16> = 3..=8;
 
+const TWO_COLUMNS: u16 = 80;
+const LYRICS_MIN_ROWS: u16 = 3;
+const LYRICS_MAX_ROWS: u16 = 9;
+
 pub struct Areas {
+    pub lyrics: Option<Rect>,
     /// Kept blank for the cover image.
     #[expect(dead_code, reason = "first reader is the cover image")]
     pub cover: Option<Rect>,
@@ -23,19 +28,24 @@ pub struct Areas {
     pub spectrum: Option<Rect>,
 }
 
-/// Lays out Play's rows between its tab and hint lines: one column, centered as a whole,
-/// a blank row around it; `block_rows` gives the block's height at a column width.
-pub fn layout(area: Rect, spectrum: bool, block_rows: impl Fn(u16) -> u16) -> Areas {
-    let width = area.width.saturating_sub(2 * CONTENT_INSET).min(COLUMN_MAX);
-    let x = area.x + (area.width - width) / 2;
+pub fn layout(area: Rect, spectrum: bool, lyrics: bool, block_rows: impl Fn(u16) -> u16) -> Areas {
+    let inner = area.width.saturating_sub(2 * CONTENT_INSET);
+    let wide = lyrics && inner >= TWO_COLUMNS;
+    let width = if wide { (inner - GROUP_GAP) / 2 } else { inner }.min(COLUMN_MAX);
+    let used = if wide { 2 * width + GROUP_GAP } else { width };
+    let x = area.x + (area.width - used) / 2;
     let height = area.height.saturating_sub(2 * SPACING);
     let block = block_rows(width);
+    let stacked = lyrics && !wide && block + SPACING + LYRICS_MIN_ROWS <= height;
+    let reserve = if stacked { SPACING + LYRICS_MIN_ROWS } else { 0 };
     let bars = (area.height / SPECTRUM_SHARE).clamp(*SPECTRUM_ROWS.start(), *SPECTRUM_ROWS.end());
-    let bars = (spectrum && block + SPACING + bars <= height).then_some(bars);
+    let bars = (spectrum && block + reserve + SPACING + bars <= height).then_some(bars);
     let below = bars.map_or(0, |bars| bars + SPACING);
-    let cover = (width / 2).min(height.saturating_sub(block + below + SPACING));
+    let cover = (width / 2).min(height.saturating_sub(block + reserve + below + SPACING));
     let cover = (cover >= MIN_COVER_ROWS).then_some(cover);
     let used = cover.map_or(0, |rows| rows + SPACING) + block + below;
+    let rows = if stacked { (height - used - SPACING).min(LYRICS_MAX_ROWS) } else { 0 };
+    let used = used + if stacked { rows + SPACING } else { 0 };
     let mut y = area.y + SPACING + height.saturating_sub(used) / 2;
     let cover = cover.map(|rows| {
         let rect = Rect::new(x + (width - rows * 2) / 2, y, rows * 2, rows);
@@ -44,8 +54,17 @@ pub fn layout(area: Rect, spectrum: bool, block_rows: impl Fn(u16) -> u16) -> Ar
     });
     let block = Rect::new(x, y, width, block.min(area.bottom().saturating_sub(y)));
     y += block.height + SPACING;
+    let lyrics = if wide {
+        Some(Rect::new(x + width + GROUP_GAP, area.y + SPACING, width, height))
+    } else if stacked {
+        let rect = Rect::new(x, y, width, rows);
+        y += rows + SPACING;
+        Some(rect)
+    } else {
+        None
+    };
     let spectrum = bars.map(|rows| Rect::new(x, y, width, rows));
-    Areas { cover, block, spectrum }
+    Areas { cover, block, spectrum, lyrics }
 }
 
 /// Lays out the card's inside from the top: the cover square over the block, a blank row
@@ -61,7 +80,11 @@ pub fn card(area: Rect, block_rows: impl Fn(u16) -> u16) -> Areas {
         rect
     });
     let block = Rect::new(area.x, y, area.width, block.min(area.bottom().saturating_sub(y)));
-    Areas { cover, block, spectrum: None }
+    let y = block.bottom() + SPACING;
+    let rows = area.bottom().saturating_sub(y + SPACING);
+    let rows = rows.saturating_sub(1 - rows % 2);
+    let lyrics = (rows > 0).then(|| Rect::new(area.x, y, area.width, rows));
+    Areas { cover, block, spectrum: None, lyrics }
 }
 
 #[cfg(test)]
@@ -77,4 +100,16 @@ mod tests {
         assert!(areas.block.bottom() + SPACING <= area.bottom(), "{:?}", areas.block);
         assert_eq!(areas.block.height, 12);
     }
+}
+
+#[test]
+fn lyric_columns_and_short_layouts() {
+    let area = |width, height| Rect::new(0, 0, width + 2 * CONTENT_INSET, height);
+    let narrow = layout(area(79, 20), true, true, |_| 8);
+    assert!(narrow.lyrics.unwrap().y > narrow.block.bottom());
+    let wide = layout(area(80, 20), true, true, |_| 8);
+    assert_eq!(wide.lyrics.unwrap().x, wide.block.right() + GROUP_GAP);
+    assert_eq!(wide.lyrics.unwrap().width, wide.block.width);
+    assert!(layout(area(79, 13), true, true, |_| 8).lyrics.is_none());
+    assert!(card(area(26, 12), |_| 10).lyrics.is_none());
 }

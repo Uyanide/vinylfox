@@ -12,6 +12,7 @@ mod paths;
 mod reader;
 mod settings;
 mod terminal;
+mod words;
 mod worker;
 
 use std::process::ExitCode;

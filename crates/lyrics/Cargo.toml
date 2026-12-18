@@ -13,3 +13,4 @@ workspace = true
 name = "lyrics"
 
 [dependencies]
+provider.workspace = true

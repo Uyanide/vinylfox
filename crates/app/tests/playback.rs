@@ -331,3 +331,30 @@ fn failed_restore_keeps_the_position_for_play() {
     let heard = &rig.audio[2 * CHUNK..];
     assert_matches(heard, &reference()[from..from + 6 * CHUNK], "plays from the saved position");
 }
+
+#[test]
+fn lyric_clock_follows_pause_seek_and_gapless_repeat() {
+    let library = sine_library(&[]);
+    let mut rig = Rig::new(&library);
+    let lyrics = lyrics::parse("[0:00]first\n[0:00.1]second", None).unwrap();
+    let line = |rig: &Rig| lyrics.current(rig.player.position(), 0);
+    rig.player.set_repeat(Repeat::One);
+    rig.player.play_source(library.entries(&[("long.flac", 0)]), None);
+    rig.render(SEGMENT);
+    assert_eq!(line(&rig), Some(1));
+    rig.player.engine().unwrap().pause();
+    rig.render(SEGMENT);
+    assert_eq!(line(&rig), Some(1));
+    rig.player.seek(Duration::ZERO);
+    rig.player.play();
+    rig.render(CHUNK * 4);
+    assert_eq!(line(&rig), Some(0));
+    for _ in 0..SINE.div_ceil(CHUNK) {
+        rig.render(CHUNK);
+        if rig.started() == 2 {
+            break;
+        }
+    }
+    assert_eq!(rig.started(), 2);
+    assert_eq!(line(&rig), Some(0));
+}

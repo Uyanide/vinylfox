@@ -65,6 +65,18 @@ pub struct Details {
     /// `None` when the store no longer knows the track.
     pub info: Option<TrackInfo>,
     pub favorite: bool,
+    pub revision: Option<FileRevision>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileRevision {
+    path: Vec<u8>,
+    size: i64,
+    modified: i64,
+    sheet_modified: Option<i64>,
+    start: Option<i64>,
+    end: Option<i64>,
+    lost: bool,
 }
 
 /// A present track a lost one may have become.
@@ -105,7 +117,30 @@ pub fn candidates(conn: &Connection, lost: i64) -> Result<Vec<Candidate>> {
 }
 
 pub fn details(conn: &Connection, track: &TrackRef) -> Result<Details> {
+    let revision = if track.provider == LOCAL_PROVIDER
+        && let Ok(id) = track.id.parse::<i64>()
+    {
+        conn.query_row(
+            "SELECT path,size,mtime_ns,cue_mtime_ns,start_ms,end_ms,lost FROM tracks WHERE id=?1",
+            [id],
+            |row| {
+                Ok(FileRevision {
+                    path: row.get(0)?,
+                    size: row.get(1)?,
+                    modified: row.get(2)?,
+                    sheet_modified: row.get(3)?,
+                    start: row.get(4)?,
+                    end: row.get(5)?,
+                    lost: row.get(6)?,
+                })
+            },
+        )
+        .optional()?
+    } else {
+        None
+    };
     Ok(Details {
+        revision,
         info: refs::describe(conn, track)?,
         favorite: playlists::is_favorite(conn, track)?,
     })

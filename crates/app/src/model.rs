@@ -12,6 +12,8 @@ use ui::{
 #[derive(Default)]
 pub struct Model {
     pub rows: Rows,
+    pub lyrics: crate::words::Lyrics,
+    pub position: Option<std::time::Duration>,
     asked: Option<TrackRef>,
     details_seq: u64,
     details: Option<(TrackRef, Details)>,
@@ -47,6 +49,7 @@ impl Model {
         }
         let current = session.player().queue().current();
         let current = current.map(|pick| &pick.track);
+        self.lyrics.refresh(current, lookup, tx);
         if current != self.asked.as_ref() {
             self.details_retry = None;
             self.details_seq += 1;
@@ -81,6 +84,13 @@ impl Model {
             return false;
         }
         if let Some(found) = found {
+            if self
+                .details
+                .as_ref()
+                .is_some_and(|(_, old)| old.revision != found.revision || old.info != found.info)
+            {
+                self.lyrics.library_changed();
+            }
             self.details = Some((track, found));
             true
         } else {
@@ -123,6 +133,8 @@ impl Model {
             config_file,
             session: Some(session),
             details: shown,
+            position: self.position,
+            lyrics: self.lyrics.view(),
             rows: Some(&self.rows),
             total: duration,
         }

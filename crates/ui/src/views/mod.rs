@@ -24,6 +24,7 @@ mod table;
 mod text;
 mod theme;
 mod track;
+mod words;
 
 mod dispatch;
 mod draw;
@@ -90,6 +91,8 @@ pub struct View<'a> {
     pub session: Option<&'a Session>,
     /// What the store holds about the current track, once looked up.
     pub details: Option<&'a Details>,
+    pub position: Option<std::time::Duration>,
+    pub lyrics: Option<(&'a lyrics::Timeline, Option<usize>)>,
     /// Rows of listed tracks looked up so far.
     pub rows: Option<&'a Rows>,
     /// The queue's source's total length, once summed for its current entries.

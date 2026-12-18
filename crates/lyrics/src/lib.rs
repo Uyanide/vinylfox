@@ -55,6 +55,27 @@ impl Texts {
 
 type Document = BTreeMap<i64, Vec<usize>>;
 
+pub fn timeline(doc: &provider::LyricDocument) -> Option<Timeline> {
+    let mut timeline = parse(&doc.original, doc.translation.as_deref())?;
+    if let Some(segment) = doc.segment {
+        let start = i64::try_from(segment.start.as_millis()).ok()?;
+        let end = segment.end.map(|d| d.as_millis() as i128);
+        timeline.0.retain_mut(|group| {
+            if (start != 0 && group.at < start)
+                || end.is_some_and(|end| i128::from(group.at) >= end)
+            {
+                return false;
+            }
+            group.at -= start;
+            true
+        });
+        if timeline.0.iter().all(|g| g.lines.is_empty()) {
+            return None;
+        }
+    }
+    Some(timeline)
+}
+
 /// A missing or unusable translation leaves the original intact.
 /// Returns a miss for oversized documents or lyrics without timed words.
 pub fn parse(original: &str, translation: Option<&str>) -> Option<Timeline> {

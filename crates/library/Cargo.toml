@@ -13,6 +13,7 @@ workspace = true
 name = "library"
 
 [dependencies]
+lyrics.workspace = true
 tokio.workspace = true
 engine.workspace = true
 store.workspace = true

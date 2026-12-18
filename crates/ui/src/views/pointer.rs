@@ -88,7 +88,7 @@ impl Ui {
         match target {
             Target::Action(action) => self.page_action(action, view, now),
             Target::Seek => {
-                if Now::of(view.session, view.details).duration().is_none() {
+                if Now::of(view.session, view.details, view.position).duration().is_none() {
                     return Outcome::Ignored;
                 }
                 self.targets.grab(target);
@@ -180,7 +180,7 @@ fn current<'a>(view: &View<'a>) -> Option<&'a TrackRef> {
 /// The seek to where `at` falls along the progress bar drawn in `area`; `None` without a
 /// track to seek in.
 fn seek(area: Rect, at: Position, view: &View) -> Option<Outcome> {
-    let duration = Now::of(view.session, view.details).duration()?;
+    let duration = Now::of(view.session, view.details, view.position).duration()?;
     let to = mouse::seek_to(duration, mouse::share(area, at.x));
     Some(Outcome::Run(Command::Playback(Playback::SeekTo(to))))
 }
@@ -189,7 +189,7 @@ fn seek(area: Rect, at: Position, view: &View) -> Option<Outcome> {
 /// is there already.
 fn set_volume(area: Rect, at: Position, view: &View) -> Option<Outcome> {
     let percent = mouse::volume_percent(mouse::share(area, at.x));
-    let current = Now::of(view.session, view.details).volume;
+    let current = Now::of(view.session, view.details, view.position).volume;
     (mouse::volume_percent(f64::from(current)) != percent)
         .then_some(Outcome::Run(Command::Playback(Playback::SetVolume { percent })))
 }
@@ -211,6 +211,8 @@ mod tests {
             config_file: "".as_ref(),
             session: None,
             details: None,
+            position: None,
+            lyrics: None,
             rows: None,
             total: None,
         };

@@ -71,7 +71,7 @@ pub fn read(path: &Path) -> Result<Sheet> {
 }
 
 /// A BOM decides; otherwise UTF-8, then GB18030.
-fn decode(bytes: &[u8]) -> Option<String> {
+pub(crate) fn decode(bytes: &[u8]) -> Option<String> {
     let (encoding, text) = match Encoding::for_bom(bytes) {
         Some((encoding, bom)) => (encoding, &bytes[bom..]),
         None => match std::str::from_utf8(bytes) {

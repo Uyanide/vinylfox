@@ -13,6 +13,7 @@ workspace = true
 name = "ui"
 
 [dependencies]
+lyrics.workspace = true
 config.workspace = true
 playback.workspace = true
 library.workspace = true

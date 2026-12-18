@@ -41,6 +41,7 @@ pub enum AppEvent {
     /// A sync of the library thread ended.
     Synced(SyncReport),
     Player(PlayerEvent),
+    Lyrics(Box<crate::words::Reply>),
     Searched(ui::search::Reply),
     /// What the store holds about `track`, looked up for the UI.
     Details {

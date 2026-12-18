@@ -24,15 +24,16 @@ impl Ui {
             chrome::too_small(frame, area, self.theme);
             return;
         }
-        let mut playing = Now::of(view.session, view.details);
+        let mut playing = Now::of(view.session, view.details, view.position);
         self.live_bitrate.apply(&mut playing);
         let page_area = if self.page == Page::Play {
             let page_area =
                 chrome::play(frame, area, &view.config.keymap, self.theme, &mut self.targets);
             let block = Block { now: &playing, keys: Some(&view.config.keymap), theme: self.theme };
             let spectrum = self.spectrum.is_some() && playing.playback;
-            let areas = play::layout(page_area, spectrum, |w| block.rows(w));
+            let areas = play::layout(page_area, spectrum, view.lyrics.is_some(), |w| block.rows(w));
             block.draw(frame, areas.block, &mut self.targets);
+            words::draw(frame, areas.lyrics, view.lyrics, self.theme);
             // An overlay covers the whole column, bars included.
             let bars_area = areas.spectrum.filter(|_| self.overlay.is_none());
             if let (Some(bars), Some(rect)) = (&mut self.spectrum, bars_area) {
@@ -60,6 +61,7 @@ impl Ui {
                 let inner = inner.inner(Margin::new(CONTENT_INSET, 0));
                 let areas = play::card(inner, |w| block.rows(w));
                 block.draw(frame, areas.block, &mut self.targets);
+                words::draw(frame, areas.lyrics, view.lyrics, self.theme);
                 rest
             } else {
                 area

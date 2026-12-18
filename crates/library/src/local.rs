@@ -15,6 +15,8 @@ use super::index::Status;
 use store::LOCAL_PROVIDER;
 use store::path::blob_path;
 
+mod lyrics;
+
 pub struct LocalProvider {
     /// A read-only connection, shared with lookups on the blocking pool.
     conn: Arc<Mutex<Connection>>,
@@ -25,7 +27,7 @@ impl LocalProvider {
         Self { conn: Arc::new(Mutex::new(conn)) }
     }
 
-    fn lookup(conn: &Mutex<Connection>, track_id: &str) -> Result<Playback, Error> {
+    fn audio(conn: &Mutex<Connection>, track_id: &str) -> Result<store::read::Audio, Error> {
         let id: i64 =
             track_id.parse().map_err(|_| Error::Unplayable(format!("bad track id {track_id}")))?;
         let conn = conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -34,6 +36,11 @@ impl LocalProvider {
         let Some(row) = row else {
             return Err(Error::Unplayable("no longer in the library".into()));
         };
+        Ok(row)
+    }
+
+    fn lookup(conn: &Mutex<Connection>, track_id: &str) -> Result<Playback, Error> {
+        let row = Self::audio(conn, track_id)?;
         if row.status == Status::Unsupported as i64 {
             return Err(Error::Unplayable("unsupported format".into()));
         }
@@ -59,6 +66,10 @@ impl Provider for LocalProvider {
     // UI strings module.
     fn name(&self) -> &'static str {
         "本地"
+    }
+
+    fn lyrics(&self) -> Option<&dyn provider::Lyrics> {
+        Some(self)
     }
 
     fn resolve<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {

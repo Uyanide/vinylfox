@@ -98,8 +98,9 @@ pub fn run(
             &providers,
         );
 
-        let (lookup, worker) =
+        let (mut lookup, worker) =
             Lookup::spawn(store::open_reader(db)?, names, runtime.handle().clone(), tx.clone())?;
+        lookup.providers = providers;
         reader = Some(worker);
         let handle = store.handle();
         let mut last_frame = None;
@@ -196,7 +197,9 @@ fn event_loop(
         commands.dispatch(session, store, tx, now);
         dirty |= model.rows.retry_due(now);
         model.refresh(session, lookup, tx, now);
-        let second = session.player().position().map(|at| at.as_secs());
+        model.position = session.player().position();
+        dirty |= model.lyrics.tick(model.position);
+        let second = model.position.map(|at| at.as_secs());
         dirty |= second != shown_second;
         let animating = {
             let view = model.view(&config, config_file, session);
@@ -275,6 +278,9 @@ fn event_loop(
                 } else {
                     listing = false;
                 }
+            }
+            Ok(AppEvent::Lyrics(reply)) => {
+                dirty |= model.lyrics.receive(*reply);
             }
             Ok(AppEvent::Searched(reply)) => {
                 ui.searched(reply, now);

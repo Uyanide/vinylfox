@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 # Short aliases keep the project name out of code paths.
+lyrics = { package = "vinylfox-lyrics", path = "crates/lyrics" }
 queue = { package = "vinylfox-queue", path = "crates/queue" }
 text = { package = "vinylfox-text", path = "crates/text" }
 config = { package = "vinylfox-config", path = "crates/config" }

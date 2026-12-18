@@ -19,12 +19,37 @@ pub trait Provider: Send + Sync {
     /// language (Simplified Chinese).
     fn name(&self) -> &'static str;
 
+    fn lyrics(&self) -> Option<&dyn Lyrics> {
+        None
+    }
+
     fn search(&self) -> Option<&dyn Search> {
         None
     }
 
     /// Resolves a track on demand; results may expire (e.g. signed URLs).
     fn resolve<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<Playback, Error>>;
+}
+
+pub trait Lyrics: Send + Sync {
+    fn get<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<LyricAnswer, Error>>;
+}
+
+#[derive(Clone, Debug)]
+pub enum LyricAnswer {
+    Instrumental,
+    /// In preference order. An empty list is a successful miss.
+    Documents(Vec<LyricDocument>),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LyricDocument {
+    pub id: String,
+    pub info: TrackInfo,
+    pub original: String,
+    pub translation: Option<String>,
+    /// For documents timed against a larger input containing this track.
+    pub segment: Option<Segment>,
 }
 
 /// External reference to a track: `(provider_id, track_id)`.

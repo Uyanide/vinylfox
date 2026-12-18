@@ -3212,6 +3212,7 @@ dependencies = [
  "vinylfox-config",
  "vinylfox-engine",
  "vinylfox-library",
+ "vinylfox-lyrics",
  "vinylfox-playback",
  "vinylfox-provider",
  "vinylfox-queue",
@@ -3263,6 +3264,7 @@ dependencies = [
  "tracing",
  "vinylfox-config",
  "vinylfox-engine",
+ "vinylfox-lyrics",
  "vinylfox-provider",
  "vinylfox-store",
  "vinylfox-text",
@@ -3272,6 +3274,9 @@ dependencies = [
 [[package]]
 name = "vinylfox-lyrics"
 version = "0.1.0"
+dependencies = [
+ "vinylfox-provider",
+]
 
 [[package]]
 name = "vinylfox-playback"
@@ -3344,6 +3349,7 @@ dependencies = [
  "vinylfox-config",
  "vinylfox-engine",
  "vinylfox-library",
+ "vinylfox-lyrics",
  "vinylfox-playback",
  "vinylfox-provider",
  "vinylfox-queue",

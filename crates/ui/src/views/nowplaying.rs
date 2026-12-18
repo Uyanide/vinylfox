@@ -97,7 +97,11 @@ impl LiveBitrate {
 }
 
 impl Now {
-    pub fn of(session: Option<&Session>, details: Option<&Details>) -> Self {
+    pub fn of(
+        session: Option<&Session>,
+        details: Option<&Details>,
+        position: Option<Duration>,
+    ) -> Self {
         let Some(session) = session else { return Self::default() };
         let player = session.player();
         let queue = player.queue();
@@ -113,7 +117,7 @@ impl Now {
             Track {
                 details: details.cloned(),
                 state,
-                position: player.position(),
+                position,
                 duration: heard
                     .and_then(|info| info.duration)
                     .or_else(|| stored.and_then(|info| info.duration)),
