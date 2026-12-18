@@ -15,6 +15,7 @@ name = "app"
 
 [dependencies]
 lyrics.workspace = true
+reqwest.workspace = true
 ui.workspace = true
 playback.workspace = true
 library.workspace = true

@@ -23,6 +23,10 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    fn lyrics_search(&self) -> Option<&dyn LyricsSearch> {
+        None
+    }
+
     fn search(&self) -> Option<&dyn Search> {
         None
     }
@@ -50,6 +54,25 @@ pub struct LyricDocument {
     pub translation: Option<String>,
     /// For documents timed against a larger input containing this track.
     pub segment: Option<Segment>,
+}
+
+pub trait LyricsSearch: Send + Sync {
+    fn lookup<'a>(
+        &'a self,
+        info: &'a TrackInfo,
+    ) -> BoxFuture<'a, Result<Vec<LyricCandidate>, Error>>;
+    fn search<'a>(&'a self, query: &'a str) -> BoxFuture<'a, Result<Vec<LyricCandidate>, Error>>;
+    fn fetch<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<LyricAnswer, Error>>;
+}
+
+#[derive(Clone, Debug)]
+pub struct LyricCandidate {
+    pub id: String,
+    pub info: TrackInfo,
+    /// The source chose this result for the supplied track.
+    pub matched: bool,
+    /// None requires a separate fetch by id.
+    pub inline: Option<LyricAnswer>,
 }
 
 /// External reference to a track: `(provider_id, track_id)`.
@@ -278,7 +301,32 @@ mod tests {
 
     struct Mock;
 
+    impl Lyrics for Mock {
+        fn get<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<LyricAnswer, Error>> {
+            Box::pin(async { Ok(LyricAnswer::Documents(Vec::new())) })
+        }
+    }
+    impl LyricsSearch for Mock {
+        fn lookup<'a>(
+            &'a self,
+            _: &'a TrackInfo,
+        ) -> BoxFuture<'a, Result<Vec<LyricCandidate>, Error>> {
+            LyricsSearch::search(self, "")
+        }
+        fn search<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<LyricCandidate>, Error>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn fetch<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<LyricAnswer, Error>> {
+            Box::pin(async { Ok(LyricAnswer::Instrumental) })
+        }
+    }
     impl Provider for Mock {
+        fn lyrics(&self) -> Option<&dyn Lyrics> {
+            Some(self)
+        }
+        fn lyrics_search(&self) -> Option<&dyn LyricsSearch> {
+            Some(self)
+        }
         fn id(&self) -> &'static str {
             "mock"
         }
@@ -311,6 +359,13 @@ mod tests {
     #[test]
     fn resolves_through_trait_object() {
         let provider: &dyn Provider = &Mock;
+        assert!(
+            matches!(ready(provider.lyrics().unwrap().get("a")), Ok(LyricAnswer::Documents(d)) if d.is_empty())
+        );
+        assert!(matches!(
+            ready(provider.lyrics_search().unwrap().fetch("a")),
+            Ok(LyricAnswer::Instrumental)
+        ));
         let Ok(Playback::Engine(source)) = ready(provider.resolve("a.flac")) else {
             panic!("expected engine playback");
         };

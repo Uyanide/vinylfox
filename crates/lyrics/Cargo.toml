@@ -14,3 +14,10 @@ name = "lyrics"
 
 [dependencies]
 provider.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+text.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

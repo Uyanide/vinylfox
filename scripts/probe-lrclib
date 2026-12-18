@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Synthetic public example only. Inspect the direct result and competing search records.
+set -euo pipefail
+for endpoint in get search; do
+    args=(--data-urlencode 'track_name=Hello' --data-urlencode 'artist_name=Adele')
+    if [[ $endpoint == get ]]; then
+        args+=(--data-urlencode 'album_name=25' --data-urlencode 'duration=296')
+    fi
+    curl -fsS --max-time 10 -G "https://lrclib.net/api/$endpoint" "${args[@]}" |
+        python3 -c 'import json,sys
+data=json.load(sys.stdin)
+for r in data if isinstance(data,list) else [data]:
+    print(r["id"], r["artistName"], r["trackName"], r["albumName"], r["duration"], bool(r["syncedLyrics"]))'
+done

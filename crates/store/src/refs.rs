@@ -120,6 +120,15 @@ pub fn ensure(
 ///
 /// `None` for a library track no longer in the library or a ref that no longer exists.
 pub fn describe(conn: &Connection, track: &TrackRef) -> Result<Option<TrackInfo>> {
+    metadata(conn, track, true)
+}
+
+/// Tags or snapshot suitable for external queries. File names stay local.
+pub fn tags(conn: &Connection, track: &TrackRef) -> Result<Option<TrackInfo>> {
+    metadata(conn, track, false)
+}
+
+fn metadata(conn: &Connection, track: &TrackRef, use_stem: bool) -> Result<Option<TrackInfo>> {
     if track.provider != LOCAL_PROVIDER {
         let info = conn
             .prepare_cached(
@@ -142,8 +151,8 @@ pub fn describe(conn: &Connection, track: &TrackRef) -> Result<Option<TrackInfo>
             let title: Option<String> = row.get(0)?;
             // An untagged track goes by its file name, as in listings and search.
             let title = match title {
-                Some(title) => title,
-                None => crate::path::file_stem(row.get(1)?),
+                None if use_stem => Some(crate::path::file_stem(row.get(1)?)),
+                title => title,
             };
             let duration: Option<i64> = row.get(3)?;
             Ok((title, row.get::<_, Option<String>>(2)?, duration))
@@ -158,7 +167,15 @@ pub fn describe(conn: &Connection, track: &TrackRef) -> Result<Option<TrackInfo>
         .query_map([id], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
     let duration = duration_ms.map(|ms| Duration::from_millis(u64::try_from(ms).unwrap_or(0)));
-    Ok(Some(TrackInfo { title: Some(title), artists, album, duration }))
+    Ok(Some(TrackInfo { title, artists, album, duration }))
+}
+
+#[test]
+fn missing_title_is_only_filled_for_display() {
+    let conn = crate::fixture::library(&[]);
+    conn.execute("UPDATE tracks SET title=NULL WHERE id=1", []).unwrap();
+    assert!(tags(&conn, &local(1)).unwrap().unwrap().title.is_none());
+    assert!(describe(&conn, &local(1)).unwrap().unwrap().title.is_some());
 }
 
 /// A snapshot from its `track_refs` columns: title, artists, album, duration.

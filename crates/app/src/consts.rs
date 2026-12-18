@@ -20,3 +20,5 @@ pub const INPUT_POLL: Duration = Duration::from_millis(100);
 pub const THREAD_JOIN_TIMEOUT: Duration = Duration::from_millis(150);
 /// Grace period for runtime tasks while the writer finishes the final save.
 pub const RUNTIME_SHUTDOWN: Duration = Duration::from_millis(100);
+
+pub const REPOSITORY: &str = "https://github.com/Uyanide/vinylfox";

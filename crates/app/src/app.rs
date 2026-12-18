@@ -101,6 +101,10 @@ pub fn run(
         let (mut lookup, worker) =
             Lookup::spawn(store::open_reader(db)?, names, runtime.handle().clone(), tx.clone())?;
         lookup.providers = providers;
+        lookup.lrclib = crate::http::client()
+            .inspect_err(|err| tracing::warn!(%err, "cannot initialize lyric service"))
+            .ok()
+            .map(lyrics::lrclib::Lrclib::new);
         reader = Some(worker);
         let handle = store.handle();
         let mut last_frame = None;

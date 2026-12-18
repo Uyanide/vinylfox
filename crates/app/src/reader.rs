@@ -41,6 +41,7 @@ pub struct Lookup {
     latest: Arc<Latest>,
     pub runtime: Handle,
     pub providers: playback::player::Providers,
+    pub lrclib: Option<lyrics::lrclib::Lrclib>,
     tx: Sender<AppEvent>,
 }
 
@@ -60,6 +61,7 @@ impl Lookup {
         let (jobs, rx) = mpsc::channel();
         let latest = Arc::new(Latest::default());
         let lookup = Self {
+            lrclib: None,
             providers: Default::default(),
             jobs,
             latest: latest.clone(),

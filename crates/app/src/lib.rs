@@ -5,6 +5,7 @@ mod app;
 mod cli;
 mod consts;
 mod event;
+mod http;
 mod logging;
 mod model;
 mod panic;

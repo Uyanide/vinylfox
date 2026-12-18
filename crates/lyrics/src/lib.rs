@@ -5,6 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod lrc;
+pub mod lrclib;
+mod matcher;
+pub use matcher::{automatic, queryable};
 #[cfg(test)]
 mod tests;
 
