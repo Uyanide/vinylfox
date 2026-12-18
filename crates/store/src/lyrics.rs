@@ -50,8 +50,10 @@ impl Pin {
     }
 }
 
+/// Stored tagged: SQL NULL in the column is the automatic choice, so no choice may
+/// serialize to JSON `null`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Choice {
     Pinned(Pin),
     Hidden,
@@ -219,6 +221,8 @@ mod tests {
         assert_eq!(cached(&db, b"k", FOUND_TTL - 1).unwrap(), Some(Cached::Found(pin.clone())));
         assert_eq!(cached(&db, b"k", FOUND_TTL).unwrap(), None);
         assert_eq!(load(&db, &track).unwrap().pin, Some(Choice::Pinned(pin)));
+        apply(&mut db, &track, Edit::Choose(Some(Choice::Hidden))).unwrap();
+        assert_eq!(load(&db, &track).unwrap().pin, Some(Choice::Hidden));
         cache(&mut db, b"k", None, 0).unwrap();
         assert_eq!(cached(&db, b"k", NOT_FOUND_TTL).unwrap(), None);
     }
