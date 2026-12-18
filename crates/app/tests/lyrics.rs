@@ -147,7 +147,6 @@ fn choose_adjust_restore_offline_and_reload() {
     let screen: String = frame.buffer.content.iter().map(|c| c.symbol()).collect();
     assert!(screen.contains("correct"));
     key(&mut ui, KeyCode::Down);
-    key(&mut ui, KeyCode::Down);
     key(&mut ui, KeyCode::Enter);
     let saved = save(wait(&mut ui));
     assert!(
@@ -158,17 +157,22 @@ fn choose_adjust_restore_offline_and_reload() {
     let offline = Chain::new(library.store(), vec![]);
     let restored = runtime.block_on(offline.run(&track, false, false, Cancellation::default()));
     assert_eq!(restored.settings.offset, 100);
-    assert_eq!(&*restored.timeline.unwrap().groups()[0].lines[0], "correct");
-    key(&mut ui, KeyCode::Char('y'));
-    let cleared = save(key(&mut ui, KeyCode::Enter));
+    assert_eq!(&*restored.timeline.as_ref().unwrap().groups()[0].lines[0], "correct");
+    let restore = |ui: &mut Ui, result: &lyrics::lookup::ResultSet| {
+        let current = View { lyric_state: Some((result, result.settings.offset)), ..view };
+        ui.key(KeyCode::Char('y').into(), &current, Instant::now());
+        save(ui.key(KeyCode::Enter.into(), &current, Instant::now()))
+    };
+    let cleared = restore(&mut ui, &restored);
     assert_eq!(cleared, Default::default());
     assert_eq!(run(false, false).status, Status::Found);
     assert_eq!(service.0.load(Ordering::Relaxed), before);
     assert_eq!(run(true, true).status, Status::Found);
     assert_eq!(service.0.load(Ordering::Relaxed), before + 1);
     key(&mut ui, KeyCode::Char('y'));
-    key(&mut ui, KeyCode::Down);
     save(key(&mut ui, KeyCode::Enter));
-    assert_eq!(run(true, false).status, Status::Hidden);
+    let hidden = run(true, false);
+    assert_eq!(hidden.status, Status::Hidden);
+    assert_eq!(restore(&mut ui, &hidden), Default::default());
     assert_eq!(service.0.load(Ordering::Relaxed), before + 1);
 }

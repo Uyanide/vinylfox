@@ -51,6 +51,7 @@ settings! {
     Accent: ui.accent,
     Spectrum: ui.spectrum,
     Online: lyrics.online,
+    Sources: lyrics.sources,
     Translation: ui.lyrics_translation,
     Level: log.level,
 }
@@ -66,7 +67,8 @@ pub enum Value {
     Index(u8),
     Toggle(bool),
     Level(LogLevel),
-    /// Roots as expanded paths, or separators.
+    AllSources,
+    /// Roots as expanded paths, separators or source IDs.
     List(Vec<String>),
 }
 
@@ -99,6 +101,7 @@ impl Setting {
             Self::Separators => Value::List(config.library.artist_separators.clone()),
             Self::Accent => Value::Index(config.ui.accent),
             Self::Translation => Value::Toggle(config.ui.lyrics_translation),
+            Self::Sources => config.lyrics.sources.clone().map_or(Value::AllSources, Value::List),
             Self::Online => Value::Toggle(config.lyrics.online),
             Self::Spectrum => Value::Toggle(config.ui.spectrum),
             Self::Level => Value::Level(config.log.level.unwrap_or(DEFAULT_LOG_LEVEL)),
@@ -130,8 +133,30 @@ impl Setting {
             }
             slot = table.get_mut(part).context("missing key")?;
         }
+        self.write_value(slot, value, &disk)?;
+        let text = doc.to_string();
+        let updated = parse(&text, path)?.config;
+        let target = if path.is_symlink() { path.canonicalize()? } else { path.to_owned() };
+        let parent =
+            target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        if let Ok(meta) = fs::metadata(&target) {
+            tmp.as_file().set_permissions(meta.permissions())?;
+        }
+        tmp.write_all(text.as_bytes())?;
+        tmp.persist(target)?;
+        self.take(config, updated);
+        Ok(())
+    }
+
+    fn write_value(self, slot: &mut Item, value: Value, disk: &Config) -> Result<()> {
         let old = slot.as_value_mut().context("expected value")?;
         let mut next = match value {
+            Value::AllSources => {
+                *slot = Item::None;
+                return Ok(());
+            }
             Value::Device(id) => id.as_deref().unwrap_or(SYSTEM).into(),
             Value::Mode(mode) => mode.as_str().into(),
             Value::Level(level) => level.as_str().into(),
@@ -143,7 +168,7 @@ impl Setting {
                 // List edits delete in place and append. Compare expanded roots to
                 // keep the user's spelling and the comments on surviving entries.
                 let mut keep = 0;
-                if let Value::List(previous) = self.read(&disk) {
+                if let Value::List(previous) = self.read(disk) {
                     for entry in previous.into_iter().take(array.len()) {
                         if items.get(keep) == Some(&entry) {
                             keep += 1;
@@ -173,19 +198,6 @@ impl Setting {
         };
         *next.decor_mut() = old.decor().clone();
         *old = next;
-        let text = doc.to_string();
-        let updated = parse(&text, path)?.config;
-        let target = if path.is_symlink() { path.canonicalize()? } else { path.to_owned() };
-        let parent =
-            target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        fs::create_dir_all(parent)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-        if let Ok(meta) = fs::metadata(&target) {
-            tmp.as_file().set_permissions(meta.permissions())?;
-        }
-        tmp.write_all(text.as_bytes())?;
-        tmp.persist(target)?;
-        self.take(config, updated);
         Ok(())
     }
 }

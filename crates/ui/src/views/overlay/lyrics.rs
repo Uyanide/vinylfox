@@ -10,7 +10,7 @@ use crate::views::{
     mouse::{Pane, Target, Targets},
     strings::{self, lyrics as s},
     text,
-    theme::Theme,
+    theme::{SPACING, Theme},
 };
 use lyrics::lookup::{self, Chain, Source, Status};
 use provider::{LyricAnswer, LyricCandidate, TrackInfo, TrackRef};
@@ -19,9 +19,29 @@ use std::sync::mpsc;
 use store::lyrics::{Choice, Edit, Pin};
 use tokio::{runtime::Handle, task::JoinHandle};
 
+const WINDOW_WIDTH: u16 = 76;
+const WINDOW_HEIGHT: u16 = 17;
+const HEADER_ROWS: u16 = 4;
+const BORDER_ROWS: u16 = 2;
 const PREVIEW_WIDTH: u16 = 60;
-const CHOICES: usize = 2;
-const HIDE: usize = 1;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Switch {
+    Restore,
+    Hide,
+}
+
+fn switches(view: &View) -> &'static [Switch] {
+    use Switch::*;
+    match view.lyric_state {
+        Some((result, _)) if result.status != Status::Preparing => match result.settings.pin {
+            None => &[Hide],
+            Some(Choice::Hidden) => &[Restore],
+            Some(Choice::Pinned(_)) => &[Restore, Hide],
+        },
+        _ => &[],
+    }
+}
 
 // Each operation owns its return channel. Closing the window or replacing
 // a query drops the receiver even if a reply is already in flight.
@@ -73,7 +93,7 @@ impl Group {
         self.note = match reply {
             Ok(Ok(rows)) => {
                 self.rows = rows;
-                self.rows.is_empty().then_some(strings::SEARCH_EMPTY)
+                self.rows.is_empty().then_some(s::NO_MATCH)
             }
             Ok(Err(err)) => {
                 tracing::warn!(%err,"lyric candidates unavailable");
@@ -112,20 +132,21 @@ pub struct Picker {
     input: Input,
     editing: bool,
     started: bool,
+    query: Option<String>,
     online: bool,
     note: Option<&'static str>,
     fetching: Option<Task<Option<Pin>>>,
-    pinned: bool,
+    switches: &'static [Switch],
 }
 
 impl Picker {
-    pub fn new(track: TrackRef, chain: Chain, runtime: Handle, online: bool) -> Self {
+    pub fn new(track: TrackRef, chain: Chain, runtime: Handle, view: &View) -> Self {
         let services = chain.sources.iter().filter(|s| s.search().is_some()).cloned().collect();
         Self {
             track,
             chain,
             runtime,
-            online,
+            online: view.config.lyrics.online,
             services,
             service: 0,
             groups: vec![],
@@ -133,9 +154,10 @@ impl Picker {
             input: Input::default(),
             editing: false,
             started: false,
+            query: None,
             fetching: None,
             note: None,
-            pinned: false,
+            switches: switches(view),
         }
     }
 
@@ -143,12 +165,13 @@ impl Picker {
         self.started = true;
         self.groups.clear();
         self.list = List::default();
-        for source in &self.chain.sources {
-            if let Source::Audio(p) = source
-                && p.id() == self.track.provider
-                && p.lyrics().is_some()
-                && (self.online || p.id() == store::LOCAL_PROVIDER)
-            {
+        self.query = None;
+        for (source, own) in self.chain.steps(&self.track, info) {
+            if !self.online && (!own || source.id() != store::LOCAL_PROVIDER) {
+                continue;
+            }
+            if own {
+                let Source::Audio(p) = source else { unreachable!() };
                 let (chain, p, id) = (self.chain.clone(), p.clone(), self.track.id.clone());
                 let task = Task::new(&self.runtime, async move {
                     let name = p.name();
@@ -172,10 +195,7 @@ impl Picker {
                         .collect())
                 });
                 self.groups.push(Group::new(source.clone(), task));
-            }
-        }
-        if self.online && lyrics::queryable(info) {
-            for source in &self.services {
+            } else {
                 let (s, info) = (source.clone(), info.clone());
                 let task = Task::new(&self.runtime, async move {
                     let list = s.search().unwrap().lookup(&info).await?;
@@ -194,6 +214,7 @@ impl Picker {
         }
         let Some(source) = self.services.get(self.service).cloned() else { return };
         self.started = true;
+        self.query = Some(query.clone());
         let s = source.clone();
         let task = Task::new(&self.runtime, async move {
             let list = s.search().unwrap().search(&query).await?;
@@ -248,28 +269,30 @@ impl Picker {
         self.note = None;
         match action {
             Action::LyricsSearch if !self.online => self.note = Some(s::OFFLINE),
-            Action::LyricsSearch if self.services.is_empty() => self.note = Some(s::FAILED),
+            Action::LyricsSearch if self.services.is_empty() => self.note = Some(s::NO_SEARCH),
             Action::LyricsSearch => self.editing = true,
-            Action::LyricsSource if !self.services.is_empty() => {
+            Action::LyricsSource if self.editing && self.services.len() > 1 => {
                 self.service = (self.service + 1) % self.services.len()
             }
-            Action::LyricsReload if self.pinned => self.note = Some(s::PINNED),
-            Action::LyricsReload => {
-                self.groups.clear();
-                self.started = false;
-                return Outcome::ReloadLyrics;
+            Action::LyricsReload if self.switches.is_empty() => return Outcome::Ignored,
+            Action::LyricsReload if self.switches.contains(&Switch::Restore) => {
+                self.note = Some(s::PINNED)
             }
+            Action::LyricsReload => return Outcome::ReloadLyrics,
             Action::Confirm if !self.editing => {
                 let at = self.list.selected();
-                if at < CHOICES {
-                    let pin = (at == HIDE).then_some(Choice::Hidden);
+                if let Some(switch) = self.switches.get(at) {
+                    let pin = match switch {
+                        Switch::Restore => None,
+                        Switch::Hide => Some(Choice::Hidden),
+                    };
                     return Outcome::Run(Command::Lyrics(self.track.clone(), Edit::Choose(pin)));
                 }
                 let Some((source, row)) = self
                     .groups
                     .iter()
                     .flat_map(|g| g.rows.iter().map(|r| (&g.source, r)))
-                    .nth(at - CHOICES)
+                    .nth(at - self.switches.len())
                 else {
                     return Outcome::Ignored;
                 };
@@ -285,7 +308,8 @@ impl Picker {
                 }));
             }
             _ => {
-                let count = CHOICES + self.groups.iter().map(|g| g.rows.len()).sum::<usize>();
+                let count =
+                    self.switches.len() + self.groups.iter().map(|g| g.rows.len()).sum::<usize>();
                 if !self.list.act(action, count, |_| true) {
                     return Outcome::Ignored;
                 }
@@ -302,8 +326,12 @@ impl Picker {
             return Outcome::Close;
         }
         let Some((result, _)) = view.lyric_state else { return Outcome::Close };
-        self.pinned = result.settings.pin.is_some();
-        let mut dirty = false;
+        let next = switches(view);
+        let mut dirty = self.switches != next;
+        if dirty {
+            self.switches = next;
+            self.list = List::default();
+        }
         if !self.started && result.status != Status::Preparing {
             if self.input.text().is_empty() && !self.editing {
                 self.input.paste(&s::seed(&result.info));
@@ -311,7 +339,7 @@ impl Picker {
             self.automatic(&result.info);
             dirty = true;
         }
-        let mut first = CHOICES;
+        let mut first = self.switches.len();
         for group in &mut self.groups {
             if group.receive() {
                 if self.list.selected() >= first {
@@ -344,85 +372,163 @@ impl Picker {
         targets: &mut Targets,
     ) {
         let keys = &view.config.keymap;
-        let hints = if self.editing {
-            vec![
-                Hint::new(input::fixed_key(input::SUBMIT_KEY), strings::SUBMIT_SEARCH),
-                Hint::new(input::fixed_key(input::LEAVE_KEY), strings::CANCEL),
-            ]
+        let Some((result, ms)) = view.lyric_state else { return };
+        let mut hints = Vec::new();
+        if self.editing {
+            hints.push(Hint::new(input::fixed_key(input::SUBMIT_KEY), strings::SUBMIT_SEARCH));
+            if self.services.len() > 1 {
+                hints.extend(Hint::of(
+                    keys,
+                    Action::LyricsSource,
+                    strings::action(Action::LyricsSource),
+                ));
+            }
+            hints.push(Hint::new(input::fixed_key(input::LEAVE_KEY), strings::CANCEL));
         } else {
-            [
-                Action::Confirm,
-                Action::LyricsSearch,
-                Action::LyricsSource,
-                Action::LyricsReload,
-                Action::LyricsClose,
-            ]
-            .into_iter()
-            .filter_map(|a| Hint::of(keys, a, strings::action(a)))
-            .collect()
+            if self.fetching.is_none() {
+                if !self.switches.is_empty() {
+                    let confirm =
+                        if self.list.selected() < self.switches.len() { s::ASSIGN } else { s::PIN };
+                    hints.extend(Hint::of(keys, Action::Confirm, confirm));
+                }
+                if self.online && !self.services.is_empty() {
+                    hints.extend(Hint::of(
+                        keys,
+                        Action::LyricsSearch,
+                        strings::action(Action::LyricsSearch),
+                    ));
+                }
+                if self.switches == [Switch::Hide] {
+                    let reload =
+                        if self.online { strings::action(Action::LyricsReload) } else { s::CLEAR };
+                    hints.extend(Hint::of(keys, Action::LyricsReload, reload));
+                }
+            }
+            hints.extend(Hint::of(keys, Action::LyricsClose, strings::CLOSE));
+        }
+        let area = area.inner(super::OVERLAY_MARGIN);
+        let width = area.width.min(WINDOW_WIDTH);
+        let suggest = self.query.is_none()
+            && !self.groups.is_empty()
+            && self.groups.iter().all(|g| g.note == Some(s::NO_MATCH))
+            && matches!(result.status, Status::Missing | Status::Offline);
+        let results = self.groups.iter().map(|g| g.rows.len().max(1)).sum::<usize>().max(1);
+        let body = if self.editing || self.fetching.is_some() {
+            2
+        } else {
+            self.switches.len() as u16
+                + SPACING
+                + 1
+                + u16::from(self.note.is_some())
+                + results.min(usize::from(WINDOW_HEIGHT)) as u16
         };
-        let mut inner = super::hinted_window(
+        let height = area.height.min(WINDOW_HEIGHT).min(BORDER_ROWS + HEADER_ROWS + SPACING + body);
+        let rect = Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + (area.height - height) / 2,
+            width,
+            height,
+        );
+        let mut inner = super::window::hinted(
             frame,
-            area,
+            rect,
             strings::action(Action::Lyrics),
             hints.into_iter(),
             theme,
             targets,
         );
-        let Some((result, ms)) = view.lyric_state else { return };
+        let info = view.details.and_then(|d| d.info.as_ref()).unwrap_or(&result.info);
         let name = self
             .chain
             .sources
             .iter()
             .find(|s| Some(s.id()) == result.source.as_deref())
             .map(Source::name);
-        let header = s::status(result, ms, name);
-        inner = super::top_line(frame, inner, Line::styled(header, theme.text()));
-        if self.editing {
-            inner =
-                super::top_line(frame, inner, self.input.line(s::PROMPT, true, inner.width, theme));
+        let mut line = |value: String, style| {
+            if inner.height > 0 {
+                frame.render_widget(
+                    Line::styled(text::fit(&value, inner.width), style),
+                    Rect { height: 1, ..inner },
+                );
+                inner.y += 1;
+                inner.height -= 1;
+            }
+        };
+        line(s::track(info), theme.title());
+        for field in s::status(result, ms, name) {
+            line(field, theme.text());
         }
-        let mut notes = Vec::new();
-        if let Some(note) = self.note {
-            notes.push(note.to_owned());
+        line(String::new(), theme.text());
+        if self.editing {
+            line(s::search(self.services[self.service].name()), theme.heading());
+            frame.render_widget(
+                self.input.line(s::PROMPT, true, inner.width, theme),
+                Rect { height: 1, ..inner },
+            );
+            return;
         }
         if self.fetching.is_some() {
-            notes.push(strings::LOADING.into());
+            line(s::FETCH.into(), theme.detail());
+            return;
         }
-        if !self.online {
-            notes.push(s::OFFLINE.into());
-        } else if let Some(service) = self.services.get(self.service) {
-            notes.push(service.name().into());
+        if let Some(note) = self.note {
+            line(note.into(), theme.text());
         }
-        for g in &self.groups {
-            if let Some(note) = g.note {
-                notes.push(s::service(g.source.name(), note));
-            }
-        }
-        inner = super::top_line(
-            frame,
-            inner,
-            Line::styled(notes.join(strings::SEPARATOR), theme.detail()),
-        );
-        let rows: Vec<_> = [s::AUTO, s::HIDE]
-            .into_iter()
-            .chain(self.groups.iter().flat_map(|g| g.rows.iter().map(|r| r.label.as_str())))
-            .collect();
-        let range = self.list.window(rows.len(), inner.height.into());
-        if !self.editing {
-            targets.add(inner, Target::Pane(Pane::Lyrics));
-        }
-        for (y, at) in (inner.y..inner.bottom()).zip(range) {
-            let rect = Rect { y, height: 1, ..inner };
-            if !self.editing {
-                targets.add(rect, Target::Row(Pane::Lyrics, at));
-            }
-            let style = if at == self.list.selected() && !self.editing {
-                theme.selected()
-            } else {
-                theme.text()
+        targets.add(inner, Target::Pane(Pane::Lyrics));
+        let labels = self
+            .groups
+            .iter()
+            .flat_map(|g| g.rows.iter().map(|r| r.label.as_str()))
+            .collect::<Vec<_>>();
+        let count = self.switches.len() + labels.len();
+        let range = self.list.window(count, usize::from(inner.height.saturating_sub(1 + SPACING)));
+        let mut row = |area: Rect, at: usize, label: &str| {
+            targets.add(area, Target::Row(Pane::Lyrics, at));
+            let style = if at == self.list.selected() { theme.selected() } else { theme.text() };
+            frame.render_widget(Line::styled(text::fit(label, area.width), style), area);
+        };
+        let mut y = inner.y;
+        for at in range.clone().take_while(|&i| i < self.switches.len()) {
+            let label = match self.switches[at] {
+                Switch::Restore => s::RESTORE,
+                Switch::Hide => s::HIDE,
             };
-            frame.render_widget(Line::styled(text::fit(rows[at], inner.width), style), rect);
+            row(Rect { y, height: 1, ..inner }, at, label);
+            y += 1;
+        }
+        if y != inner.y {
+            y += SPACING;
+        }
+        let header = self.query.as_deref().map(s::query).unwrap_or_else(|| s::LOOKUP.into());
+        let header_area = Rect { y, height: 1, ..inner };
+        y += 1;
+        for at in range.filter(|&i| i >= self.switches.len()) {
+            row(Rect { y, height: 1, ..inner }, at, labels[at - self.switches.len()]);
+            y += 1;
+        }
+        frame.render_widget(
+            Line::styled(text::fit(&header, inner.width), theme.heading()),
+            header_area,
+        );
+        if suggest {
+            let tip = if self.online && !self.services.is_empty() {
+                s::TRY_SEARCH
+            } else if self.groups.iter().any(|g| g.source.id() == store::LOCAL_PROVIDER) {
+                s::TRY_LOCAL
+            } else {
+                s::NO_MATCH
+            };
+            frame.render_widget(Line::styled(tip, theme.detail()), Rect { y, height: 1, ..inner });
+            return;
+        }
+        let notes =
+            self.groups.iter().filter_map(|g| g.note.map(|n| s::service(g.source.name(), n)));
+        let empty = (self.started && self.groups.is_empty()).then(|| s::NO_SOURCES.to_owned());
+        for (y, note) in (y..inner.bottom()).zip(notes.chain(empty)) {
+            frame.render_widget(
+                Line::styled(text::fit(&note, inner.width), theme.detail()),
+                Rect { y, height: 1, ..inner },
+            );
         }
     }
 }

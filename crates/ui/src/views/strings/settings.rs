@@ -3,6 +3,13 @@ use config::{REPLAYGAIN_DB_RANGE, ReplayGainMode, Setting, Value};
 pub const CATEGORIES: [&str; 5] = ["播放", "曲库", "界面", "日志", "歌词"];
 pub const PENDING: &str = "重启后生效";
 pub const LIVE: &str = "即时生效";
+pub const ENABLE: &str = "启用";
+pub const DISABLE: &str = "停用";
+pub const EARLIER: &str = "上移";
+pub const LATER: &str = "下移";
+pub fn source(id: &str, enabled: bool) -> String {
+    if enabled { format!("[+]  {id}") } else { format!("[ ]  {id}") }
+}
 pub const EDIT: &str = "编辑";
 pub const SWITCH: &str = "切换";
 pub const ADJUST: &str = "调整";
@@ -25,6 +32,10 @@ pub fn info(key: Setting) -> (&'static str, &'static str) {
         }
         Accent => ("强调色", "选择终端调色板中用于突出显示的颜色。"),
         Translation => ("歌词翻译", "在原文下显示单独提供的译文。"),
+        Sources => (
+            "歌词来源",
+            "按顺序尝试已启用的来源。停用后跳过该来源的缓存和搜索，保留手动固定的歌词。",
+        ),
         Online => ("在线歌词", "开启后会向歌词服务发送曲目标签和时长。关闭后仍可使用缓存。"),
         Spectrum => ("频谱", "在播放页显示实时频谱。关闭可减少终端重绘。"),
         Level => ("日志级别", "记录所选级别及更严重的事件。"),
@@ -50,6 +61,7 @@ pub fn value(key: Setting, v: &Value) -> String {
         Value::Index(n) => n.to_string(),
         Value::Toggle(true) => "开启".into(),
         Value::Toggle(false) => "关闭".into(),
+        Value::AllSources => unreachable!("settings expands registered sources before display"),
         Value::List(items) if items.is_empty() => "无".into(),
         Value::List(items) => items.iter().map(|s| entry(key, s)).collect::<Vec<_>>().join("  "),
     }

@@ -212,7 +212,7 @@ fn event_loop(
         let now = Instant::now();
         commands.dispatch(session, store, tx, now);
         dirty |= model.rows.retry_due(now);
-        model.lyrics.online(config.lyrics.online);
+        model.lyrics.configure(&config.lyrics);
         model.refresh(session, lookup, tx, now);
         model.position = session.player().position();
         dirty |= model.lyrics.tick(model.position, commands);

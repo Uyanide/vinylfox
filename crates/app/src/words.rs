@@ -17,6 +17,7 @@ pub struct Lyrics {
     cancel: Cancellation,
     pending: bool,
     online: bool,
+    sources: Option<Vec<String>>,
     reload: bool,
     result: ResultSet,
     current: Option<usize>,
@@ -51,9 +52,10 @@ impl Lyrics {
         self.result.status = Status::Preparing;
     }
 
-    pub fn online(&mut self, online: bool) {
-        if self.online != online {
-            self.online = online;
+    pub fn configure(&mut self, config: &config::LyricsConfig) {
+        if self.online != config.online || self.sources != config.sources {
+            self.online = config.online;
+            self.sources.clone_from(&config.sources);
             self.request();
         }
     }
@@ -80,7 +82,8 @@ impl Lyrics {
             return;
         }
         let Some(track) = self.track.clone() else { return };
-        let Some(chain) = lookup.lyrics.clone() else { return };
+        let Some(chain) = &lookup.lyrics else { return };
+        let chain = chain.configured(self.sources.as_deref());
         let seq = self.seq;
         let tx = tx.clone();
         let online = self.online;

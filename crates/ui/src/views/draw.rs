@@ -31,7 +31,16 @@ impl Ui {
                 chrome::play(frame, area, &view.config.keymap, self.theme, &mut self.targets);
             let block = Block { now: &playing, keys: Some(&view.config.keymap), theme: self.theme };
             let spectrum = self.spectrum.is_some() && playing.playback;
-            let areas = play::layout(page_area, spectrum, view.lyrics.is_some(), |w| block.rows(w));
+            let empty = view.lyric_state.and_then(|(r, _)| strings::lyrics::empty(r.status));
+            let areas =
+                play::layout(page_area, spectrum, view.lyrics.is_some() || empty.is_some(), |w| {
+                    block.rows(w)
+                });
+            if view.lyrics.is_none()
+                && let (Some(rect), Some(message)) = (areas.lyrics, empty)
+            {
+                words::placeholder(frame, rect, message, self.theme);
+            }
             block.draw(frame, areas.block, &mut self.targets);
             words::draw(
                 frame,
@@ -65,7 +74,7 @@ impl Ui {
                 let inner = chrome::card(frame, card, self.theme);
                 let block = Block { now: &playing, keys: None, theme: self.theme };
                 let inner = inner.inner(Margin::new(CONTENT_INSET, 0));
-                let areas = play::card(inner, |w| block.rows(w));
+                let areas = play::card(inner, view.lyrics.is_some(), |w| block.rows(w));
                 block.draw(frame, areas.block, &mut self.targets);
                 words::draw(
                     frame,
@@ -166,7 +175,8 @@ impl Ui {
         }
         match &mut self.overlay {
             Some(Overlay::Lyrics(picker)) => {
-                picker.draw(frame, page_area, view, self.theme, &mut self.targets)
+                frame.render_widget(ratatui::widgets::Clear, area);
+                picker.draw(frame, area, view, self.theme, &mut self.targets)
             }
             Some(Overlay::Settings(settings)) => {
                 let (config, startup) = (view.config, &self.startup);
@@ -216,7 +226,6 @@ impl Bars {
         }
         self.shown = true;
         let Some(analysis) = &mut self.analysis else {
-            bars::draw(frame, area, &vec![0.0; bars::count(area.width)], &[], theme);
             return;
         };
         let heard = engine.map(|engine| {

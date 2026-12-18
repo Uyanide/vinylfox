@@ -26,7 +26,7 @@ const GROUPS: &[&[Setting]] = &[
     &[Roots, Separators],
     &[Accent, Spectrum, Translation],
     &[Level],
-    &[Online],
+    &[Online, Sources],
 ];
 
 /// What one press of an adjust key adds to or takes from a gain, in dB.
@@ -40,6 +40,7 @@ pub fn startup(config: &Config) -> Vec<(Setting, Value)> {
 #[derive(Default)]
 pub struct Settings {
     log_override: Option<&'static str>,
+    sources: Vec<String>,
     category: List,
     /// The cursor among the chosen category's settings; edits keep it.
     row: List,
@@ -67,12 +68,26 @@ struct Editor {
 
 enum Draft {
     /// One of `items`, saved on confirmation.
-    Pick { items: Vec<Value>, cursor: List },
+    Sources {
+        items: Vec<(String, bool)>,
+        cursor: List,
+    },
+    Pick {
+        items: Vec<Value>,
+        cursor: List,
+    },
     /// A number typed in, saved on submission.
-    Number { input: Input, kind: Number },
+    Number {
+        input: Input,
+        kind: Number,
+    },
     /// The whole list, saved on confirmation so that an edit rebuilds once; `adding` holds
     /// an entry while it is typed.
-    List { items: Vec<String>, cursor: List, adding: Option<Input> },
+    List {
+        items: Vec<String>,
+        cursor: List,
+        adding: Option<Input>,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -82,9 +97,16 @@ enum Number {
 }
 
 impl Settings {
-    pub fn new(log_override: Option<&'static str>) -> Self {
-        Self { log_override, ..Default::default() }
+    pub fn new(log_override: Option<&'static str>, sources: Vec<String>) -> Self {
+        Self { log_override, sources, ..Default::default() }
     }
+    fn displayed(&self, key: Setting, config: &Config) -> Value {
+        match key.read(config) {
+            Value::AllSources => Value::List(self.sources.clone()),
+            value => value,
+        }
+    }
+
     fn selected(&self) -> Setting {
         GROUPS[self.category.selected()][self.row.selected()]
     }
@@ -163,6 +185,7 @@ impl Settings {
         let cursor = match (&mut self.focus, pane) {
             (Focus::Edit(editor), pane) => match (&mut editor.draft, pane) {
                 (Draft::Pick { cursor, .. }, Pane::SettingPick)
+                | (Draft::Sources { cursor, .. }, Pane::SettingList)
                 | (Draft::List { cursor, adding: None, .. }, Pane::SettingList) => cursor,
                 _ => return,
             },
@@ -234,6 +257,21 @@ impl Settings {
                 self.waiting = true;
                 return Outcome::ListDevices;
             }
+            Value::AllSources | Value::List(_) if setting == Sources => {
+                let enabled = config.lyrics.sources.as_ref().unwrap_or(&self.sources);
+                let items = enabled
+                    .iter()
+                    .map(|id| (id.clone(), true))
+                    .chain(
+                        self.sources
+                            .iter()
+                            .filter(|id| !enabled.contains(id))
+                            .map(|id| (id.clone(), false)),
+                    )
+                    .collect();
+                Draft::Sources { items, cursor: List::default() }
+            }
+            Value::AllSources => unreachable!(),
             Value::List(items) => Draft::List { items, cursor: List::default(), adding: None },
             Value::Gain(db) => number(Number::Gain, &db.to_string()),
             Value::Index(index) => number(Number::Index, &index.to_string()),
@@ -259,6 +297,13 @@ impl Settings {
         let mut add = |action, label| hints.extend(Hint::of(&config.keymap, action, label));
         match &self.focus {
             Focus::Edit(editor) => match &editor.draft {
+                Draft::Sources { .. } => {
+                    add(Action::SettingsAdd, s::ENABLE);
+                    add(Action::SettingsDelete, s::DISABLE);
+                    add(Action::Decrease, s::EARLIER);
+                    add(Action::Increase, s::LATER);
+                    add(Action::Confirm, strings::SAVE);
+                }
                 Draft::Number { .. } => hints.push(submit(strings::SAVE)),
                 Draft::List { adding: Some(_), .. } => {
                     hints.push(submit(strings::action(Action::SettingsAdd)));
@@ -330,7 +375,7 @@ impl Settings {
         let rows = group.len().min(usize::from(right.height));
         for (row, i) in self.row.window(group.len(), rows).enumerate() {
             let key = group[i];
-            let v = key.read(config);
+            let v = self.displayed(key, config);
             let pending = startup.iter().any(|(k, old)| *k == key && *old != v);
             let on_cursor = key == selected && in_rows;
             let style = if on_cursor { theme.selected() } else { theme.text() };
@@ -386,7 +431,7 @@ impl Settings {
             lines.push(Line::styled(range, theme.detail()));
         }
         lines.push(Line::styled(
-            s::default_value(selected, &selected.read(&Config::default())),
+            s::default_value(selected, &self.displayed(selected, &Config::default())),
             theme.detail(),
         ));
         frame.render_widget(
@@ -401,7 +446,7 @@ impl Editor {
     fn input(&mut self) -> Option<&mut Input> {
         match &mut self.draft {
             Draft::Number { input, .. } | Draft::List { adding: Some(input), .. } => Some(input),
-            Draft::Pick { .. } | Draft::List { adding: None, .. } => None,
+            Draft::Sources { .. } | Draft::Pick { .. } | Draft::List { adding: None, .. } => None,
         }
     }
 
@@ -423,13 +468,44 @@ impl Editor {
                     Err(refused) => self.error = Some(refused.to_owned()),
                 }
             }
-            Draft::Pick { .. } => return Outcome::Ignored,
+            Draft::Sources { .. } | Draft::Pick { .. } => return Outcome::Ignored,
         }
         Outcome::Redraw
     }
 
     fn act(&mut self, action: Action, setting: Setting) -> Outcome {
         match &mut self.draft {
+            Draft::Sources { items, cursor } => {
+                let at = cursor.selected();
+                match action {
+                    Action::Confirm => {
+                        return Outcome::Save(
+                            setting,
+                            Value::List(
+                                items
+                                    .iter()
+                                    .filter(|(_, on)| *on)
+                                    .map(|(id, _)| id.clone())
+                                    .collect(),
+                            ),
+                        );
+                    }
+                    Action::SettingsAdd | Action::SettingsDelete if at < items.len() => {
+                        items[at].1 = action == Action::SettingsAdd
+                    }
+                    Action::Decrease if at > 0 => {
+                        items.swap(at, at - 1);
+                        cursor.select(at - 1);
+                    }
+                    Action::Increase if at + 1 < items.len() => {
+                        items.swap(at, at + 1);
+                        cursor.select(at + 1);
+                    }
+                    _ => {
+                        cursor.act(action, items.len(), |_| true);
+                    }
+                }
+            }
             Draft::List { items, cursor, adding } if adding.is_none() => match action {
                 Action::Confirm => return Outcome::Save(setting, Value::List(items.clone())),
                 Action::SettingsAdd => *adding = Some(Input::default()),
@@ -464,7 +540,7 @@ impl Editor {
     ) {
         let pane = match self.draft {
             Draft::Pick { .. } => Some(Pane::SettingPick),
-            Draft::List { adding: None, .. } => Some(Pane::SettingList),
+            Draft::Sources { .. } | Draft::List { adding: None, .. } => Some(Pane::SettingList),
             _ => None,
         };
         if let Some(pane) = pane {
@@ -490,6 +566,9 @@ impl Editor {
             line(Line::styled(error.as_str(), theme.attention()));
         }
         let (labels, cursor): (Vec<String>, &mut List) = match &mut self.draft {
+            Draft::Sources { items, cursor } => {
+                (items.iter().map(|(id, on)| s::source(id, *on)).collect(), cursor)
+            }
             Draft::Pick { items, cursor } => {
                 (items.iter().map(|value| choice(key, value, devices)).collect(), cursor)
             }
@@ -554,7 +633,7 @@ fn stepped(setting: Setting, value: Value, up: bool) -> Option<Value> {
             choices[next % choices.len()].clone()
         }
         // Devices need a listing, lists their draft.
-        Value::Device(_) | Value::List(_) => return None,
+        Value::AllSources | Value::Device(_) | Value::List(_) => return None,
     })
 }
 
@@ -622,6 +701,20 @@ mod tests {
         })
         .unwrap();
         targets
+    }
+
+    #[test]
+    fn source_edit_keeps_enabled_ids_in_priority_order() {
+        let mut settings = at(Sources);
+        settings.sources = vec!["a".into(), "b".into(), "c".into()];
+        let config = Config::default();
+        for action in [Action::Confirm, Action::Increase, Action::Down, Action::SettingsDelete] {
+            settings.act(action, &config);
+        }
+        assert_eq!(
+            settings.act(Action::Confirm, &config),
+            Outcome::Save(Sources, Value::List(vec!["b".into(), "a".into()]))
+        );
     }
 
     #[test]

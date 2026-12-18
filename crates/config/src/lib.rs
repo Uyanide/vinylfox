@@ -32,11 +32,13 @@ pub struct Config {
 #[serde(default)]
 pub struct LyricsConfig {
     pub online: bool,
+    /// Enabled IDs in priority order. Omission follows the registry, including new sources.
+    pub sources: Option<Vec<String>>,
 }
 
 impl Default for LyricsConfig {
     fn default() -> Self {
-        Self { online: true }
+        Self { online: true, sources: None }
     }
 }
 
@@ -225,6 +227,16 @@ pub fn parse(src: &str, file: &Path) -> Result<Loaded> {
             _ => anyhow!("{shown}:{line}: key `{path}`: {}", inner.message()),
         }
     })?;
+    if let Some(ids) = &config.lyrics.sources {
+        for (i, id) in ids.iter().enumerate() {
+            anyhow::ensure!(
+                !id.is_empty()
+                    && !id.chars().any(|c| c.is_whitespace() || c.is_control())
+                    && !ids[..i].contains(id),
+                "{shown}: invalid or duplicate lyrics.sources entry {id:?}"
+            );
+        }
+    }
     config.keymap = Keymap::build(&config.keybindings).map_err(|conflict| {
         let line = src[..conflict.span.start].matches('\n').count() + 1;
         let [first, second] = conflict.actions.map(|action| action.config_key());

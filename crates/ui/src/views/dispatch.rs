@@ -79,7 +79,10 @@ impl Ui {
             }
             overlay::Outcome::Redraw => Outcome::Redraw,
             overlay::Outcome::Save(setting, value) => Outcome::Save(setting, value),
-            overlay::Outcome::ReloadLyrics => Outcome::ReloadLyrics,
+            overlay::Outcome::ReloadLyrics => {
+                self.overlay = None;
+                Outcome::ReloadLyrics
+            }
             overlay::Outcome::ListDevices => Outcome::ListDevices,
             overlay::Outcome::Ignored => Outcome::Ignored,
             overlay::Outcome::Run(command) => {
@@ -150,7 +153,12 @@ impl Ui {
             Action::PageLocal => self.show(Page::Local),
             Action::Quit => Outcome::Quit,
             Action::Settings => {
-                self.open(Overlay::Settings(settings::Settings::new(self.log_override)))
+                let sources = self
+                    .lyric_services
+                    .as_ref()
+                    .map(|(chain, _)| chain.sources.iter().map(|s| s.id().to_owned()).collect())
+                    .unwrap_or_default();
+                self.open(Overlay::Settings(settings::Settings::new(self.log_override, sources)))
             }
             Action::Help => self
                 .open(Overlay::Help(Help::new(view.config_file, self.search.multiple_sources()))),
@@ -175,9 +183,9 @@ impl Ui {
                     };
                     let picker = overlay::Picker::new(
                         pick.track.clone(),
-                        chain.clone(),
+                        chain.configured(view.config.lyrics.sources.as_deref()),
                         handle.clone(),
-                        view.config.lyrics.online,
+                        view,
                     );
                     return self.open(Overlay::Lyrics(Box::new(picker)));
                 }

@@ -1,4 +1,4 @@
-//! Automatic lookup in registration order. A lookup owns its cache writes.
+//! Automatic lookup in source priority order. A lookup owns its cache writes.
 
 use crate::{Timeline, matcher, timeline};
 use provider::{LyricAnswer, LyricCandidate, LyricsSearch, Provider, TrackInfo, TrackRef};
@@ -151,6 +151,30 @@ impl Chain {
         Self { sources, store, local: Arc::new(Semaphore::new(1)) }
     }
 
+    pub fn configured(&self, ids: Option<&[String]>) -> Self {
+        let Some(ids) = ids else { return self.clone() };
+        let sources = ids
+            .iter()
+            .filter_map(|id| self.sources.iter().find(|s| s.id() == id))
+            .cloned()
+            .collect();
+        Self { sources, local: self.local.clone(), store: self.store.clone() }
+    }
+
+    pub fn steps<'a>(
+        &'a self,
+        track: &TrackRef,
+        info: &TrackInfo,
+    ) -> impl Iterator<Item = (&'a Source, bool)> + 'a {
+        let queryable = crate::queryable(info);
+        let provider = track.provider.clone();
+        self.sources.iter().flat_map(move |s| {
+            let own = s.id() == provider && matches!(s, Source::Audio(p) if p.lyrics().is_some());
+            let search = queryable && s.search().is_some();
+            own.then_some((s, true)).into_iter().chain(search.then_some((s, false)))
+        })
+    }
+
     pub async fn own(
         &self,
         provider: Arc<dyn Provider>,
@@ -227,19 +251,25 @@ impl Chain {
         ready(&result.info, result.settings.offset);
         let mut failed = false;
         let mut offline = false;
-        let own = self
-            .sources
-            .iter()
-            .filter(|s| {
-                s.id() == track.provider && matches!(s,Source::Audio(p) if p.lyrics().is_some())
-            })
-            .map(|s| (s, true));
-        let searches = self
-            .sources
-            .iter()
-            .filter(|s| s.search().is_some() && crate::queryable(&result.info))
-            .map(|s| (s, false));
-        let steps: Vec<_> = own.chain(searches).collect();
+        let steps: Vec<_> = self.steps(track, &result.info).collect();
+        // Clear all matching requests before the first hit can short-circuit lookup.
+        if reload {
+            let keys: Vec<_> = steps
+                .iter()
+                .filter(|(s, own)| !own || s.id() != store::LOCAL_PROVIDER)
+                .map(|(s, own)| key(s.id(), track, &result.info, *own))
+                .collect();
+            let (tx, rx) = oneshot::channel();
+            let _ = self.store.submit(move |conn| {
+                let _ = tx.send(keys.iter().try_for_each(|k| db::forget(conn, k)));
+            });
+            let cleared = rx.await;
+            if !matches!(cleared, Ok(Ok(()))) {
+                tracing::warn!(?cleared, "cannot clear lyric cache");
+                result.status = Status::Failed;
+                return result;
+            }
+        }
         for (source, own) in steps {
             if !cancel.active() {
                 break;
@@ -415,6 +445,44 @@ mod tests {
             chain.run(&track, false, false, Cancellation::default()).await.status,
             Status::Offline
         );
+        store.close();
+    }
+
+    #[tokio::test]
+    async fn source_priority_and_reload_apply_before_cache_hits() {
+        let conn = store::fixture::library(&[]);
+        conn.execute("UPDATE tracks SET title='song'", []).unwrap();
+        let store = store::Store::spawn(conn).unwrap();
+        let fake = Arc::new(Fake::default());
+        let chain = Chain::new(
+            store.handle(),
+            vec![
+                Source::Audio(fake.clone()),
+                Source::Service { id: "other", name: "Other", search: fake.clone() },
+            ],
+        );
+        let track = store::refs::local(1);
+        let preferred = chain.configured(Some(&["other".into(), "local".into()]));
+        fake.local.store(true, Ordering::Relaxed);
+        assert_eq!(
+            preferred.run(&track, true, false, Cancellation::default()).await.source.as_deref(),
+            Some("other")
+        );
+        let disabled = chain.configured(Some(&[]));
+        assert_eq!(
+            disabled.run(&track, true, false, Cancellation::default()).await.status,
+            Status::Missing
+        );
+        assert_eq!(
+            chain.run(&track, true, true, Cancellation::default()).await.source.as_deref(),
+            Some("local")
+        );
+        let remote = chain.configured(Some(&["other".into()]));
+        assert_eq!(
+            remote.run(&track, false, false, Cancellation::default()).await.status,
+            Status::Offline
+        );
+        assert_eq!(fake.calls.load(Ordering::Relaxed), 1);
         store.close();
     }
 
