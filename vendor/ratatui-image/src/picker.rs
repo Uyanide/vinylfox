@@ -518,7 +518,7 @@ fn interpret_parser_responses(
     }
 
     if let (Some(size), Some(scale)) = (font_size.as_mut(), scale) {
-        let scaled = |n: u16| (f64::from(n) * scale).round() as u16;
+        let scaled = |n: u16| ((f64::from(n) * scale).round() as u16).max(1);
         *size = FontSize::new(scaled(size.width), scaled(size.height));
     }
 
