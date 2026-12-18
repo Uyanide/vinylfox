@@ -157,10 +157,20 @@ mod tests {
         thread,
     };
 
+    /// A client for the plain-HTTP test server; building one still needs a crypto provider.
+    fn client(timeout: Option<Duration>) -> Client {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut builder = Client::builder().no_proxy();
+        if let Some(timeout) = timeout {
+            builder = builder.timeout(timeout);
+        }
+        builder.build().unwrap()
+    }
+
     fn serve(replies: Vec<(u16, String)>) -> (Lrclib, thread::JoinHandle<Vec<String>>) {
         let socket = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", socket.local_addr().unwrap());
-        let client = Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
+        let client = client(Some(Duration::from_secs(3)));
         let worker = thread::spawn(move || {
             let mut requests = Vec::new();
             for (status, body) in replies {
@@ -227,7 +237,7 @@ mod tests {
     async fn cancellation_drops_a_stalled_request() {
         let socket = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", socket.local_addr().unwrap());
-        let source = Lrclib { client: Client::builder().no_proxy().build().unwrap(), base };
+        let source = Lrclib { client: client(None), base };
         let (tx, rx) = tokio::sync::oneshot::channel();
         let worker = thread::spawn(move || {
             let (stream, _) = socket.accept().unwrap();

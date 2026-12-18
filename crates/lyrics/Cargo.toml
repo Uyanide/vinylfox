@@ -25,3 +25,4 @@ tokio.workspace = true
 
 [dev-dependencies]
 store = { workspace = true, features = ["test-support"] }
+rustls.workspace = true

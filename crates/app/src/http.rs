@@ -5,6 +5,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn client() -> reqwest::Result<reqwest::Client> {
+    // reqwest is built without a crypto provider and panics on build without a process default.
+    // An error means a default is already installed, which serves as well.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
         .user_agent(format!("{APP_NAME}/{} ({REPOSITORY})", env!("CARGO_PKG_VERSION")))
         .https_only(true)
