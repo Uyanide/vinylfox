@@ -1,6 +1,6 @@
 name: Test pack
 
-# Builds the player and its test audio per platform for manual listening checks.
+# Builds the player, the app and their test audio per platform for manual checks.
 on:
   workflow_dispatch:
 
@@ -14,13 +14,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install ffmpeg
+      - name: Install ffmpeg and metaflac
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          sudo apt-get install -y ffmpeg flac
 
       - name: Generate audio
-        run: crates/engine/tests/manual-audio.sh audio
+        run: |
+          crates/engine/tests/manual-audio.sh audio
+          crates/app/tests/manual-music.sh audio/music
 
       - uses: actions/upload-artifact@v7
         with:
@@ -51,8 +53,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build player
-        run: cargo build --release --locked --workspace --example play
+      - name: Build player and app
+        run: cargo build --release --locked --workspace --bins --example play
 
       - uses: actions/download-artifact@v8
         with:
@@ -62,11 +64,15 @@ jobs:
       - name: Assemble pack
         shell: bash
         run: |
-          bin=play
-          if [ "$RUNNER_OS" = Windows ]; then bin=play.exe; fi
-          cp "target/release/examples/$bin" pack/
+          exe=
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          app=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[].targets[] | select(.kind == ["bin"]) | .name')
+          cp "target/release/examples/play$exe" "target/release/$app$exe" pack/
           cp crates/engine/tests/MANUAL.md pack/MANUAL.md
           cp crates/engine/tests/PACK.md pack/README.md
+          mkdir pack/app
+          cp crates/app/tests/*.md pack/app/
           ls -l pack pack/audio
 
       - uses: actions/upload-artifact@v7
