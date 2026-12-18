@@ -231,8 +231,20 @@ impl Bars {
             self.heard.as_slice()
         });
         analysis.update(heard, bars::count(area.width), now);
+        // Paused or stopped with every bar down is idle; silence while playing keeps the floor.
+        if engine.is_none() && analysis.is_still() {
+            return;
+        }
         let peaks: Vec<f32> = analysis.peaks().collect();
         let levels: Vec<f32> = analysis.levels().collect();
         bars::draw(frame, area, &levels, &peaks, theme);
     }
+}
+
+#[test]
+fn settled_bars_without_playback_draw_no_floor() {
+    let mut bars = Bars { analysis: Some(Spectrum::new(48_000)), heard: Vec::new(), shown: false };
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(5, 3)).unwrap();
+    let frame = term.draw(|f| bars.draw(f, f.area(), None, Instant::now(), Theme::new(5))).unwrap();
+    assert!(frame.buffer.content.iter().all(|cell| cell.symbol() == " "));
 }

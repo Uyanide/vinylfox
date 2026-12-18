@@ -54,9 +54,6 @@ pub fn draw(frame: &mut Frame, area: Rect, levels: &[f32], peaks: &[f32], theme:
             Some((cell, glyph))
         })
         .collect();
-    if eighths.iter().all(|&level| level == 0) && marks.iter().all(Option::is_none) {
-        return;
-    }
     let gap = " ".repeat(usize::from(BAR_GAP));
     for row in 0..area.height {
         // Eighths below this row, counted from the bottom.
@@ -93,11 +90,6 @@ mod tests {
         terminal.draw(|frame| draw(frame, frame.area(), levels, peaks, Theme::new(4))).unwrap();
         let buffer = terminal.backend().buffer();
         (0..3).map(|y| (0..5).map(|x| buffer[(x, y)].symbol()).collect::<String>()).collect()
-    }
-
-    #[test]
-    fn idle_spectrum_is_blank() {
-        assert_eq!(render(&[0.0, 0.0], &[]), ["     "; 3]);
     }
 
     #[test]
