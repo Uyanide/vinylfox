@@ -548,7 +548,7 @@ fn interpret_parser_responses(
 
 fn query_with_timeout(
     is_tmux: bool,
-    mut options: QueryStdioOptions,
+    options: QueryStdioOptions,
 ) -> Result<(Option<ProtocolType>, Option<FontSize>, Vec<Capability>)> {
     // Send several control sequences at once:
     // `_Gi=...`: Kitty graphics support.
@@ -561,6 +561,7 @@ fn query_with_timeout(
 
     #[cfg(not(windows))]
     {
+        let mut options = options;
         let stdio = options.stdio.take();
         let (stdin, stdout) = stdio
             .as_ref()
