@@ -116,7 +116,7 @@ impl Input {
     }
 
     pub fn key(&mut self, key: Key) -> Outcome {
-        if let (KeyCode::Char(c), true) = (key.code(), key.is_plain()) {
+        if let Some(c) = key.typed() {
             self.text.insert(self.cursor, c);
             self.cursor += c.len_utf8();
             return Outcome::Changed;

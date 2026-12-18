@@ -41,6 +41,14 @@ impl Key {
     pub fn from_event(event: KeyEvent) -> Option<Self> {
         let mut mods =
             event.modifiers & (KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT);
+        if let KeyCode::Char(c) = event.code
+            && mods - KeyModifiers::SHIFT == KeyModifiers::CONTROL | KeyModifiers::ALT
+            && !(c.is_ascii_alphanumeric() || c == ' ')
+        {
+            // Windows reports AltGr as ctrl+alt with the composed character (`@` on a German
+            // `Q`); a ctrl+alt chord reports the key's own letter, digit or space.
+            mods = KeyModifiers::NONE;
+        }
         let code = match event.code {
             // Windows reports `ctrl+shift+a` as `A`; legacy unix encoding cannot tell them apart.
             KeyCode::Char(c) if mods.contains(KeyModifiers::CONTROL) => {
@@ -78,9 +86,15 @@ impl Key {
         self.code
     }
 
-    /// No modifier beyond the character itself; what a text input takes as typing.
+    /// No modifier beyond the character itself.
     pub fn is_plain(self) -> bool {
         self.mods.is_empty()
+    }
+
+    /// The character a text input takes as typing.
+    pub fn typed(self) -> Option<char> {
+        let KeyCode::Char(c) = self.code else { return None };
+        self.mods.is_empty().then_some(c)
     }
 }
 
@@ -208,6 +222,20 @@ mod tests {
 
     fn event(code: KeyCode, mods: KeyModifiers) -> Key {
         Key::from_event(KeyEvent::new(code, mods)).unwrap()
+    }
+
+    #[test]
+    fn altgr_compositions_type_and_chords_do_not() {
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        for c in ['@', '{', '[', ']', '}', '\\', '|', '~'] {
+            assert_eq!(event(KeyCode::Char(c), altgr).typed(), Some(c));
+        }
+        assert_eq!(event(KeyCode::Char('€'), altgr).typed(), Some('€'));
+        assert_eq!(event(KeyCode::Char('a'), altgr).typed(), None);
+        assert_eq!(event(KeyCode::Char(' '), altgr).typed(), None);
+        assert_eq!(event(KeyCode::Char('['), altgr), "[".parse().unwrap());
+        assert_eq!(event(KeyCode::Char('@'), KeyModifiers::CONTROL).typed(), None);
+        assert_eq!(event(KeyCode::Char('A'), KeyModifiers::SHIFT).typed(), Some('A'));
     }
 
     #[test]
