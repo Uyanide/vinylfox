@@ -17,7 +17,14 @@ const DECODABLE_EXTENSIONS: &[&str] = &[
 /// headers; a subset of `DECODABLE_EXTENSIONS`.
 ///
 /// Not left to `lofty`'s content sniffing, which takes Matroska for AAC (measured).
-pub(super) const PROBED_EXTENSIONS: &[&str] = &["caf", "mka", "webm", "weba"];
+const PROBED_EXTENSIONS: &[&str] = &["caf", "mka", "webm", "weba"];
+
+/// Whether `path` is one of the formats whose headers only the engine probe reads.
+pub(super) fn probed(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| PROBED_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+}
 /// Known audio formats the decoder stack cannot play; indexed and marked unsupported.
 const UNSUPPORTED_EXTENSIONS: &[&str] =
     &["ape", "wv", "tta", "dsf", "dff", "wma", "mpc", "mp+", "mpp"];

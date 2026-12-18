@@ -46,6 +46,10 @@ pub enum LyricAnswer {
     Documents(Vec<LyricDocument>),
 }
 
+/// Byte limit per UTF-8 lyric text, including its tags: it bounds what any source, a
+/// network answer included, can hand the parser.
+pub const MAX_LYRIC_DOCUMENT: usize = 1024 * 1024;
+
 #[derive(Clone, Debug, Default)]
 pub struct LyricDocument {
     pub id: String,

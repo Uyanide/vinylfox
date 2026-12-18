@@ -13,7 +13,6 @@ workspace = true
 name = "library"
 
 [dependencies]
-lyrics.workspace = true
 tokio.workspace = true
 engine.workspace = true
 store.workspace = true
@@ -28,6 +27,7 @@ walkdir.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+lyrics.workspace = true
 store = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 config.workspace = true

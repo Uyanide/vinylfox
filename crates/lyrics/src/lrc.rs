@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 
-use super::{Document, MAX_DOCUMENT, MAX_STAMPS, Texts};
+use super::{Document, MAX_STAMPS, Texts};
+use provider::MAX_LYRIC_DOCUMENT;
 
 pub(super) fn document(input: &str, texts: &mut Texts) -> Option<Document> {
-    if input.len() > MAX_DOCUMENT {
+    if input.len() > MAX_LYRIC_DOCUMENT {
         return None;
     }
     let input = input.strip_prefix('\u{feff}').unwrap_or(input);

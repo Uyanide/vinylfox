@@ -12,8 +12,6 @@ pub use matcher::{automatic, queryable};
 #[cfg(test)]
 mod tests;
 
-/// Byte limit per UTF-8 document, including its tags.
-pub const MAX_DOCUMENT: usize = 1024 * 1024;
 const MAX_STAMPS: usize = 10_000;
 const TRANSLATION_TOLERANCE: u64 = 500;
 

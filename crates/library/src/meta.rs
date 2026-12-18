@@ -14,13 +14,12 @@ use lofty::probe::Probe;
 use lofty::tag::{Accessor, ItemKey, Tag};
 use provider::{AudioQuality, Codec, Gain, ReplayGain};
 
-use super::scan::PROBED_EXTENSIONS;
+use super::scan::probed;
 
 pub use store::model::TrackMeta;
 pub fn read(path: &Path) -> Result<TrackMeta> {
     let probe = || engine::probe(path).map(from_probe);
-    let ext = path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
-    let meta = if ext.is_some_and(|ext| PROBED_EXTENSIONS.contains(&ext.as_str())) {
+    let meta = if probed(path) {
         probe().map_err(anyhow::Error::from)
     } else {
         read_inner(path).or_else(|lofty| probe().map_err(|err| anyhow!("{lofty:#}; probe: {err}")))

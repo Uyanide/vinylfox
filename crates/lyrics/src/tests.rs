@@ -95,7 +95,7 @@ fn limits_apply_per_document_before_deduplication() {
     assert!(parse(&input, None).is_some());
     input.push_str("\n[0:01]b");
     assert!(parse(&input, None).is_none());
-    let mut long = format!("[0:00]{}", "a".repeat(MAX_DOCUMENT - 6));
+    let mut long = format!("[0:00]{}", "a".repeat(provider::MAX_LYRIC_DOCUMENT - 6));
     assert!(parse(&long, None).is_some());
     long.push('b');
     assert!(parse(&long, None).is_none());
