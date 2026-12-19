@@ -40,19 +40,33 @@ pub fn measure(path: &Path) -> Result<TrackInfo, Error> {
 /// Sets a lossy track's bitrate; a stream whose length the headers only estimate takes the
 /// length its packets add up to.
 pub(crate) fn lossy(info: &mut TrackInfo, format: &dyn FormatReader, track: u32, path: &Path) {
+    if matches!(info.quality, Some(AudioQuality::Lossy { .. }))
+        && let Ok(file) = File::open(path)
+    {
+        lossy_file(info, format, track, file, path.extension().and_then(|ext| ext.to_str()));
+    }
+}
+
+pub(crate) fn lossy_file(
+    info: &mut TrackInfo,
+    format: &dyn FormatReader,
+    track: u32,
+    file: File,
+    extension: Option<&str>,
+) {
     let Some(AudioQuality::Lossy { codec, bitrate_kbps }) = &mut info.quality else {
         return;
     };
     // Other tracks share the container's byte counts.
     let single = format.tracks().len() == 1;
-    let stated = if single { stated(format, *codec, path) } else { Stated::Length };
+    let stated = if single { stated(format, *codec, &file) } else { Stated::Length };
     let (bytes, duration) = match stated {
         Stated::Bytes(bytes) => (bytes, info.duration),
-        Stated::Length => match walk(path, track) {
+        Stated::Length => match walk(file, extension, track) {
             Some(walked) => (walked.bytes, info.duration),
             None => return,
         },
-        Stated::Nothing => match walk(path, track) {
+        Stated::Nothing => match walk(file, extension, track) {
             Some(walked) => {
                 info.duration = walked.duration.or(info.duration);
                 (walked.bytes, info.duration)
@@ -73,18 +87,18 @@ enum Stated {
     Nothing,
 }
 
-fn stated(format: &dyn FormatReader, codec: Codec, path: &Path) -> Stated {
+fn stated(format: &dyn FormatReader, codec: Codec, file: &File) -> Stated {
     let bytes = |bytes: Option<u64>| bytes.map_or(Stated::Length, Stated::Bytes);
     match format.format_info().format {
-        FORMAT_ID_MP1 | FORMAT_ID_MP2 | FORMAT_ID_MP3 => mpeg(path).unwrap_or(Stated::Nothing),
+        FORMAT_ID_MP1 | FORMAT_ID_MP2 | FORMAT_ID_MP3 => mpeg(file).unwrap_or(Stated::Nothing),
         FORMAT_ID_ADTS => Stated::Nothing,
-        FORMAT_ID_ISOMP4 => bytes(mdat_bytes(path)),
+        FORMAT_ID_ISOMP4 => bytes(mdat_bytes(file)),
         FORMAT_ID_OGG => match codec {
-            Codec::Vorbis => bytes(ogg_audio_bytes(path, VORBIS_HEADER_PACKETS)),
-            Codec::Opus => bytes(ogg_audio_bytes(path, OPUS_HEADER_PACKETS)),
+            Codec::Vorbis => bytes(ogg_audio_bytes(file, VORBIS_HEADER_PACKETS)),
+            Codec::Opus => bytes(ogg_audio_bytes(file, OPUS_HEADER_PACKETS)),
             _ => Stated::Length,
         },
-        FORMAT_ID_MKV => bytes(matroska::cluster_bytes(path)),
+        FORMAT_ID_MKV => bytes(matroska::cluster_bytes(file)),
         _ => Stated::Length,
     }
 }
@@ -92,8 +106,8 @@ fn stated(format: &dyn FormatReader, codec: Codec, path: &Path) -> Stated {
 /// The counts of a Xing/Info or VBRI tag in the first frame; `None` without a tag.
 ///
 /// symphonia reads the tag for the frame count but keeps the byte count to itself.
-fn mpeg(path: &Path) -> Option<Stated> {
-    let mut file = BufReader::new(File::open(path).ok()?);
+fn mpeg(file: &File) -> Option<Stated> {
+    let mut file = BufReader::new(file);
     let mut start = 0;
     // ID3v2 tags may stand one after another.
     loop {
@@ -177,8 +191,8 @@ fn is_frame_header(bytes: &[u8]) -> bool {
 }
 
 /// The payload of every top-level `mdat` box.
-fn mdat_bytes(path: &Path) -> Option<u64> {
-    let mut file = BufReader::new(File::open(path).ok()?);
+fn mdat_bytes(file: &File) -> Option<u64> {
+    let mut file = BufReader::new(file);
     let len = file.get_ref().metadata().ok()?.len();
     let (mut at, mut total, mut found) = (0, 0, false);
     while at + 8 <= len {
@@ -208,8 +222,8 @@ fn mdat_bytes(path: &Path) -> Option<u64> {
 }
 
 /// Everything from the first audio page on, page headers included.
-fn ogg_audio_bytes(path: &Path, header_packets: usize) -> Option<u64> {
-    let mut file = BufReader::new(File::open(path).ok()?);
+fn ogg_audio_bytes(file: &File, header_packets: usize) -> Option<u64> {
+    let mut file = BufReader::new(file);
     let len = file.get_ref().metadata().ok()?.len();
     let (mut at, mut packets) = (0, 0);
     while packets < header_packets {
@@ -235,8 +249,9 @@ struct Walked {
 }
 
 /// Reads every packet of `track`; reads the whole file.
-fn walk(path: &Path, track: u32) -> Option<Walked> {
-    let mut format = source::open_format(path).ok()?;
+fn walk(mut file: File, extension: Option<&str>, track: u32) -> Option<Walked> {
+    file.rewind().ok()?;
+    let mut format = source::open_file(file, extension).ok()?;
     let time_base = format.tracks().iter().find(|each| each.id == track)?.time_base;
     let (mut bytes, mut units) = (0, 0);
     // A read error ends the stream, as it ends playback.

@@ -82,7 +82,7 @@ impl Monitor {
         self.0.state.lock().unwrap().waiting.is_some_and(|at| at.elapsed() >= STARVED_AFTER)
     }
 
-    pub(crate) fn failed(&self) -> bool {
+    pub fn failed(&self) -> bool {
         self.0.state.lock().unwrap().failed
     }
 
@@ -236,13 +236,18 @@ async fn run(
     let mut focus = 0;
     let mut linear = false;
     let mut failures = 0;
+    let mut refreshed = false;
     let mut len = input.size;
     'request: loop {
         if failures >= MAX_FAILURES {
             return None;
         }
-        if failures > 0 {
+        if failures > 0 && !refreshed {
             tokio::time::sleep(BACKOFF).await;
+        }
+        refreshed = false;
+        if shared.state.lock().unwrap().failed {
+            return None;
         }
         failures += 1;
         let mut req = client.get(&input.url);
@@ -268,9 +273,11 @@ async fn run(
                     return None;
                 }
                 len = len.or(fresh.size);
+                refreshed = failures == 1;
                 input = fresh;
                 continue;
             }
+            StatusCode::OK if resp.content_length() == Some(0) => return None,
             StatusCode::OK => {
                 linear = true;
                 pos = 0;
@@ -308,6 +315,7 @@ async fn run(
             };
             let bytes = match chunk {
                 Ok(Ok(Some(bytes))) => bytes,
+                Ok(Ok(None)) if pos == 0 && len.is_none() => return None,
                 Ok(Ok(None)) if len.is_none() => {
                     shared.state.lock().unwrap().len = Some(pos);
                     shared.cv.notify_all();
@@ -375,13 +383,29 @@ mod tests {
         (listener, client, input, NamedTempFile::new().unwrap())
     }
 
-    fn request(listener: &TcpListener, start: u64, size: u64) -> std::net::TcpStream {
-        let (mut socket, _) = listener.accept().unwrap();
+    fn accept(listener: &TcpListener, start: u64) -> std::net::TcpStream {
+        listener.set_nonblocking(true).unwrap();
+        let at = Instant::now();
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock && at.elapsed() < STALL => {
+                    std::thread::sleep(COMMAND_POLL)
+                }
+                Err(err) => panic!("waiting for range {start}: {err}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
         let mut lines = BufReader::new(&mut socket)
             .lines()
             .map(|line| line.unwrap().to_lowercase())
             .take_while(|line| !line.is_empty());
         assert!(lines.any(|line| line == format!("range: bytes={start}-")));
+        socket
+    }
+
+    fn request(listener: &TcpListener, start: u64, size: u64) -> std::net::TcpStream {
+        let mut socket = accept(listener, start);
         let last = size - 1;
         let len = size - start;
         write!(
@@ -460,5 +484,85 @@ mod tests {
         pending.store(0, Ordering::Release);
         socket.write_all(b"x").unwrap();
         reader.read_exact(&mut [0]).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn consecutive_seeks_keep_the_streamed_successor() {
+        let (listener, client, input, temp) = setup();
+        let data = include_bytes!("../tests/fixtures/ramp-48000.flac");
+        let reader = Download::start(
+            client,
+            input.clone(),
+            Box::new(|| unreachable!()),
+            temp.reopen().unwrap(),
+            temp.reopen().unwrap(),
+            |_| {},
+            Monitor::default(),
+        );
+        request(&listener, 0, data.len() as u64).write_all(data).unwrap();
+        let source = provider::Source {
+            input: provider::Input::Http(input),
+            segment: None,
+            gain: Default::default(),
+        };
+        crate::tests::rewind_prepared(crate::Prepared::stream(source, reader).unwrap());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn skips_a_downloaded_run_before_the_last_gap() {
+        let (listener, client, input, temp) = setup();
+        let size = AHEAD + SKIP + 2;
+        let monitor = Monitor::default();
+        // Start backfill with a large island already in place.
+        monitor.0.state.lock().unwrap().add(AHEAD..AHEAD + SKIP);
+        let (tx, rx) = mpsc::channel();
+        let _reader = Download::start(
+            client,
+            input,
+            Box::new(|| unreachable!()),
+            temp.reopen().unwrap(),
+            temp.reopen().unwrap(),
+            move |size| tx.send(size).unwrap(),
+            monitor,
+        );
+        let mut first = request(&listener, 0, size);
+        first.write_all(&vec![0; AHEAD as usize]).unwrap();
+        request(&listener, AHEAD + SKIP, size).write_all(b"ab").unwrap();
+        assert_eq!(rx.recv_timeout(STALL).unwrap(), size);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bounds_retries_and_preserves_refresh_refusals() {
+        for (status, attempts, transient) in
+            [(503, MAX_FAILURES, true), (403, 1, false), (410, 1, true), (200, 1, true)]
+        {
+            let (listener, client, input, temp) = setup();
+            let monitor = Monitor::default();
+            let refresh: Refresh = Box::new(move || {
+                Box::pin(async move {
+                    Err(if transient {
+                        provider::Error::Transient("offline".into())
+                    } else {
+                        provider::Error::Unplayable("gone".into())
+                    })
+                })
+            });
+            let mut reader = Download::start(
+                client,
+                input,
+                refresh,
+                temp.reopen().unwrap(),
+                temp.reopen().unwrap(),
+                |_| panic!("published failed response"),
+                monitor.clone(),
+            );
+            for _ in 0..attempts {
+                write!(accept(&listener, 0), "HTTP/1.1 {status} Test\r\nContent-Length: 0\r\n\r\n")
+                    .unwrap();
+            }
+            drop(listener);
+            assert!(reader.read(&mut [0]).is_err());
+            assert_eq!(monitor.transient(), transient, "{status}");
+        }
     }
 }

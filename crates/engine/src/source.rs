@@ -1,6 +1,7 @@
 //! Opens a source: container probe, decoder, layout and measured properties.
 
 use std::fs::File;
+use std::io::{Seek, SeekFrom};
 use std::ops::Range;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -77,16 +78,35 @@ pub fn open(source: &Source) -> Result<Track, Error> {
     let Input::File(path) = &source.input else {
         return Err(Error::Unsupported("streamed input".into()));
     };
-    build(source, open_format(path)?)
+    open_path(source, path, path.extension().and_then(|ext| ext.to_str()))
 }
 
 pub fn cached(source: &Source, extension: Option<&str>) -> Result<Track, Error> {
     let Input::File(path) = &source.input else {
         return Err(Error::Unsupported("cached input".into()));
     };
-    let file = File::open(path).map_err(Error::Open)?;
-    let stream = MediaSourceStream::new(Box::new(file), Default::default());
-    build(source, probe(extension, stream)?)
+    open_path(source, path, extension)
+}
+
+fn open_path(source: &Source, path: &Path, extension: Option<&str>) -> Result<Track, Error> {
+    let mut file = File::open(path).map_err(Error::Open)?;
+    let format = open_file(file.try_clone().map_err(Error::Open)?, extension)?;
+    let mut audio = AudioTrack::of(format.as_ref())?;
+    if matches!(audio.info.quality, Some(AudioQuality::Lossy { .. })) {
+        // Cloned handles share a cursor. Restore the demuxer's physical read-ahead position
+        // after measurement, before any segment seek or decoding.
+        let position = file.stream_position().map_err(Error::Open)?;
+        file.rewind().map_err(Error::Open)?;
+        measure::lossy_file(
+            &mut audio.info,
+            format.as_ref(),
+            audio.id,
+            file.try_clone().map_err(Error::Open)?,
+            extension,
+        );
+        file.seek(SeekFrom::Start(position)).map_err(Error::Open)?;
+    }
+    build(source, format, audio)
 }
 
 pub fn stream(source: &Source, download: crate::download::Download) -> Result<Track, Error> {
@@ -94,15 +114,16 @@ pub fn stream(source: &Source, download: crate::download::Download) -> Result<Tr
         return Err(Error::Unsupported("stream input".into()));
     };
     let stream = MediaSourceStream::new(Box::new(download), Default::default());
-    build(source, probe(input.format.as_deref(), stream)?)
+    let format = probe(input.format.as_deref(), stream)?;
+    let audio = AudioTrack::of(format.as_ref())?;
+    build(source, format, audio)
 }
 
-fn build(source: &Source, format: Box<dyn FormatReader>) -> Result<Track, Error> {
-    let mut audio = AudioTrack::of(format.as_ref())?;
-    // The whole file's, before a segment narrows the duration.
-    if let Input::File(path) = &source.input {
-        measure::lossy(&mut audio.info, format.as_ref(), audio.id, path);
-    }
+fn build(
+    source: &Source,
+    format: Box<dyn FormatReader>,
+    audio: AudioTrack,
+) -> Result<Track, Error> {
     let mut params = audio.params.clone();
     let mut shift = 0;
     let mut header_gain = 1.0;
@@ -249,8 +270,12 @@ pub(crate) fn std_duration(time: Time) -> Option<Duration> {
 /// Reads the container headers; no decoder is created.
 pub fn open_format(path: &Path) -> Result<Box<dyn FormatReader>, Error> {
     let file = File::open(path).map_err(Error::Open)?;
+    open_file(file, path.extension().and_then(|ext| ext.to_str()))
+}
+
+pub fn open_file(file: File, extension: Option<&str>) -> Result<Box<dyn FormatReader>, Error> {
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
-    probe(path.extension().and_then(|ext| ext.to_str()), stream)
+    probe(extension, stream)
 }
 
 fn probe(

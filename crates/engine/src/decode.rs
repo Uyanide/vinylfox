@@ -45,6 +45,8 @@ struct Loaded {
     source: Source,
     track: Track,
     level: Level,
+    preopened: bool,
+    restart: bool,
 }
 
 /// A track whose decoding ended, until its end is heard.
@@ -178,6 +180,7 @@ impl Decoder {
 
     fn open(&self, token: Token, source: Prepared) -> Result<Loaded, Error> {
         let Prepared { source, track } = source;
+        let preopened = track.is_some();
         let track = match track {
             Some(track) => {
                 if let Some(monitor) = &track.monitor {
@@ -188,7 +191,7 @@ impl Decoder {
             None => source::open(&source)?,
         };
         let level = Level::new(factor(&self.replaygain, &source, &track), track.rate);
-        Ok(Loaded { token, source, track, level })
+        Ok(Loaded { token, source, track, level, preopened, restart: false })
     }
 
     /// Opens a track that is not current yet; a failure is reported with the next report.
@@ -326,15 +329,12 @@ impl Decoder {
             // Decoding already moved past it: open it again from its start.
             None => {
                 if let Some(mut following) = later.into_iter().next() {
-                    self.next = if following.track.monitor.is_some() {
+                    self.next = if following.preopened {
+                        // An evicted cache entry still has a live handle. Defer repositioning
+                        // until decoding resumes so queued seeks can supersede each other.
                         following.level.settle();
-                        match following.track.seek(Duration::ZERO) {
-                            Ok(()) => Some(following),
-                            Err(error) => {
-                                self.shared.queue(Event::Failed { token: following.token, error });
-                                None
-                            }
-                        }
+                        following.restart = true;
+                        Some(following)
                     } else {
                         self.open_next(following.token, following.source.into())
                     };
@@ -377,6 +377,10 @@ impl Decoder {
     fn decode_packet(&mut self) -> Result<bool, Error> {
         let current = self.current.as_mut().expect("decoding");
         let track = &mut current.track;
+        if current.restart {
+            track.seek(Duration::ZERO)?;
+            current.restart = false;
+        }
         let packet = match track.format.next_packet()? {
             Some(packet) => packet,
             None => return Ok(false),
@@ -476,8 +480,9 @@ impl Decoder {
 
     /// Seeks the current track; returns false when the seek failed, e.g. past the end.
     fn seek(&mut self, to: Duration) -> bool {
-        let track = &mut self.current.as_mut().expect("seeking the current track").track;
-        match track.seek(to) {
+        let current = self.current.as_mut().expect("seeking the current track");
+        current.restart = false;
+        match current.track.seek(to) {
             Ok(()) => {
                 self.mark(self.written(), Mark::Seek { at: to });
                 true

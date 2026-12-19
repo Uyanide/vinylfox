@@ -792,3 +792,38 @@ fn plays_and_seeks_96khz_m4a_at_its_codec_rate() {
     let worst = part.iter().zip(rest).map(|(p, w)| (p - w).abs()).fold(0.0, f32::max);
     assert!(worst < 1e-6, "off the unseeked decode by {worst}");
 }
+
+#[test]
+fn rewind_keeps_prepared_tracks_after_eviction() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("entry.audio");
+    std::fs::copy(fixture("noxing.mp3"), &path).unwrap();
+    let cached = Source { input: Input::File(path.clone()), ..source("noxing.mp3") };
+    let next = Prepared::cached(cached, Some("mp3")).unwrap();
+    assert_eq!(
+        next.track.as_ref().unwrap().info.quality,
+        measure(&fixture("noxing.mp3")).unwrap().quality
+    );
+    std::fs::remove_file(path).unwrap();
+    rewind_prepared(next);
+}
+
+pub(super) fn rewind_prepared(next: Prepared) {
+    let (mut engine, mut output, events) = engine();
+    let a = engine.load(source("ramp-48000.flac"));
+    let b = engine.set_next(next);
+    output.render(4800);
+    let at = std::time::Instant::now();
+    while engine.shared.timeline().pending_marks() < 2 {
+        assert!(at.elapsed() < TIMEOUT);
+        std::thread::sleep(ms(1));
+    }
+    // Hold the first command in seek_heard until both interrupts are pending.
+    let locked = engine.shared.consumer.lock().unwrap();
+    engine.seek(ms(200));
+    engine.seek(ms(300));
+    drop(locked);
+    let samples = output.render_to_end();
+    assert!(samples.len() > RAMP_FRAMES * 2);
+    assert_eq!(kinds(&events), [('s', a), ('e', a), ('s', b), ('e', b)]);
+}

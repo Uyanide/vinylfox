@@ -93,8 +93,8 @@ fn parse_number(value: &str) -> Option<u32> {
 }
 
 /// Bytes the clusters take, their block headers included; `None` when one has no size.
-pub(crate) fn cluster_bytes(path: &Path) -> Option<u64> {
-    let (mut reader, size) = segment(path)?;
+pub(crate) fn cluster_bytes(file: &File) -> Option<u64> {
+    let (mut reader, size) = segment(file)?;
     let len = reader.get_ref().metadata().ok()?.len();
     let start = reader.stream_position().ok()?;
     let end = size.map_or(len, |size| start.saturating_add(size).min(len));
@@ -111,8 +111,8 @@ pub(crate) fn cluster_bytes(path: &Path) -> Option<u64> {
 }
 
 /// A reader at the start of the segment's children, and the segment's size when known.
-fn segment(path: &Path) -> Option<(BufReader<File>, Option<u64>)> {
-    let mut reader = BufReader::new(File::open(path).ok()?);
+fn segment(file: &File) -> Option<(BufReader<&File>, Option<u64>)> {
+    let mut reader = BufReader::new(file);
     let (id, size) = header(&mut reader)?;
     if id != ID_EBML {
         return None;
@@ -124,7 +124,8 @@ fn segment(path: &Path) -> Option<(BufReader<File>, Option<u64>)> {
 
 /// The segment title: symphonia parses it but does not expose it.
 fn segment_title(path: &Path) -> Option<String> {
-    let (mut reader, _) = segment(path)?;
+    let file = File::open(path).ok()?;
+    let (mut reader, _) = segment(&file)?;
     // Info comes before the first cluster; an element of unknown size cannot be skipped.
     let info_end = loop {
         let (id, size) = header(&mut reader)?;
