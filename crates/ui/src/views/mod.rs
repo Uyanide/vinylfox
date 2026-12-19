@@ -205,7 +205,10 @@ impl Ui {
     }
 
     pub fn new(config: &Config, log_override: Option<&'static str>, providers: &Providers) -> Self {
-        let names = providers.values().map(|p| p.name()).chain([strings::column(Column::Source)]);
+        let names = providers
+            .values()
+            .map(|p| p.name())
+            .chain([strings::column(Column::Source), strings::provider(None)]);
         let source_width = names.map(text::width).max().unwrap_or(0);
         Self {
             page: Page::Play,
