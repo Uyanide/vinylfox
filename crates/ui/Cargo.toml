@@ -24,7 +24,6 @@ provider.workspace = true
 text.workspace = true
 crossterm.workspace = true
 ratatui.workspace = true
-realfft.workspace = true
 unicode-segmentation.workspace = true
 unicode-width.workspace = true
 tokio.workspace = true

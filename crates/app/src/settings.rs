@@ -51,5 +51,5 @@ pub fn save(
         | LyricsEnabled | Sources | Online | MediaControls | Device | Level | Graphics
         | Background | Colors => {}
     }
-    ui.setting_saved(config, setting, changed, now);
+    ui.setting_saved(setting, changed, now);
 }

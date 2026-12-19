@@ -136,10 +136,6 @@ impl Now {
         }
     }
 
-    pub fn state(&self) -> State {
-        self.track.as_ref().map_or(State::Stopped, |track| track.state)
-    }
-
     pub fn duration(&self) -> Option<Duration> {
         self.track.as_ref().and_then(|track| track.duration)
     }

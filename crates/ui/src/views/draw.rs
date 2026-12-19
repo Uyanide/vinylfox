@@ -8,24 +8,10 @@ impl Ui {
         (self.cover, self.targets.windows())
     }
 
-    /// Whether the page moves on its own and needs frames at the animation rate: the
-    /// spectrum, while it is drawn, while playing and until its bars are down.
-    pub fn animating(&self, view: &View) -> bool {
-        let Some(bars) = self.spectrum.as_ref().filter(|bars| bars.shown) else { return false };
-        let playing = view.session.is_some_and(|session| {
-            let player = session.player();
-            player.phase() == Phase::Loaded && player.is_running()
-        });
-        playing || !bars.analysis.as_ref().is_none_or(Spectrum::is_still)
-    }
-
-    pub fn draw(&mut self, frame: &mut Frame, view: &View, now: Instant) {
+    pub fn draw(&mut self, frame: &mut Frame, view: &View) {
         let theme = Theme::for_frame(&view.config.ui, view.cover.accent, self.dark_background);
         self.cover = CoverPlace::default();
         self.targets.clear(self.overlay.is_some());
-        if let Some(bars) = &mut self.spectrum {
-            bars.shown = false;
-        }
         let area = frame.area();
         if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
             chrome::too_small(frame, area, theme);
@@ -36,25 +22,13 @@ impl Ui {
         let page_area = if self.page == Page::Play {
             let page_area = chrome::play(frame, area, view.config, theme, &mut self.targets);
             let block = Block { now: &playing, keys: Some(&view.config.keymap), theme };
-            let spectrum = self.spectrum.is_some() && playing.playback;
-            let areas = play::layout(
-                page_area,
-                spectrum,
-                view.config.lyrics.enabled,
-                view.config.ui.cover,
-                |w| block.rows(w),
-            );
+            let areas =
+                play::layout(page_area, view.config.lyrics.enabled, view.config.ui.cover, |w| {
+                    block.rows(w)
+                });
             self.cover = areas.cover;
             block.draw(frame, areas.block, &mut self.targets);
             fill(frame, &areas, view, theme);
-            // An overlay covers the whole column, bars included.
-            let bars_area = areas.spectrum.filter(|_| self.overlay.is_none());
-            if let (Some(bars), Some(rect)) = (&mut self.spectrum, bars_area) {
-                let heard = (playing.state() == State::Playing)
-                    .then(|| view.session.and_then(|session| session.player().engine()))
-                    .flatten();
-                bars.draw(frame, rect, heard, now, theme);
-            }
             page_area
         } else {
             let list_pane = self.page == Page::Playlists;
@@ -202,50 +176,6 @@ impl Ui {
     }
 }
 
-impl Bars {
-    /// Updates the levels from what `engine` heard, or lets them fall when it is `None`,
-    /// then draws them.
-    fn draw(
-        &mut self,
-        frame: &mut Frame,
-        area: Rect,
-        engine: Option<&engine::Engine>,
-        now: Instant,
-        theme: Theme,
-    ) {
-        if let Some(engine) = engine
-            && self.analysis.as_ref().is_none_or(|analysis| analysis.rate() != engine.output_rate())
-        {
-            self.analysis = Some(Spectrum::new(engine.output_rate()));
-        }
-        self.shown = true;
-        let Some(analysis) = &mut self.analysis else {
-            return;
-        };
-        let heard = engine.map(|engine| {
-            self.heard.resize(analysis.window_len(), 0.0);
-            engine.heard(&mut self.heard);
-            self.heard.as_slice()
-        });
-        analysis.update(heard, bars::count(area.width), now);
-        // Paused or stopped with every bar down is idle; silence while playing keeps the floor.
-        if engine.is_none() && analysis.is_still() {
-            return;
-        }
-        let peaks: Vec<f32> = analysis.peaks().collect();
-        let levels: Vec<f32> = analysis.levels().collect();
-        bars::draw(frame, area, &levels, &peaks, theme);
-    }
-}
-
-#[test]
-fn settled_bars_without_playback_draw_no_floor() {
-    let mut bars = Bars { analysis: Some(Spectrum::new(48_000)), heard: Vec::new(), shown: false };
-    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(5, 3)).unwrap();
-    let frame = term.draw(|f| bars.draw(f, f.area(), None, Instant::now(), Theme::new(5))).unwrap();
-    assert!(frame.buffer.content.iter().all(|cell| cell.symbol() == " "));
-}
-
 /// Fills the cover square and the lyrics area, which the layout reserves whatever the track has.
 /// A square without an image shows its corners, an area without lines the lookup's status.
 fn fill(frame: &mut Frame, areas: &play::Areas, view: &View, theme: Theme) {
@@ -258,7 +188,8 @@ fn fill(frame: &mut Frame, areas: &play::Areas, view: &View, theme: Theme) {
     if view.lyrics.is_none()
         && let (Some(rect), Some(message)) = (areas.lyrics, status)
     {
-        words::placeholder(frame, rect, message, theme);
+        words::placeholder(frame, rect, message, theme, areas.align);
     }
-    words::draw(frame, areas.lyrics, view.lyrics, theme, view.config.ui.lyrics_translation);
+    let translation = view.config.ui.lyrics_translation;
+    words::draw(frame, areas.lyrics, view.lyrics, theme, translation, areas.align);
 }

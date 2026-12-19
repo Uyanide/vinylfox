@@ -230,7 +230,7 @@ mod tests {
         for (category, editor) in [(0, Pane::SettingPick), (1, Pane::SettingList)] {
             ui.overlay = Some(Overlay::Settings(Settings::default()));
             let mut click = |pane, index| {
-                term.draw(|frame| ui.draw(frame, &view, now)).unwrap();
+                term.draw(|frame| ui.draw(frame, &view)).unwrap();
                 let at = (0..HEIGHT)
                     .flat_map(|y| (0..WIDTH).map(move |x| Position::new(x, y)))
                     .find(|&at| {

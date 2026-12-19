@@ -30,8 +30,6 @@ use ui::{self, Outcome, Ui, View};
 
 /// Upper bound on main loop sleep; macOS media controls need regular run loop ticks.
 const LOOP_TICK: Duration = Duration::from_millis(50);
-/// Time between frames while the page animates (about 30 per second).
-const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const RUNTIME_WORKERS: usize = 2;
 
 fn start_library(
@@ -134,9 +132,9 @@ pub fn run(
         artwork = Some(worker);
         let mut last_frame = None;
         event_loop(
-            |ui, view, now, cover, repaint| {
+            |ui, view, cover, repaint| {
                 terminal::draw(tui, &mut last_frame, repaint, |frame| {
-                    ui.draw(frame, view, now);
+                    ui.draw(frame, view);
                     let (place, windows) = ui.cover();
                     cover.draw(frame.buffer_mut(), place, windows);
                 })
@@ -233,7 +231,7 @@ fn lyric_chain(store: StoreHandle, local: Arc<dyn Provider>) -> Chain {
 }
 
 fn event_loop(
-    mut draw: impl FnMut(&mut Ui, &View, Instant, &mut Cover, bool) -> Result<()>,
+    mut draw: impl FnMut(&mut Ui, &View, &mut Cover, bool) -> Result<()>,
     ui: &mut Ui,
     (mut config, config_file): (Config, &Path),
     (tx, rx): (&Sender<AppEvent>, &Receiver<AppEvent>),
@@ -247,7 +245,6 @@ fn event_loop(
     ),
 ) -> Result<QuitReason> {
     let mut dirty = true;
-    let mut next_frame = Instant::now();
     let mut model = crate::model::Model::default();
     let mut repaint = false;
     if let Some((chain, runtime)) = lyrics {
@@ -278,12 +275,7 @@ fn event_loop(
         }
         let second = model.position.map(|at| at.as_secs());
         dirty |= second != shown_second;
-        let animating = {
-            let view = model.view(&config, config_file, session, &cover);
-            ui.animating(&view)
-        };
         let now = Instant::now();
-        dirty |= animating && now >= next_frame;
         if dirty {
             for request in ui.search_requests(now) {
                 lookup.search(request);
@@ -292,7 +284,7 @@ fn event_loop(
             if repaint {
                 cover.repaint();
             }
-            if let Err(err) = draw(ui, &view, now, &mut cover, std::mem::take(&mut repaint)) {
+            if let Err(err) = draw(ui, &view, &mut cover, std::mem::take(&mut repaint)) {
                 break Err(err);
             }
             let wanted = model.rows.ask(ui.take_wanted());
@@ -313,13 +305,11 @@ fn event_loop(
             }
             dirty = false;
             shown_second = second;
-            next_frame = now + FRAME_INTERVAL;
         }
-        let wait = if animating { next_frame.saturating_duration_since(now) } else { LOOP_TICK };
         if let Some(media) = media.as_deref() {
             media.pump();
         }
-        let event = rx.recv_timeout(wait.min(LOOP_TICK));
+        let event = rx.recv_timeout(LOOP_TICK);
         let now = Instant::now();
         session.tick(now);
         dirty |= ui.tick(now);
@@ -686,10 +676,11 @@ mod tests {
         blocked.recv()?;
         let mut draws = 0;
         let result = event_loop(
-            |ui, _, now, _, _| {
+            |ui, _, _, _| {
                 draws += 1;
                 // The next loop tick must expire this notice even with a write in flight.
-                ui.notify("expired".into(), Tone::Plain, now - Duration::from_secs(60));
+                let expired = Instant::now() - Duration::from_secs(60);
+                ui.notify("expired".into(), Tone::Plain, expired);
                 Ok(())
             },
             &mut ui,

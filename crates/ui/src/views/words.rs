@@ -4,7 +4,12 @@ use super::{
     theme::{SPACING, Theme},
 };
 use lyrics::{Group, Timeline};
-use ratatui::{Frame, layout::Rect, style::Style, text::Line};
+use ratatui::{
+    Frame,
+    layout::{Alignment, Rect},
+    style::Style,
+    text::Line,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Rows of `line` at most `width` cells wide, broken at word boundaries (each CJK
@@ -49,7 +54,14 @@ fn wrap(line: &str, width: usize) -> Vec<&str> {
     rows
 }
 
-fn rows(group: &Group, width: u16, style: Style, theme: Theme, translation: bool) -> Vec<Line<'_>> {
+fn rows(
+    group: &Group,
+    width: u16,
+    style: Style,
+    theme: Theme,
+    translation: bool,
+    align: Alignment,
+) -> Vec<Line<'_>> {
     let translated = if translation { group.translation.as_slice() } else { &[] };
     [(group.lines.as_slice(), style), (translated, theme.detail())]
         .into_iter()
@@ -57,13 +69,19 @@ fn rows(group: &Group, width: u16, style: Style, theme: Theme, translation: bool
         .flat_map(|(line, style)| {
             wrap(line, usize::from(width))
                 .into_iter()
-                .map(move |row| Line::styled(row, style).centered())
+                .map(move |row| Line::styled(row, style).alignment(align))
         })
         .collect()
 }
 
-pub fn placeholder(frame: &mut Frame, area: Rect, message: &'static str, theme: Theme) {
-    let line = Line::styled(message, theme.detail()).centered();
+pub fn placeholder(
+    frame: &mut Frame,
+    area: Rect,
+    message: &'static str,
+    theme: Theme,
+    align: Alignment,
+) {
+    let line = Line::styled(message, theme.detail()).alignment(align);
     frame.render_widget(line, Rect::new(area.x, area.y + (area.height - 1) / 2, area.width, 1));
 }
 
@@ -73,6 +91,7 @@ pub fn draw(
     lyrics: Option<(&Timeline, Option<usize>)>,
     theme: Theme,
     translation: bool,
+    align: Alignment,
 ) {
     let (Some(area), Some((timeline, current))) = (area, lyrics) else { return };
     if area.is_empty() {
@@ -82,7 +101,7 @@ pub fn draw(
     let groups = timeline.groups();
     let gap = current.is_none_or(|i| groups[i].lines.is_empty());
     if gap {
-        placeholder(frame, area, s::INTERLUDE, theme);
+        placeholder(frame, area, s::INTERLUDE, theme, align);
     }
     let mut paint = |line, y| frame.render_widget(line, Rect::new(area.x, y, area.width, 1));
     let mut y = middle;
@@ -91,7 +110,9 @@ pub fn draw(
             break;
         }
         y -= SPACING;
-        for line in rows(group, area.width, theme.text(), theme, translation).into_iter().rev() {
+        for line in
+            rows(group, area.width, theme.text(), theme, translation, align).into_iter().rev()
+        {
             if y == area.y {
                 break;
             }
@@ -108,7 +129,7 @@ pub fn draw(
             continue;
         }
         let style = if Some(i) == current { theme.current() } else { theme.text() };
-        for line in rows(group, area.width, style, theme, translation) {
+        for line in rows(group, area.width, style, theme, translation, align) {
             if y >= area.bottom() {
                 return;
             }
@@ -129,7 +150,16 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(1, 9)).unwrap();
         for (show, expected) in [(true, "  a bB c "), (false, "  a b c  ")] {
             let frame = term
-                .draw(|f| draw(f, Some(f.area()), Some((&t, Some(1))), Theme::new(5), show))
+                .draw(|f| {
+                    draw(
+                        f,
+                        Some(f.area()),
+                        Some((&t, Some(1))),
+                        Theme::new(5),
+                        show,
+                        Alignment::Center,
+                    )
+                })
                 .unwrap();
             let lines: String = frame.buffer.content.iter().map(|c| c.symbol()).collect();
             assert_eq!(lines, expected);
@@ -150,7 +180,16 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(4, 7)).unwrap();
         for (index, expected) in [(None, s::INTERLUDE), (Some(0), "一"), (Some(1), s::INTERLUDE)] {
             let frame = term
-                .draw(|f| draw(f, Some(f.area()), Some((&t, index)), Theme::new(5), true))
+                .draw(|f| {
+                    draw(
+                        f,
+                        Some(f.area()),
+                        Some((&t, index)),
+                        Theme::new(5),
+                        true,
+                        Alignment::Center,
+                    )
+                })
                 .unwrap();
             assert_eq!(frame.buffer[(u16::from(index != Some(0)), 3)].symbol(), expected);
             if index == Some(0) {

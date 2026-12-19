@@ -1,6 +1,5 @@
 mod demo;
 mod paint;
-#[path = "../../../crates/ui/src/spectrum.rs"]
 mod spectrum;
 mod strings;
 mod theme;

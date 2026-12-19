@@ -110,19 +110,14 @@ impl Theme {
     }
 
     /// The measured part of a meter: the played part of the progress bar, the volume bar's
-    /// level, spectrum bars.
+    /// level.
     pub fn meter(self) -> Style {
         Style::new().fg(self.accent)
     }
 
-    /// The rest of a meter: what a bar has yet to fill, the floor of a silent band.
+    /// The rest of a meter: what a bar has yet to fill.
     pub fn meter_track(self) -> Style {
         Style::new().fg(STRUCTURE)
-    }
-
-    /// The marker a spectrum band's recent peak leaves above its bar.
-    pub fn meter_peak(self) -> Style {
-        Style::new().fg(TEXT)
     }
 
     /// Titles of overlays and of sections within them, and a page's list sections.

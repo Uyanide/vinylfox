@@ -267,7 +267,7 @@ impl Fixture {
 
     fn draw(&mut self, width: u16, height: u16) -> String {
         let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
-        term.draw(|frame| self.ui.draw(frame, &empty(&self.config), self.now)).unwrap();
+        term.draw(|frame| self.ui.draw(frame, &empty(&self.config))).unwrap();
         let buf = term.backend().buffer();
         (0..height)
             .map(|y| {
@@ -669,7 +669,7 @@ fn input_border_tracks_focus() {
     let mut f = Fixture::new(false);
     let corner_fg = |f: &mut Fixture| {
         let mut term = Terminal::new(TestBackend::new(60, 16)).unwrap();
-        term.draw(|frame| f.ui.draw(frame, &empty(&f.config), Instant::now())).unwrap();
+        term.draw(|frame| f.ui.draw(frame, &empty(&f.config))).unwrap();
         let buf = term.backend().buffer();
         (0..60).find(|&x| buf[(x, 1)].symbol() == "┌").map(|x| buf[(x, 1)].style().fg).unwrap()
     };

@@ -1,6 +1,5 @@
 //! Terminal UI: pages, the card beside them, notices.
 
-mod bars;
 mod chrome;
 mod filter;
 mod help;
@@ -40,7 +39,6 @@ use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 
 use crate::action::{Command, Feedback, Playback};
 use crate::rows::Rows;
-use crate::spectrum::Spectrum;
 use crate::views::help::Help;
 use crate::views::key::Key;
 use crate::views::keys::{Action, Scope};
@@ -49,7 +47,7 @@ use crate::views::layout::{Column, SINGLE_SOURCE_TABLE, TRACK_TABLE};
 use crate::views::local::LocalPage;
 use crate::views::mouse::{Clicks, Pane, Target, Targets};
 use crate::views::notice::{Notices, Tone};
-use crate::views::nowplaying::{Block, LiveBitrate, Now, State};
+use crate::views::nowplaying::{Block, LiveBitrate, Now};
 use crate::views::overlay::Overlay;
 use crate::views::page::Page;
 use crate::views::playlists::PlaylistsPage;
@@ -58,7 +56,7 @@ use crate::views::theme::{CONTENT_INSET, Theme};
 use config::{Config, Setting, Value};
 use library::SyncReport;
 use library::catalog::{Catalog, Filtered};
-use playback::player::{Phase, Providers};
+use playback::player::Providers;
 use playback::session::Session;
 use provider::TrackRef;
 use store::playlists::{Playlist, PlaylistId, Refusal};
@@ -132,8 +130,6 @@ pub struct Ui {
     /// The open overlay; while it is, only its keys, list keys and `Esc` act.
     overlay: Option<Overlay>,
 
-    /// `None` while the spectrum is off in the config.
-    spectrum: Option<Bars>,
     /// What the last frame drew that a click acts on.
     targets: Targets,
     clicks: Clicks,
@@ -155,16 +151,6 @@ pub struct Ui {
     source_width: u16,
     /// The terminal background is dark; the `auto` accent follows it.
     dark_background: bool,
-}
-
-/// The spectrum's analysis and the buffer the engine fills for it.
-#[derive(Default)]
-struct Bars {
-    /// Made for the engine's rate on first use.
-    analysis: Option<Spectrum>,
-    heard: Vec<f32>,
-    /// Whether the last frame drew the bars; only drawn bars need animating.
-    shown: bool,
 }
 
 impl Ui {
@@ -189,18 +175,11 @@ impl Ui {
     }
 
     /// `changed` tells whether the saved value differs from the one in effect before.
-    pub fn setting_saved(
-        &mut self,
-        config: &Config,
-        setting: Setting,
-        changed: bool,
-        now: Instant,
-    ) {
+    pub fn setting_saved(&mut self, setting: Setting, changed: bool, now: Instant) {
         if let Some(Overlay::Settings(settings)) = &mut self.overlay {
             settings.saved();
         }
         match setting {
-            Setting::Spectrum => self.spectrum = config.ui.spectrum.then(Bars::default),
             Setting::Roots if changed => {
                 self.notify(strings::RESCAN_STARTED.to_owned(), Tone::Plain, now);
             }
@@ -219,7 +198,6 @@ impl Ui {
             notices: Notices::default(),
             overlay: None,
             log_override,
-            spectrum: config.ui.spectrum.then(Bars::default),
             startup: settings::startup(config),
             targets: Targets::default(),
             clicks: Clicks::default(),
