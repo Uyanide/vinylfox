@@ -132,7 +132,7 @@ impl Now {
             playback: player.engine().is_some(),
             track,
             running: player.is_running(),
-            shuffle: queue.shuffle(),
+            shuffle: session.shuffle(),
             repeat: queue.repeat(),
             volume: session.volume(),
         }

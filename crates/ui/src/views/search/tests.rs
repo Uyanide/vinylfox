@@ -1069,3 +1069,29 @@ fn account_changes_clear_personal_content_and_reject_late_replies() {
     let screen = f.draw(120, 30);
     assert!(!screen.contains("Liked") && !screen.contains("Song42"), "{screen}");
 }
+
+#[test]
+fn station_card_shows_the_preference_while_the_queue_stays_sequential() {
+    let f = Fixture::new(true);
+    let player = Player::new(
+        None,
+        f.providers.clone(),
+        f.runtime.handle().clone(),
+        Arc::new(|_| {}),
+        fastrand::Rng::new(),
+    );
+    let mut session = Session::restore(player, f.store.handle()).unwrap();
+    session.play_search(
+        vec![track(1)],
+        0,
+        Source::Station {
+            provider: "mock".into(),
+            id: "mix".into(),
+            name: "Mix".into(),
+            shuffle: false,
+        },
+    );
+    session.set_shuffle(true);
+    assert!(!session.player().queue().shuffle());
+    assert!(crate::views::Now::of(Some(&session), None, None).shuffle);
+}

@@ -184,13 +184,13 @@ impl Snapshot {
             _ => Status::Paused,
         };
         let enabled = player.engine().is_some();
-        let can_next = enabled && queue.can_advance();
+        let can_next = player.can_next();
         let can_previous = enabled && queue.current().is_some();
         let state = State {
             status,
             track,
             volume: session.volume(),
-            shuffle: queue.shuffle(),
+            shuffle: session.shuffle(),
             repeat: queue.repeat(),
             can_next,
             can_previous,

@@ -248,6 +248,7 @@ impl Session {
 
     pub fn skip(&mut self, id: EntryId) {
         self.player.skip(id);
+        self.check_tail();
         self.save_changes(&Snapshots::new());
     }
 
@@ -340,12 +341,19 @@ impl Session {
             PlayerEvent::Engine(engine::Event::Started { token, .. }) => Some(*token),
             _ => None,
         };
+        let failed = matches!(
+            event,
+            PlayerEvent::Resolved { result: Err(_), .. }
+                | PlayerEvent::Engine(engine::Event::Failed { .. })
+        );
         let notices = self.player.handle(event);
         if started == self.player.heard_token()
             && let Some(track) = self.player.heard_track()
         {
             self.unavailable.remove(track);
-            self.refill();
+        }
+        if started.is_some() || failed {
+            self.check_tail();
         }
         self.dirty = true;
         self.save_changes(&Snapshots::new());

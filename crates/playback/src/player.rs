@@ -153,6 +153,7 @@ pub struct Player {
     feed: Feed,
     cache: Option<Cache>,
     unreachable: bool,
+    sign_in_required: bool,
     next_request: u64,
     /// Resolves sent and not handled yet.
     in_flight: usize,
@@ -180,6 +181,7 @@ impl Player {
             feed,
             cache: None,
             unreachable: false,
+            sign_in_required: false,
             next_request: 0,
             in_flight: 0,
             refilling: false,
@@ -280,6 +282,14 @@ impl Player {
     pub(crate) fn streaming(&mut self, on: bool) {
         self.queue.set_streaming(on);
         self.refilling = false;
+    }
+
+    pub(crate) fn end_stream(&mut self, shuffle: bool) {
+        if self.waiting() {
+            self.stop();
+        }
+        self.streaming(false);
+        self.queue.set_shuffle(shuffle);
     }
 
     pub(crate) fn epoch(&self, id: &str) -> u64 {
@@ -415,7 +425,11 @@ impl Player {
         }
     }
 
-    /// Past the last entry in sequential order, playback stops.
+    pub fn can_next(&self) -> bool {
+        self.engine.is_some() && (self.refilling || self.queue.can_advance())
+    }
+
+    /// Past the last entry in sequential order, playback stops unless a batch is pending.
     pub fn next(&mut self) {
         if self.engine.is_none() {
             return;
@@ -492,6 +506,7 @@ impl Player {
     pub fn stop(&mut self) {
         self.cancel_pending();
         self.unreachable = false;
+        self.sign_in_required = false;
         if let Some(engine) = &self.engine {
             engine.stop();
         }
@@ -563,6 +578,7 @@ impl Player {
         self.cancel_pending();
         if self.failures == 0 {
             self.unreachable = false;
+            self.sign_in_required = false;
         }
         self.queue.advance_to(&pick);
         let Some(engine) = &self.engine else {
@@ -739,6 +755,7 @@ impl Player {
             heard.resolution.started(&self.runtime);
         }
         self.unreachable = false;
+        self.sign_in_required = false;
         self.queue.current_plays();
         self.failures = 0;
         self.line_up();
@@ -746,7 +763,7 @@ impl Player {
 
     /// Lines up what follows the heard track, replacing a stale choice; a pending load lines
     /// up once it starts.
-    fn line_up(&mut self) {
+    pub(crate) fn line_up(&mut self) {
         let Current::Running(Running { heard: Some(_), .. }) = self.current else { return };
         let want = self.queue.upcoming();
         self.line_up_pick(want);
@@ -776,6 +793,11 @@ impl Player {
     }
 
     fn failure_notice(&mut self, track: TrackRef, error: provider::Error) -> Option<Notice> {
+        if matches!(error, provider::Error::SignInRequired) {
+            tracing::warn!(?track, "sign in required");
+            return (!std::mem::replace(&mut self.sign_in_required, true))
+                .then_some(Notice::SignInRequired);
+        }
         if matches!(error, provider::Error::Transient(_)) {
             tracing::warn!(?track, "provider unavailable");
             return (!std::mem::replace(&mut self.unreachable, true))
@@ -804,7 +826,7 @@ impl Player {
         self.queue.pass_over(&pick);
         let more = self.count_failure();
         if !more {
-            if !self.unreachable {
+            if !self.unreachable && !self.sign_in_required {
                 told.push(Notice::NothingPlayable);
             }
             // Otherwise a next pass whose every entry failed is left with nothing to play.
@@ -841,7 +863,7 @@ impl Player {
             return;
         }
         if !self.count_failure() {
-            if !self.unreachable {
+            if !self.unreachable && !self.sign_in_required {
                 notices.push(Notice::NothingPlayable);
             }
             self.stop();

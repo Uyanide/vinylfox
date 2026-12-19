@@ -35,14 +35,14 @@ impl Session {
     pub(super) fn detach(&mut self) {
         self.station = Feed::default();
         if let Some(Source::Station { shuffle, .. }) = self.source {
-            self.player.streaming(false);
-            self.player.set_shuffle(shuffle);
+            self.player.end_stream(shuffle);
         }
     }
 
     pub fn leave_station(&mut self) {
         self.detach();
         if let Some(Source::Station { name, .. }) = &self.source {
+            self.player.line_up();
             self.source = Some(Source::Collection { name: name.clone() });
             self.write(&Snapshots::new(), None);
         }
@@ -59,7 +59,13 @@ impl Session {
         }
     }
 
-    pub(super) fn refill(&mut self) {
+    pub(super) fn check_tail(&mut self) {
+        if self.player.heard_token().is_some() && self.station.retry.is_none() {
+            self.refill();
+        }
+    }
+
+    fn refill(&mut self) {
         let Some(Source::Station { provider, id, .. }) = &self.source else { return };
         let q = self.player.queue();
         let drop = q.play_order().played.saturating_sub(STATION_HISTORY + 1);

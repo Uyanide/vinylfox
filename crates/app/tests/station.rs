@@ -1,6 +1,9 @@
 mod common;
 use common::*;
-use playback::{player::Phase, session::Session};
+use playback::{
+    player::{Notice, Phase},
+    session::Session,
+};
 use provider::{BoxFuture, Error, Playback, Provider, SearchTrack, Stations, TrackRef};
 use queue::{EntryId, Repeat};
 use std::sync::{Arc, Mutex};
@@ -8,6 +11,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct Radio {
+    locked: bool,
     seeds: Mutex<Vec<usize>>,
     gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
 }
@@ -22,7 +26,10 @@ impl Provider for Radio {
     fn stations(&self) -> Option<&dyn Stations> {
         Some(self)
     }
-    fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {
+    fn resolve<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {
+        if self.locked && matches!(id, "2" | "3") {
+            return Box::pin(async { Err(Error::SignInRequired) });
+        }
         Box::pin(async {
             Ok(Playback::Engine(provider::Source {
                 input: provider::Input::File(engine_fixture("sine.flac")),
@@ -48,6 +55,8 @@ impl Stations for Radio {
                 }
             }
             let end = match id {
+                "empty" => 0,
+                "five" if last == 0 => 5,
                 "long" if last == 0 => 105,
                 "slow" if last == 0 => 1,
                 _ if last > 105 => last,
@@ -136,4 +145,50 @@ fn waits_without_wrapping_and_trims_history() {
     r.render(SINE + CHUNK);
     assert_eq!(r.player.player().phase(), Phase::Idle);
     assert_eq!(r.notices().len(), 1);
+}
+
+#[test]
+fn skips_and_failed_resolves_refill_before_the_current_track_ends() {
+    for locked in [false, true] {
+        let lib = Library::new(&[], &[]);
+        let radio = Arc::new(Radio { locked, ..Radio::default() });
+        let mut r = rig(&lib, &radio);
+        r.player.play_station("script".into(), "five".into(), "Mix".into());
+        wait(&mut r, |r| r.started() == 1);
+        if !locked {
+            r.player.skip(EntryId(2));
+            r.player.skip(EntryId(3));
+        }
+        wait(&mut r, |r| r.player.player().queue().len() == 8);
+        assert_eq!(r.started(), 1);
+        r.render(SINE + CHUNK);
+        assert_eq!(r.player.player().heard_track(), Some(&script_track("4")));
+        if locked {
+            assert_eq!(r.notices(), [&Notice::SignInRequired]);
+        }
+    }
+}
+
+#[test]
+fn failed_start_preserves_the_feed_and_leaving_cancels_the_wait() {
+    let lib = Library::new(&[], &[]);
+    let radio = Arc::new(Radio::default());
+    let (_tx, rx) = tokio::sync::oneshot::channel();
+    *radio.gate.lock().unwrap() = Some(rx);
+    let mut r = rig(&lib, &radio);
+    r.player.play_station("script".into(), "slow".into(), "Slow".into());
+    wait(&mut r, |r| r.started() == 1);
+    let original = r.player.source().cloned();
+    r.player.play_station("script".into(), "empty".into(), "Empty".into());
+    wait(&mut r, |r| !r.notices().is_empty());
+    assert_eq!(r.player.source(), original.as_ref());
+    assert_eq!(r.player.player().heard_track(), Some(&script_track("1")));
+    assert!(r.player.player().can_next());
+    r.player.next();
+    assert_eq!(r.player.player().phase(), Phase::Loading);
+    r.player.next();
+    assert_eq!(r.player.player().phase(), Phase::Loading);
+    r.player.leave_station();
+    assert_eq!(r.player.player().phase(), Phase::Idle);
+    assert!(!r.player.player().can_next());
 }
