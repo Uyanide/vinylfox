@@ -132,25 +132,40 @@ impl Cache {
     }
 
     pub async fn fetch_artwork(&self, track: &TrackRef, url: &str) -> Option<Vec<u8>> {
-        let mut response = self.client.get(url).send().await.ok()?;
+        let report =
+            |e: reqwest::Error| tracing::warn!(error = %e.without_url(), "artwork request failed");
+        let mut response = self.client.get(url).send().await.map_err(report).ok()?;
         if !response.status().is_success() {
+            tracing::warn!(status = %response.status(), "artwork request refused");
             return None;
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
+        while let Some(chunk) = response.chunk().await.map_err(report).ok()? {
             if bytes.len() + chunk.len() > MAX_ARTWORK {
+                tracing::warn!(limit = MAX_ARTWORK, "artwork exceeds size limit");
                 return None;
             }
             bytes.extend_from_slice(&chunk);
         }
         if bytes.is_empty() {
+            tracing::warn!("empty artwork response");
             return None;
         }
-        let path = self.dir.join(format!("{}.cover", key(track)));
-        if bytes.len() as u64 <= self.cap && self.write(&path, &bytes).is_ok() {
-            self.clean();
+        if bytes.len() as u64 > self.cap {
+            return Some(bytes);
         }
-        Some(bytes)
+        let path = self.dir.join(format!("{}.cover", key(track)));
+        let disk = self.clone();
+        tokio::task::spawn_blocking(move || {
+            match disk.write(&path, &bytes) {
+                Ok(()) => disk.clean(),
+                Err(err) => tracing::warn!(%err, "cannot cache artwork"),
+            }
+            bytes
+        })
+        .await
+        .inspect_err(|err| tracing::warn!(%err, "artwork cache task failed"))
+        .ok()
     }
 
     fn lookup(&self, track: &TrackRef, quality: &str) -> Option<(Prepared, PathBuf)> {

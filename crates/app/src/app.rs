@@ -557,40 +557,8 @@ mod tests {
 
     #[test]
     fn idle_page_redraws_when_a_read_stalls_and_recovers() -> Result<()> {
-        use std::{
-            io::{BufRead, BufReader, Write},
-            net::TcpListener,
-        };
-        struct Remote(String);
-        impl Provider for Remote {
-            fn id(&self) -> &'static str {
-                "remote"
-            }
-            fn name(&self) -> &'static str {
-                "测试"
-            }
-            fn resolve<'a>(
-                &'a self,
-                _: &'a str,
-            ) -> provider::BoxFuture<'a, Result<provider::Playback, provider::Error>> {
-                Box::pin(async move {
-                    Ok(provider::Playback::Engine(provider::Source {
-                        input: provider::Input::Http(provider::HttpInput {
-                            url: self.0.clone(),
-                            headers: vec![],
-                            format: Some("flac".into()),
-                            size: None,
-                            quality_key: "q".into(),
-                        }),
-                        gain: Default::default(),
-                        segment: None,
-                    }))
-                })
-            }
-        }
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let remote: Arc<dyn Provider> =
-            Arc::new(Remote(format!("http://{}/", listener.local_addr()?)));
+        use std::io::Write;
+        let (server, remote) = crate::http::fixture::Server::start()?;
         let mut providers = Providers::from([(remote.id(), remote)]);
         let dir = tempfile::tempdir()?;
         let db = dir.path().join(crate::consts::DB_FILE_NAME);
@@ -611,12 +579,8 @@ mod tests {
         )?;
         let mut ui = Ui::new(&config, None, &providers);
         let (engine, _output) = Engine::with_test_output(44100, |_| {})?;
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let cache = playback::cache::Cache::new(
-            dir.path().into(),
-            0,
-            reqwest::Client::builder().no_proxy().build()?,
-        );
+        let cache =
+            playback::cache::Cache::new(dir.path().into(), 0, crate::http::fixture::client()?);
         // Keep the result off the app channel so only the buffering transition wakes the view.
         let player = Player::new(
             engine,
@@ -648,12 +612,7 @@ mod tests {
                 let buffering = view.session.unwrap().player().buffering();
                 if buffering && !stalled {
                     stalled = true;
-                    let (mut socket, _) = listener.accept()?;
-                    for line in BufReader::new(&mut socket).lines() {
-                        if line?.is_empty() {
-                            break;
-                        }
-                    }
+                    let mut socket = server.accept()?;
                     let data = include_bytes!("../../engine/tests/fixtures/sine.flac");
                     write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", data.len())?;
                     socket.write_all(data)?;

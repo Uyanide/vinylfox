@@ -82,6 +82,8 @@ struct Shown {
 pub struct Cover {
     location: Option<Location>,
     jobs: Option<Sender<Request>>,
+    /// Dropping the sender also wakes a worker awaiting a remote response.
+    _stop: Option<tokio::sync::oneshot::Sender<()>>,
     wanted: Request,
     /// The artwork generation `images` and `accent` belong to.
     source: u64,
@@ -90,6 +92,31 @@ pub struct Cover {
     accent: Option<Accent>,
     /// Kitty deletions of dropped images, sent with the next cell drawn.
     deletions: String,
+}
+
+async fn artwork(
+    providers: &Providers,
+    disk: Option<&playback::cache::Cache>,
+    track: Option<&TrackRef>,
+) -> Option<Vec<u8>> {
+    let track = track?;
+    if let Some(cache) = disk.filter(|_| track.provider != store::LOCAL_PROVIDER) {
+        let cache = cache.clone();
+        let id = track.clone();
+        if let Ok(Some(bytes)) = tokio::task::spawn_blocking(move || cache.artwork(&id)).await {
+            return Some(bytes);
+        }
+    }
+    let source = providers.get(track.provider.as_str())?.artwork()?;
+    match source.get(&track.id).await {
+        Ok(Some(ArtworkSource::Bytes(bytes))) => Some(bytes),
+        Ok(Some(ArtworkSource::Url(url))) => disk?.fetch_artwork(track, &url).await,
+        Ok(None) => None,
+        Err(err) => {
+            tracing::warn!(?track, %err, "cannot read artwork");
+            None
+        }
+    }
 }
 
 impl Cover {
@@ -104,6 +131,7 @@ impl Cover {
         tx: Sender<AppEvent>,
     ) -> std::io::Result<(Self, Worker)> {
         let (jobs, rx) = mpsc::channel::<Request>();
+        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
         let export = export.map(Path::to_owned);
         let worker = Worker::spawn("cover", move || {
             let mut export = export.as_deref().map(Export::new);
@@ -117,23 +145,15 @@ impl Cover {
                     if let Some(export) = &mut export {
                         export.clear();
                     }
-                    let bytes = request.track.as_ref().and_then(|track| {
-                        if let Some(bytes) = disk.as_ref().and_then(|cache| cache.artwork(track)) {
-                            return Some(bytes);
-                        }
-                        let source = providers.get(track.provider.as_str())?.artwork()?;
-                        match runtime.block_on(source.get(&track.id)) {
-                            Ok(Some(ArtworkSource::Bytes(bytes))) => Some(bytes),
-                            Ok(Some(ArtworkSource::Url(url))) => {
-                                runtime.block_on(disk.as_ref()?.fetch_artwork(track, &url))
-                            }
-                            Ok(None) => None,
-                            Err(err) => {
-                                tracing::warn!(?track, %err, "cannot read artwork");
-                                None
-                            }
+                    let load = artwork(&providers, disk.as_ref(), request.track.as_ref());
+                    let result = runtime.block_on(async {
+                        tokio::select! {
+                            biased;
+                            _ = &mut stopped => Err(()),
+                            bytes = load => Ok(bytes),
                         }
                     });
+                    let Ok(bytes) = result else { break };
                     location = bytes.as_deref().and_then(|bytes| export.as_mut()?.write(bytes));
                     cache.replace(bytes, &caps);
                 }
@@ -150,7 +170,7 @@ impl Cover {
                 }
             }
         })?;
-        Ok((Self { jobs: Some(jobs), ..Self::default() }, worker))
+        Ok((Self { jobs: Some(jobs), _stop: Some(stop), ..Self::default() }, worker))
     }
 
     pub fn refresh(&mut self, current: Option<&TrackRef>) {
@@ -469,6 +489,38 @@ mod tests {
     fn reply(seq: u64, cache: &mut Cache, slot: Rect, caps: &Capabilities) -> Reply {
         let image = cache.encode(slot.as_size(), caps);
         Reply { location: None, seq, source: cache.generation, image, accent: cache.accent }
+    }
+
+    #[test]
+    fn dropping_cover_cancels_a_redirected_download() -> anyhow::Result<()> {
+        use std::time::{Duration, Instant};
+        let wait = Duration::from_secs(3);
+        let (server, provider) = crate::http::fixture::Server::start()?;
+        let runtime =
+            tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+        let (tx, rx) = mpsc::channel();
+        let dir = tempfile::tempdir()?;
+        let client = crate::http::fixture::client()?;
+        let disk = playback::cache::Cache::new(dir.path().into(), 0, client);
+        let caps = capabilities(ProtocolType::Halfblocks, ColorDepth::Truecolor);
+        let (mut cover, worker) = Cover::spawn(
+            None,
+            Some(disk),
+            caps,
+            Providers::from([(provider.id(), provider)]),
+            runtime.handle().clone(),
+            tx,
+        )?;
+        cover.refresh(Some(&TrackRef { provider: "remote".into(), id: "1".into() }));
+        write!(
+            server.accept()?,
+            "HTTP/1.1 302 Found\r\nLocation: /image\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )?;
+        let _stalled = server.accept()?;
+        drop(cover);
+        assert!(matches!(rx.recv_timeout(wait), Err(mpsc::RecvTimeoutError::Disconnected)));
+        worker.finish(Instant::now() + wait);
+        Ok(())
     }
 
     #[test]
