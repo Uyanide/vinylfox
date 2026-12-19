@@ -191,6 +191,8 @@ async fn account_expiry_and_content_denial() {
     let (api, server) = Server::start().await;
     for (account, code, headers, expires) in [
         (false, 401, "", false),
+        (false, 301, "", true),
+        (false, 302, "", true),
         (true, 301, "", true),
         (true, 302, "", true),
         (true, 401, "", true),
@@ -219,7 +221,7 @@ async fn logout_rejects_late_cookie_and_body() {
     let (api, server) = Server::start().await;
     let (result, _) = tokio::join!(api.song_details(&[347230]), async {
         let (mut stream, _) = server.receive().await;
-        api.session.lock().unwrap().sign_out().unwrap();
+        api.session.lock().unwrap().clear();
         let reply = format!(
             "HTTP/1.1 200 OK\r\nSet-Cookie: MUSIC_U=late\r\nContent-Length: {}\r\n\r\n{SONGS}",
             SONGS.len()
@@ -541,4 +543,57 @@ async fn desktop_word_timing_and_web_fallback() {
         assert!(web.starts_with("GET"));
     });
     assert!(matches!(answer, Ok(LyricAnswer::Documents(v)) if v[0].original == "[00:03]web"));
+}
+
+#[tokio::test]
+async fn invalid_credentials_never_replace_a_verified_account() {
+    use provider::{Account, Auth, AuthAction::Paste};
+    let (api, server) = Server::start().await;
+    let file = Memory::default();
+    file.write(b"{").unwrap();
+    api.restore(Box::new(file.clone())).unwrap();
+    assert!(api.account() == Account::SignedOut);
+    let (login, _) = tokio::join!(api.act(Paste("valid".into())), server.reply("", PROFILE));
+    login.unwrap();
+    let saved = file.read().unwrap();
+    assert!(api.act(Paste("MUSIC_U=bad".into())).await.is_err());
+    let (login, _) = tokio::join!(
+        api.act(Paste("bad".into())),
+        server.reply("", r#"{"code":200,"profile":{"userId":1,"nickname":"a\nb"}}"#)
+    );
+    assert!(login.is_err());
+    assert!(api.account() == Account::SignedIn("Listener".into()));
+    assert!(saved == file.read().unwrap());
+}
+
+#[tokio::test]
+async fn cancellation_during_credential_write_restores_the_original_file() {
+    use provider::{Account, Auth, AuthAction};
+    struct CancelOnLogin(std::sync::Weak<Mutex<Session>>, Memory);
+    impl Credentials for CancelOnLogin {
+        fn read(&self) -> io::Result<Option<Vec<u8>>> {
+            self.1.read()
+        }
+
+        fn write(&self, bytes: &[u8]) -> io::Result<()> {
+            let identity: session::Identity = serde_json::from_slice(bytes)?;
+            if identity.profile.is_some() {
+                let shared = self.0.upgrade().unwrap();
+                let mut session = shared.try_lock().expect("session locked during file write");
+                session.attempt += 1;
+                session.prompt = None;
+            }
+            self.1.write(bytes)
+        }
+    }
+
+    let (api, server) = Server::start().await;
+    let file = Memory::default();
+    api.restore(Box::new(CancelOnLogin(Arc::downgrade(&api.session), file.clone()))).unwrap();
+    let original = file.read().unwrap();
+    let (login, _) =
+        tokio::join!(api.act(AuthAction::Paste("token".into())), server.reply("", PROFILE));
+    login.unwrap();
+    assert!(api.account() == Account::SignedOut && api.epoch() == 0);
+    assert!(file.read().unwrap() == original);
 }

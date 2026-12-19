@@ -92,9 +92,7 @@ impl Auth for Ncm {
             }
             AuthAction::SignOut => {
                 session.clear();
-                return Box::pin(
-                    async move { api.session.lock().unwrap().save().map_err(storage) },
-                );
+                return Box::pin(async move { api.persist(None).await.map_err(storage) });
             }
             AuthAction::Start => None,
             AuthAction::Paste(value) => Some(value),
@@ -106,7 +104,10 @@ impl Auth for Ncm {
         let pending = Session::anonymous(session.identity.device.clone());
         let pending = Self { session: Arc::new(Mutex::new(pending)), ..self.clone() };
         Box::pin(async move {
-            let result = pending.login(&api, attempt, token).await;
+            let result = match pending.login(&api, attempt, token).await {
+                Ok(identity) => api.persist(Some((attempt, identity))).await.map_err(storage),
+                Err(err) => Err(err),
+            };
             let mut session = api.session.lock().unwrap();
             if session.attempt != attempt {
                 return Ok(());
@@ -114,14 +115,7 @@ impl Auth for Ncm {
             if !matches!(session.prompt, Some(Prompt::Paste)) {
                 session.prompt = None;
             }
-            let identity = result?;
-            let old = std::mem::replace(&mut session.identity, identity);
-            if let Err(err) = session.save() {
-                session.identity = old;
-                return Err(storage(err));
-            }
-            session.epoch += 1;
-            Ok(())
+            result
         })
     }
 }
@@ -143,12 +137,17 @@ impl Ncm {
     pub(super) async fn profile(&self) -> Result<Profile, Error> {
         let epoch = self.epoch();
         let reply: AccountReply = self.request(epoch, PROFILE, json!({})).await?;
-        let mut session = self.session.lock().unwrap();
-        if session.epoch != epoch || !session.identity.cookies.contains_key(LOGIN) {
-            return Err(Error::SignInRequired);
+        {
+            let mut session = self.session.lock().unwrap();
+            if session.epoch != epoch || !session.identity.cookies.contains_key(LOGIN) {
+                return Err(Error::SignInRequired);
+            }
+            if reply.profile.is_none() {
+                session.clear();
+            }
         }
         let Some(profile) = reply.profile else {
-            session.sign_out().map_err(storage)?;
+            self.persist(None).await.map_err(storage)?;
             return Err(Error::SignInRequired);
         };
         if !profile.valid() {

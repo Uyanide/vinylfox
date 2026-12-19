@@ -95,15 +95,21 @@ impl Ncm {
     }
 
     pub async fn playlist(&self, id: u64) -> Result<Vec<SearchTrack>, Error> {
-        let epoch = {
-            let session = self.session.lock().unwrap();
-            if id == PRIVATE_RADAR && session.identity.profile.is_none() {
-                return Err(Error::SignInRequired);
+        let personal = id == PRIVATE_RADAR;
+        let epoch = if personal {
+            // The public ID also serves an anonymous playlist on expired cookies.
+            let (epoch, uid) = self.listener()?;
+            if self.profile().await?.id != uid {
+                return Err(Error::Other("unexpected account".into()));
             }
-            session.epoch
+            epoch
+        } else {
+            self.epoch()
         };
         // n limits the embedded songs. Only trackIds defines membership and order.
-        let reply: PlaylistReply = self.request(epoch, PLAYLIST, json!({"id":id,"n":1})).await?;
+        let reply: PlaylistReply = self
+            .request(epoch, Endpoint { account: personal, ..PLAYLIST }, json!({"id":id,"n":1}))
+            .await?;
         if reply.playlist.id != id {
             return Err(Error::Other("unexpected playlist".into()));
         }

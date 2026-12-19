@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::{Arc, Mutex};
 
 use cookie::{Cookie, time::OffsetDateTime};
 use provider::{Credentials, Prompt};
@@ -51,7 +52,7 @@ pub(super) struct Session {
     pub prompt: Option<Prompt>,
     pub epoch: u64,
     pub identity: Identity,
-    file: Option<Box<dyn Credentials>>,
+    file: Option<Arc<Mutex<Box<dyn Credentials>>>>,
 }
 
 impl Session {
@@ -76,23 +77,11 @@ impl Session {
             Some(identity) => Self { attempt: 0, prompt: None, epoch: 0, identity, file: None },
             None => Self::fresh(),
         };
-        session.file = Some(file);
         if fresh {
-            session.save()?;
+            file.write(&serde_json::to_vec(&session.identity)?)?;
         }
+        session.file = Some(Arc::new(Mutex::new(file)));
         Ok(session)
-    }
-
-    pub fn save(&self) -> io::Result<()> {
-        if let Some(file) = &self.file {
-            file.write(&serde_json::to_vec(&self.identity)?)?;
-        }
-        Ok(())
-    }
-
-    pub fn sign_out(&mut self) -> io::Result<()> {
-        self.clear();
-        self.save()
     }
 
     pub fn clear(&mut self) {
@@ -103,7 +92,7 @@ impl Session {
         self.identity.cookies.clear();
     }
 
-    pub fn accept(&mut self, headers: &HeaderMap, expired: bool, login: bool) -> io::Result<bool> {
+    pub fn accept(&mut self, headers: &HeaderMap, expired: bool, login: bool) -> Update {
         let mut next = self.identity.cookies.clone();
         for line in headers.get_all(SET_COOKIE) {
             let Some(cookie) = line.to_str().ok().and_then(|line| Cookie::parse(line).ok()) else {
@@ -125,13 +114,62 @@ impl Session {
             }
         }
         if expired || (self.identity.cookies.contains_key(LOGIN) && !next.contains_key(LOGIN)) {
-            self.sign_out()?;
-            return Ok(true);
+            self.clear();
+            return Update::Expired;
         }
         if next != self.identity.cookies {
             self.identity.cookies = next;
-            self.save()?;
+            return Update::Changed;
         }
-        Ok(false)
+        Update::Unchanged
+    }
+}
+
+#[derive(PartialEq)]
+pub(super) enum Update {
+    Unchanged,
+    Changed,
+    Expired,
+}
+
+impl super::Ncm {
+    pub(super) async fn persist(&self, login: Option<(u64, Identity)>) -> io::Result<()> {
+        let session = self.session.clone();
+        let file = session.lock().unwrap().file.clone();
+        if file.is_none() && login.is_none() {
+            return Ok(());
+        }
+        tokio::task::spawn_blocking(move || {
+            // Serialize writers before taking the snapshot. A queued cookie write
+            // can otherwise restore credentials after a concurrent logout.
+            let file = file.as_ref().map(|f| f.lock().unwrap());
+            let save = |identity: &Identity| -> io::Result<()> {
+                if let Some(file) = &file {
+                    file.write(&serde_json::to_vec(identity)?)?;
+                }
+                Ok(())
+            };
+            let current = || session.lock().unwrap().identity.clone();
+            let Some((attempt, identity)) = login else {
+                return save(&current());
+            };
+            if session.lock().unwrap().attempt != attempt {
+                return Ok(());
+            }
+            save(&identity)?;
+            let mut state = session.lock().unwrap();
+            if state.attempt != attempt {
+                // A cancellation during I/O keeps the original account.
+                let original = state.identity.clone();
+                drop(state);
+                return save(&original);
+            }
+            state.identity = identity;
+            state.epoch += 1;
+            state.prompt = None;
+            Ok(())
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 }

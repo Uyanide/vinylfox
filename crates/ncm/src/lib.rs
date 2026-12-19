@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use provider::{BoxFuture, Error, Playback, Provider};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use session::Session;
+use session::{Session, Update};
 use wire::Transport;
 
 pub const ID: &str = "ncm";
@@ -299,24 +299,27 @@ impl Ncm {
             serde_json::from_slice::<Value>(&bytes).map_err(|_| Failure::Decode(".".into()))
         });
         meta.code = body.as_ref().ok().and_then(|v| v.get("code")?.as_i64());
-        let expired = endpoint.account
-            && (matches!(meta.code, Some(301 | 302 | 401)) || status.as_u16() == 401);
-        {
+        let expired = matches!(meta.code, Some(301 | 302))
+            && identity.cookies.contains_key(session::LOGIN)
+            || endpoint.account && (meta.code == Some(401) || status.as_u16() == 401);
+        let update = {
             let mut session = self.session.lock().unwrap();
             if session.epoch != epoch {
                 return Err(Failure::Stale);
             }
-            if session
-                .accept(
-                    &headers,
-                    expired,
-                    endpoint.path == auth::POLL.path
-                        && meta.code == Some(803)
-                        && status.is_success(),
-                )
-                .map_err(|_| Failure::Storage)?
-            {
+            session.accept(
+                &headers,
+                expired,
+                endpoint.path == auth::POLL.path && meta.code == Some(803) && status.is_success(),
+            )
+        };
+        if update != Update::Unchanged {
+            self.persist(None).await.map_err(|_| Failure::Storage)?;
+            if update == Update::Expired {
                 return Err(Failure::SignIn);
+            }
+            if self.epoch() != epoch {
+                return Err(Failure::Stale);
             }
         }
         if !status.is_success() && matches!(meta.code, Some(-460 | 460)) {

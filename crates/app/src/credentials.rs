@@ -16,7 +16,7 @@ fn create_directory(dir: &Path) -> io::Result<()> {
     builder.recursive(true).create(dir)
 }
 
-pub fn file(db: &Path, provider: &str) -> io::Result<Box<dyn Credentials>> {
+fn file(db: &Path, provider: &str) -> io::Result<Box<dyn Credentials>> {
     let dir = db.with_file_name(crate::consts::CREDENTIALS_DIR_NAME);
     create_directory(&dir)?;
     // Provider ids are opaque and can differ only by case on a case-insensitive disk.
