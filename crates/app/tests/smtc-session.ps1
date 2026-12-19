@@ -11,13 +11,11 @@ function Await($operation, [Type]$type) {
     $task.Wait(-1) | Out-Null
     $task.Result
 }
-$managerType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,
-    Windows.Media.Control, ContentType = WindowsRuntime]
+$managerType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
 $manager = Await ($managerType::RequestAsync()) $managerType
 $session = $manager.GetCurrentSession()
 if (-not $session) { 'no media session'; exit 1 }
-$propertiesType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties,
-    Windows.Media.Control, ContentType = WindowsRuntime]
+$propertiesType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties, Windows.Media.Control, ContentType = WindowsRuntime]
 $properties = Await ($session.TryGetMediaPropertiesAsync()) $propertiesType
 $timeline = $session.GetTimelineProperties()
 [pscustomobject]@{
