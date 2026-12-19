@@ -140,7 +140,7 @@ impl Search {
         if !self.focused {
             return (key.code() == KeyCode::Esc).then(|| self.sources[self.active].escape());
         }
-        if key.code() == KeyCode::Tab && key.is_plain() {
+        if key == input::fixed_key(config::keys::SOURCE_KEY) {
             return Some(self.switch());
         }
         match self.input.key(key) {

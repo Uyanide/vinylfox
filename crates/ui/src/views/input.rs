@@ -16,7 +16,6 @@ use crate::views::theme::Theme;
 pub const SUBMIT_KEY: &str = "enter";
 
 pub const LEAVE_KEY: &str = "esc";
-pub const SOURCE_KEY: &str = "tab";
 pub const EDIT_KEYS: &[(&str, Edit)] = &[
     ("left", Edit::Left),
     ("right", Edit::Right),

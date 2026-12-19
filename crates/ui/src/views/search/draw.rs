@@ -171,7 +171,7 @@ impl Search {
             let hint = if !multiple {
                 None
             } else if self.focused {
-                Some(fixed(input::SOURCE_KEY, label))
+                Some(fixed(config::keys::SOURCE_KEY, label))
             } else {
                 hint(keys, Action::SwitchSource, label)
             };

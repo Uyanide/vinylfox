@@ -251,6 +251,10 @@ impl Fixture {
         self.ui.key(KeyEvent::new(code, KeyModifiers::NONE), &empty(&self.config), self.now)
     }
 
+    fn switch_source(&mut self) -> Outcome {
+        self.ui.key(KeyEvent::new(Char('t'), KeyModifiers::CONTROL), &empty(&self.config), self.now)
+    }
+
     fn finish(&mut self) {
         self.now += LOCAL_DEBOUNCE;
         self.ui.tick(self.now);
@@ -360,7 +364,7 @@ impl Fixture {
         f.ui.paste("ab");
         f.finish();
         assert!(f.draw(120, 30).contains("音质"));
-        f.key(Tab);
+        f.switch_source();
         f.key(Enter);
         assert!(f.draw(120, 30).contains("加载中"));
         f.finish();
@@ -375,10 +379,10 @@ impl Fixture {
 #[test]
 fn typing_filters_every_group_and_plays_ranked_snapshot() {
     let mut f = Fixture::new(false);
-    assert_eq!(f.key(Tab), Outcome::Ignored);
+    assert_eq!(f.switch_source(), Outcome::Ignored);
     let initial = f.draw(60, 16);
     assert!(
-        !initial.contains("tab")
+        !initial.contains("ctrl+t")
             && initial.contains("没有搜索结果")
             && initial.contains("按 / 开始搜索"),
         "{initial}"
@@ -450,7 +454,7 @@ fn remote_groups_finish_and_retry_independently() {
         kinds: Some(&[Kind::Albums, Kind::Tracks]),
         ..Default::default()
     }));
-    f.key(Tab);
+    f.switch_source();
     f.key(Char('/'));
     f.ui.paste("ab");
     f.key(Enter);
@@ -483,7 +487,7 @@ fn remote_groups_finish_and_retry_independently() {
 #[test]
 fn wrong_kind_fails_its_request_and_late_pages_are_discarded() {
     let mut f = Fixture::new(true);
-    f.key(Tab);
+    f.switch_source();
     f.ui.search.sources[1].submit("empty".into());
     let stale = f.ui.search_requests(f.now);
     f.ui.search.sources[1].submit("wrong".into());
@@ -539,12 +543,12 @@ fn remote_switch_submit_retry_and_page() {
     f.finish();
     f.key(Down);
     assert!(f.draw(120, 30).contains("31 / 32"));
-    f.key(Tab);
+    f.switch_source();
     assert!(f.draw(120, 30).contains("音质"));
     f.key(Char('/'));
     f.key(Char('3'));
     f.finish();
-    f.key(Tab);
+    f.switch_source();
     assert!(f.draw(120, 30).contains("31 / 32"));
     f.key(Esc);
     f.key(Esc);
@@ -640,7 +644,7 @@ fn remote_empty_and_rebound_keys() {
     assert!(
         blank.contains("没有搜索结果")
             && blank.contains("输入关键词后按 enter 搜索")
-            && blank.contains("tab 切换来源"),
+            && blank.contains("ctrl+t 切换来源"),
         "{blank}"
     );
     f.ui.paste("empty");
@@ -754,12 +758,12 @@ fn local_debounce_coalesces_typing_and_waits_for_local_source() {
 
     // Edits on a remote source defer local search until switching back.
     f.key(Char('/'));
-    f.key(Tab);
+    f.switch_source();
     f.key(Backspace);
     f.now += LOCAL_DEBOUNCE;
     assert!(!f.ui.tick(f.now));
     assert!(f.ui.search_requests(f.now).is_empty());
-    f.key(Tab);
+    f.switch_source();
     let mut reqs = f.ui.search_requests(f.now);
     assert!(matches!(reqs.pop(), Some(Request::Local { ref query, .. }) if query == "ab"));
     f.store.close();
@@ -769,8 +773,9 @@ fn local_debounce_coalesces_typing_and_waits_for_local_source() {
 fn remote_submit_hints_and_unchanged_enter() {
     let mut f = Fixture::new(true);
     let footer = |f: &mut Fixture| f.draw(120, 30).lines().last().unwrap().to_owned();
+    assert_eq!(f.key(Tab), Outcome::Ignored);
     f.key(Char('/'));
-    f.key(Tab);
+    f.switch_source();
     let blank = footer(&mut f);
     assert!(!blank.contains("enter 搜索") && !blank.contains("enter 浏览结果"), "{blank}");
 

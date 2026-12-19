@@ -243,17 +243,17 @@ fn rows(
             })
             .collect();
         if scope == Scope::Search {
-            bindings.push(fixed(KeyCode::Esc, strings::SEARCH_ESCAPE));
+            bindings.push(fixed(input::LEAVE_KEY, strings::SEARCH_ESCAPE));
             if multiple_sources {
-                bindings.push(fixed(KeyCode::Tab, strings::INPUT_SWITCH));
+                bindings.push(fixed(config::keys::SOURCE_KEY, strings::INPUT_SWITCH));
             }
         }
         match scope {
-            Scope::Playlists => bindings.push(fixed(KeyCode::Esc, strings::BACK_TO_LIST)),
+            Scope::Playlists => bindings.push(fixed(input::LEAVE_KEY, strings::BACK_TO_LIST)),
             Scope::SettingsOverlay | Scope::FilterOverlay => {
-                bindings.push(fixed(KeyCode::Esc, strings::BACK_OR_CLOSE));
+                bindings.push(fixed(input::LEAVE_KEY, strings::BACK_OR_CLOSE));
             }
-            _ if scope.is_overlay() => bindings.push(fixed(KeyCode::Esc, strings::CLOSE)),
+            _ if scope.is_overlay() => bindings.push(fixed(input::LEAVE_KEY, strings::CLOSE)),
             _ => {}
         }
         section(strings::scope(scope), Some(scope) == current, bindings);
@@ -270,8 +270,8 @@ fn rows(
     rows
 }
 
-fn fixed(code: KeyCode, description: &'static str) -> Row {
-    let keys = Key::from_event(code.into()).map(|key| key.to_string()).unwrap_or_default();
+fn fixed(spelling: &str, description: &'static str) -> Row {
+    let keys = input::fixed_key(spelling).to_string();
     Row::Binding { keys, description, config_key: String::new() }
 }
 

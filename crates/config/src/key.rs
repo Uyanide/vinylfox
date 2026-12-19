@@ -86,11 +86,6 @@ impl Key {
         self.code
     }
 
-    /// No modifier beyond the character itself.
-    pub fn is_plain(self) -> bool {
-        self.mods.is_empty()
-    }
-
     /// The character a text input takes as typing.
     pub fn typed(self) -> Option<char> {
         let KeyCode::Char(c) = self.code else { return None };

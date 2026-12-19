@@ -57,7 +57,7 @@ ls -ld "$trial/data/credentials" "$trial/data/credentials/"*
 
 ## Finding and queuing music
 
-1. In 搜索 (`3`) select the provider with `tab` and search with `/`. Expand
+1. In 搜索 (`3`) select the provider with `ctrl+t` and search with `/`. Expand
    a group with `v` and move beyond the first page. Check continuity. Open
    an album, artist or playlist and play a track. Check its position in 队列
    (`2`) against the list.
@@ -76,7 +76,7 @@ ls -ld "$trial/data/credentials" "$trial/data/credentials/"*
 3. On 播放 check the cover on both the card and full page. Switch tracks with a
    slow cover download and check that the empty slot appears until the new
    image arrives. Compare line changes on a translated track to the audio.
-   On a tagged local track open lyrics with `y`, search with `/`, select 网易云音乐 with `tab` if
+   On a tagged local track open lyrics with `y`, search with `/`, select 网易云音乐 with `ctrl+t` if
    needed, submit with `enter` and apply a result. Verify that the selected lyrics survive replay.
 4. Sign in. On 歌单 (`4`) check that the account's liked list leads its group.
    Move into the liked list, switch pages and return. Check that the cursor

@@ -12,11 +12,14 @@ use toml::Spanned;
 
 use crate::key::Key;
 
+/// Fixed while typing a search query so a custom printable binding can still be typed.
+pub const SOURCE_KEY: &str = "ctrl+t";
+
 /// Declares the scopes, their actions and default keys, and the config tables overriding
 /// them; one row per action.
 macro_rules! table {
     ($($scope:ident: $Scope:ident, $Overrides:ident {
-        $($name:ident: $Action:ident [$($key:literal),*],)*
+        $($name:ident: $Action:ident [$($key:expr),*],)*
     })*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum Scope { $($Scope,)* }
@@ -117,7 +120,7 @@ table! {
     }
     search: Search, SearchOverrides {
         search: Search ["/"],
-        switch_source: SwitchSource ["tab"],
+        switch_source: SwitchSource [SOURCE_KEY],
         expand: Expand ["v"],
         add_next: SearchNext ["a"],
         add_to_playlist: SearchAddTo ["A"],
@@ -144,7 +147,7 @@ table! {
     }
     lyrics: LyricsOverlay, LyricsOverrides {
         search: LyricsSearch ["/"],
-        switch_source: LyricsSource ["tab"],
+        switch_source: LyricsSource [SOURCE_KEY],
         reload: LyricsReload ["u"],
         close: LyricsClose ["y"],
     }
