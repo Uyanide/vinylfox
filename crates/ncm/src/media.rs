@@ -2,15 +2,15 @@ use std::fmt::Write;
 
 use provider::{
     Artwork, ArtworkSource, BoxFuture, Error, LyricAnswer, LyricCandidate, LyricDocument, Lyrics,
-    LyricsSearch, MAX_LYRIC_DOCUMENT, Search, SearchItems, SearchKind, TrackInfo,
+    LyricsSearch, MAX_LYRIC_DOCUMENT, TrackInfo,
 };
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
     Endpoint, Ncm, Transport,
-    catalog::DETAIL,
-    content::{CLOUD_PREFIX, song_id},
+    catalog::{DETAIL, Song},
+    content::{CLOUD_PREFIX, Results, SEARCH, song_id},
     stream::cdn_url,
 };
 
@@ -27,6 +27,7 @@ const CLOUD: Endpoint = Endpoint {
 
 #[derive(Deserialize)]
 struct Pictures {
+    #[serde(deserialize_with = "crate::nullable_list")]
     songs: Vec<PictureSong>,
 }
 #[derive(Deserialize)]
@@ -63,12 +64,12 @@ impl Artwork for Ncm {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Text {
     lyric: Option<String>,
 }
-#[derive(Deserialize)]
-struct Reply {
+#[derive(Deserialize, PartialEq)]
+pub(super) struct Reply {
     lrc: Option<Text>,
     yrc: Option<Text>,
     ytlrc: Option<Text>,
@@ -81,13 +82,13 @@ struct Cloud {
 }
 
 fn usable(text: &str) -> bool {
-    text.len() <= MAX_LYRIC_DOCUMENT && !text.trim().is_empty()
+    lyrics::parse(text, None).is_some()
 }
 fn text(field: Option<Text>) -> Option<String> {
     field?.lyric.filter(|s| usable(s))
 }
 
-fn flatten(yrc: &str) -> Option<String> {
+pub(super) fn flatten(yrc: &str) -> Option<String> {
     let mut out = String::new();
     for row in yrc.lines() {
         let Some((header, words)) = row.strip_prefix('[').and_then(|r| r.split_once(']')) else {
@@ -102,7 +103,7 @@ fn flatten(yrc: &str) -> Option<String> {
                 && let mut fields = mark.splitn(3, ',')
                 && fields.next().is_some_and(|s| s.parse::<u64>().is_ok())
                 && fields.next().is_some_and(|s| s.parse::<u64>().is_ok())
-                && fields.next().is_some()
+                && fields.next().is_some_and(|s| s.parse::<u64>().is_ok())
             {
                 timed = true;
                 line.push_str(word);
@@ -131,7 +132,12 @@ fn document(id: &str, original: String, translation: Option<String>) -> LyricAns
 impl Reply {
     fn answer(self, id: &str) -> Option<LyricAnswer> {
         let translation = text(self.tlyric);
-        if let Some(original) = text(self.yrc).and_then(|s| flatten(&s)) {
+        if let Some(original) = self
+            .yrc
+            .and_then(|t| t.lyric)
+            .filter(|s| s.len() <= MAX_LYRIC_DOCUMENT)
+            .and_then(|s| flatten(&s))
+        {
             return Some(document(id, original, text(self.ytlrc).or(translation)));
         }
         if let Some(original) = text(self.lrc) {
@@ -180,7 +186,7 @@ impl Lyrics for Ncm {
                     _ => {}
                 }
             }
-            let reply: Reply = self.request(epoch, WEB, json!({"id":id,"lv":1,"tv":-1})).await?;
+            let reply: Reply = self.request(epoch, WEB, json!({"id":id,"lv":-1,"tv":-1})).await?;
             Ok(reply.answer(track).unwrap_or_else(|| LyricAnswer::Documents(Vec::new())))
         })
     }
@@ -191,12 +197,23 @@ impl Ncm {
         if query.trim().is_empty() {
             return Ok(Vec::new());
         }
-        let page = self.page(query, SearchKind::Tracks, 0, CANDIDATES).await?;
-        let SearchItems::Tracks(tracks) = page.items else { unreachable!() };
-        Ok(tracks
+        let reply: Results<Song> = self
+            .request(
+                self.epoch(),
+                SEARCH,
+                json!({"s":query.trim(),"type":1,"offset":0,"limit":CANDIDATES,"total":true}),
+            )
+            .await?;
+        Ok(reply
+            .result
+            .songs
+            .unwrap_or_default()
             .into_iter()
-            .filter_map(|s| {
-                Some(LyricCandidate { id: s.track.id, info: s.info?, matched: false, inline: None })
+            .map(|s| LyricCandidate {
+                id: s.id.to_string(),
+                info: s.into(),
+                matched: false,
+                inline: None,
             })
             .collect())
     }

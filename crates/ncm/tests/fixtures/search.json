@@ -1,0 +1,21 @@
+{
+  "code": 200,
+  "result": {
+    "songCount": 299,
+    "songs": [
+      {
+        "al": {
+          "name": "Someone Like You"
+        },
+        "ar": [
+          {
+            "name": "Adele"
+          }
+        ],
+        "dt": 285240,
+        "id": 16435049,
+        "name": "Someone Like You"
+      }
+    ]
+  }
+}

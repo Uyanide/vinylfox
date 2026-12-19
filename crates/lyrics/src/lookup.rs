@@ -151,6 +151,7 @@ impl State<'_> {
 #[derive(Clone)]
 pub struct Chain {
     pub sources: Vec<Source>,
+    own_first: bool,
     store: StoreHandle,
     local: Arc<Semaphore>,
 }
@@ -220,7 +221,7 @@ enum Reply {
 
 impl Chain {
     pub fn new(store: StoreHandle, sources: Vec<Source>) -> Self {
-        Self { sources, store, local: Arc::new(Semaphore::new(1)) }
+        Self { sources, store, own_first: true, local: Arc::new(Semaphore::new(1)) }
     }
 
     pub fn configured(&self, ids: Option<&[String]>) -> Self {
@@ -230,7 +231,7 @@ impl Chain {
             .filter_map(|id| self.sources.iter().find(|s| s.id() == id))
             .cloned()
             .collect();
-        Self { sources, local: self.local.clone(), store: self.store.clone() }
+        Self { sources, own_first: false, local: self.local.clone(), store: self.store.clone() }
     }
 
     pub fn steps<'a>(
@@ -240,14 +241,19 @@ impl Chain {
     ) -> impl Iterator<Item = Step<'a>> + 'a {
         let queryable = crate::queryable(info);
         let provider = track.provider.clone();
-        self.sources.iter().flat_map(move |source| {
-            let own = source.id() == provider
-                && matches!(source, Source::Audio(p) if p.lyrics().is_some());
-            let search = queryable && source.search().is_some();
-            [(own, true), (search, false)]
-                .into_iter()
-                .filter_map(move |(take, own)| take.then_some(Step { source, own }))
-        })
+        let first =
+            self.own_first.then(|| self.sources.iter().find(|s| s.id() == provider)).flatten();
+        first
+            .into_iter()
+            .chain(self.sources.iter().filter(move |s| first.is_none_or(|f| f.id() != s.id())))
+            .flat_map(move |source| {
+                let own = source.id() == provider
+                    && matches!(source, Source::Audio(p) if p.lyrics().is_some());
+                let search = queryable && source.search().is_some();
+                [(own, true), (search, false)]
+                    .into_iter()
+                    .filter_map(move |(take, own)| take.then_some(Step { source, own }))
+            })
     }
 
     /// The documents of an own step's provider for `track_id`.
@@ -533,8 +539,8 @@ mod tests {
         let chain = Chain::new(
             store.handle(),
             vec![
-                Source::Audio(fake.clone()),
                 Source::Service { id: "other", name: "Other", search: fake.clone() },
+                Source::Audio(fake.clone()),
             ],
         );
         let track = store::refs::local(1);

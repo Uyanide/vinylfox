@@ -19,6 +19,7 @@ cookie.workspace = true
 ecb.workspace = true
 fastrand.workspace = true
 hex.workspace = true
+lyrics.workspace = true
 md-5.workspace = true
 provider.workspace = true
 qrcode.workspace = true
@@ -33,7 +34,6 @@ url.workspace = true
 
 [dev-dependencies]
 image.workspace = true
-lyrics.workspace = true
 tempfile.workspace = true
 tracing-subscriber.workspace = true
-tokio = { workspace = true, features = ["net", "io-util"] }
+tokio = { workspace = true, features = ["net", "io-util", "test-util"] }

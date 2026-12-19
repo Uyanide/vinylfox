@@ -133,13 +133,13 @@ async fn full_playlist_is_batched_without_a_cap() {
     live::verify_batches(&api, &(1..=1001).collect::<Vec<_>>(), &tracks);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refusal_renews_identity_before_one_retry() {
     let (api, server) = Server::start().await;
     let file = Memory::default();
     *api.session.lock().unwrap() = Session::open(Box::new(file.clone())).unwrap();
     let device = api.session.lock().unwrap().identity.device.clone();
-    let start = Instant::now();
+    let start = tokio::time::Instant::now();
     let (result, _) = tokio::join!(api.song_details(&[347230]), async {
         let first = server
             .reply(
@@ -164,7 +164,7 @@ async fn refusal_renews_identity_before_one_retry() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn refusals_stop_and_actions_never_retry() {
     let (api, server) = Server::start().await;
     for action in [false, true] {
@@ -302,7 +302,7 @@ async fn diagnostics_include_safe_context_only() {
 const PROFILE: &str = r#"{"code":200,"profile":{"userId":42,"nickname":"Listener"}}"#;
 const KEY: &str = r#"{"code":200,"unikey":"synthetic"}"#;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn scan_verifies_profile_before_publishing_session() {
     use provider::{Account, Auth, AuthAction, Prompt};
     let (api, server) = Server::start().await;
@@ -371,7 +371,7 @@ async fn paste_supersedes_pending_profile_and_cancel_discards_it() {
     assert_eq!(api.epoch(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn failed_login_never_installs_a_cookie() {
     use provider::{Account, Auth, AuthAction::*, Prompt};
     let (api, server) = Server::start().await;
@@ -688,6 +688,79 @@ async fn collection_ids_drive_song_requests() {
         );
         assert_eq!(tracks[0].track.id, id);
     }
+}
+
+#[tokio::test]
+async fn cloud_artwork_preserves_query_and_uses_song_id() {
+    use provider::{Artwork, ArtworkSource};
+    let (api, server) = Server::start().await;
+    let (image, _) = tokio::join!(
+        Artwork::get(&api, "cloud:42", 320),
+        server.reply(
+            "",
+            r#"{"code":200,"songs":[{"id":42,"al":{"picUrl":"http://p1.music.126.net:80/a?x=1"}}]}"#
+        )
+    );
+    assert!(
+        matches!(image.unwrap(),Some(ArtworkSource::Url(url)) if url == "https://p1.music.126.net/a?x=1&param=320y320")
+    );
+    let (image, _) = tokio::join!(
+        Artwork::get(&api, "42", 320),
+        server.reply("", r#"{"code":200,"songs":[{"id":42,"al":{}}]}"#)
+    );
+    assert!(image.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn metadata_lookup_only_needs_web_search() {
+    use provider::{LyricAnswer, LyricsSearch, TrackInfo};
+    let (api, server) = Server::start().await;
+    assert!(LyricsSearch::search(&api, " ").await.unwrap().is_empty());
+    let info = TrackInfo {
+        title: Some("Someone Like You".into()),
+        artists: vec!["Adele".into()],
+        album: Some("Someone Like You".into()),
+        duration: Some(Duration::from_millis(285240)),
+    };
+    let (hits, _) = tokio::join!(
+        api.lookup(&info),
+        server.reply("", include_str!("../tests/fixtures/search.json"))
+    );
+    let hits = hits.unwrap();
+    assert_eq!(hits[0].info, info);
+    assert_eq!(api.observed.lock().unwrap()[0].1["s"], "Someone Like You Adele");
+    let (answer, _) = tokio::join!(
+        api.fetch(&hits[0].id),
+        server.reply("", include_str!("../tests/fixtures/lyrics.json"))
+    );
+    assert!(matches!(answer, Ok(LyricAnswer::Documents(d)) if lyrics::timeline(&d[0]).is_some()));
+    let (answer, _) =
+        tokio::join!(api.fetch(&hits[0].id), server.reply("", r#"{"code":200,"nolyric":true}"#));
+    assert!(matches!(answer, Ok(LyricAnswer::Instrumental)));
+    assert_eq!(api.observed.lock().unwrap()[1].1["lv"], -1);
+}
+
+#[tokio::test]
+async fn untimed_lyrics_fall_through_and_literal_parentheses_survive() {
+    use provider::{LyricAnswer, Lyrics};
+    let (api, server) = Server::start().await;
+    sign_in(&api);
+    let (answer, _) = tokio::join!(Lyrics::get(&api, "cloud:1"), async {
+        server.reply("", r#"{"code":200,"lrc":"plain"}"#).await;
+        let body = r#"{"code":200,
+            "yrc":{"lyric":"[1000,200](1000,200,0)one (1,2,text)"},
+            "ytlrc":{"lyric":"[ar:a]"},"tlyric":{"lyric":"[00:01]two"}
+        }"#;
+        server.reply("", body).await;
+    });
+    let LyricAnswer::Documents(docs) = answer.unwrap() else { panic!() };
+    assert_eq!(docs[0].original, "[00:01.000]one (1,2,text)\n");
+    assert_eq!(docs[0].translation.as_deref(), Some("[00:01]two"));
+    let (answer, _) = tokio::join!(Lyrics::get(&api, "1"), async {
+        server.reply("", r#"{"code":200,"lrc":{"lyric":"[ar:a]"}}"#).await;
+        server.reply("", r#"{"code":200,"lrc":{"lyric":"[00:03]web"}}"#).await;
+    });
+    assert!(matches!(answer,Ok(LyricAnswer::Documents(d)) if d[0].original=="[00:03]web"));
 }
 
 #[tokio::test]
