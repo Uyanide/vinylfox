@@ -187,10 +187,8 @@ impl Cover {
             self.location = None;
             self.wanted.track_seq += 1;
             self.wanted.track = current.cloned();
-            if current.is_none() {
-                self.drop_images(0);
-                self.accent = None;
-            }
+            self.drop_images(0);
+            self.accent = None;
             self.request();
         }
     }
@@ -539,6 +537,8 @@ mod tests {
         cover.refresh(Some(&track("a")));
         assert!(cover.receive(reply(1, &mut cache, SLOT, &caps)));
         cover.refresh(Some(&track("b")));
+        assert!(!cover.art().shown);
+        assert!(cover.art().accent.is_none());
         cover.refresh(Some(&track("a")));
         assert!(!cover.receive(Reply {
             location: None,
@@ -547,10 +547,11 @@ mod tests {
             image: None,
             accent: None
         }));
+        assert!(!cover.art().shown);
+        cache.replace(Some(RED.to_vec()), &caps);
+        assert!(cover.receive(reply(3, &mut cache, SLOT, &caps)));
         assert!(cover.art().shown);
         assert!(cover.art().accent.is_some());
-        cache.replace(Some(RED.to_vec()), &caps);
-        assert!(!cover.receive(reply(3, &mut cache, SLOT, &caps)));
         cover.refresh(None);
         assert!(cover.art().accent.is_none());
         cache.replace(None, &caps);

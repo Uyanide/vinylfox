@@ -73,9 +73,10 @@ ls -ld "$trial/data/credentials" "$trial/data/credentials/"*
 2. On 发现 open a 推荐歌单 and a 排行榜 entry. Play a listed track from
    新歌速递. Expand 新碟上架, move to the last row, then open a later album.
    The personal sections should prompt for sign-in.
-3. On 播放 check the cover on both the card and full page. Use a translated
-   track and compare line changes to the audio. On a tagged local track
-   open lyrics with `y`, search with `/`, select 网易云音乐 with `tab` if
+3. On 播放 check the cover on both the card and full page. Switch tracks with a
+   slow cover download and check that the empty slot appears until the new
+   image arrives. Compare line changes on a translated track to the audio.
+   On a tagged local track open lyrics with `y`, search with `/`, select 网易云音乐 with `tab` if
    needed, submit with `enter` and apply a result. Verify that the selected lyrics survive replay.
 4. Sign in. On 歌单 (`4`) check that the account's liked list leads its group.
    Open a created playlist, a subscription, a saved album and 音乐云盘.
