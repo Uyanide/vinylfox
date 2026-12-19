@@ -14,7 +14,11 @@ const NAMES: &[&str] = &["cover", "folder", "front"];
 const EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "webp"];
 
 impl Artwork for LocalProvider {
-    fn get<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<Option<ArtworkSource>, Error>> {
+    fn get<'a>(
+        &'a self,
+        track_id: &'a str,
+        _: u32,
+    ) -> BoxFuture<'a, Result<Option<ArtworkSource>, Error>> {
         self.with_audio(track_id, |row| {
             read(&blob_path(row.path)).map(|bytes| bytes.map(ArtworkSource::Bytes))
         })

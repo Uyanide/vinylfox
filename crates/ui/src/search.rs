@@ -82,6 +82,7 @@ pub fn run(request: Request, runtime: &Handle, send: impl FnOnce(Reply) + Send +
                 if let Err(err) = &result {
                     // Provider error payloads can echo credentials.
                     let reason = match err {
+                        Error::PersonalizationDisabled => "personalization disabled",
                         Error::SignInRequired => "sign in required",
                         Error::Transient(_) => "transient",
                         Error::Unplayable(_) => "unplayable",

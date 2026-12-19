@@ -94,7 +94,15 @@ pub struct Cover {
     deletions: String,
 }
 
+// The same cached image serves every slot, including after a page switch.
+fn cover_bounds(caps: &Capabilities) -> (u32, u32) {
+    let cell = caps.picker.font_size();
+    let rows = u32::from(ui::MAX_COVER_ROWS);
+    (rows * 2 * u32::from(cell.width), rows * u32::from(cell.height))
+}
+
 async fn artwork(
+    caps: &Capabilities,
     providers: &Providers,
     disk: Option<&playback::cache::Cache>,
     track: Option<&TrackRef>,
@@ -108,7 +116,8 @@ async fn artwork(
         }
     }
     let p = providers.get(track.provider.as_str())?;
-    match provider::for_account(p.as_ref(), p.artwork()?.get(&track.id)).await {
+    let (width, height) = cover_bounds(caps);
+    match provider::for_account(p.as_ref(), p.artwork()?.get(&track.id, width.max(height))).await {
         Ok(Some(ArtworkSource::Bytes(bytes))) => Some(bytes),
         Ok(Some(ArtworkSource::Url(url))) => disk?.fetch_artwork(track, &url).await,
         Ok(None) => None,
@@ -145,7 +154,7 @@ impl Cover {
                     if let Some(export) = &mut export {
                         export.clear();
                     }
-                    let load = artwork(&providers, disk.as_ref(), request.track.as_ref());
+                    let load = artwork(&caps, &providers, disk.as_ref(), request.track.as_ref());
                     let result = runtime.block_on(async {
                         tokio::select! {
                             biased;
@@ -382,10 +391,7 @@ impl Cache {
                 .inspect_err(|err| tracing::warn!(%err, "cannot decode artwork"))
                 .ok()?;
             self.accent = accent::extract(&image, caps.canvas.rgb(), caps.canvas.depth());
-            let cell = caps.picker.font_size();
-            let rows = u32::from(ui::MAX_COVER_ROWS);
-            let width = rows * 2 * u32::from(cell.width);
-            let height = rows * u32::from(cell.height);
+            let (width, height) = cover_bounds(caps);
             Some(if image.width() > width || image.height() > height {
                 image.thumbnail(width, height)
             } else {

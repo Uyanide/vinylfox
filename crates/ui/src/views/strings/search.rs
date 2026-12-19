@@ -46,7 +46,9 @@ pub fn search_failure(error: &provider::Error) -> &'static str {
         provider::Error::Unplayable(_) => "搜索失败: 内容不可用",
         provider::Error::Transient(_) => "搜索失败: 服务暂时不可用",
         provider::Error::SignInRequired => SIGN_IN_REQUIRED,
-        provider::Error::Other(_) => "搜索失败, 原因见日志",
+        provider::Error::PersonalizationDisabled | provider::Error::Other(_) => {
+            "搜索失败, 原因见日志"
+        }
     }
 }
 

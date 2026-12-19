@@ -122,6 +122,7 @@ impl Session {
         let tracks = result.unwrap_or_else(|err| {
             tracing::warn!("station batch failed: {err}");
             notice = match err {
+                provider::Error::PersonalizationDisabled => Notice::PersonalizationDisabled,
                 provider::Error::SignInRequired => Notice::SignInRequired,
                 provider::Error::Transient(_) => Notice::Unreachable,
                 _ => Notice::StationUnavailable,

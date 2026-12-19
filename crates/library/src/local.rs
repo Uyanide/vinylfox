@@ -151,7 +151,7 @@ mod tests {
         let artwork = provider.artwork().unwrap();
         let cue = id(&handle, &root, "img.flac", 2).to_string();
         let mka = id(&handle, &root, "attached.mka", 0).to_string();
-        let get = async |id: &str| match artwork.get(id).await.unwrap() {
+        let get = async |id: &str| match artwork.get(id, 64).await.unwrap() {
             Some(ArtworkSource::Bytes(bytes)) => Some(bytes),
             None => None,
             other => panic!("unexpected local artwork {other:?}"),

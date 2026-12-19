@@ -76,6 +76,7 @@ pub(crate) mod fixture {
         fn get<'a>(
             &'a self,
             _: &'a str,
+            _: u32,
         ) -> BoxFuture<'a, Result<Option<ArtworkSource>, provider::Error>> {
             Box::pin(async { Ok(Some(ArtworkSource::Url(self.0.clone()))) })
         }

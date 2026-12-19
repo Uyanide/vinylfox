@@ -48,6 +48,7 @@ pub enum PlayerEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
     StationUnavailable,
+    PersonalizationDisabled,
     SignInRequired,
     Unreachable,
     Unplayable {

@@ -80,7 +80,11 @@ pub async fn for_account<T>(
 
 pub trait Artwork: Send + Sync {
     /// `None` when the track has no artwork; `Err` when it may have some that cannot be read.
-    fn get<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<Option<ArtworkSource>, Error>>;
+    fn get<'a>(
+        &'a self,
+        track_id: &'a str,
+        pixels: u32,
+    ) -> BoxFuture<'a, Result<Option<ArtworkSource>, Error>>;
 }
 
 #[derive(Debug)]
@@ -434,6 +438,7 @@ pub enum Codec {
 #[derive(Debug)]
 pub enum Error {
     SignInRequired,
+    PersonalizationDisabled,
     /// The track cannot be played at all (e.g. no rights, file gone); skip it.
     Unplayable(String),
     /// Likely to succeed on retry (e.g. network failure, rate limit).
@@ -444,6 +449,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::PersonalizationDisabled => f.write_str("personalization disabled"),
             Self::SignInRequired => f.write_str("sign in required"),
             Self::Unplayable(reason) => write!(f, "unplayable: {reason}"),
             Self::Transient(err) => write!(f, "transient: {err}"),
@@ -455,7 +461,7 @@ impl fmt::Display for Error {
 impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
-            Self::SignInRequired | Self::Unplayable(_) => None,
+            Self::PersonalizationDisabled | Self::SignInRequired | Self::Unplayable(_) => None,
             Self::Transient(err) | Self::Other(err) => Some(err.as_ref()),
         }
     }

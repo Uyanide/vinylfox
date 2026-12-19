@@ -134,7 +134,7 @@ pub fn run(
 
         let (lookup, worker) =
             Lookup::spawn(store::open_reader(db)?, names, runtime.handle().clone(), tx.clone())?;
-        let lyrics = (lyric_chain(store.handle(), local), runtime.handle().clone());
+        let lyrics = (lyric_chain(store.handle(), &providers), runtime.handle().clone());
         reader = Some(worker);
         let handle = store.handle();
         media = config
@@ -241,8 +241,14 @@ fn start_playback(
 }
 
 /// Lyric sources in default priority: the track's own provider, then metadata services.
-fn lyric_chain(store: StoreHandle, local: Arc<dyn Provider>) -> Chain {
-    let mut sources = vec![Source::Audio(local)];
+fn lyric_chain(store: StoreHandle, providers: &Providers) -> Chain {
+    let mut sources: Vec<_> = providers
+        .values()
+        .filter(|p| p.lyrics().is_some() || p.lyrics_search().is_some())
+        .cloned()
+        .map(Source::Audio)
+        .collect();
+    sources.sort_by_key(|s| (s.id() != store::LOCAL_PROVIDER, s.id()));
     match crate::http::client() {
         Ok(client) => sources.push(Source::Service {
             id: lrclib::ID,
