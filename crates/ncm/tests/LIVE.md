@@ -102,7 +102,7 @@ this count. No lyric text is printed.
 Reuse the dedicated session from QR login. Run these commands separately
 and keep the same file throughout. The account needs a liked song, another
 playlist, a saved album, personalization enabled and a playable first
-cloud upload with embedded line-synced lyrics.
+cloud upload. Embedded lyrics have a separate check.
 
 ```sh
 cargo test -p vinylfox-ncm live::authenticated -- --ignored --nocapture --test-threads=1
@@ -111,14 +111,61 @@ cargo test -p vinylfox-ncm live::stations_heart_continuation -- --exact --ignore
 ```
 
 The account checks open the liked list and other collections, resolve
-the upload, read its CDN audio header and compare the embedded text with
-the player's parsed lyric document. They open personal recommendations
+the first upload and read its CDN audio header. They open personal recommendations
 and repeat the translation measurement with desktop lyrics. At least one
 sample must use flattened YRC with an aligned YTLRC translation.
 The station checks require a fresh song in the next batch of each radio
 mode. The separate heart mode probe keeps the liked song as the starting
 seed and advances the cursor to the last recommendation. It tests a
 candidate service behavior outside the player's station directory.
+
+## Embedded cloud lyrics
+
+Use the same signed-in test session. The probe checks up to five uploads
+in cloud list order and stops at the first synchronized embedded LRC.
+It compares the player document with that text and verifies the timeline.
+If none qualify, `UNVERIFIED:` reports counts without printing private text.
+Request and decoding failures stop the probe.
+
+```sh
+cargo test -p vinylfox-ncm live::cloud_lyrics -- --exact --ignored --nocapture
+```
+
+To check a specific upload, set `VINYLFOX_NCM_CLOUD_POSITION` for this
+command to its one-based position in 音乐云盘. For example, to check only
+the seventh upload, run
+
+```sh
+VINYLFOX_NCM_CLOUD_POSITION=7 cargo test -p vinylfox-ncm live::cloud_lyrics -- --exact --ignored --nocapture
+```
+
+For a known sample, run this in an empty temporary directory. The FLAC
+contains a quiet pulsing tone that changes pitch at each lyric timestamp.
+
+```sh
+lyrics='[00:00.00]Cloud check one
+[00:10.00]Cloud check two
+[00:20.00]Cloud check three
+[00:30.00]Cloud check four'
+ffmpeg -v error -f lavfi -i "aevalsrc=0.07*sin(2*PI*(220+55*floor(t/10))*t)*sin(PI*t)^2:s=44100:d=40" \
+  -c:a flac -sample_fmt s16 -metadata title="Cloud LRC Probe" \
+  -metadata artist="Test Signal" -metadata LYRICS="$lyrics" cloud-lrc-probe.flac
+metaflac --show-tag=LYRICS cloud-lrc-probe.flac
+```
+
+Upload the file to the test account's music cloud using the official client.
+Use `probe` to search the full cloud list for the sample title or filename.
+The check prints the one-based API position and tests only the matching upload.
+For multiple matches, rerun with one of the reported positions.
+
+```sh
+VINYLFOX_NCM_CLOUD_POSITION=probe cargo test -p vinylfox-ncm live::cloud_lyrics -- --exact --ignored --nocapture
+```
+
+Expect the four Cloud check lines at 0, 10, 20 and 30 seconds. A catalogue
+match can supply lyrics independently of the uploaded file. If the probe
+still reports an empty response, record whether the upload was matched.
+The file tag alone cannot establish what the service stored or returned.
 
 ## Review a sample
 

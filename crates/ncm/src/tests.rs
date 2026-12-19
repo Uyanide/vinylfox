@@ -893,3 +893,17 @@ async fn discovery_uses_each_endpoints_own_list_field() {
         tokio::join!(api.section("charts"), server.reply("", r#"{"code":200,"result":[]}"#));
     assert!(matches!(charts, Err(Error::Other(_))));
 }
+
+#[tokio::test]
+async fn cloud_lyric_probe_skips_missing_and_untimed_uploads() {
+    let (api, server) = Server::start().await;
+    sign_in(&api);
+    let tracks = ["cloud:1", "cloud:2", "cloud:3"].into_iter();
+    tokio::join!(live::verify_cloud_lyrics(&api, tracks), async {
+        server.reply("", r#"{"code":200,"lrc":null}"#).await;
+        server.reply("", r#"{"code":200,"lrc":"plain text"}"#).await;
+        for _ in 0..2 {
+            server.reply("", r#"{"code":200,"lrc":"[00:02]demo"}"#).await;
+        }
+    });
+}

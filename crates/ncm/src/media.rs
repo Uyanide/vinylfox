@@ -148,7 +148,7 @@ impl Reply {
 }
 
 impl Ncm {
-    pub(super) async fn embedded(
+    pub(super) async fn embedded_lrc(
         &self,
         epoch: u64,
         uid: u64,
@@ -156,7 +156,7 @@ impl Ncm {
     ) -> Result<Option<String>, Error> {
         let params = json!({"userId":uid,"songId":id,"lv":-1,"kv":-1});
         let reply: Cloud = self.request(epoch, CLOUD, params).await?;
-        Ok(reply.lrc.filter(|s| usable(s)))
+        Ok(reply.lrc)
     }
 }
 
@@ -167,8 +167,10 @@ impl Lyrics for Ncm {
             let epoch = self.epoch();
             if track.starts_with(CLOUD_PREFIX) {
                 let (_, uid) = self.listener()?;
-                match self.embedded(epoch, uid, id).await {
-                    Ok(Some(original)) => return Ok(document(track, original, None)),
+                match self.embedded_lrc(epoch, uid, id).await {
+                    Ok(Some(original)) if usable(&original) => {
+                        return Ok(document(track, original, None));
+                    }
                     Err(Error::SignInRequired) => return Err(Error::SignInRequired),
                     _ => {}
                 }

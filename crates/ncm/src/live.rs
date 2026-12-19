@@ -13,6 +13,8 @@ use crate::{
 };
 
 const BATCH: usize = 400;
+const CLOUD_LYRIC_SAMPLES: usize = 5;
+const PROBE_TITLES: &[&str] = &["Cloud LRC Probe", "cloud-lrc-probe", "cloud-lrc-probe.flac"];
 
 fn variable(suffix: &str) -> String {
     let prefix = env!("CARGO_PKG_NAME").replace('-', "_").to_ascii_uppercase();
@@ -761,9 +763,99 @@ mod content {
     }
 }
 
+async fn uploads(api: &Ncm) -> Vec<SearchTrack> {
+    use provider::{Collection, Library};
+    let lists = api.collections().await.unwrap();
+    let drive = lists.iter().find(|l| matches!(l.collection, Collection::Custom(_))).unwrap();
+    let songs = Library::tracks(api, &drive.collection).await.unwrap();
+    assert!(!songs.is_empty(), "UNVERIFIED: test upload required");
+    songs
+}
+
+fn probe_positions<'a>(titles: impl Iterator<Item = Option<&'a str>>) -> Vec<usize> {
+    titles
+        .enumerate()
+        .filter_map(|(i, title)| {
+            let title = title?.trim();
+            PROBE_TITLES.iter().any(|name| title.eq_ignore_ascii_case(name)).then_some(i + 1)
+        })
+        .collect()
+}
+
+#[test]
+fn cloud_probe_keeps_positions_across_untitled_uploads() {
+    let titles = [None, Some("other"), Some("Cloud LRC Probe"), Some("cloud-lrc-probe.flac")];
+    assert_eq!(probe_positions(titles.into_iter()), [3, 4]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn cloud_lyrics() {
+    use std::io::Write;
+    let api = signed_in().await;
+    let songs = uploads(&api).await;
+    let position_key = variable("CLOUD_POSITION");
+    let samples = match std::env::var_os(&position_key) {
+        Some(value) if value == "probe" => {
+            let positions =
+                probe_positions(songs.iter().map(|song| song.info.as_ref()?.title.as_deref()));
+            match positions.as_slice() {
+                [] => panic!("UNVERIFIED: Cloud LRC Probe not found in the cloud list"),
+                &[position] => {
+                    writeln!(std::io::stderr(), "Cloud LRC Probe: position {position}").unwrap();
+                    &songs[position - 1..position]
+                }
+                _ => panic!(
+                    "UNVERIFIED: multiple probe uploads at positions {positions:?}, choose one with {position_key}"
+                ),
+            }
+        }
+        Some(value) => {
+            let index = value
+                .to_str()
+                .and_then(|s| s.parse::<usize>().ok())
+                .and_then(|n| n.checked_sub(1))
+                .filter(|&i| i < songs.len())
+                .expect("UNVERIFIED: choose a one-based position in the cloud list");
+            &songs[index..=index]
+        }
+        None => &songs[..songs.len().min(CLOUD_LYRIC_SAMPLES)],
+    };
+    verify_cloud_lyrics(&api, samples.iter().map(|song| song.track.id.as_str())).await;
+}
+
+pub(super) async fn verify_cloud_lyrics<'a>(api: &Ncm, tracks: impl Iterator<Item = &'a str>) {
+    use provider::{LyricAnswer, Lyrics};
+    let (epoch, uid) = api.listener().unwrap();
+    let mut empty = 0;
+    let mut unusable = 0;
+    for track in tracks {
+        let id = crate::content::song_id(track).unwrap();
+        let raw = api.embedded_lrc(epoch, uid, id).await.unwrap();
+        let Some(embedded) = raw.filter(|s| !s.trim().is_empty()) else {
+            empty += 1;
+            continue;
+        };
+        if lyrics::parse(&embedded, None).is_none() {
+            unusable += 1;
+            continue;
+        }
+        let answer = Lyrics::get(api, track).await.unwrap();
+        assert!(
+            matches!(answer, LyricAnswer::Documents(v)
+            if v.iter().any(|doc| doc.original == embedded && lyrics::timeline(doc).is_some())),
+            "player did not return the synchronized cloud lyrics"
+        );
+        return;
+    }
+    panic!(
+        "UNVERIFIED: no synchronized cloud lyrics ({empty} missing or blank, {unusable} without a usable timeline)"
+    );
+}
+
 mod authenticated {
     use super::*;
-    use provider::{Browse, Collection, Content, Library, Lyrics, Provider};
+    use provider::{Browse, Collection, Content, Library, Provider};
 
     #[tokio::test]
     #[ignore]
@@ -787,19 +879,9 @@ mod authenticated {
     #[ignore]
     async fn cloud() {
         let api = signed_in().await;
-        let lists = api.collections().await.unwrap();
-        let drive = lists.iter().find(|l| matches!(l.collection, Collection::Custom(_))).unwrap();
-        let songs = Library::tracks(&api, &drive.collection).await.unwrap();
-        let song = songs.first().expect("UNVERIFIED: test upload required");
-        let (epoch, uid) = api.listener().unwrap();
-        let id = crate::content::song_id(&song.track.id).unwrap();
-        let embedded = api.embedded(epoch, uid, id).await.unwrap();
-        let (input, _) = playback::audio(api.resolve(&song.track.id).await.unwrap());
+        let songs = uploads(&api).await;
+        let (input, _) = playback::audio(api.resolve(&songs[0].track.id).await.unwrap());
         playback::read(&input, false).await;
-        let embedded = embedded.expect("UNVERIFIED: first upload needs embedded lyrics");
-        let answer = Lyrics::get(&api, &song.track.id).await.unwrap();
-        assert!(matches!(answer, provider::LyricAnswer::Documents(v)
-            if v.iter().any(|doc| doc.original == embedded && lyrics::timeline(doc).is_some())));
     }
 
     #[tokio::test]
