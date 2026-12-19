@@ -6,9 +6,9 @@ Linux under niri: `scripts/terminal-matrix` runs the Linux rows and the cover ch
 2. Quit with `q`. Read the `terminal probe` line in `DIR/log/latest.log` before the next run. Record the terminal version, `graphics`, `cell` (width x height in pixels), `background` (RGB), `colors` and `fallback`.
 3. Repeat in a fresh tmux session started from the same terminal. Check `tmux=true`. The picker enables passthrough for the pane. Compare with the direct run at the same font size. An explicit pane background takes precedence inside tmux.
 4. Switch between a dark and a light profile and restart. Compare `osc11` with the profile or pane color. Without a reply, expect `[28, 28, 28]` in the log. In 16 colors `auto` keeps the terminal background. With `fallback=true` the cell size is estimated. A valid OSC 11 reply still supplies the background.
-5. In Settings, change the three terminal options. Check that they show as pending until restart. Force a protocol different from `detected`, choose `light` and `16`, then restart. Check the override warning, the forced protocol, ANSI 15 background and 16 colors. Restore all three to `auto`.
+5. In Settings, change the three terminal options. Check that they show as pending until restart. Force a protocol different from `detected`, choose `light` and `16`, then restart. Check the override warning, the forced protocol, ANSI 0 text on ANSI 15 and 16 colors. Restore all three to `auto`.
 
-Record each run as protocol / cell / RGB. Use a fresh session per emulator to avoid stale environment variables. For Windows Terminal, run the tmux check in WSL.
+Record each run as protocol / cell / OSC 11 RGB. In truecolor the logged `background` differs by one blue step when the canvas matches the reply. Use a fresh session per emulator to avoid stale environment variables. For Windows Terminal, run the tmux check in WSL.
 
 Linux rows: niri 26.04, 11 pt, output scale 1, tmux 3.8a. macOS rows: macOS 27.0.1, Retina display (scale 2), tmux 3.8a. "Also": other protocols that work when forced.
 
@@ -28,6 +28,8 @@ Linux rows: niri 26.04, 11 pt, output scale 1, tmux 3.8a. macOS rows: macOS 27.0
 | Alacritty 0.17.0 | Halfblocks / 9x22 / 29,31,33 | Halfblocks / 9x22 / 29,31,33 | Xvfb, default font. No `CSI 16 t` reply. Light profile reports 250,250,250 with `fallback=true` |
 | Windows Terminal | | | Truecolor with WT_SESSION |
 | Windows Console Host | | | Replies only where conhost injects them as key records |
+
+On a dark profile force `light`, then on a light profile force `dark`. Check the text, table headers, hover and input cursor in both truecolor and 256 colors. With `auto` and an OSC 11 reply, check that a custom foreground survives and the 256-color background stays on the profile color, even for a color outside the cube such as #123456.
 
 ## Reproducible reference readings
 

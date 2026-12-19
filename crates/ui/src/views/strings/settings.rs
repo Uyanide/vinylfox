@@ -48,7 +48,9 @@ pub fn info(key: Setting) -> (&'static str, &'static str) {
             ("帧率", "播放页动画每秒的帧数。降低可减少 CPU 占用和终端重绘，动作会不够流畅。")
         }
         Graphics => ("图像协议", "选择终端显示封面的方式。auto 在启动时探测。"),
-        Background => ("背景色", "auto 跟随终端背景色。dark 和 light 用固定的深色或浅色铺满背景。"),
+        Background => {
+            ("背景色", "auto 跟随终端配色。dark 和 light 使用固定的深色或浅色背景及配套文字颜色。")
+        }
         Colors => ("色深", "选择终端支持的颜色数量。auto 根据环境变量判断。"),
         Level => ("日志级别", "记录所选级别及更严重的事件。"),
     }

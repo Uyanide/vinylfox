@@ -362,7 +362,7 @@ impl Cache {
             let image = image::load_from_memory(bytes)
                 .inspect_err(|err| tracing::warn!(%err, "cannot decode artwork"))
                 .ok()?;
-            self.accent = accent::extract(&image, caps.canvas.rgb(), caps.colors);
+            self.accent = accent::extract(&image, caps.canvas.rgb(), caps.canvas.depth());
             let cell = caps.picker.font_size();
             let rows = u32::from(ui::MAX_COVER_ROWS);
             let width = rows * 2 * u32::from(cell.width);
@@ -383,7 +383,7 @@ impl Cache {
             return Some(image);
         }
         let kind = caps.picker.protocol_type();
-        if kind == ProtocolType::Halfblocks && caps.colors == ColorDepth::Ansi {
+        if kind == ProtocolType::Halfblocks && caps.canvas.depth() == ColorDepth::Ansi {
             return None;
         }
         let proto = caps
@@ -413,7 +413,7 @@ impl Cache {
                 delete: kitty_delete(transfer, caps.picker.tmux_detected()),
                 transfer: transfer.to_owned(),
             });
-        } else if kind == ProtocolType::Halfblocks && caps.colors == ColorDepth::Indexed {
+        } else if kind == ProtocolType::Halfblocks && caps.canvas.depth() == ColorDepth::Indexed {
             for cell in &mut cells.content {
                 cell.fg = quantize(cell.fg);
                 cell.bg = quantize(cell.bg);
@@ -457,7 +457,7 @@ mod tests {
     fn capabilities(kind: ProtocolType, colors: ColorDepth) -> Capabilities {
         let mut picker = Picker::halfblocks();
         picker.set_protocol_type(kind);
-        Capabilities { picker, canvas: ui::Canvas::default(), colors }
+        Capabilities { picker, canvas: ui::Canvas::resolve(config::Background::Auto, None, colors) }
     }
 
     fn place(at: Rect) -> CoverPlace {

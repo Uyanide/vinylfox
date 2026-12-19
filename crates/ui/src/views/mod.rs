@@ -39,7 +39,6 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 
 use crate::action::{Command, Feedback, Playback};
-use crate::colors::ColorDepth;
 use crate::rows::Rows;
 use crate::views::help::Help;
 use crate::views::key::Key;
@@ -155,7 +154,6 @@ pub struct Ui {
     dark_background: bool,
     /// The background cells show and how many colors the terminal shows.
     canvas: Canvas,
-    colors: ColorDepth,
     /// The Play page's visualizer while `ui.spectrum` is on and the terminal can show it.
     field: Option<field::Field>,
 }
@@ -222,15 +220,14 @@ impl Ui {
             source_width: u16::try_from(source_width).unwrap_or(u16::MAX),
             dark_background: true,
             canvas: Canvas::default(),
-            colors: ColorDepth::Truecolor,
             field: None,
         }
     }
 
     /// The background cells show, whether it is `dark`, and how many colors the terminal shows.
-    pub fn set_terminal(&mut self, canvas: Canvas, dark: bool, colors: ColorDepth) {
+    pub fn set_terminal(&mut self, canvas: Canvas, dark: bool) {
         self.dark_background = dark;
         self.canvas = canvas;
-        self.colors = colors;
+        self.field = None;
     }
 }

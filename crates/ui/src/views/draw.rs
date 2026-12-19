@@ -29,11 +29,12 @@ impl Ui {
     ) {
         self.draw_frame(frame, view);
         cover(frame.buffer_mut(), self.cover, self.targets.windows());
-        theme::fill_background(frame.buffer_mut(), self.canvas, self.colors);
+        theme::fill_background(frame.buffer_mut(), self.canvas);
     }
 
     fn draw_frame(&mut self, frame: &mut Frame, view: &View) {
-        let theme = Theme::for_frame(&view.config.ui, view.cover.accent, self.dark_background);
+        let theme =
+            Theme::for_frame(&view.config.ui, view.cover.accent, self.dark_background, self.canvas);
         self.cover = CoverPlace::default();
         if let Some(field) = &mut self.field {
             field.shown = false;
@@ -208,7 +209,7 @@ impl Ui {
     /// Draws the visualizer last, so it knows every cell the page, the overlay and the
     /// notices drew, and stays out of them.
     fn draw_field(&mut self, buf: &mut Buffer, area: Rect, view: &View, theme: Theme) {
-        if !view.config.ui.spectrum || self.colors != ColorDepth::Truecolor {
+        if !view.config.ui.spectrum || self.canvas.depth() != crate::colors::ColorDepth::Truecolor {
             self.field = None;
             return;
         }

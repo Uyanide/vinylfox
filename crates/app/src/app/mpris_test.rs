@@ -151,7 +151,6 @@ fn mpris_round_trip() -> Result<()> {
     let caps = terminal::probe::Capabilities {
         picker: ratatui_image::picker::Picker::halfblocks(),
         canvas: ui::Canvas::default(),
-        colors: terminal::probe::ColorDepth::Truecolor,
     };
     let (cover, worker) =
         Cover::spawn(Some(dir.path()), caps, providers, handle.clone(), tx.clone())?;

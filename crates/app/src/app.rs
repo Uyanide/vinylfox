@@ -108,7 +108,7 @@ pub fn run(
             &providers,
         );
         let canvas = capabilities.canvas;
-        ui.set_terminal(canvas, crate::cover::dark(canvas.rgb()), capabilities.colors);
+        ui.set_terminal(canvas, crate::cover::dark(canvas.rgb()));
 
         let (lookup, worker) =
             Lookup::spawn(store::open_reader(db)?, names, runtime.handle().clone(), tx.clone())?;

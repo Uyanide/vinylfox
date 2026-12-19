@@ -26,8 +26,6 @@ pub const SPACING: u16 = 1;
 /// Cells between a popup's border and its text, on each side.
 pub const POPUP_PADDING: u16 = 1;
 
-/// Terminal foreground: the one color of text, whatever its identity.
-const TEXT: Color = Color::Reset;
 /// Non-text structure only: terminal themes may make it too dim to read text in.
 const STRUCTURE: Color = Color::DarkGray;
 /// What may need the user; a palette color, so it follows the terminal's theme.
@@ -42,6 +40,10 @@ const ATTENTION: Color = Color::Yellow;
 /// 256 colors show them as is.
 const DARK_CANVAS: [u8; 3] = [0x1c; 3];
 const LIGHT_CANVAS: [u8; 3] = [0xe4; 3];
+
+/// Header bands on the two fixed canvases, also on the 256-color gray ramp.
+const DARK_HEADER: [u8; 3] = [0x3a; 3];
+const LIGHT_HEADER: [u8; 3] = [0xc6; 3];
 
 /// Light levels the visualizer's glow tells apart.
 const GLOW_LEVELS: usize = 256;
@@ -62,6 +64,8 @@ const GLOW_LIFT_POWER: i32 = 4;
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     accent: Color,
+    text: Color,
+    header: Style,
 }
 
 /// An accent taken from outside the palette index the config names.
@@ -75,23 +79,29 @@ pub enum Accent {
 impl Theme {
     /// The cover's accent while `ui.cover_accent` is on and the cover has one, else `ui.accent`
     /// for a background `dark` or light.
-    pub fn for_frame(ui: &config::UiConfig, cover: Option<Accent>, dark: bool) -> Self {
+    pub fn for_frame(
+        ui: &config::UiConfig,
+        cover: Option<Accent>,
+        dark: bool,
+        canvas: Canvas,
+    ) -> Self {
         let accent = match cover.filter(|_| ui.cover_accent) {
             Some(Accent::Rgb(r, g, b)) => Color::Rgb(r, g, b),
             Some(Accent::Indexed(index)) => Color::Indexed(index),
             None => Color::Indexed(ui.accent(dark)),
         };
-        Self { accent }
+        Self { accent, text: canvas.text, header: canvas.header }
     }
 
-    /// `accent` is a palette index.
+    #[cfg(test)]
     pub fn new(accent: u8) -> Self {
-        Self { accent: Color::Indexed(accent) }
+        let ui = config::UiConfig { accent: Some(accent), ..Default::default() };
+        Self::for_frame(&ui, None, true, Canvas::default())
     }
 
     /// Anything read: content, labels, messages.
     pub fn text(self) -> Style {
-        Style::new().fg(TEXT)
+        Style::new().fg(self.text)
     }
 
     /// A list entry playing now.
@@ -107,12 +117,12 @@ impl Theme {
 
     /// The gutter mark of a list entry queued to play next, ahead of the play order.
     pub fn queued(self) -> Style {
-        Style::new().fg(TEXT)
+        Style::new().fg(self.text)
     }
 
     /// What backs up the text next to it.
     pub fn detail(self) -> Style {
-        Style::new().fg(TEXT).add_modifier(Modifier::DIM)
+        Style::new().fg(self.text).add_modifier(Modifier::DIM)
     }
 
     /// What may need the user: the signs around a track row's mark, the border of a notice
@@ -168,7 +178,7 @@ impl Theme {
 
     /// A table's column names, on a band that sets them apart from the rows below.
     pub fn table_header(self) -> Style {
-        Style::new().fg(TEXT).bg(STRUCTURE)
+        self.header
     }
 
     /// The line between two column names, on the header band.
@@ -184,14 +194,14 @@ impl Theme {
     /// Where the user is, or what is on: the active tab, the current page's help section, a
     /// control that is on (play, shuffle, repeat, favorite).
     ///
-    /// Reversed rather than a fixed foreground, so the text takes the terminal's background.
+    /// Reversed rather than a fixed foreground, so the text takes the canvas background.
     pub fn selected(self) -> Style {
         Style::new().fg(self.accent).add_modifier(Modifier::BOLD | Modifier::REVERSED)
     }
 
     /// A clickable element under the pointer.
     pub fn hover(self) -> Style {
-        Style::new().fg(TEXT).add_modifier(Modifier::REVERSED)
+        Style::new().fg(self.text).add_modifier(Modifier::REVERSED)
     }
 
     /// A control that is on, under the pointer: hovered, and bold as `selected` is.
@@ -201,7 +211,7 @@ impl Theme {
 
     /// The cell under a text input's cursor; the terminal's own cursor stays hidden.
     pub fn cursor(self) -> Style {
-        Style::new().fg(TEXT).add_modifier(Modifier::REVERSED)
+        Style::new().fg(self.text).add_modifier(Modifier::REVERSED)
     }
 
     /// The visualizer's light as truecolor on `canvas`, from none (the canvas) to full.
@@ -230,73 +240,94 @@ impl Theme {
     }
 }
 
-/// The background every cell without one of its own shows, and the terminal's own as it
-/// replied.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The terminal's base colors, shared by text, artwork and the visualizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Canvas {
-    pub reported: Option<[u8; 3]>,
-    pub background: Background,
+    reported: Option<[u8; 3]>,
+    depth: ColorDepth,
+    rgb: [u8; 3],
+    fill: Color,
+    text: Color,
+    header: Style,
+}
+
+impl Default for Canvas {
+    fn default() -> Self {
+        Self::resolve(Background::Auto, None, ColorDepth::Truecolor)
+    }
 }
 
 impl Canvas {
-    /// The canvas color, which the accent fits and the visualizer's light rises from.
+    pub fn resolve(background: Background, reported: Option<[u8; 3]>, depth: ColorDepth) -> Self {
+        let inherit =
+            background == Background::Auto && (reported.is_some() || depth == ColorDepth::Ansi);
+        let light = background == Background::Light;
+        let (base, ink, band) = if light {
+            (LIGHT_CANVAS, DARK_CANVAS, LIGHT_HEADER)
+        } else {
+            (DARK_CANVAS, LIGHT_CANVAS, DARK_HEADER)
+        };
+        let mut rgb = if inherit { reported.unwrap_or(base) } else { base };
+        if depth == ColorDepth::Truecolor {
+            rgb = apart(reported, rgb);
+        }
+        let (fill, text, header) = if inherit {
+            // Only truecolor needs an opaque surface for the glow. Quantizing the terminal's
+            // background can lose contrast against both its foreground and the fitted accent.
+            let fill = if depth == ColorDepth::Truecolor { color(rgb) } else { Color::Reset };
+            (fill, Color::Reset, Style::new().fg(Color::Reset).bg(STRUCTURE))
+        } else if depth == ColorDepth::Ansi {
+            let (fill, text) =
+                if light { (Color::White, Color::Black) } else { (Color::Black, Color::White) };
+            (fill, text, Style::new().fg(text).add_modifier(Modifier::REVERSED))
+        } else {
+            let paint = |value| match depth {
+                ColorDepth::Truecolor => color(value),
+                _ => Color::Indexed(colors::nearest_srgb(value)),
+            };
+            let text = paint(ink);
+            let band = if depth == ColorDepth::Truecolor { apart(reported, band) } else { band };
+            (paint(rgb), text, Style::new().fg(text).bg(paint(band)))
+        };
+        Self { reported, depth, rgb, fill, text, header }
+    }
+
+    /// The displayed background for color calculations. In 16 colors the theme owns the
+    /// palette, so only the light/dark estimate is useful there.
     pub fn rgb(self) -> [u8; 3] {
-        match self.background {
-            Background::Auto => self.reported.unwrap_or(DARK_CANVAS),
-            Background::Dark => DARK_CANVAS,
-            Background::Light => LIGHT_CANVAS,
-        }
+        self.rgb
     }
 
-    /// The canvas color as truecolor cells carry it.
-    pub fn cells(self) -> [u8; 3] {
-        self.apart(self.rgb())
-    }
-
-    /// `rgb`, one step off where it is the reported background.
-    ///
-    /// kitty 0.51 tells its background by value: a cell of exactly that color takes
-    /// `background_opacity` (`cell_has_default_bg` in its cell shader).
-    ///
-    /// Beside the visualizer's opaque light such cells would show as translucent holes.
-    fn apart(self, rgb @ [r, g, b]: [u8; 3]) -> [u8; 3] {
-        if self.reported != Some(rgb) {
-            return rgb;
-        }
-        [r, g, if b == u8::MAX { b - 1 } else { b + 1 }]
-    }
-
-    /// The color cells without a background of their own get at `depth`; `None` leaves them on
-    /// the terminal's own.
-    fn fill(self, depth: ColorDepth) -> Option<Color> {
-        match depth {
-            ColorDepth::Truecolor => {
-                let [r, g, b] = self.cells();
-                Some(Color::Rgb(r, g, b))
-            }
-            // No visualizer draws here, so a fill the terminal shows translucent stays one with
-            // every other cell.
-            ColorDepth::Indexed => Some(Color::Indexed(colors::nearest_srgb(self.rgb()))),
-            // The 16 colors' RGB is the user theme's: under `auto` the terminal's own background
-            // is the only true one.
-            ColorDepth::Ansi => match self.background {
-                Background::Auto => None,
-                Background::Dark => Some(Color::Black),
-                Background::Light => Some(Color::White),
-            },
-        }
+    pub fn depth(self) -> ColorDepth {
+        self.depth
     }
 }
 
-/// Gives every cell of `buf` without a background of its own the `canvas` color.
+fn color([r, g, b]: [u8; 3]) -> Color {
+    Color::Rgb(r, g, b)
+}
+
+/// `rgb`, one step off where it is the reported background.
 ///
-/// The cells the visualizer lights and the rest then show one background, even where the
-/// terminal's own differs (a background it did not report, a forced one).
-pub fn fill_background(buf: &mut Buffer, canvas: Canvas, depth: ColorDepth) {
-    let Some(color) = canvas.fill(depth) else { return };
+/// kitty 0.51 tells its background by value: a cell of exactly that color takes
+/// `background_opacity` (`cell_has_default_bg` in its cell shader).
+///
+/// Beside the visualizer's opaque light such cells would show as translucent holes.
+fn apart(reported: Option<[u8; 3]>, rgb @ [r, g, b]: [u8; 3]) -> [u8; 3] {
+    if reported != Some(rgb) {
+        return rgb;
+    }
+    [r, g, if b == u8::MAX { b - 1 } else { b + 1 }]
+}
+
+/// Cover cells can supply their own backgrounds, including halfblock pixels.
+pub fn fill_background(buf: &mut Buffer, canvas: Canvas) {
+    if canvas.fill == Color::Reset {
+        return;
+    }
     for cell in &mut buf.content {
         if cell.bg == Color::Reset {
-            cell.bg = color;
+            cell.bg = canvas.fill;
         }
     }
 }
@@ -322,7 +353,7 @@ impl Glow {
             let (base, lit) = (f32::from(self.levels[0][i]), f32::from(lit[i]));
             (base + (lit - base) * opacity).round() as u8
         });
-        let [r, g, b] = self.canvas.apart(shown);
+        let [r, g, b] = apart(self.canvas.reported, shown);
         Color::Rgb(r, g, b)
     }
 
@@ -341,12 +372,63 @@ impl Glow {
 fn the_filled_background_is_the_glow_without_light_apart_from_the_reported() {
     use ratatui::layout::Rect;
     let reported = [29, 31, 33];
-    let canvas = Canvas { reported: Some(reported), background: Background::Auto };
+    let canvas = Canvas::resolve(Background::Auto, Some(reported), ColorDepth::Truecolor);
     let mut buf = Buffer::empty(Rect::new(0, 0, 2, 1));
     buf[(1, 0)].set_bg(Color::Blue);
-    fill_background(&mut buf, canvas, ColorDepth::Truecolor);
-    let glow = Theme::new(12).glow(canvas, true);
+    fill_background(&mut buf, canvas);
+    let theme = Theme::for_frame(&Default::default(), None, true, canvas);
+    assert_eq!(theme.text().fg, Some(Color::Reset));
+    assert_eq!(buf[(0, 0)].bg, color(canvas.rgb()));
+    let glow = theme.glow(canvas, true);
     assert_eq!(buf[(0, 0)].bg, glow.none());
     assert_ne!(glow.none(), Color::Rgb(29, 31, 33));
     assert_eq!(buf[(1, 0)].bg, Color::Blue, "a cell's own background stays");
+}
+
+#[test]
+fn palette_terminals_keep_the_reported_background_and_foreground_together() {
+    // #123456 rounds to #005f5f in the cube, spoiling the contrast of a blue cover accent.
+    let reported = [18, 52, 86];
+    for depth in [ColorDepth::Indexed, ColorDepth::Ansi] {
+        let canvas = Canvas::resolve(Background::Auto, Some(reported), depth);
+        assert_eq!(canvas.rgb(), reported);
+        assert_eq!((canvas.fill, canvas.text), (Color::Reset, Color::Reset));
+    }
+    let ansi = Canvas::resolve(Background::Auto, None, ColorDepth::Ansi);
+    assert_eq!((ansi.fill, ansi.text), (Color::Reset, Color::Reset));
+}
+
+#[test]
+fn fixed_canvases_pair_text_and_headers_even_on_the_opposite_terminal_theme() {
+    for (mode, reported, base, ink, band) in [
+        (Background::Auto, None, DARK_CANVAS, LIGHT_CANVAS, DARK_HEADER),
+        (Background::Dark, Some(LIGHT_CANVAS), DARK_CANVAS, LIGHT_CANVAS, DARK_HEADER),
+        (Background::Light, Some(DARK_CANVAS), LIGHT_CANVAS, DARK_CANVAS, LIGHT_HEADER),
+    ] {
+        for depth in [ColorDepth::Truecolor, ColorDepth::Indexed] {
+            let canvas = Canvas::resolve(mode, reported, depth);
+            let theme = Theme::for_frame(&Default::default(), None, base == DARK_CANVAS, canvas);
+            let rgb = |c| match c {
+                Color::Rgb(r, g, b) if depth == ColorDepth::Truecolor => [r, g, b],
+                Color::Indexed(i) if depth == ColorDepth::Indexed => colors::palette(i),
+                _ => panic!("unexpected {c:?} at {depth:?}"),
+            };
+            assert_eq!(rgb(canvas.fill), base);
+            assert_eq!(canvas.rgb(), base);
+            for style in
+                [theme.text(), theme.detail(), theme.hover(), theme.cursor(), theme.table_header()]
+            {
+                assert_eq!(rgb(style.fg.unwrap()), ink);
+            }
+            assert_eq!(rgb(theme.table_header().bg.unwrap()), band);
+        }
+    }
+    for (mode, fill, text) in [
+        (Background::Light, Color::White, Color::Black),
+        (Background::Dark, Color::Black, Color::White),
+    ] {
+        let canvas = Canvas::resolve(mode, None, ColorDepth::Ansi);
+        assert_eq!((canvas.fill, canvas.text), (fill, text));
+        assert!(canvas.header.add_modifier.contains(Modifier::REVERSED));
+    }
 }

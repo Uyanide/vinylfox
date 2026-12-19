@@ -18,7 +18,6 @@ pub use ui::colors::ColorDepth;
 pub struct Capabilities {
     pub picker: Picker,
     pub canvas: Canvas,
-    pub colors: ColorDepth,
 }
 
 /// The picker needs exclusive access to raw stdin until the terminal replies.
@@ -79,7 +78,7 @@ pub fn run(config: &TerminalConfig) -> Capabilities {
         ?elapsed, tmux = result.picker.tmux_detected(), fallback,
         ?detected, graphics = ?result.picker.protocol_type(),
         cell = %format_args!("{}x{}", cell.width, cell.height),
-        osc11 = ?background, background = ?result.canvas.rgb(), colors = ?result.colors,
+        osc11 = ?background, background = ?result.canvas.rgb(), colors = ?result.canvas.depth(),
         "terminal probe"
     );
     result
@@ -103,19 +102,19 @@ fn resolve(
         tracing::warn!(?detected, forced = ?protocol, "overriding terminal graphics protocol");
         picker.set_protocol_type(protocol);
     }
-    let canvas = Canvas { reported: rgb, background: config.background };
-    if protocol == ProtocolType::Halfblocks {
-        // Halfblocks discard alpha after filtering the padding into edge pixels.
-        let [r, g, b] = canvas.cells();
-        picker.set_background_color(Some([r, g, b, u8::MAX]));
-    }
     let colors = match config.colors {
         Colors::Auto => colors,
         Colors::Truecolor => ColorDepth::Truecolor,
         Colors::Indexed => ColorDepth::Indexed,
         Colors::Ansi => ColorDepth::Ansi,
     };
-    Capabilities { picker, canvas, colors }
+    let canvas = Canvas::resolve(config.background, rgb, colors);
+    if protocol == ProtocolType::Halfblocks {
+        // Halfblocks discard alpha after filtering the padding into edge pixels.
+        let [r, g, b] = canvas.rgb();
+        picker.set_background_color(Some([r, g, b, u8::MAX]));
+    }
+    Capabilities { picker, canvas }
 }
 
 fn color_depth(colorterm: Option<&str>, windows_terminal: bool, term: Option<&str>) -> ColorDepth {
@@ -233,7 +232,7 @@ mod tests {
         let result = resolve(&config, Picker::halfblocks(), Some(rgb), ColorDepth::Indexed);
         assert_eq!(result.picker.protocol_type(), ProtocolType::Kitty);
         assert_eq!(result.canvas.rgb(), rgb);
-        assert_eq!(result.colors, ColorDepth::Indexed);
+        assert_eq!(result.canvas.depth(), ColorDepth::Indexed);
 
         let config = TerminalConfig {
             background: Background::Light,
@@ -242,7 +241,7 @@ mod tests {
         };
         let result = resolve(&config, result.picker, None, ColorDepth::Truecolor);
         assert_eq!(result.picker.protocol_type(), ProtocolType::Kitty);
-        assert_eq!(result.canvas, Canvas { reported: None, background: Background::Light });
-        assert_eq!(result.colors, ColorDepth::Ansi);
+        assert_eq!(result.canvas, Canvas::resolve(Background::Light, None, ColorDepth::Ansi));
+        assert_eq!(result.canvas.depth(), ColorDepth::Ansi);
     }
 }
