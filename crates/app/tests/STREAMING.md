@@ -7,6 +7,29 @@ Use the default keys below or check `?` for overrides. Run each section with
 a provider that offers the corresponding feature. Enable online lyrics and
 cover display for the content checks.
 
+From the workspace root, keep this shell open across restarts.
+
+```sh
+trial=$(mktemp -d)
+touch "$trial/config.toml"
+cargo run -p vinylfox -- --config "$trial/config.toml" --data-dir "$trial/data"
+```
+
+## NetEase settings
+
+1. Open 设置 with `,` and select 网易云. Set 音质 (`ncm.quality`) to
+   `standard`, toggle 地区解锁 (`ncm.region_unblock`) and enter a test IPv4
+   address in 地区 IP (`ncm.real_ip`). Verify 重启后生效 beside changed
+   settings. Reverting a change should clear its marker.
+2. Restart and confirm saved values with no pending markers. Clear 地区 IP,
+   check 随机, restart and verify it persists. Test a known region-sensitive
+   song with the switch off and on across restarts. Use `ctrl+r` to request
+   fresh audio. An unrestricted song cannot establish a regional effect.
+3. Finish a standard track, then change 音质 to `lossless` and restart.
+   With sufficient rights, press `ctrl+r` on that track to restart from the
+   network. Confirm the actual codec, then test offline replay after it
+   finishes. Ordinary replay uses the best available cached copy.
+
 ## Account
 
 1. Open 设置 with `,` and select 账号. Start sign-in, cancel and check that
@@ -16,7 +39,21 @@ cover display for the content checks.
    Sign out, restart and check 未登录. Sign back in for personal content.
 3. Expire the test session from the official client. Refresh a personal
    collection. Check the sign-in notice and account state. Sign in again
-   and retry. A single restricted song should leave the account signed in.
+   and retry. Repeat with 私人雷达 as the first fresh request after expiry.
+   Verify that anonymous recommendations never appear as personal results.
+   A single restricted song should leave the account signed in.
+4. Sign out. In a private terminal supporting bracketed paste, open the QR
+   prompt and paste `MUSIC_U=invalid`, then try an invalid bare value in a
+   fresh prompt. Check that neither attempt displays the value or installs
+   an account, including after restart. Paste only the valid MUSIC_U value
+   for a test account in a fresh prompt. Confirm the name and restart.
+   Keep the value out of commands, recordings and logs. Clear the clipboard.
+5. On Unix check permissions after login, restart and sign-out. Expect
+   `drwx------` for the new directory and `-rw-------` for each file.
+
+```sh
+ls -ld "$trial/data/credentials" "$trial/data/credentials/"*
+```
 
 ## Finding and queuing music
 
@@ -82,3 +119,16 @@ cover display for the content checks.
 4. Press `x` on 队列. The current track should continue, the fetched list
    should remain and shuffle should apply again. Start another source and
    verify that the station never appends to it.
+
+## Build without NetEase
+
+With the default build, add a NetEase track to 待播 using `a` and quit.
+Reopen the same test data with the provider disabled.
+
+```sh
+cargo run -p vinylfox --no-default-features -- --config "$trial/config.toml" --data-dir "$trial/data"
+```
+
+On 队列 (`2`) allow enough width for 来源. Check the stored title and
+未知来源. Verify that navigation and quit work. Restart the default build
+and check that the same row shows 网易云音乐.
