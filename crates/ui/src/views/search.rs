@@ -98,7 +98,7 @@ impl Search {
     }
 
     pub fn columns(&self) -> &'static [Column] {
-        if !self.discover && self.active == 0 {
+        if self.sources.get(self.active).is_some_and(|b| b.provider.id() == LOCAL_PROVIDER) {
             &SINGLE_SOURCE_TABLE
         } else {
             &[Column::Title, Column::Artist, Column::Album, Column::Duration]

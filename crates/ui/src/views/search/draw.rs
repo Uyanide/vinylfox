@@ -28,12 +28,13 @@ fn fixed(spelled: &str, label: &'static str) -> Hint {
 }
 
 impl Browser {
+    fn block_size(&self, room: usize) -> usize {
+        if self.discover { room / (GROUP_CHROME + 1) } else { self.groups.len() }.max(1)
+    }
+
     fn visible(&self, room: usize) -> std::ops::Range<usize> {
         let n = self.groups.len();
-        if !self.discover || n == 0 {
-            return 0..n;
-        }
-        let count = (room / (GROUP_CHROME + 1)).max(1).min(n);
+        let count = self.block_size(room);
         let start = (self.selected / count) * count;
         start..(start + count).min(n)
     }
@@ -47,19 +48,18 @@ impl Browser {
 
     fn layout(&mut self, room: usize) {
         let visible = self.visible(room);
-        let n = visible.len();
-        let selected = self.selected - visible.start;
         let room = room + usize::from(self.shared_border(room));
-        let total = self.groups.len();
-        let groups = &mut self.groups[visible];
-        if self.before.is_some() {
-            for (i, g) in groups.iter_mut().enumerate() {
-                g.height = if i == selected { room - n - 1 } else { 0 };
+        if self.full() {
+            let height = room - visible.len() - 1;
+            for i in visible {
+                self.groups[i].height = if i == self.selected { height } else { 0 };
             }
-        } else if total == 1 {
-            groups[0].height = room - GROUP_CHROME;
-        } else {
-            let mut left = room - n * (GROUP_CHROME + 1);
+            return;
+        }
+        // Overview navigation flattens the visible rows of every block, including unseen ones.
+        let block = self.block_size(room);
+        for groups in self.groups.chunks_mut(block) {
+            let mut left = room - groups.len() * (GROUP_CHROME + 1);
             for g in &mut *groups {
                 g.height = 1;
             }
@@ -79,6 +79,7 @@ impl Browser {
                 g.first = g.list.window(g.len(), g.height).start;
             }
         }
+        self.overview_rows = self.groups[visible].iter().map(|g| g.height).sum();
     }
 }
 
@@ -121,7 +122,12 @@ impl Search {
     }
 
     pub fn prepare(&mut self, height: u16, keys: &Keymap) -> Vec<Hint> {
-        let Some(b) = self.sources.get_mut(self.active) else { return Vec::new() };
+        let Some(b) = self.sources.get_mut(self.active) else {
+            return chrome::GLOBAL_HINTS
+                .into_iter()
+                .filter_map(|a| hint(keys, a, strings::action(a)))
+                .collect();
+        };
         if b.sub.is_none() {
             b.layout(
                 usize::from(height) - if self.discover { DISCOVERY_HEADER } else { INPUT_HEIGHT },
@@ -201,7 +207,7 @@ impl Search {
             let hints_x = x + LABEL_PADDING + chrome::width(&Line::from(name)) + GAP;
             hints.take_pointer(frame, (hints_x, border_y), None, theme, targets);
         }
-        let shared = b.shared_border(usize::from(area.height) - INPUT_HEIGHT);
+        let shared = b.shared_border(usize::from(area.height - input.height));
         let mut y = input.bottom() - u16::from(shared);
         let mut ctx = Context {
             area,
@@ -326,8 +332,8 @@ impl Search {
             if g.height == 0 {
                 continue;
             }
-            let headers = g.kind.headers(self.discover || self.active != 0);
-            if matches!(g.rows, Items::Tracks(_)) {
+            let headers = g.kind.headers(b.provider.id() != LOCAL_PROVIDER);
+            if g.kind == RowsKind::Catalog(Kind::Tracks) {
                 table::header(frame, area, y, columns, theme);
             } else {
                 table::group(frame, area, y, columns, headers, table::Band::Header, theme);
@@ -409,7 +415,8 @@ impl Context<'_> {
             return Vec::new();
         }
         if kind != RowsKind::Catalog(Kind::Tracks) {
-            return hint(self.keys, Action::Confirm, strings::OPEN).into_iter().collect();
+            let label = if kind == RowsKind::Stations { strings::ROW_PLAY } else { strings::OPEN };
+            return hint(self.keys, Action::Confirm, label).into_iter().collect();
         }
         let Some(item) = item else { return Vec::new() };
         let row = self.rows.get(&item.track);

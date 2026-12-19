@@ -19,6 +19,7 @@ pub(super) struct Browser {
     pub(super) query: String,
     pub(super) groups: Vec<Group>,
     pub(super) selected: usize,
+    pub(super) overview_rows: usize,
     /// Position to return to on collapse.
     pub(super) before: Option<usize>,
     pub(super) sub: Option<Subpage>,
@@ -36,6 +37,7 @@ impl Browser {
             query: String::new(),
             groups: Vec::new(),
             selected: 0,
+            overview_rows: 0,
             before: None,
             sub: None,
             seq: 0,
@@ -282,7 +284,7 @@ impl Browser {
         // Only visible items participate in overview navigation.
         let mut flat = List::default();
         let len = self.groups.iter().map(|g| g.height).sum();
-        flat.window(len, len);
+        flat.window(len, self.overview_rows);
         flat.select(
             self.groups[..self.selected].iter().map(|g| g.height).sum::<usize>()
                 + self.groups[self.selected]

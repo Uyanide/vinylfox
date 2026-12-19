@@ -991,7 +991,11 @@ impl provider::Browse for Mock {
 fn discovery_pages_return_to_their_own_cursor() {
     let mut empty = Fixture::new(false);
     empty.key(Char('6'));
-    assert!(empty.draw(100, 30).contains(strings::NO_BROWSE));
+    let screen = empty.draw(100, 30);
+    assert!(screen.contains(strings::NO_BROWSE));
+    for action in crate::views::chrome::GLOBAL_HINTS {
+        assert!(screen.lines().last().unwrap().contains(strings::action(action)), "{screen}");
+    }
     let mut f = Fixture::new(true);
     f.key(Char('6'));
     f.finish();
@@ -1011,6 +1015,7 @@ fn discovery_pages_return_to_their_own_cursor() {
     );
     f.key(Esc);
     f.key(Down);
+    assert!(f.draw(100, 24).contains("enter 播放"));
     assert!(matches!(f.key(Enter), Outcome::Run(Command::Station { id, .. }) if id == "mix"));
 }
 
@@ -1138,4 +1143,56 @@ fn failed_refresh_keeps_uncached_saved_lists_loadable() {
     f.key(Enter);
     f.finish();
     assert!(f.draw(120, 30).contains("Song42"));
+}
+
+#[test]
+fn discovery_overview_navigates_unseen_blocks() {
+    let mut f = Fixture::new(true);
+    f.key(Char('6'));
+    let b = &mut f.ui.discover.sources[0];
+    b.root = Status::Ready;
+    b.groups = (0..9)
+        .map(|_| Group::new(Kind::Tracks, model::Items::Tracks((0..12).map(track).collect())))
+        .collect();
+    f.draw(100, 16);
+    f.key(PageDown);
+    assert_eq!(f.ui.discover.sources[0].selected, 4);
+    f.draw(100, 16);
+    f.key(Char('G'));
+    let b = &f.ui.discover.sources[0];
+    assert_eq!(b.selected, 8);
+    assert_eq!(b.groups[8].list.selected(), 9);
+}
+
+#[test]
+fn discovery_retries_a_single_section_without_guessing_its_columns() {
+    let mut f = Fixture::new(true);
+    f.key(Char('6'));
+    f.finish();
+    f.finish();
+    f.key(Enter);
+    f.finish();
+    let requests = f.ui.search_requests(f.now);
+    let [Request::Remote { seq, job: Job::Section(_), .. }] = requests.as_slice() else { panic!() };
+    assert!(!f.draw(100, 20).contains("艺术家"));
+    f.ui.searched(
+        Reply::Remote {
+            provider: "mock",
+            destination: crate::search::Destination::Browse,
+            epoch: 0,
+            seq: *seq,
+            result: Err(Error::SignInRequired),
+        },
+        f.now,
+    );
+    let screen = f.draw(100, 20);
+    assert!(
+        screen.contains(strings::SIGN_IN_REQUIRED)
+            && screen.contains(strings::RETRY)
+            && !screen.contains("艺术家"),
+        "{screen}"
+    );
+    f.key(Enter);
+    f.finish();
+    assert!(f.draw(100, 20).contains("Song7"));
 }

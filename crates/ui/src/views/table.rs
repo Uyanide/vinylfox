@@ -158,6 +158,9 @@ pub fn group(
     band: Band,
     theme: Theme,
 ) {
+    if values.is_empty() {
+        return;
+    }
     let mut widths = [0; 3];
     for &(column, width) in columns {
         match column {
