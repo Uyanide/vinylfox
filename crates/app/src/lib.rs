@@ -5,6 +5,7 @@ mod app;
 mod cli;
 mod consts;
 mod cover;
+mod credentials;
 mod event;
 #[cfg(windows)]
 mod hidden_window;

@@ -223,7 +223,11 @@ mod tests {
                 session.begin_relink();
             }
             session.play_search(
-                vec![provider::SearchTrack { track: track.clone(), info: Some(info.clone()) }],
+                vec![provider::SearchTrack {
+                    playable: true,
+                    track: track.clone(),
+                    info: Some(info.clone()),
+                }],
                 0,
                 playback::Source::Search { name: id.into() },
             );

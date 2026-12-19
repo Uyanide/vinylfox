@@ -13,6 +13,7 @@ pub const EXPAND: &str = "展开";
 pub const COLLAPSE: &str = "收起";
 pub const BACK: &str = "返回";
 pub const OPEN: &str = "打开";
+pub const SIGN_IN_REQUIRED: &str = "请先在设置中登录";
 pub const RETRY: &str = "重试";
 pub const FOLDED: &str = "已折叠";
 
@@ -36,6 +37,7 @@ pub fn search_failure(error: &provider::Error) -> &'static str {
     match error {
         provider::Error::Unplayable(_) => "搜索失败: 内容不可用",
         provider::Error::Transient(_) => "搜索失败: 服务暂时不可用",
+        provider::Error::SignInRequired => SIGN_IN_REQUIRED,
         provider::Error::Other(_) => "搜索失败, 原因见日志",
     }
 }

@@ -82,6 +82,7 @@ pub fn run(
     let result = (|| {
         let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
         let providers = Providers::from([(local.id(), local.clone())]);
+        crate::credentials::restore(db, &providers)?;
         let names = player::provider_names(&providers);
         let cache = crate::http::streaming()
             .inspect_err(|err| tracing::warn!(%err, "HTTP unavailable"))
@@ -593,6 +594,7 @@ mod tests {
         let mut session = Session::restore(player, store.handle())?;
         session.play_search(
             vec![provider::SearchTrack {
+                playable: true,
                 track: TrackRef { provider: "remote".into(), id: "1".into() },
                 info: None,
             }],

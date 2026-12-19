@@ -60,6 +60,7 @@ impl Provider for Mock {
 
 fn track(i: usize) -> SearchTrack {
     SearchTrack {
+        playable: true,
         track: TrackRef { provider: "mock".into(), id: i.to_string() },
         info: Some(TrackInfo { title: Some(format!("Song{i}")), ..Default::default() }),
     }
@@ -850,7 +851,7 @@ fn truncated_groups_and_single_group_paging() {
 
 #[test]
 fn next_refuses_a_known_missing_hit() {
-    let tracks = [SearchTrack { track: refs::local(1), info: None }];
+    let tracks = [SearchTrack { playable: true, track: refs::local(1), info: None }];
     let mut rows = Rows::default();
     let push = |rows: &Rows| {
         track_action(Action::SearchNext, &tracks, 0, Source::Search { name: String::new() }, rows)

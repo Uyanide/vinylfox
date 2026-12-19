@@ -376,6 +376,7 @@ impl Context<'_> {
         }
         let look = table::Look {
             selected,
+            failed: !item.playable,
             current: self.current == Some(&item.track),
             ..Default::default()
         };

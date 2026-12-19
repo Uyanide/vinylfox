@@ -36,12 +36,46 @@ pub trait Provider: Send + Sync {
         None
     }
 
+    fn library(&self) -> Option<&dyn Library> {
+        None
+    }
+
+    fn browse(&self) -> Option<&dyn Browse> {
+        None
+    }
+
+    fn stations(&self) -> Option<&dyn Stations> {
+        None
+    }
+
+    fn auth(&self) -> Option<&dyn Auth> {
+        None
+    }
+
+    fn account_epoch(&self) -> u64 {
+        self.auth().map_or(0, Auth::epoch)
+    }
+
     fn search(&self) -> Option<&dyn Search> {
         None
     }
 
     /// Resolves a track on demand; results may expire (e.g. signed URLs).
     fn resolve<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<Playback, Error>>;
+}
+
+/// A request can finish after sign-out even when the caller drops its view.
+pub async fn for_account<T>(
+    provider: &dyn Provider,
+    request: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    let epoch = provider.account_epoch();
+    let result = request.await;
+    if epoch == provider.account_epoch() {
+        result
+    } else {
+        Err(Error::Other("account changed".into()))
+    }
 }
 
 pub trait Artwork: Send + Sync {
@@ -118,6 +152,8 @@ pub struct TrackInfo {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchTrack {
+    /// Listing-time hint only. Rights can change before resolve.
+    pub playable: bool,
     pub track: TrackRef,
     pub info: Option<TrackInfo>,
 }
@@ -200,6 +236,110 @@ pub trait Search: Send + Sync {
 
     fn tracks<'a>(&'a self, list: &'a Collection)
     -> BoxFuture<'a, Result<Vec<SearchTrack>, Error>>;
+}
+
+#[derive(Clone, Debug)]
+pub struct SavedCollection {
+    pub collection: Collection,
+    pub name: String,
+    pub count: Option<usize>,
+    pub liked: bool,
+}
+
+pub trait Library: Send + Sync {
+    fn collections(&self) -> BoxFuture<'_, Result<Vec<SavedCollection>, Error>>;
+    fn tracks<'a>(&'a self, list: &'a Collection)
+    -> BoxFuture<'a, Result<Vec<SearchTrack>, Error>>;
+}
+
+#[derive(Debug)]
+pub struct Section {
+    pub title: String,
+    /// Opaque first page token. Sections load and retry independently.
+    pub page: String,
+}
+
+#[derive(Debug)]
+pub struct Link {
+    pub name: String,
+    pub id: String,
+}
+
+#[derive(Debug)]
+pub enum Content {
+    Tracks(Vec<SearchTrack>),
+    Albums(Vec<Album>),
+    Playlists(Vec<Playlist>),
+    Stations(Vec<Link>),
+    Links(Vec<Link>),
+}
+
+#[derive(Debug)]
+pub struct SectionPage {
+    pub items: Content,
+    pub next: Option<String>,
+    pub total: Option<usize>,
+}
+
+pub trait Browse: Send + Sync {
+    /// None selects the root.
+    fn sections<'a>(&'a self, page: Option<&'a str>) -> BoxFuture<'a, Result<Vec<Section>, Error>>;
+    fn section<'a>(&'a self, page: &'a str) -> BoxFuture<'a, Result<SectionPage, Error>>;
+    fn tracks<'a>(&'a self, list: &'a Collection)
+    -> BoxFuture<'a, Result<Vec<SearchTrack>, Error>>;
+}
+
+pub trait Stations: Send + Sync {
+    /// The last delivered track, including any unplayed tail restored with the queue.
+    /// Stateful feeds may ignore the seed.
+    fn batch<'a>(
+        &'a self,
+        id: &'a str,
+        seed: Option<&'a TrackRef>,
+    ) -> BoxFuture<'a, Result<Vec<SearchTrack>, Error>>;
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum Account {
+    SignedOut,
+    SigningIn(Prompt),
+    SignedIn(String),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum Prompt {
+    Paste,
+    /// Square matrix including the quiet zone, one row per vector.
+    Qr {
+        modules: Vec<Vec<bool>>,
+        scanned: bool,
+        paste: bool,
+    },
+    Waiting,
+}
+
+pub enum AuthAction {
+    Start,
+    Paste(String),
+    Cancel,
+    SignOut,
+}
+
+pub trait Auth: Send + Sync {
+    /// Called once at registration. Providers serialize updates to their own file.
+    fn restore(&self, file: Box<dyn Credentials>) -> std::io::Result<()>;
+    fn account(&self) -> Account;
+    /// Changes on every account boundary, even when signing back into the same account.
+    /// Providers must also guard credential changes from late responses with this epoch.
+    fn epoch(&self) -> u64;
+    /// Start and cancellation update the visible state before returning the future.
+    fn act(&self, action: AuthAction) -> BoxFuture<'static, Result<(), Error>>;
+}
+
+/// Opaque provider-owned bytes, accessed off the main thread.
+pub trait Credentials: Send + Sync {
+    fn read(&self) -> std::io::Result<Option<Vec<u8>>>;
+    fn write(&self, bytes: &[u8]) -> std::io::Result<()>;
 }
 
 /// How a resolved track is played.
@@ -291,6 +431,7 @@ pub enum Codec {
 
 #[derive(Debug)]
 pub enum Error {
+    SignInRequired,
     /// The track cannot be played at all (e.g. no rights, file gone); skip it.
     Unplayable(String),
     /// Likely to succeed on retry (e.g. network failure, rate limit).
@@ -301,6 +442,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::SignInRequired => f.write_str("sign in required"),
             Self::Unplayable(reason) => write!(f, "unplayable: {reason}"),
             Self::Transient(err) => write!(f, "transient: {err}"),
             Self::Other(err) => err.fmt(f),
@@ -311,7 +453,7 @@ impl fmt::Display for Error {
 impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
-            Self::Unplayable(_) => None,
+            Self::SignInRequired | Self::Unplayable(_) => None,
             Self::Transient(err) | Self::Other(err) => Some(err.as_ref()),
         }
     }

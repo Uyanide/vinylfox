@@ -107,8 +107,8 @@ async fn artwork(
             return Some(bytes);
         }
     }
-    let source = providers.get(track.provider.as_str())?.artwork()?;
-    match source.get(&track.id).await {
+    let p = providers.get(track.provider.as_str())?;
+    match provider::for_account(p.as_ref(), p.artwork()?.get(&track.id)).await {
         Ok(Some(ArtworkSource::Bytes(bytes))) => Some(bytes),
         Ok(Some(ArtworkSource::Url(url))) => disk?.fetch_artwork(track, &url).await,
         Ok(None) => None,

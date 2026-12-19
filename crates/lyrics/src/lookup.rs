@@ -37,6 +37,16 @@ impl Source {
             Self::Service { name, .. } => name,
         }
     }
+    pub async fn for_account<T>(
+        &self,
+        request: impl std::future::Future<Output = Result<T, provider::Error>>,
+    ) -> Result<T, provider::Error> {
+        match self {
+            Self::Audio(p) => provider::for_account(p.as_ref(), request).await,
+            Self::Service { .. } => request.await,
+        }
+    }
+
     pub fn search(&self) -> Option<&dyn LyricsSearch> {
         match self {
             Self::Audio(p) => p.lyrics_search(),
@@ -194,11 +204,10 @@ pub async fn resolve(
     match &candidate.inline {
         Some(answer) => Ok(answer.clone()),
         None => {
-            source
+            let search = source
                 .search()
-                .ok_or_else(|| provider::Error::Other("missing lyric source".into()))?
-                .fetch(&candidate.id)
-                .await
+                .ok_or_else(|| provider::Error::Other("missing lyric source".into()))?;
+            source.for_account(search.fetch(&candidate.id)).await
         }
     }
 }
@@ -250,7 +259,7 @@ impl Chain {
         let local = provider.id() == store::LOCAL_PROVIDER;
         let get = async move {
             match provider.lyrics() {
-                Some(api) => api.get(&id).await,
+                Some(api) => provider::for_account(provider.as_ref(), api.get(&id)).await,
                 None => Ok(LyricAnswer::Documents(Vec::new())),
             }
         };
@@ -331,7 +340,7 @@ impl Chain {
             return Ok(Reply::Answer(pin(source.id(), "", source.name().into(), answer)));
         }
         let Some(search) = source.search() else { return Ok(Reply::Answer(None)) };
-        let list = search.lookup(info).await?;
+        let list = source.for_account(search.lookup(info)).await?;
         match matcher::select(info, &list) {
             Err(matcher::Ambiguous) => Ok(Reply::Ambiguous),
             Ok(None) => Ok(Reply::Answer(None)),

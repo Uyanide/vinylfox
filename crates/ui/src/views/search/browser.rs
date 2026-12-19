@@ -57,7 +57,11 @@ impl Browser {
                 Items::Tracks(
                     hits.tracks
                         .into_iter()
-                        .map(|id| SearchTrack { track: refs::local(id), info: None })
+                        .map(|id| SearchTrack {
+                            playable: true,
+                            track: refs::local(id),
+                            info: None,
+                        })
                         .collect(),
                 ),
             ),

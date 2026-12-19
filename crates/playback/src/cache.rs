@@ -341,7 +341,9 @@ async fn prepare(
             return Ok(source);
         }
     }
-    let Playback::Engine(source) = provider.resolve(&track.id).await? else {
+    let Playback::Engine(source) =
+        provider::for_account(provider.as_ref(), provider.resolve(&track.id)).await?
+    else {
         return Err(Error::Unplayable("unsupported playback".into()));
     };
     resolution.check()?;
@@ -366,7 +368,7 @@ async fn prepare(
         let id = id.clone();
         Box::pin(async move {
             if let Playback::Engine(Source { input: Input::Http(input), .. }) =
-                provider.resolve(&id).await?
+                provider::for_account(provider.as_ref(), provider.resolve(&id)).await?
             {
                 Ok(input)
             } else {

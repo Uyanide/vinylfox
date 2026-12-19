@@ -212,7 +212,7 @@ impl Picker {
                     return Ok(documents(source.name(), chain.own(&source, id).await?));
                 }
                 let Some(search) = source.search() else { return Ok(Vec::new()) };
-                Ok(candidates(&source, search.lookup(&info).await?))
+                Ok(candidates(&source, source.for_account(search.lookup(&info)).await?))
             });
             self.groups.push(Group::new(step.source.clone(), task));
         }
@@ -229,7 +229,7 @@ impl Picker {
         self.query = Some(query.clone());
         let s = source.clone();
         let task = Task::new(&self.runtime, async move {
-            let list = s.search().unwrap().search(&query).await?;
+            let list = s.for_account(s.search().unwrap().search(&query)).await?;
             Ok(candidates(&s, list))
         });
         self.groups = vec![Group::new(source, task)];
