@@ -2,8 +2,11 @@
 
 mod auth;
 mod catalog;
+mod content;
+mod media;
 mod session;
 mod stream;
+mod strings;
 mod wire;
 
 #[cfg(test)]
@@ -25,6 +28,9 @@ const TIMEOUT: Duration = Duration::from_secs(12);
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 
 #[cfg(test)]
+type Observation = (&'static str, Value, Value);
+
+#[cfg(test)]
 type Capture = (&'static str, fn(&Value));
 
 #[derive(Clone)]
@@ -36,7 +42,7 @@ pub struct Ncm {
     region: Option<std::net::Ipv4Addr>,
     session: Arc<Mutex<Session>>,
     #[cfg(test)]
-    observed: Arc<Mutex<Vec<(Endpoint, Value, Value)>>>,
+    observed: Arc<Mutex<Vec<Observation>>>,
     #[cfg(test)]
     server: Option<reqwest::Url>,
 }
@@ -46,7 +52,28 @@ impl Provider for Ncm {
         ID
     }
     fn name(&self) -> &'static str {
-        "网易云音乐"
+        strings::NAME
+    }
+    fn search(&self) -> Option<&dyn provider::Search> {
+        Some(self)
+    }
+    fn library(&self) -> Option<&dyn provider::Library> {
+        Some(self)
+    }
+    fn browse(&self) -> Option<&dyn provider::Browse> {
+        Some(self)
+    }
+    fn stations(&self) -> Option<&dyn provider::Stations> {
+        Some(self)
+    }
+    fn lyrics(&self) -> Option<&dyn provider::Lyrics> {
+        Some(self)
+    }
+    fn lyrics_search(&self) -> Option<&dyn provider::LyricsSearch> {
+        Some(self)
+    }
+    fn artwork(&self) -> Option<&dyn provider::Artwork> {
+        Some(self)
     }
     fn auth(&self) -> Option<&dyn provider::Auth> {
         Some(self)
@@ -56,7 +83,7 @@ impl Provider for Ncm {
     }
     fn resolve<'a>(&'a self, track: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {
         Box::pin(async move {
-            let id = track.parse().map_err(|_| Error::Unplayable("invalid song id".into()))?;
+            let id = content::song_id(track)?;
             let epoch = self.epoch();
             let level =
                 self.ceiling(epoch, id).await?.map_or(self.quality, |cap| cap.min(self.quality));
@@ -66,12 +93,21 @@ impl Provider for Ncm {
 }
 
 #[derive(Clone, Copy)]
-struct Endpoint {
+struct Endpoint<'a> {
     name: &'static str,
-    path: &'static str,
+    path: &'a str,
     transport: Transport,
     account: bool,
     action: bool,
+}
+
+impl<'a> Endpoint<'a> {
+    const fn web(name: &'static str, path: &'a str) -> Self {
+        Self { name, path, transport: Transport::Api, account: false, action: false }
+    }
+    const fn personal(name: &'static str, path: &'a str) -> Self {
+        Self { account: true, ..Self::web(name, path) }
+    }
 }
 
 #[derive(Default)]
@@ -113,7 +149,7 @@ impl Response {
         }
     }
 
-    fn log(&self, endpoint: Endpoint, attempt: u8, start: Instant, failure: Option<&Failure>) {
+    fn log(&self, endpoint: Endpoint<'_>, attempt: u8, start: Instant, failure: Option<&Failure>) {
         let transport = match endpoint.transport {
             Transport::Api => "api",
             Transport::Eapi => "eapi",
@@ -201,7 +237,7 @@ impl Ncm {
     async fn request<T: DeserializeOwned>(
         &self,
         epoch: u64,
-        endpoint: Endpoint,
+        endpoint: Endpoint<'_>,
         params: Value,
     ) -> Result<T, Error> {
         let mut attempt = 1;
@@ -227,7 +263,7 @@ impl Ncm {
     async fn send<T: DeserializeOwned>(
         &self,
         epoch: u64,
-        endpoint: Endpoint,
+        endpoint: Endpoint<'_>,
         params: &Value,
         meta: &mut Response,
     ) -> Result<T, Failure> {
@@ -304,7 +340,7 @@ impl Ncm {
             {
                 capture(&body);
             }
-            self.observed.lock().unwrap().push((endpoint, params.clone(), body.clone()));
+            self.observed.lock().unwrap().push((endpoint.name, params.clone(), body.clone()));
         }
         match meta.code {
             Some(200) => decode(&body),

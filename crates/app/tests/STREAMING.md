@@ -4,8 +4,8 @@ Run the shipping player with a private test `--data-dir`, a test `--config`
 and a real audio output. Use the same paths on restart. Set a nonzero cache
 budget large enough for several songs. Include a local song in the library.
 Use the default keys below or check `?` for overrides. Run each section with
-a provider that offers the corresponding feature. A saved queue containing
-remote tracks also works for playback checks before browsing is available.
+a provider that offers the corresponding feature. Enable online lyrics and
+cover display for the content checks.
 
 ## Account
 
@@ -27,6 +27,28 @@ remote tracks also works for playback checks before browsing is available.
 2. Open 发现 (`6`), enter a collection and use `a` on a different song.
    Check 待播 and listen through the insertion and return to the source.
    Check that moving between sections keeps results in the right section.
+
+## NetEase content
+
+1. Signed out, search for Adele. Open a track, an album, an artist's hot
+   tracks and a playlist separately. Return with `esc` and check that the
+   selection stays on the result. Expand tracks and use `G` to fetch more.
+2. On 发现 open a 推荐歌单 and a 排行榜 entry. Play a listed track from
+   新歌速递. Expand 新碟上架, move to the last row, then open a later album.
+   The personal sections should prompt for sign-in.
+3. On 播放 check the cover on both the card and full page. Use a translated
+   track and compare line changes to the audio. On a tagged local track
+   open lyrics with `y`, search with `/`, select 网易云音乐 with `tab` if
+   needed, submit with `enter` and apply a result. Verify that the selected lyrics survive replay.
+4. Sign in. On 歌单 (`4`) check that the account's liked list leads its group.
+   Open a created playlist, a subscription, a saved album and 音乐云盘.
+   Refresh with `u`. Play a private upload with embedded lyrics. Check that
+   the local like key changes only local Favorites.
+5. On 发现 play from 每日推荐 and 私人雷达, then open a 个性化歌单.
+   Repeat the translated track check after clearing its lyric cache with
+   `y` then `u`. Run the station checks below for 私人漫游, 熟悉的歌 and
+   新发现. If personalization is disabled and the batch is empty, check
+   that the notice explains where to enable it.
 
 ## Playback
 

@@ -63,7 +63,7 @@ pub(super) fn verify_batches(api: &Ncm, ids: &[u64], tracks: &[SearchTrack]) {
     assert_eq!(ids.len(), tracks.len());
     let observed = api.observed.lock().unwrap();
     let mut replies =
-        observed.iter().filter(|(ep, _, body)| ep.name == "song_detail" && body["code"] == 200);
+        observed.iter().filter(|(ep, _, body)| *ep == "song_detail" && body["code"] == 200);
     for (batch, slots) in ids.chunks(BATCH).zip(tracks.chunks(BATCH)) {
         let (_, params, body) = replies.next().unwrap();
         let requested: Vec<Id> = serde_json::from_str(params["c"].as_str().unwrap()).unwrap();
@@ -125,7 +125,7 @@ mod anonymous {
             let observed = api.observed.lock().unwrap();
             let (_, _, body) = observed
                 .iter()
-                .find(|(ep, _, v)| ep.name == "playlist_detail" && v["code"] == 200)
+                .find(|(ep, _, v)| *ep == "playlist_detail" && v["code"] == 200)
                 .unwrap();
             let playlist = decode::<PlaylistReply>(body).unwrap().playlist;
             assert_eq!(body["playlist"]["trackCount"].as_u64(), Some(playlist.ids.len() as u64));
@@ -270,10 +270,35 @@ async fn login() {
     assert!(restored.profile().await.unwrap().id == id);
 }
 
+async fn signed_in() -> Ncm {
+    use provider::{Auth, Error};
+    let path = std::env::var_os(variable("CREDENTIALS"))
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .expect("UNVERIFIED: existing test session required");
+    let api = Ncm::new().unwrap();
+    let file = TestFile(path);
+    let bytes = fs::read(&file.0).unwrap();
+    assert!(
+        serde_json::from_slice::<crate::session::Identity>(&bytes)
+            .is_ok_and(|i| i.valid() && i.profile.is_some()),
+        "UNVERIFIED: signed-in test session required"
+    );
+    api.restore(Box::new(file)).unwrap();
+    match api.profile().await {
+        Err(Error::SignInRequired) => panic!("UNVERIFIED: test session expired"),
+        result => {
+            result.unwrap();
+        }
+    }
+    api
+}
+
 mod playback {
     use super::*;
     use config::NcmQuality;
-    use provider::{Auth, Error, HttpInput, Input, Playback, Provider, Source};
+    use provider::{Error, HttpInput, Input, Playback, Provider, Source};
     use std::io::Write;
     use std::process::{Command, Stdio};
 
@@ -360,33 +385,14 @@ mod playback {
     #[tokio::test]
     #[ignore]
     async fn account_tiers() {
-        let path = std::env::var_os(variable("CREDENTIALS"))
-            .filter(|p| !p.is_empty())
-            .map(PathBuf::from)
-            .filter(|p| p.is_file())
-            .expect("UNVERIFIED: existing test session required");
-        let mut api = Ncm::new().unwrap();
-        let file = TestFile(path);
-        let bytes = fs::read(&file.0).unwrap();
-        assert!(
-            serde_json::from_slice::<crate::session::Identity>(&bytes)
-                .is_ok_and(|i| i.valid() && i.profile.is_some()),
-            "UNVERIFIED: signed-in test session required"
-        );
-        api.restore(Box::new(file)).unwrap();
-        match api.profile().await {
-            Err(Error::SignInRequired) => panic!("UNVERIFIED: test session expired"),
-            result => {
-                result.unwrap();
-            }
-        }
+        let mut api = signed_in().await;
         api.playlist(3778678).await.unwrap();
         let candidates: Vec<_> = api
             .observed
             .lock()
             .unwrap()
             .iter()
-            .filter(|(ep, _, _)| ep.name == "song_detail")
+            .filter(|(ep, _, _)| *ep == "song_detail")
             .flat_map(|(_, _, body)| body["privileges"].as_array().unwrap())
             .filter_map(|p| {
                 Some((p["id"].as_u64()?, crate::catalog::quality(p["plLevel"].as_str()?)?))
@@ -493,5 +499,273 @@ mod playback {
             writeln!(std::io::stderr(), "{id}: {integrated} LUFS, {db} dB").unwrap();
             assert!((integrated + db - TARGET_LUFS).abs() < TOLERANCE_DB);
         }
+    }
+}
+
+async fn translations(api: &Ncm) {
+    use provider::{LyricAnswer, Lyrics};
+    use std::io::Write;
+    let mut samples = 0;
+    for id in ["16435049", "16435051", "36841427", "35847388"] {
+        let LyricAnswer::Documents(docs) = Lyrics::get(api, id).await.unwrap() else { continue };
+        for doc in docs {
+            let Some(translated) = doc.translation.as_deref().and_then(|s| lyrics::parse(s, None))
+            else {
+                continue;
+            };
+            let original = lyrics::timeline(&doc).unwrap();
+            let lines = translated.groups().iter().filter(|g| !g.lines.is_empty()).count();
+            let aligned = original.groups().iter().filter(|g| !g.translation.is_empty()).count();
+            writeln!(std::io::stderr(), "{id}: {aligned}/{lines} translation groups displayed")
+                .unwrap();
+            assert!(aligned > 0, "translation did not align");
+            samples += 1;
+        }
+    }
+    if samples == 0 {
+        panic!("UNVERIFIED: translated sample required")
+    }
+}
+
+mod content {
+    use super::*;
+    use provider::{Browse, Collection, Content, Search, SearchItems};
+
+    #[tokio::test]
+    #[ignore]
+    async fn lyrics() {
+        use provider::{LyricAnswer, LyricsSearch, TrackInfo};
+        let api = Ncm::new().unwrap();
+        translations(&api).await;
+        let info = TrackInfo {
+            title: Some("Hello".into()),
+            artists: vec!["Adele".into()],
+            ..Default::default()
+        };
+        let hits = api.lookup(&info).await.unwrap();
+        let hit = hits.first().expect("UNVERIFIED: sample lyric candidate required");
+        let answer = api.fetch(&hit.id).await.unwrap();
+        assert!(matches!(answer, LyricAnswer::Documents(v)
+            if v.iter().any(|d| lyrics::timeline(d).is_some())));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn artwork() {
+        use provider::{Artwork, ArtworkSource};
+        let api = Ncm::new().unwrap();
+        let Some(ArtworkSource::Url(url)) = Artwork::get(&api, "16435049", 320).await.unwrap()
+        else {
+            panic!("UNVERIFIED: public artwork required")
+        };
+        assert!(url.contains("param=320y320"));
+        let response =
+            api.http.get(url).send().await.unwrap_or_else(|_| panic!("picture download failed"));
+        assert!(response.status().is_success());
+        assert!(response.headers()["content-type"].to_str().unwrap().starts_with("image/"));
+        let bytes = response.bytes().await.unwrap_or_else(|_| panic!("incomplete picture"));
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (320, 320));
+    }
+
+    async fn opens(api: &Ncm, collection: Collection) {
+        let tracks = Search::tracks(api, &collection).await.unwrap();
+        assert!(tracks.iter().any(|t| t.info.is_some()), "collection has no metadata");
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn search() {
+        let api = Ncm::new().unwrap();
+        for &kind in api.kinds() {
+            let page = api.page("Adele", kind, 0, 30).await.unwrap();
+            let missing = "UNVERIFIED: sample search returned no matches";
+            let list = match page.items {
+                SearchItems::Tracks(t) => {
+                    assert!(t.first().expect(missing).info.is_some());
+                    if page.more {
+                        let next = api.page("Adele", kind, t.len(), 30).await.unwrap();
+                        assert!(matches!(next.items, SearchItems::Tracks(v)
+                                if !v.is_empty() && v[0].track != t[0].track));
+                    }
+                    continue;
+                }
+                SearchItems::Albums(v) => Collection::Album(v.first().expect(missing).id.clone()),
+                SearchItems::Artists(v) => {
+                    Collection::ArtistHotTracks(v.first().expect(missing).id.clone())
+                }
+                SearchItems::Playlists(v) => {
+                    Collection::Playlist(v.first().expect(missing).id.clone())
+                }
+            };
+            opens(&api, list).await;
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn browse() {
+        let api = Ncm::new().unwrap();
+        for id in ["recommended", "charts", "songs", "albums"] {
+            let page = api.section(id).await.unwrap();
+            let missing = "UNVERIFIED: public collection required";
+            match page.items {
+                Content::Tracks(t) => assert!(t.iter().any(|t| t.info.is_some())),
+                Content::Playlists(v) => {
+                    opens(&api, Collection::Playlist(v.first().expect(missing).id.clone())).await
+                }
+                Content::Albums(v) => {
+                    opens(&api, Collection::Album(v.first().expect(missing).id.clone())).await;
+                    if let Some(next) = page.next {
+                        assert!(
+                            matches!(api.section(&next).await.unwrap().items, Content::Albums(a)
+                                if !a.is_empty() && a[0].id != v[0].id)
+                        );
+                    }
+                }
+                _ => panic!("unexpected section kind"),
+            }
+        }
+    }
+}
+
+mod authenticated {
+    use super::*;
+    use provider::{Browse, Collection, Content, Library, Lyrics, Provider};
+
+    #[tokio::test]
+    #[ignore]
+    async fn library() {
+        let api = signed_in().await;
+        let lists = api.collections().await.unwrap();
+        let liked = lists.iter().find(|l| l.liked).expect("missing liked playlist");
+        assert!(matches!(liked.collection, Collection::Playlist(_)));
+        Library::tracks(&api, &liked.collection).await.unwrap();
+        for list in [
+            lists.iter().find(|l| !l.liked && matches!(l.collection, Collection::Playlist(_))),
+            lists.iter().find(|l| matches!(l.collection, Collection::Album(_))),
+        ] {
+            let list = list.expect("UNVERIFIED: account needs a playlist and a saved album");
+            let songs = Library::tracks(&api, &list.collection).await.unwrap();
+            assert!(list.count.unwrap_or_default() == 0 || !songs.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn cloud() {
+        let api = signed_in().await;
+        let lists = api.collections().await.unwrap();
+        let drive = lists.iter().find(|l| matches!(l.collection, Collection::Custom(_))).unwrap();
+        let songs = Library::tracks(&api, &drive.collection).await.unwrap();
+        let song = songs.first().expect("UNVERIFIED: test upload required");
+        let (epoch, uid) = api.listener().unwrap();
+        let id = crate::content::song_id(&song.track.id).unwrap();
+        let embedded = api.embedded(epoch, uid, id).await.unwrap();
+        api.resolve(&song.track.id).await.unwrap();
+        let embedded = embedded.expect("UNVERIFIED: first upload needs embedded lyrics");
+        let answer = Lyrics::get(&api, &song.track.id).await.unwrap();
+        assert!(matches!(answer, provider::LyricAnswer::Documents(v)
+            if v.iter().any(|doc| doc.original == embedded)));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn browse() {
+        let api = signed_in().await;
+        for id in ["daily", "radar", "personal"] {
+            match api.section(id).await.unwrap().items {
+                Content::Tracks(v) if !v.is_empty() => assert!(v.iter().any(|t| t.info.is_some())),
+                Content::Playlists(v) if !v.is_empty() => {
+                    Browse::tracks(&api, &Collection::Playlist(v[0].id.clone())).await.unwrap();
+                }
+                Content::Tracks(_) | Content::Playlists(_) => {
+                    panic!("UNVERIFIED: recommendations required")
+                }
+                _ => panic!("unexpected personal section"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn lyrics() {
+        let api = signed_in().await;
+        translations(&api).await;
+        assert!(
+            api.observed
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(name, _, body)| *name == "desktop_lyrics" && body["code"] == 200)
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn stations() {
+    use provider::{Error, Stations};
+    let api = signed_in().await;
+    for &(id, _) in crate::strings::MODES {
+        let mut first = Vec::new();
+        for _ in 0..2 {
+            let songs = match api.batch(id, first.last()).await {
+                Err(Error::PersonalizationDisabled) => panic!("UNVERIFIED: enable personalization"),
+                other => other.unwrap(),
+            };
+            if songs.is_empty() {
+                panic!("UNVERIFIED: station recommendations required")
+            }
+            assert!(
+                songs.iter().any(|s| s.info.is_some() && !first.contains(&s.track)),
+                "no fresh station tracks"
+            );
+            first.extend(songs.into_iter().map(|s| s.track));
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn stations_heart_continuation() {
+    use crate::{Endpoint, Transport};
+    use provider::{Collection, Library};
+    const HEART: Endpoint = Endpoint {
+        transport: Transport::Eapi,
+        ..Endpoint::personal("heart", "/api/playmode/intelligence/list")
+    };
+    let api = signed_in().await;
+    let (epoch, _) = api.listener().unwrap();
+    let lists = api.collections().await.unwrap();
+    let liked = lists.iter().find(|l| l.liked).expect("missing liked playlist");
+    let Collection::Playlist(playlist) = &liked.collection else { panic!("expected playlist") };
+    let tracks = Library::tracks(&api, &liked.collection).await.unwrap();
+    let seed = &tracks.first().expect("UNVERIFIED: liked song required").track.id;
+    let seed = seed.parse::<u64>().unwrap();
+    let playlist = playlist.parse::<u64>().unwrap();
+    let mut cursor = seed;
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..2 {
+        let params = json!({
+            "songId":cursor,"startMusicId":seed,
+            "playlistId":playlist,"type":"fromPlayOne","count":1
+        });
+        let reply: Value = api.request(epoch, HEART, params).await.unwrap();
+        let data = reply["data"].as_array().expect("expected heart recommendations");
+        let mut fresh = Vec::new();
+        for row in data {
+            if !row["songInfo"].is_null() {
+                cursor = row["songInfo"]["id"].as_u64().expect("missing heart song ID");
+                if seen.insert(cursor) {
+                    fresh.push(cursor)
+                }
+            }
+        }
+        if data.is_empty() {
+            panic!("UNVERIFIED: heart recommendations required")
+        }
+        assert!(!fresh.is_empty(), "heart cursor returned no new songs");
+        assert!(api.details(epoch, &fresh).await.unwrap().iter().any(|s| s.info.is_some()));
     }
 }

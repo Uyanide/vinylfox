@@ -32,6 +32,8 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+image.workspace = true
+lyrics.workspace = true
 tempfile.workspace = true
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["net", "io-util"] }

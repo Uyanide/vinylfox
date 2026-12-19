@@ -69,7 +69,7 @@ impl Item {
         if !matches!(format.as_str(), "mp3" | "flac" | "ogg" | "m4a" | "mp4" | "aac") {
             return None;
         }
-        let url = audio_url(&self.url?, regional)?;
+        let url = cdn_url(&self.url?, regional)?;
         let mut headers = vec![
             ("User-Agent".into(), wire::WEB_UA.into()),
             ("Referer".into(), format!("{}/", wire::SITE)),
@@ -96,7 +96,7 @@ impl Item {
     }
 }
 
-fn audio_url(raw: &str, regional: bool) -> Option<Url> {
+pub(super) fn cdn_url(raw: &str, regional: bool) -> Option<Url> {
     let mut url = Url::parse(raw).ok()?;
     // Desktop replies advertise HTTP even when the same signed path supports TLS.
     if url.scheme() == "http" {
@@ -130,9 +130,9 @@ fn cdn_boundary() {
         "https://music.126.net/a",
         "https://user@m1.music.126.net/a",
     ] {
-        assert!(audio_url(raw, false).is_none());
+        assert!(cdn_url(raw, false).is_none());
     }
     for raw in ["https://m1c.music.126.net/a", "https://p1.music.126.net/a"] {
-        assert_eq!(audio_url(raw, true).unwrap().as_str(), raw);
+        assert_eq!(cdn_url(raw, true).unwrap().as_str(), raw);
     }
 }

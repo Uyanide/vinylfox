@@ -4504,6 +4504,7 @@ dependencies = [
  "ecb",
  "fastrand",
  "hex",
+ "image",
  "md-5",
  "qrcode",
  "reqwest",
@@ -4517,6 +4518,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "vinylfox-config",
+ "vinylfox-lyrics",
  "vinylfox-provider",
 ]
 

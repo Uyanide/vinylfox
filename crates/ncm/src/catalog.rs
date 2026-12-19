@@ -7,9 +7,9 @@ use serde_json::json;
 
 use crate::{Endpoint, ID, Ncm, Transport};
 
-const PRIVATE_RADAR: u64 = 3136952023;
+pub(super) const PRIVATE_RADAR: u64 = 3136952023;
 const BATCH: usize = 400;
-const DETAIL: Endpoint = Endpoint {
+pub(super) const DETAIL: Endpoint = Endpoint {
     name: "song_detail",
     path: "/api/v3/song/detail",
     transport: Transport::Eapi,
@@ -111,7 +111,7 @@ impl Ncm {
         self.details(epoch, &ids).await
     }
 
-    async fn details(&self, epoch: u64, ids: &[u64]) -> Result<Vec<SearchTrack>, Error> {
+    pub(super) async fn details(&self, epoch: u64, ids: &[u64]) -> Result<Vec<SearchTrack>, Error> {
         let mut tracks = Vec::with_capacity(ids.len());
         for batch in ids.chunks(BATCH) {
             let c: Vec<_> = batch.iter().map(|id| json!({"id":id})).collect();

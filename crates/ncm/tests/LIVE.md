@@ -74,6 +74,43 @@ cargo test -p vinylfox-ncm live::playback::regional_api -- --ignored --nocapture
 cargo test -p vinylfox-ncm live::playback::regional_cdn -- --ignored --nocapture
 ```
 
+## Public content
+
+Allow HTTPS to the picture CDN as well as both API hosts.
+
+```sh
+cargo test -p vinylfox-ncm live::content -- --ignored --nocapture
+```
+
+Search checks all four groups at the player page size, continues track
+results when available and opens an album, artist and playlist. Browse
+opens a recommendation, a chart and a new album, checks new songs and
+follows the album continuation. Artwork must decode at the requested size.
+Lyrics fetches a candidate by title and artist. For each translated sample
+the check reports how many nonempty translation groups the player displays
+with its 500 ms window. Identical original and translated lines can reduce
+this count. No lyric text is printed.
+
+## Account content and stations
+
+Reuse the dedicated session from QR login. Run these commands separately
+and keep the same file for both. The account needs a liked song, another
+playlist, a saved album, personalization enabled and a playable first
+cloud upload with embedded lyrics.
+
+```sh
+cargo test -p vinylfox-ncm live::authenticated -- --ignored --nocapture --test-threads=1
+cargo test -p vinylfox-ncm live::stations -- --ignored --nocapture --test-threads=1
+```
+
+The account checks open the liked list and other collections, resolve
+the upload, compare its embedded text with the lyric answer, open personal
+recommendations and repeat the translation measurement with desktop lyrics.
+The station checks require a fresh song in the next batch of each radio
+mode. The separate heart mode probe keeps the liked song as the starting
+seed and advances the cursor to the last recommendation. It tests a
+candidate service behavior outside the player's station directory.
+
 ## Review a sample
 
 Select one check and give it a fresh absolute directory outside the workspace.

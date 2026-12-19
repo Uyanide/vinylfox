@@ -434,3 +434,111 @@ async fn absent_catalogue_entry_still_requests_full_audio() {
         assert!(matches!(play, Err(Error::Unplayable(_))));
     }
 }
+
+fn sign_in(api: &Ncm) {
+    let mut session = api.session.lock().unwrap();
+    session.identity.profile = Some(session::Profile { id: 42, nickname: "Listener".into() });
+    session.identity.cookies.insert("MUSIC_U".into(), "synthetic".into());
+}
+
+#[tokio::test]
+async fn search_keeps_non_liked_playlist_types_and_short_pages() {
+    use provider::{Search, SearchItems, SearchKind};
+    let (api, server) = Server::start().await;
+    let body = r#"{"code":200,"result":{"playlistCount":8,"playlists":[
+        {"id":7,"name":"list","trackCount":1,"specialType":300}
+    ]}}"#;
+    let (result, _) =
+        tokio::join!(api.page("sample", SearchKind::Playlists, 3, 30), server.reply("", body));
+    let page = result.unwrap();
+    assert!(page.more && page.total == 8);
+    assert!(matches!(page.items, SearchItems::Playlists(v) if v[0].id == "7"));
+    assert_eq!(api.observed.lock().unwrap()[0].1["offset"], 3);
+}
+
+#[tokio::test]
+async fn personal_lists_and_cloud_keep_their_own_paging_and_identity() {
+    use provider::{Collection, Library, LyricAnswer, Lyrics};
+    let (api, server) = Server::start().await;
+    assert!(matches!(api.collections().await, Err(Error::SignInRequired)));
+    sign_in(&api);
+    let (result, _) = tokio::join!(api.collections(), async {
+        for body in [
+            r#"{"code":200,"playlist":[{"id":1,"name":"mine","trackCount":2,"specialType":5}],"more":true}"#,
+            r#"{"code":200,"playlist":[{"id":2,"name":"subscription","trackCount":12}],"more":false}"#,
+            r#"{"code":200,"data":[{"id":3,"name":"album","size":9}],"count":1}"#,
+        ] {
+            server.reply("", body).await;
+        }
+    });
+    let lists = result.unwrap();
+    assert!(lists[0].liked && !lists[1].liked);
+    assert_eq!(lists[3].collection, Collection::Album("3".into()));
+    let (result, _) = tokio::join!(Library::tracks(&api, &lists[2].collection), async {
+        server
+            .reply("", r#"{"code":200,"data":[{"songId":14,"songName":"demo"}],"hasMore":true}"#)
+            .await;
+        let last = r#"{"code":200,"data":[
+            {"songId":15,"simpleSong":{"id":7,"name":"other"}}
+        ],"hasMore":false}"#;
+        server.reply("", last).await;
+    });
+    let songs = result.unwrap();
+    assert!(songs[0].playable);
+    assert_eq!(content::song_id(&songs[1].track.id).unwrap(), 15);
+    let (text, request) = tokio::join!(
+        Lyrics::get(&api, &songs[1].track.id),
+        server.reply("", r#"{"code":200,"lrc":"[00:02]demo"}"#)
+    );
+    assert!(request.starts_with("POST"));
+    assert!(matches!(text, Ok(LyricAnswer::Documents(v)) if v[0].original == "[00:02]demo"));
+}
+
+#[tokio::test]
+async fn radio_diagnoses_only_empty_batches() {
+    use provider::Stations;
+    let (api, server) = Server::start().await;
+    assert!(matches!(api.batch("DEFAULT", None).await, Err(Error::SignInRequired)));
+    sign_in(&api);
+    for disabled in [true, false] {
+        let (batch, _) = tokio::join!(api.batch("EXPLORE", None), async {
+            server.reply("", r#"{"code":200,"data":[]}"#).await;
+            server
+                .reply(
+                    "",
+                    if disabled {
+                        r#"{"code":200,"setting":{"personalServiceSetting":2}}"#
+                    } else {
+                        r#"{"code":500}"#
+                    },
+                )
+                .await;
+        });
+        if disabled {
+            assert!(matches!(batch, Err(Error::PersonalizationDisabled)))
+        } else {
+            assert!(batch.unwrap().is_empty())
+        }
+    }
+}
+
+#[tokio::test]
+async fn desktop_word_timing_and_web_fallback() {
+    use provider::{LyricAnswer, Lyrics};
+    let (api, server) = Server::start().await;
+    sign_in(&api);
+    let body = r#"{"code":200,
+        "yrc":{"lyric":"metadata\n[62234,800](62234,400,0)one (62634,400,0)two (echo)"},
+        "ytlrc":{"lyric":"[01:02.6]translation"},"tlyric":{"lyric":"other"}
+    }"#;
+    let (answer, _) = tokio::join!(Lyrics::get(&api, "1"), server.reply("", body));
+    let LyricAnswer::Documents(docs) = answer.unwrap() else { panic!() };
+    assert_eq!(docs[0].original, "[01:02.234]one two (echo)\n");
+    assert_eq!(docs[0].translation.as_deref(), Some("[01:02.6]translation"));
+    let (answer, _) = tokio::join!(Lyrics::get(&api, "1"), async {
+        server.reply("", r#"{"code":500}"#).await;
+        let web = server.reply("", r#"{"code":200,"lrc":{"lyric":"[00:03]web"}}"#).await;
+        assert!(web.starts_with("GET"));
+    });
+    assert!(matches!(answer, Ok(LyricAnswer::Documents(v)) if v[0].original == "[00:03]web"));
+}
