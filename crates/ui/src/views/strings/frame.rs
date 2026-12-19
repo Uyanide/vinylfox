@@ -4,6 +4,7 @@ pub fn page_label(page: Page) -> &'static str {
     match page {
         Page::Play => "播放",
         Page::Queue => "队列",
+        Page::Discover => "发现",
         Page::Search => "搜索",
         Page::Playlists => "歌单",
         Page::Local => "本地",

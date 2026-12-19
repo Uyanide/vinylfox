@@ -68,6 +68,7 @@ impl Ui {
             let columns: &[Column] = match self.page {
                 Page::Local => &SINGLE_SOURCE_TABLE,
                 Page::Search => self.search.columns(),
+                Page::Discover => self.discover.columns(),
                 _ => &TRACK_TABLE,
             };
             let plan = layout::plan(area.width, columns, self.source_width, list_pane, tabs);
@@ -103,7 +104,9 @@ impl Ui {
                 }),
                 _ => None,
             };
-            let mut hints = if self.page == Page::Search {
+            let mut hints = if self.page == Page::Discover {
+                self.discover.prepare(page_area.height - 2, &view.config.keymap)
+            } else if self.page == Page::Search {
                 self.search.prepare(page_area.height - 2, &view.config.keymap)
             } else {
                 chrome::hints(self.page, listed, self.local.scannable(), view.config)
@@ -154,8 +157,10 @@ impl Ui {
                     wanted,
                     &mut self.targets,
                 );
-            } else if self.page == Page::Search {
-                self.search.draw(
+            } else if matches!(self.page, Page::Search | Page::Discover) {
+                let page =
+                    if self.page == Page::Search { &mut self.search } else { &mut self.discover };
+                page.draw(
                     frame,
                     content,
                     &plan.columns,

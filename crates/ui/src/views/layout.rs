@@ -159,8 +159,9 @@ mod tests {
     use super::*;
 
     const ALL: [Column; 6] = TRACK_TABLE;
-    /// About what the tab labels take.
-    const TABS: u16 = 48;
+    fn tabs() -> u16 {
+        crate::views::chrome::tabs_width(&config::Config::default().keymap)
+    }
     /// What the column name 来源 takes.
     const SOURCE: u16 = 4;
 
@@ -170,7 +171,7 @@ mod tests {
 
     #[test]
     fn wider_never_shows_less() {
-        for (min_box, list_pane) in [(0, false), (TABS, false), (TABS, true)] {
+        for (min_box, list_pane) in [(0, false), (tabs(), false), (tabs(), true)] {
             for (columns, source) in
                 [(&ALL[..], SOURCE), (&ALL, 12), (&SINGLE_SOURCE_TABLE, SOURCE)]
             {
@@ -185,8 +186,8 @@ mod tests {
             let plan = plan(width, columns, source, list_pane, min_box);
             assert!(parts(&plan) >= last, "{width}: {plan:?}");
             assert!(list_pane || !plan.list_pane, "{width}");
-            if min_box == TABS {
-                assert_eq!(plan.card, width >= CARD_WIDTH + TABS, "{width}: {plan:?}");
+            if min_box != 0 {
+                assert_eq!(plan.card, width >= CARD_WIDTH + min_box, "{width}: {plan:?}");
             }
             assert_eq!(plan.columns[0].0, Column::Title, "{width}");
             let card = if plan.card { CARD_WIDTH } else { 0 };
@@ -202,18 +203,21 @@ mod tests {
     #[test]
     fn hides_in_order() {
         let shown = |width, list_pane| {
-            let plan = plan(width, &ALL, SOURCE, list_pane, TABS);
+            let plan = plan(width, &ALL, SOURCE, list_pane, tabs());
             let columns = plan.columns.iter().map(|(column, _)| *column).collect::<Vec<_>>();
             (plan.card, plan.list_pane, columns)
         };
         use Column::*;
         assert_eq!(shown(MIN_TERMINAL_WIDTH, false), (false, false, vec![Title, Artist, Duration]));
         // The source outlasts the album.
-        assert_eq!(shown(80, false), (true, false, vec![Title, Artist, Duration, Source]));
+        assert_eq!(
+            shown(CARD_WIDTH + tabs(), false),
+            (true, false, vec![Title, Artist, Duration, Source])
+        );
         let all = vec![Title, Artist, Album, Duration, Source, Quality];
         assert_eq!(shown(120, false), (true, false, all));
         assert_eq!(shown(120, true), (true, true, vec![Title, Artist, Album, Duration, Source]));
-        assert_eq!(shown(80, true), (true, false, vec![Title, Artist, Duration]));
+        assert_eq!(shown(CARD_WIDTH + tabs(), true), (true, false, vec![Title, Artist, Duration]));
         assert_eq!(shown(MIN_TERMINAL_WIDTH, true), (false, false, vec![Title, Artist, Duration]));
     }
 }

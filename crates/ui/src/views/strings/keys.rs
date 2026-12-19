@@ -10,6 +10,7 @@ pub fn action(action: Action) -> &'static str {
         Action::PageQueue => "队列页",
         Action::PageSearch => "搜索页",
         Action::PagePlaylists => "歌单页",
+        Action::PageDiscover => "发现页",
         Action::LeaveStation => "离开电台",
         Action::PageLocal => "本地页",
         Action::Quit => QUIT,
@@ -102,7 +103,7 @@ pub fn scope(scope: Scope) -> &'static str {
     match scope {
         Scope::Global => "全局",
         Scope::List => "列表",
-        Scope::Search => page_label(Page::Search),
+        Scope::Search => "搜索与发现",
         Scope::Queue => page_label(Page::Queue),
         Scope::Playlists => page_label(Page::Playlists),
         Scope::Local => page_label(Page::Local),

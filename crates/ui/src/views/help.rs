@@ -206,7 +206,11 @@ fn rows(
     let current = page.scope();
     let mut scopes: Vec<Scope> = current.into_iter().collect();
     scopes.extend([Scope::Global, Scope::List]);
-    scopes.extend(Page::ALL.into_iter().filter_map(Page::scope).filter(|s| Some(*s) != current));
+    for scope in Page::ALL.into_iter().filter_map(Page::scope) {
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+    }
     scopes.extend(Scope::ALL.iter().copied().filter(|scope| scope.is_overlay()));
 
     let matcher = Matcher::new(query);

@@ -1,4 +1,4 @@
-//! Each remote request fetches one page or opens one collection.
+//! Background requests for search, discovery and sign-in.
 
 use library::search::{Hits, SearchIndex};
 use provider::{Collection, Error, Provider, SearchKind, SearchPage, SearchTrack};
@@ -6,24 +6,62 @@ use std::sync::Arc;
 use tokio::runtime::Handle;
 
 pub enum Request {
-    Local { index: Arc<SearchIndex>, query: String, seq: u64 },
-    Remote { provider: Arc<dyn Provider>, seq: u64, job: Job },
+    Auth {
+        provider: &'static str,
+        epoch: u64,
+        future: provider::BoxFuture<'static, Result<(), Error>>,
+    },
+    Local {
+        index: Arc<SearchIndex>,
+        query: String,
+        seq: u64,
+    },
+    Remote {
+        provider: Arc<dyn Provider>,
+        seq: u64,
+        job: Job,
+    },
 }
 
 #[derive(Debug)]
 pub enum Job {
     Page { query: String, kind: SearchKind, offset: usize },
     Open(Collection),
+    Sections(Option<String>),
+    Section(String),
+    BrowseTracks(Collection),
 }
 
 #[derive(Debug)]
 pub enum Reply {
-    Local { seq: u64, hits: Hits },
-    Remote { provider: &'static str, seq: u64, result: Result<Response, Error> },
+    Auth {
+        provider: &'static str,
+        epoch: u64,
+        result: Result<(), Error>,
+    },
+    Local {
+        seq: u64,
+        hits: Hits,
+    },
+    Remote {
+        provider: &'static str,
+        destination: Destination,
+        epoch: u64,
+        seq: u64,
+        result: Result<Response, Error>,
+    },
+}
+
+#[derive(Debug)]
+pub enum Destination {
+    Search,
+    Browse,
 }
 
 #[derive(Debug)]
 pub enum Response {
+    Sections(Vec<provider::Section>),
+    Section(provider::SectionPage),
     Page(SearchPage),
     Tracks(Vec<SearchTrack>),
 }
@@ -32,6 +70,11 @@ const PAGE_SIZE: usize = 30;
 
 pub fn run(request: Request, runtime: &Handle, send: impl FnOnce(Reply) + Send + 'static) {
     match request {
+        Request::Auth { provider, epoch, future } => {
+            runtime.spawn(async move {
+                send(Reply::Auth { provider, epoch, result: future.await });
+            });
+        }
         Request::Local { index, query, seq } => {
             runtime.spawn_blocking(move || {
                 let hits = index.search(&query);
@@ -39,24 +82,32 @@ pub fn run(request: Request, runtime: &Handle, send: impl FnOnce(Reply) + Send +
             });
         }
         Request::Remote { provider, seq, job } => {
+            let epoch = provider.account_epoch();
+            let destination = match &job {
+                Job::Page { .. } | Job::Open(_) => Destination::Search,
+                _ => Destination::Browse,
+            };
             runtime.spawn(async move {
-                let result = match provider.search() {
-                    Some(search) => fetch(job, search).await,
-                    None => Err(Error::Other("search unavailable".into())),
-                };
+                let result = fetch(job, provider.as_ref()).await;
                 if let Err(err) = &result {
-                    tracing::warn!(provider = provider.id(), "search failed: {err}");
+                    tracing::warn!(provider = provider.id(), "content request failed: {err}");
                 }
-                send(Reply::Remote { provider: provider.id(), seq, result });
+                send(Reply::Remote { provider: provider.id(), destination, epoch, seq, result });
             });
         }
     }
 }
 
-async fn fetch(job: Job, search: &dyn provider::Search) -> Result<Response, Error> {
+async fn fetch(job: Job, provider: &dyn Provider) -> Result<Response, Error> {
+    let missing = || Error::Other("missing capability".into());
+    let browse = || provider.browse().ok_or_else(missing);
+    let search = || provider.search().ok_or_else(missing);
     match job {
+        Job::Sections(page) => browse()?.sections(page.as_deref()).await.map(Response::Sections),
+        Job::Section(page) => browse()?.section(&page).await.map(Response::Section),
+        Job::BrowseTracks(list) => browse()?.tracks(&list).await.map(Response::Tracks),
         Job::Page { query, kind, offset } => {
-            let page = search.page(&query, kind, offset, PAGE_SIZE).await?;
+            let page = search()?.page(&query, kind, offset, PAGE_SIZE).await?;
             let actual = page.items.kind();
             if actual != kind {
                 return Err(Error::Other(
@@ -65,6 +116,6 @@ async fn fetch(job: Job, search: &dyn provider::Search) -> Result<Response, Erro
             }
             Ok(Response::Page(page))
         }
-        Job::Open(list) => search.tracks(&list).await.map(Response::Tracks),
+        Job::Open(list) => search()?.tracks(&list).await.map(Response::Tracks),
     }
 }

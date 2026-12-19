@@ -50,6 +50,11 @@ impl Ui {
             };
             return self.overlay_outcome(outcome);
         }
+        if self.page == Page::Discover
+            && let Some(outcome) = self.discover.fixed(key, now)
+        {
+            return outcome;
+        }
         if self.page == Page::Search
             && let Some(outcome) = self.search.fixed(key, now)
         {
@@ -72,6 +77,7 @@ impl Ui {
 
     /// Applies what the open overlay did.
     pub(super) fn overlay_outcome(&mut self, outcome: overlay::Outcome) -> Outcome {
+        self.take_auth();
         match outcome {
             overlay::Outcome::Close => {
                 self.overlay = None;
@@ -122,6 +128,8 @@ impl Ui {
             self.queue.key(action, view.session, rows)
         } else if self.page == Page::Search && matches!(scope, Scope::List | Scope::Search) {
             self.search.key(action, rows)
+        } else if self.page == Page::Discover && matches!(scope, Scope::List | Scope::Search) {
+            self.discover.key(action, rows)
         } else if self.page == Page::Playlists && matches!(scope, Scope::List | Scope::Playlists) {
             self.playlists.key(action, rows, now)
         } else if self.page == Page::Local
@@ -155,6 +163,7 @@ impl Ui {
         match action {
             Action::PagePlay => self.show(Page::Play),
             Action::PageQueue => self.show(Page::Queue),
+            Action::PageDiscover => self.show(Page::Discover),
             Action::PageSearch => self.show(Page::Search),
             Action::PagePlaylists => self.show(Page::Playlists),
             Action::PageLocal => self.show(Page::Local),
@@ -166,11 +175,15 @@ impl Ui {
                     .as_ref()
                     .map(|(chain, _)| chain.sources.iter().map(|s| s.id().to_owned()).collect())
                     .unwrap_or_default();
-                self.open(Overlay::Settings(settings::Settings::new(self.log_override, sources)))
+                self.open(Overlay::Settings(settings::Settings::new(
+                    self.log_override,
+                    sources,
+                    &self.providers,
+                )))
             }
             Action::Help => self.open(Overlay::Help(Help::new(
                 view.config_file,
-                self.search.multiple_sources(),
+                self.search.multiple_sources() || self.discover.multiple_sources(),
                 view.config.lyrics.enabled,
             ))),
             Action::PlayPause => playback(Playback::PlayPause),
@@ -301,7 +314,16 @@ impl Ui {
             }
             _ => false,
         };
+        self.take_auth();
         if pasted { Outcome::Redraw } else { Outcome::Ignored }
+    }
+
+    fn take_auth(&mut self) {
+        if let Some(Overlay::Settings(s)) = &mut self.overlay
+            && let Some(request) = s.request.take()
+        {
+            self.auth_requests.push(request);
+        }
     }
 
     fn open(&mut self, mut overlay: Overlay) -> Outcome {

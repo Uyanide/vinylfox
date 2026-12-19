@@ -33,6 +33,14 @@ pub fn remote_search(has_query: bool) -> Vec<Phrase> {
     phrases
 }
 
+pub fn content_failure(error: &provider::Error) -> &'static str {
+    match error {
+        provider::Error::SignInRequired => SIGN_IN_REQUIRED,
+        provider::Error::Transient(_) => "服务暂时不可用",
+        _ => "内容不可用",
+    }
+}
+
 pub fn search_failure(error: &provider::Error) -> &'static str {
     match error {
         provider::Error::Unplayable(_) => "搜索失败: 内容不可用",
@@ -75,3 +83,11 @@ pub fn search_shown(shown: usize, total: usize) -> String {
 }
 
 pub const STATION: &str = "电台";
+pub const LINK: &str = "页面";
+pub const NO_BROWSE: &str = "没有支持发现的来源";
+pub const NO_CONTENT: &str = "暂无内容";
+pub const AUTH_FAILED: &str = "账号操作失败";
+
+pub fn browse_title(provider: &str, title: &str) -> String {
+    format!("{provider} · {title}")
+}

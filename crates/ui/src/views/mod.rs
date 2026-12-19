@@ -139,6 +139,10 @@ pub struct Ui {
     cover: CoverPlace,
     live_bitrate: LiveBitrate,
     queue: QueuePage,
+    discover: search::Search,
+    epochs: std::collections::HashMap<&'static str, u64>,
+    auth_requests: Vec<crate::search::Request>,
+    providers: Providers,
     search: search::Search,
     playlists: PlaylistsPage,
     /// A command to run ahead of the next key's.
@@ -210,6 +214,14 @@ impl Ui {
             cover: CoverPlace::default(),
             live_bitrate: LiveBitrate::default(),
             queue: QueuePage::default(),
+            epochs: providers
+                .values()
+                .filter(|p| p.auth().is_some())
+                .map(|p| (p.id(), p.account_epoch()))
+                .collect(),
+            auth_requests: Vec::new(),
+            providers: providers.clone(),
+            discover: search::Search::discover(providers),
             search: search::Search::new(providers),
             playlists: PlaylistsPage::new(),
             queued: None,

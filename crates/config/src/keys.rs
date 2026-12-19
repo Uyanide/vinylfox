@@ -75,6 +75,7 @@ table! {
         page_queue: PageQueue ["2"],
         page_search: PageSearch ["3"],
         page_playlists: PagePlaylists ["4"],
+        page_discover: PageDiscover ["6"],
         page_local: PageLocal ["5"],
         quit: Quit ["q"],
         redraw: Redraw ["ctrl+l"],

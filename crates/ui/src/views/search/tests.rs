@@ -28,6 +28,8 @@ use store::{self, Store};
 
 #[derive(Default)]
 struct Mock {
+    account: std::sync::Mutex<Option<provider::Account>>,
+    epoch: std::sync::atomic::AtomicU64,
     kinds: Option<&'static [Kind]>,
     failed: AtomicBool,
     opened: AtomicBool,
@@ -40,6 +42,12 @@ impl Provider for Mock {
     }
     fn name(&self) -> &'static str {
         "Cloud"
+    }
+    fn browse(&self) -> Option<&dyn provider::Browse> {
+        Some(self)
+    }
+    fn auth(&self) -> Option<&dyn provider::Auth> {
+        Some(self)
     }
     fn search(&self) -> Option<&dyn provider::Search> {
         Some(self)
@@ -492,8 +500,8 @@ fn wrong_kind_fails_its_request_and_late_pages_are_discarded() {
         "{screen}"
     );
     let b = &f.ui.search.sources[1];
-    assert_eq!(b.groups[b.selected].kind, Kind::Artists);
-    assert_eq!(b.groups[0].kind, Kind::Albums);
+    assert_eq!(b.groups[b.selected].kind.search(), Kind::Artists);
+    assert_eq!(b.groups[0].kind.search(), Kind::Albums);
     assert!(matches!(b.groups[0].status, Status::Failed(_)));
     f.store.close();
 }
@@ -876,4 +884,100 @@ fn empty(config: &config::Config) -> View<'_> {
         total: None,
         cover: Default::default(),
     }
+}
+
+impl provider::Auth for Mock {
+    fn account(&self) -> provider::Account {
+        self.account.lock().unwrap().clone().unwrap_or(provider::Account::SignedOut)
+    }
+    fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+    fn restore(&self, _: Box<dyn provider::Credentials>) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn act(&self, action: provider::AuthAction) -> BoxFuture<'static, Result<(), Error>> {
+        use provider::{Account::*, AuthAction::*};
+        *self.account.lock().unwrap() = Some(match action {
+            Start => SigningIn(provider::Prompt::Qr {
+                modules: vec![vec![true, false], vec![false, true]],
+                scanned: false,
+                paste: true,
+            }),
+            Paste(token) => {
+                assert_eq!(token, "secret");
+                self.epoch.fetch_add(1, Ordering::SeqCst);
+                SignedIn("Listener".into())
+            }
+            Cancel | SignOut => {
+                self.epoch.fetch_add(1, Ordering::SeqCst);
+                SignedOut
+            }
+        });
+        Box::pin(async { Ok(()) })
+    }
+}
+impl provider::Browse for Mock {
+    fn sections<'a>(
+        &'a self,
+        page: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<provider::Section>, Error>> {
+        Box::pin(async move {
+            let sections = if page.is_none() { vec!["Links", "Stations"] } else { vec!["Picks"] };
+            Ok(sections
+                .into_iter()
+                .map(|name| provider::Section { title: name.into(), page: name.into() })
+                .collect())
+        })
+    }
+    fn section<'a>(&'a self, page: &'a str) -> BoxFuture<'a, Result<provider::SectionPage, Error>> {
+        use provider::{Content::*, Link};
+        Box::pin(async move {
+            let items = match page {
+                "Links" => Links(vec![Link { name: "More".into(), id: "page".into() }]),
+                "Stations" => Stations(vec![Link { name: "Radio".into(), id: "mix".into() }]),
+                "Picks" => Tracks(vec![SearchTrack { playable: false, ..track(7) }]),
+                "next" => Tracks(vec![track(8)]),
+                _ => unreachable!(),
+            };
+            Ok(provider::SectionPage {
+                items,
+                next: (page == "Picks").then(|| "next".into()),
+                total: None,
+            })
+        })
+    }
+    fn tracks<'a>(
+        &'a self,
+        list: &'a Collection,
+    ) -> BoxFuture<'a, Result<Vec<SearchTrack>, Error>> {
+        provider::Search::tracks(self, list)
+    }
+}
+
+#[test]
+fn discovery_pages_return_to_their_own_cursor() {
+    let mut empty = Fixture::new(false);
+    empty.key(Char('6'));
+    assert!(empty.draw(100, 30).contains(strings::NO_BROWSE));
+    let mut f = Fixture::new(true);
+    f.key(Char('6'));
+    f.finish();
+    f.finish();
+    let screen = f.draw(90, 22);
+    assert!(screen.contains("Cloud") && screen.contains("Radio"), "{screen}");
+    f.key(Enter);
+    f.finish();
+    f.finish();
+    let screen = f.draw(120, 30);
+    assert!(screen.contains(strings::FAILED_MARK), "{screen}");
+    f.key(Down);
+    f.finish();
+    f.key(Down);
+    assert!(
+        matches!(f.key(Enter), Outcome::Run(Command::PlaySearch { start: 1, source: Source::Collection { name }, .. }) if name == "Picks")
+    );
+    f.key(Esc);
+    f.key(Down);
+    assert!(matches!(f.key(Enter), Outcome::Run(Command::Station { id, .. }) if id == "mix"));
 }

@@ -133,7 +133,13 @@ impl Ui {
             (Pane::NextUp | Pane::Queue, _) => self.queue.point(pane, at, view.session),
             (Pane::Playlists | Pane::Entries, _) => self.playlists.point(pane, at),
             (Pane::Local, _) => self.local.point(at),
-            (Pane::SearchGroup(_) | Pane::SearchList, _) => self.search.point(pane, at),
+            (Pane::SearchGroup(_) | Pane::SearchList, _) => {
+                if self.page == Page::Discover {
+                    self.discover.point(pane, at)
+                } else {
+                    self.search.point(pane, at)
+                }
+            }
             (Pane::Picker, Some(Overlay::AddTo(picker))) => picker.point(at),
             (Pane::Lyrics, Some(Overlay::Lyrics(picker))) => picker.point(at),
             (Pane::Relink, Some(Overlay::Relink(relink))) => relink.point(at),

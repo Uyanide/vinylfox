@@ -23,6 +23,10 @@ pub(super) struct Browser {
     pub(super) before: Option<usize>,
     pub(super) sub: Option<Subpage>,
     seq: u64,
+    pub(super) root: Status,
+    pub(super) parent: Option<Box<Browser>>,
+    page: Option<String>,
+    pub(super) discover: bool,
 }
 
 impl Browser {
@@ -35,6 +39,20 @@ impl Browser {
             before: None,
             sub: None,
             seq: 0,
+            root: Status::Ready,
+            parent: None,
+            page: None,
+            discover: false,
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.replace(Vec::new());
+        self.parent = None;
+        self.page = None;
+        self.query.clear();
+        if self.discover {
+            self.root = Status::Pending;
         }
     }
 
@@ -117,16 +135,33 @@ impl Browser {
             *status = Status::Loading(self.seq);
             requests.push(Request::Remote { provider: self.provider.clone(), seq: self.seq, job });
         };
+        if matches!(self.root, Status::Pending) {
+            send(&mut self.root, Job::Sections(self.page.clone()));
+        }
         for g in &mut self.groups {
             if matches!(g.status, Status::Pending) {
-                let job = Job::Page { query: self.query.clone(), kind: g.kind, offset: g.len() };
+                let job = match &g.section {
+                    Some(section) => Job::Section(section.page.clone()),
+                    None => Job::Page {
+                        query: self.query.clone(),
+                        kind: g.kind.search(),
+                        offset: g.len(),
+                    },
+                };
                 send(&mut g.status, job);
             }
         }
         if let Some(sub) = &mut self.sub
             && matches!(sub.status, Status::Pending)
         {
-            send(&mut sub.status, Job::Open(sub.collection.clone()));
+            send(
+                &mut sub.status,
+                if self.discover {
+                    Job::BrowseTracks(sub.collection.clone())
+                } else {
+                    Job::Open(sub.collection.clone())
+                },
+            );
         }
     }
 
@@ -137,23 +172,52 @@ impl Browser {
     ) -> Option<&'static str> {
         // Only a live request owns its sequence, even across resubmits and closed lists.
         let owns = |status: &Status| matches!(status, Status::Loading(id) if *id == seq);
+        if owns(&self.root) {
+            match result {
+                Ok(Response::Sections(sections)) => {
+                    self.root = Status::Ready;
+                    self.groups = sections
+                        .into_iter()
+                        .map(|section| Group {
+                            kind: super::model::RowsKind::Pending,
+                            section: Some(section),
+                            status: Status::Pending,
+                            ..Group::new(Kind::Tracks, Items::Tracks(Vec::new()))
+                        })
+                        .collect();
+                }
+                Err(err) => return self.root.fail(err, self.discover),
+                _ => unreachable!(),
+            }
+            return None;
+        }
         if let Some(sub) = self.sub.as_mut().filter(|s| owns(&s.status)) {
             match result {
                 Ok(Response::Tracks(tracks)) => {
                     sub.tracks = tracks;
                     sub.status = Status::Ready;
                 }
-                Err(err) => return sub.status.fail(err),
+                Err(err) => return sub.status.fail(err, self.discover),
                 _ => unreachable!(),
             }
             return None;
         }
-        let i = self.groups.iter().position(|g| owns(&g.status))?;
+        let Some(i) = self.groups.iter().position(|g| owns(&g.status)) else {
+            return self.parent.as_mut()?.received(seq, result);
+        };
         let g = &mut self.groups[i];
         match result {
-            Ok(Response::Page(page)) => {
+            Ok(response) => {
                 g.status = Status::Ready;
-                g.append(page);
+                match response {
+                    Response::Page(page) => g.append(page),
+                    Response::Section(page) => {
+                        if let Err(err) = g.append_section(page) {
+                            return g.status.fail(err, self.discover);
+                        }
+                    }
+                    _ => unreachable!(),
+                }
                 if g.len() == 0 {
                     self.groups.remove(i);
                     if i < self.selected || self.selected == self.groups.len() {
@@ -164,8 +228,7 @@ impl Browser {
                     }
                 }
             }
-            Err(err) => return g.status.fail(err),
-            _ => unreachable!(),
+            Err(err) => return g.status.fail(err, self.discover),
         }
         None
     }
@@ -178,6 +241,10 @@ impl Browser {
 
     pub(super) fn escape(&mut self) -> Outcome {
         if self.sub.take().is_some() || self.collapse() {
+            Outcome::Redraw
+        } else if let Some(mut parent) = self.parent.take() {
+            parent.seq = self.seq;
+            *self = *parent;
             Outcome::Redraw
         } else {
             Outcome::Ignored
@@ -257,6 +324,10 @@ impl Browser {
                 rows,
             );
         }
+        if action == Action::Confirm && matches!(self.root, Status::Failed(_)) {
+            self.root = Status::Pending;
+            return redraw;
+        }
         if self.groups.is_empty() {
             return ignored;
         }
@@ -292,13 +363,33 @@ impl Browser {
         let at = g.list.selected();
         match &g.rows {
             Items::Tracks(tracks) => {
-                track_action(action, tracks, at, Source::Search { name: self.query.clone() }, rows)
+                let source = match &g.section {
+                    Some(s) => Source::Collection { name: s.title.clone() },
+                    None => Source::Search { name: self.query.clone() },
+                };
+                track_action(action, tracks, at, source, rows)
             }
             Items::Named(items) if action == Action::Confirm => {
                 let Some(item) = items.get(at) else { return ignored };
                 match &item.target {
                     Target::Filter(_, value) => Done::Local(value.clone()),
                     Target::Playlist(id) => Done::Playlist(*id),
+                    Target::Station(id) => Done::Page(Outcome::Run(Command::Station {
+                        provider: self.provider.id().into(),
+                        id: id.clone(),
+                        name: item.name.clone(),
+                    })),
+                    Target::Link(id) => {
+                        let mut child = Browser::new(self.provider.clone());
+                        child.discover = true;
+                        child.page = Some(id.clone());
+                        child.query = item.name.clone();
+                        child.root = Status::Pending;
+                        child.seq = self.seq;
+                        let parent = std::mem::replace(self, child);
+                        self.parent = Some(Box::new(parent));
+                        redraw
+                    }
                     Target::Remote(list) => {
                         let name = item.name.clone();
                         let source = match list {
@@ -341,7 +432,7 @@ impl Browser {
     }
 }
 
-pub(super) fn track_action(
+pub(in crate::views) fn track_action(
     action: Action,
     tracks: &[SearchTrack],
     at: usize,

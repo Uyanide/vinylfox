@@ -26,16 +26,41 @@ pub(super) enum Status {
 }
 
 impl Status {
-    pub(super) fn fail(&mut self, err: provider::Error) -> Option<&'static str> {
-        let message = strings::search_failure(&err);
+    pub(super) fn fail(&mut self, err: provider::Error, discover: bool) -> Option<&'static str> {
+        let message =
+            if discover { strings::content_failure(&err) } else { strings::search_failure(&err) };
         *self = Self::Failed(message);
         Some(message)
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum RowsKind {
+    Catalog(Kind),
+    Links,
+    Stations,
+    Pending,
+}
+
+impl RowsKind {
+    pub(super) fn search(self) -> Kind {
+        let Self::Catalog(kind) = self else { unreachable!("search group") };
+        kind
+    }
+    pub(super) fn headers(self, remote: bool) -> &'static [&'static str] {
+        match self {
+            Self::Catalog(kind) => strings::search_columns(kind, remote),
+            Self::Stations => &[strings::STATION],
+            Self::Links => &[strings::LINK],
+            Self::Pending => &[],
+        }
+    }
+}
+
 pub(super) struct Group {
+    pub(super) section: Option<provider::Section>,
     pub(super) status: Status,
-    pub(super) kind: Kind,
+    pub(super) kind: RowsKind,
     pub(super) rows: Items,
     pub(super) total: usize,
     pub(super) more: bool,
@@ -61,6 +86,8 @@ pub(super) enum Target {
     Filter(i64, Value),
     Playlist(PlaylistId),
     Remote(Collection),
+    Station(String),
+    Link(String),
 }
 
 impl Item {
@@ -77,7 +104,7 @@ impl Item {
         match &self.target {
             Target::Filter(id, _) => Some(*id),
             Target::Playlist(id) => Some(id.0),
-            Target::Remote(_) => None,
+            Target::Station(_) | Target::Link(_) | Target::Remote(_) => None,
         }
     }
 }
@@ -89,8 +116,9 @@ impl Group {
             Items::Named(n) => n.len(),
         };
         Self {
+            section: None,
             status: Status::Ready,
-            kind,
+            kind: RowsKind::Catalog(kind),
             rows,
             total,
             more: false,
@@ -113,10 +141,13 @@ impl Group {
 
     pub(super) fn cap(&self) -> usize {
         match self.kind {
-            Kind::Tracks => TRACK_CAP,
-            Kind::Albums => ALBUM_CAP,
-            Kind::Artists => ARTIST_CAP,
-            Kind::Playlists => PLAYLIST_CAP,
+            RowsKind::Catalog(Kind::Tracks) => TRACK_CAP,
+            RowsKind::Catalog(Kind::Albums) => ALBUM_CAP,
+            RowsKind::Catalog(Kind::Artists) => ARTIST_CAP,
+            RowsKind::Catalog(Kind::Playlists) | RowsKind::Stations | RowsKind::Links => {
+                PLAYLIST_CAP
+            }
+            RowsKind::Pending => 1,
         }
     }
 
@@ -159,5 +190,58 @@ impl Group {
         }
         self.more = page.more && self.len() > offset;
         self.total = page.total;
+    }
+}
+
+impl Group {
+    pub(super) fn append_section(
+        &mut self,
+        page: provider::SectionPage,
+    ) -> Result<(), provider::Error> {
+        use provider::Content;
+        let offset = self.len();
+        let kind = match &page.items {
+            Content::Tracks(_) => RowsKind::Catalog(Kind::Tracks),
+            Content::Albums(_) => RowsKind::Catalog(Kind::Albums),
+            Content::Playlists(_) => RowsKind::Catalog(Kind::Playlists),
+            Content::Links(_) => RowsKind::Links,
+            Content::Stations(_) => RowsKind::Stations,
+        };
+        if offset == 0 {
+            self.kind = kind;
+            if kind != RowsKind::Catalog(Kind::Tracks) {
+                self.rows = Items::Named(Vec::new());
+            }
+        } else if self.kind != kind {
+            return Err(provider::Error::Other("section changed kind".into()));
+        }
+        let stations = kind == RowsKind::Stations;
+        let items = match page.items {
+            Content::Tracks(t) => Some(SearchItems::Tracks(t)),
+            Content::Albums(a) => Some(SearchItems::Albums(a)),
+            Content::Playlists(p) => Some(SearchItems::Playlists(p)),
+            Content::Stations(links) | Content::Links(links) => {
+                let Items::Named(rows) = &mut self.rows else { unreachable!() };
+                rows.extend(links.into_iter().map(|l| Item {
+                    name: l.name,
+                    detail: String::new(),
+                    count: None,
+                    target: if stations { Target::Station(l.id) } else { Target::Link(l.id) },
+                }));
+                None
+            }
+        };
+        if let Some(items) = items {
+            self.append(SearchPage { items, total: 0, more: false });
+        }
+        self.total = page.total.unwrap_or(self.len());
+        self.more = false;
+        if let Some(next) = page.next
+            && self.len() > offset
+        {
+            self.more = true;
+            self.section.as_mut().unwrap().page = next;
+        }
+        Ok(())
     }
 }

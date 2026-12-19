@@ -116,3 +116,14 @@ pub fn missing(id: &str) -> String {
 pub fn device(name: &str, id: &str) -> String {
     format!("{name}  {id}")
 }
+
+pub const ACCOUNTS: &str = "账号";
+pub const SIGN_IN: &str = "登录";
+pub const SIGN_OUT: &str = "退出登录";
+pub const SIGNED_OUT: &str = "未登录";
+pub const SIGNING_IN: &str = "正在登录";
+pub const PASTE: &str = "请粘贴登录凭据";
+pub const SCAN: &str = "请扫码登录";
+pub const SCAN_OR_PASTE: &str = "请扫码或粘贴登录凭据";
+pub const SCANNED: &str = "已扫码, 请确认登录";
+pub const QR_SMALL: &str = "请放大终端以显示二维码";

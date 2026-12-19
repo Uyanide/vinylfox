@@ -8,11 +8,27 @@ impl Ui {
     }
 
     pub fn search_requests(&mut self, now: Instant) -> Vec<crate::search::Request> {
-        self.search.requests(self.playlists.summaries(), self.page == Page::Search, now)
+        self.accounts_changed();
+        let mut requests =
+            self.search.requests(self.playlists.summaries(), self.page == Page::Search, now);
+        requests.append(&mut self.auth_requests);
+        requests.extend(self.discover.requests(&[], self.page == Page::Discover, now));
+        requests
     }
 
     pub fn searched(&mut self, reply: crate::search::Reply, now: Instant) {
-        if let Some(message) = self.search.received(reply) {
+        use crate::search::{Destination, Reply};
+        if let Reply::Remote { provider, epoch, .. } | Reply::Auth { provider, epoch, .. } = &reply
+            && self.providers[provider].account_epoch() != *epoch
+        {
+            return;
+        }
+        let error = match reply {
+            Reply::Remote { destination: Destination::Browse, .. } => self.discover.received(reply),
+            Reply::Auth { result, .. } => result.err().map(|_| strings::AUTH_FAILED),
+            _ => self.search.received(reply),
+        };
+        if let Some(message) = error {
             self.notify(message.into(), Tone::Attention, now);
         }
     }
@@ -154,11 +170,31 @@ impl Ui {
         self.notices.push(text, tone, now);
     }
 
+    fn accounts_changed(&mut self) -> bool {
+        let mut changed = false;
+        for (&id, epoch) in &mut self.epochs {
+            let current = self.providers[id].account_epoch();
+            if *epoch != current {
+                *epoch = current;
+                self.search.invalidate(id);
+                self.discover.invalidate(id);
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// True when something changed on its own, e.g. a notice expired or a search settled.
     pub fn tick(&mut self, now: Instant) -> bool {
+        let changed = self.accounts_changed();
+        let account = if let Some(Overlay::Settings(s)) = &mut self.overlay {
+            s.account_changed()
+        } else {
+            false
+        };
         let expired = self.notices.expire(now);
         let settled = self.page == Page::Search && self.search.tick(now);
-        self.playlists.retry_due(now) || expired || settled
+        self.playlists.retry_due(now) || expired || settled || changed || account
     }
 
     /// A command the UI runs on its own, before what the next key or click returns: the

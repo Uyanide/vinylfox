@@ -1,7 +1,9 @@
 //! The 设置 dialog: categories on the left, the chosen category's settings on the right, and
 //! the selected setting's editor in their place while it is edited.
 
+mod account;
 use crossterm::event::KeyCode;
+use provider::{Account, AuthAction};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
@@ -41,6 +43,9 @@ pub fn startup(config: &Config) -> Vec<(Setting, Value)> {
 
 #[derive(Default)]
 pub struct Settings {
+    accounts: Vec<std::sync::Arc<dyn provider::Provider>>,
+    last: Option<Account>,
+    pub(super) request: Option<crate::search::Request>,
     log_override: Option<&'static str>,
     sources: Vec<String>,
     category: List,
@@ -100,8 +105,15 @@ enum Number {
 }
 
 impl Settings {
-    pub fn new(log_override: Option<&'static str>, sources: Vec<String>) -> Self {
-        Self { log_override, sources, ..Default::default() }
+    pub fn new(
+        log_override: Option<&'static str>,
+        sources: Vec<String>,
+        providers: &playback::player::Providers,
+    ) -> Self {
+        let mut accounts: Vec<_> =
+            providers.values().filter(|p| p.auth().is_some()).cloned().collect();
+        accounts.sort_by_key(|p| p.id());
+        Self { accounts, log_override, sources, ..Default::default() }
     }
     fn displayed(&self, key: Setting, config: &Config) -> Value {
         match key.read(config) {
@@ -110,8 +122,8 @@ impl Settings {
         }
     }
 
-    fn selected(&self) -> Setting {
-        GROUPS[self.category.selected()][self.row.selected()]
+    fn selected(&self) -> Option<Setting> {
+        GROUPS.get(self.category.selected())?.get(self.row.selected()).copied()
     }
 
     /// Opens the device picker; `devices` is `None` when they could not be listed. A pinned
@@ -139,6 +151,15 @@ impl Settings {
     }
 
     pub fn paste(&mut self, text: &str) -> bool {
+        if let Some(Account::SigningIn(
+            provider::Prompt::Paste | provider::Prompt::Qr { paste: true, .. },
+        )) = self.account()
+        {
+            if !text.trim().is_empty() {
+                self.auth(AuthAction::Paste(text.trim().to_owned()));
+            }
+            return true;
+        }
         let Focus::Edit(editor) = &mut self.focus else { return false };
         let Some(input) = editor.input() else { return false };
         input.paste(text);
@@ -147,11 +168,19 @@ impl Settings {
     }
 
     pub fn key(&mut self, key: Key, config: &Config) -> Outcome {
+        if matches!(self.account(), Some(Account::SigningIn(_))) {
+            if key.code() == KeyCode::Esc {
+                self.auth(AuthAction::Cancel);
+            }
+            return Outcome::Redraw;
+        }
         let setting = self.selected();
         if let Focus::Edit(editor) = &mut self.focus {
             if let Some(input) = editor.input() {
                 match input.key(key) {
-                    input::Outcome::Submit => return editor.submit(setting),
+                    input::Outcome::Submit => {
+                        return editor.submit(setting.expect("editor setting"));
+                    }
                     input::Outcome::Leave => match &mut editor.draft {
                         Draft::List { adding, .. } => {
                             *adding = None;
@@ -212,16 +241,19 @@ impl Settings {
         if old_category != self.category.selected() {
             self.row = List::default();
         }
-        self.waiting &= matches!(self.focus, Focus::Rows) && self.selected() == Device;
+        self.waiting &= matches!(self.focus, Focus::Rows) && self.selected() == Some(Device);
     }
 
     pub fn act(&mut self, action: Action, config: &Config) -> Outcome {
+        if matches!(self.account(), Some(Account::SigningIn(_))) {
+            return Outcome::Ignored;
+        }
         let setting = self.selected();
         if action == Action::SettingsClose {
             return Outcome::Close;
         }
         if let Focus::Edit(editor) = &mut self.focus {
-            return editor.act(action, setting);
+            return editor.act(action, setting.expect("editor setting"));
         }
         let old = self.category.selected();
         let in_rows = matches!(self.focus, Focus::Rows);
@@ -229,12 +261,23 @@ impl Settings {
             Action::SettingsSwitch if in_rows => self.focus = Focus::Categories,
             Action::SettingsSwitch | Action::Confirm if !in_rows => self.focus = Focus::Rows,
             _ if !in_rows => {
-                if !self.category.act(action, GROUPS.len(), |_| true) {
+                if !self.category.act(action, self.categories(), |_| true) {
                     return Outcome::Ignored;
                 }
             }
-            Action::Confirm => return self.open(setting, config),
+            Action::Confirm => {
+                if let Some(setting) = setting {
+                    return self.open(setting, config);
+                }
+                let action = if matches!(self.account(), Some(Account::SignedIn(_))) {
+                    AuthAction::SignOut
+                } else {
+                    AuthAction::Start
+                };
+                self.auth(action);
+            }
             Action::Decrease | Action::Increase => {
+                let Some(setting) = setting else { return Outcome::Ignored };
                 let up = action == Action::Increase;
                 return match stepped(setting, setting.read(config), up) {
                     Some(value) => Outcome::Save(setting, value),
@@ -242,7 +285,11 @@ impl Settings {
                 };
             }
             _ => {
-                if !self.row.act(action, GROUPS[self.category.selected()].len(), |_| true) {
+                if !self.row.act(
+                    action,
+                    GROUPS.get(self.category.selected()).map_or(self.accounts.len(), |g| g.len()),
+                    |_| true,
+                ) {
                     return Outcome::Ignored;
                 }
             }
@@ -296,7 +343,7 @@ impl Settings {
     fn descriptions(&self, room: usize, theme: Theme) -> (usize, usize, Vec<Line<'static>>) {
         let defaults = Config::default();
         let mut width = 0;
-        let mut height = GROUPS.len();
+        let mut height = self.categories();
         let mut details = Vec::new();
         let selected = self.selected();
         for group in GROUPS {
@@ -316,13 +363,13 @@ impl Settings {
                     }
                     let cells = text::width(line);
                     width = width.max(cells);
-                    if cells <= room && key != selected {
+                    if cells <= room && Some(key) != selected {
                         rows += 1;
                         continue;
                     }
                     let wrapped = text::wrap(line, room);
                     rows += wrapped.len();
-                    if key == selected {
+                    if Some(key) == selected {
                         details.extend(
                             wrapped.into_iter().map(|part| Line::styled(part.to_owned(), style)),
                         );
@@ -343,6 +390,17 @@ impl Settings {
         theme: Theme,
         pointer: &mut Targets,
     ) {
+        if let Some(Account::SigningIn(prompt)) = self.account() {
+            account::draw_prompt(
+                frame,
+                area,
+                self.accounts[self.row.selected()].name(),
+                prompt,
+                theme,
+                pointer,
+            );
+            return;
+        }
         let selected = self.selected();
         let in_rows = matches!(self.focus, Focus::Rows);
         let mut hints = Vec::new();
@@ -369,9 +427,14 @@ impl Settings {
                 Draft::Pick { .. } => add(Action::Confirm, strings::SAVE),
             },
             Focus::Rows => {
-                add(Action::Confirm, s::EDIT);
+                let label = match self.account() {
+                    Some(Account::SignedIn(_)) => s::SIGN_OUT,
+                    Some(_) => s::SIGN_IN,
+                    None => s::EDIT,
+                };
+                add(Action::Confirm, label);
                 add(Action::SettingsSwitch, s::SWITCH);
-                if stepped(selected, selected.read(config), true).is_some() {
+                if selected.is_some_and(|key| stepped(key, key.read(config), true).is_some()) {
                     let keys: Vec<_> = [Action::Decrease, Action::Increase]
                         .into_iter()
                         .filter_map(|a| config.keymap.keys(a).first().copied())
@@ -398,7 +461,6 @@ impl Settings {
             return;
         }
         let right = overlay::right_pane(frame, body, left, theme);
-        let group = GROUPS[self.category.selected()];
 
         let on_categories = matches!(self.focus, Focus::Categories);
         let editing = matches!(self.focus, Focus::Edit(_));
@@ -407,7 +469,9 @@ impl Settings {
             pointer.add(categories, Target::Pane(Pane::Categories));
         }
         let padding = " ".repeat(GAP.into());
-        for (row, i) in self.category.window(GROUPS.len(), usize::from(body.height)).enumerate() {
+        for (row, i) in
+            self.category.window(self.categories(), usize::from(body.height)).enumerate()
+        {
             let style = if i != self.category.selected() {
                 theme.text()
             } else if on_categories {
@@ -420,13 +484,24 @@ impl Settings {
                 pointer.add(area, Target::Row(Pane::Categories, i));
             }
             frame.render_widget(
-                Line::styled(format!("{padding}{}{padding}", s::CATEGORIES[i]), style),
+                Line::styled(
+                    format!(
+                        "{padding}{}{padding}",
+                        s::CATEGORIES.get(i).copied().unwrap_or(s::ACCOUNTS)
+                    ),
+                    style,
+                ),
                 area,
             );
         }
         if right.is_empty() {
             return;
         }
+        let Some(selected) = selected else {
+            self.draw_accounts(frame, right, theme, pointer);
+            return;
+        };
+        let group = GROUPS[self.category.selected()];
         if let Focus::Edit(editor) = &mut self.focus {
             editor.draw(frame, right, selected, theme, &self.devices, pointer);
             return;
@@ -861,7 +936,7 @@ mod tests {
         settings.devices(&config, Some(vec![]));
         assert!(matches!(settings.focus, Focus::Rows));
         settings.point(Pane::Categories, Some(1));
-        assert_eq!(settings.selected(), Roots);
+        assert_eq!(settings.selected(), Some(Roots));
     }
 
     #[test]
@@ -890,6 +965,6 @@ mod tests {
         assert_eq!(press(&mut settings, &config, Enter), save);
         assert_eq!(press(&mut settings, &config, Enter), save, "a failed save keeps the draft");
         settings.saved();
-        assert!(matches!(settings.focus, Focus::Rows) && settings.selected() == Separators);
+        assert!(matches!(settings.focus, Focus::Rows) && settings.selected() == Some(Separators));
     }
 }

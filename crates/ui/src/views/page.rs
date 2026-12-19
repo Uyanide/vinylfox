@@ -10,12 +10,13 @@ pub enum Page {
     Search,
     Playlists,
     Local,
+    Discover,
 }
 
 impl Page {
     /// In tab order.
-    pub const ALL: [Self; 5] =
-        [Self::Play, Self::Queue, Self::Search, Self::Playlists, Self::Local];
+    pub const ALL: [Self; 6] =
+        [Self::Play, Self::Queue, Self::Search, Self::Playlists, Self::Local, Self::Discover];
 
     pub fn label(self) -> &'static str {
         strings::page_label(self)
@@ -26,7 +27,7 @@ impl Page {
             Page::Queue => Some(Scope::Queue),
             Page::Playlists => Some(Scope::Playlists),
             Page::Local => Some(Scope::Local),
-            Page::Search => Some(Scope::Search),
+            Page::Search | Page::Discover => Some(Scope::Search),
             Page::Play => None,
         }
     }
@@ -35,6 +36,7 @@ impl Page {
         match self {
             Page::Play => Action::PagePlay,
             Page::Queue => Action::PageQueue,
+            Page::Discover => Action::PageDiscover,
             Page::Search => Action::PageSearch,
             Page::Playlists => Action::PagePlaylists,
             Page::Local => Action::PageLocal,

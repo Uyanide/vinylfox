@@ -119,6 +119,10 @@ impl Theme {
         Self::for_frame(&ui, None, true, Canvas::default())
     }
 
+    pub fn qr(self) -> Style {
+        Style::default().fg(Color::Black).bg(Color::White)
+    }
+
     /// Anything read: content, labels, messages.
     pub fn text(self) -> Style {
         Style::new().fg(self.text)

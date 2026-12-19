@@ -39,7 +39,7 @@ fn hinted(page: Page, listed: bool, scannable: bool) -> &'static [Action] {
             (false, false) => &[],
         },
         Page::Playlists => &[Action::PlaylistsSwitch, Action::CreatePlaylist],
-        Page::Queue | Page::Search => &[],
+        Page::Queue | Page::Search | Page::Discover => &[],
     }
 }
 
