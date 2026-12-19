@@ -13,3 +13,13 @@ Run from Windows Terminal in PowerShell. From the test pack, read `cargo run --l
 5. With the library synced, respell its root in the config with other letter case and a lowercase drive letter, such as `'c:\PACK\Audio\MUSIC'`, and restart. The library should keep its tracks, with no lost tracks to relink.
 6. With the app running on the library, in Explorer move a track into a new folder, rename the folder, delete it and undo the delete. The library should follow each change within a few seconds. Then fill a folder with a hundred copies (`1..100 | % { Copy-Item one.flac "bulk\$_.flac" }` in the music directory, after `mkdir bulk`) and delete the folder. The library should end with the tracks it started with.
 7. Create a file whose name is not valid Unicode: `[IO.File]::Copy("one.flac", "bad" + [char]0xD800 + ".flac")` in the music directory. The sync should skip it with a line in the log and keep the other tracks.
+
+## macOS
+
+Keep the app running on the library and make the changes in Finder. Each should show within a few seconds without a rescan.
+
+1. Give a track and its folder decomposed names (NFD), and add a CUE sheet and an `.lrc` whose names for the audio are composed (NFC). Python's `unicodedata.normalize` writes either form. The sheet should split its file and the lyrics should show.
+2. Add a track to the favorites and rename its folder. It should stay a favorite. Move the folder out of the library: the favorite is marked 文件缺失. Move it back: the mark goes.
+3. Fill a folder with a hundred copies of a track, rename the folder, then delete it. The library should end with the tracks it started with.
+4. Change only the letter case of a file name. The library should keep one track for it.
+5. Play a track and close the terminal window. The log should end with `quit: SIGHUP`.
