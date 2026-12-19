@@ -1,4 +1,4 @@
-# NetEase catalogue checks
+# NetEase service checks
 
 Run from the workspace root with HTTPS access to `music.163.com` and
 `interfacepc.music.163.com`. The anonymous checks use an in-memory identity.
@@ -15,9 +15,31 @@ cargo test -p vinylfox-ncm live::anonymous -- --ignored --nocapture
   For a short chart it cycles the IDs to exercise a second batch. The chart
   can change between runs.
 
-A failure prefixed with `UNVERIFIED:` identifies a missing catalogue
-prerequisite. Check availability in the official client before replacing a
+A failure prefixed with `UNVERIFIED:` identifies a missing prerequisite.
+Check availability in the official client before replacing a
 sample. Transport, service and schema failures need investigation.
+
+## QR login
+
+Use a private interactive terminal with enough room for the entire code.
+Disable recording and output redirection. Choose a dedicated, unused file
+in a private directory outside the workspace and the player data directory.
+
+```sh
+export VINYLFOX_NCM_CREDENTIALS="$(mktemp -d)/session"
+cargo test -p vinylfox-ncm live::login -- --ignored --nocapture --test-threads=1
+```
+
+Scan the graphic with the NetEase mobile app and confirm within three minutes.
+The check signs in, reopens the file in a fresh client and requests the profile
+again to compare account IDs. Run checks sharing this session serially.
+The file contains a login secret. Keep it private and delete it when done.
+
+An unset or empty path, an existing entry (even an empty file), or a
+noninteractive terminal gives `UNVERIFIED:`. The check reserves the file
+before contacting the service. Pick a fresh path for each attempt, including
+after an interrupted run. Never pass a cookie as an argument or save login
+traffic as a sample.
 
 ## Review a sample
 

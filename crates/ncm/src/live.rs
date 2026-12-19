@@ -14,9 +14,13 @@ use crate::{
 
 const BATCH: usize = 400;
 
-fn capture<T: DeserializeOwned + PartialEq>(name: &str, body: &Value, schema: Value) {
+fn variable(suffix: &str) -> String {
     let prefix = env!("CARGO_PKG_NAME").replace('-', "_").to_ascii_uppercase();
-    let Some(dir) = std::env::var_os(format!("{prefix}_CAPTURE")).filter(|p| !p.is_empty()) else {
+    format!("{prefix}_{suffix}")
+}
+
+fn capture<T: DeserializeOwned + PartialEq>(name: &str, body: &Value, schema: Value) {
+    let Some(dir) = std::env::var_os(variable("CAPTURE")).filter(|p| !p.is_empty()) else {
         return;
     };
     let dir = PathBuf::from(dir);
@@ -86,7 +90,7 @@ mod anonymous {
     #[tokio::test]
     #[ignore]
     async fn song_detail() {
-        let mut api = Ncm::new(None).unwrap();
+        let mut api = Ncm::new().unwrap();
         api.capture = Some(("song_detail", |body| {
             capture::<Details>(
                 "song_detail.json",
@@ -108,7 +112,7 @@ mod anonymous {
     #[tokio::test]
     #[ignore]
     async fn playlist() {
-        let mut api = Ncm::new(None).unwrap();
+        let mut api = Ncm::new().unwrap();
         api.capture = Some(("playlist_detail", |body| {
             capture::<PlaylistReply>(
                 "playlist.json",
@@ -140,4 +144,128 @@ mod anonymous {
             verify_batches(&api, &repeated, &tracks);
         }
     }
+}
+
+struct TestFile(PathBuf);
+
+impl TestFile {
+    fn reserve(path: PathBuf) -> std::io::Result<Self> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&path)?;
+        private(&file)?;
+        Ok(Self(path))
+    }
+}
+
+fn private(_file: &fs::File) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        _file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+impl provider::Credentials for TestFile {
+    fn read(&self) -> std::io::Result<Option<Vec<u8>>> {
+        match fs::read(&self.0) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn write(&self, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut temp = tempfile::NamedTempFile::new_in(self.0.parent().unwrap())?;
+        private(temp.as_file())?;
+        temp.write_all(bytes)?;
+        temp.persist(&self.0)?;
+        Ok(())
+    }
+}
+
+#[test]
+fn exclusive_private_session() {
+    use provider::Credentials;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session");
+    let file = TestFile::reserve(path.clone()).unwrap();
+    for bytes in ["", "first", "replacement"] {
+        if !bytes.is_empty() {
+            file.write(bytes.as_bytes()).unwrap();
+        }
+        assert!(
+            matches!(TestFile::reserve(path.clone()), Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists)
+        );
+        assert!(file.read().unwrap().unwrap() == bytes.as_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn login() {
+    use provider::{Account, Auth, AuthAction, Prompt};
+    use std::io::{IsTerminal, Write};
+
+    let path = std::env::var_os(variable("CREDENTIALS"))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .expect("UNVERIFIED: set an unused test credential path");
+    let file = TestFile::reserve(path.clone()).unwrap_or_else(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            panic!("UNVERIFIED: test credential path already exists, choose a new path");
+        }
+        panic!("cannot create test credential file");
+    });
+    let stdout = std::io::stdout();
+    if !stdout.is_terminal() || !std::io::stdin().is_terminal() {
+        panic!("UNVERIFIED: interactive terminal required");
+    }
+    let api = Ncm::new().unwrap();
+    api.restore(Box::new(file)).unwrap();
+    let mut login = api.act(AuthAction::Start);
+    let mut shown = false;
+    loop {
+        tokio::select! {
+            result = &mut login => {
+                result.unwrap();
+                break;
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(100)), if !shown => {
+                if let Account::SigningIn(Prompt::Qr { modules, .. }) = api.account() {
+                    let mut out = stdout.lock();
+                    for pair in modules.chunks(2) {
+                        let line: String = (0..modules.len()).map(|x| {
+                            match (pair[0][x], pair.get(1).is_some_and(|r| r[x])) {
+                                (true, true) => '█',
+                                (true, false) => '▀',
+                                (false, true) => '▄',
+                                _ => ' ',
+                            }
+                        }).collect();
+                        writeln!(out, "\x1b[30;107m{line}\x1b[0m").unwrap();
+                    }
+                    shown = true;
+                }
+            }
+        }
+    }
+    let id = api.session.lock().unwrap().identity.profile.as_ref().unwrap().id;
+    let restored = Ncm::new().unwrap();
+    restored.restore(Box::new(TestFile(path))).unwrap();
+    assert!(matches!(restored.account(), Account::SignedIn(_)));
+    assert!(restored.session.lock().unwrap().identity.profile.as_ref().unwrap().id == id);
+    assert!(restored.profile().await.unwrap().id == id);
 }

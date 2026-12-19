@@ -1,3 +1,4 @@
+use provider::Credentials;
 use std::io;
 use std::sync::Arc;
 
@@ -34,7 +35,7 @@ struct Server(TcpListener);
 impl Server {
     async fn start() -> (Ncm, Self) {
         let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut api = Ncm::new(None).unwrap();
+        let mut api = Ncm::new().unwrap();
         api.http =
             reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
         api.server = Some(format!("http://{}/", socket.local_addr().unwrap()).parse().unwrap());
@@ -70,7 +71,7 @@ impl Server {
 
 #[test]
 fn desktop_and_web_requests() {
-    let api = Ncm::new(None).unwrap();
+    let api = Ncm::new().unwrap();
     let mut identity = api.session.lock().unwrap().identity.clone();
     identity.cookies.insert("MUSIC_U".into(), "sentinel=".into());
     let path = "/api/sample";
@@ -136,7 +137,7 @@ async fn full_playlist_is_batched_without_a_cap() {
 async fn refusal_renews_identity_before_one_retry() {
     let (api, server) = Server::start().await;
     let file = Memory::default();
-    *api.session.lock().unwrap() = Session::open(Some(Box::new(file.clone()))).unwrap();
+    *api.session.lock().unwrap() = Session::open(Box::new(file.clone())).unwrap();
     let device = api.session.lock().unwrap().identity.device.clone();
     let start = Instant::now();
     let (result, _) = tokio::join!(api.song_details(&[347230]), async {
@@ -155,7 +156,7 @@ async fn refusal_renews_identity_before_one_retry() {
         );
     });
     assert!(result.is_ok() && start.elapsed() >= RETRY_DELAY);
-    let restored = Session::open(Some(Box::new(file))).unwrap().identity;
+    let restored = Session::open(Box::new(file)).unwrap().identity;
     assert!(
         restored.device.len() == 52
             && restored.device == device
@@ -294,4 +295,98 @@ async fn diagnostics_include_safe_context_only() {
         assert!(output.contains(field), "missing diagnostic {field}");
     }
     assert!(!output.contains("SENTINEL") && !errors.contains("SENTINEL"));
+}
+
+const PROFILE: &str = r#"{"code":200,"profile":{"userId":42,"nickname":"Listener"}}"#;
+const KEY: &str = r#"{"code":200,"unikey":"synthetic"}"#;
+
+#[tokio::test]
+async fn scan_verifies_profile_before_publishing_session() {
+    use provider::{Account, Auth, AuthAction, Prompt};
+    let (api, server) = Server::start().await;
+    let file = Memory::default();
+    api.restore(Box::new(file.clone())).unwrap();
+    assert!(matches!(api.playlist(3136952023).await, Err(Error::SignInRequired)));
+    let login = api.act(AuthAction::Start);
+    assert!(matches!(api.account(), Account::SigningIn(Prompt::Waiting)));
+    let (result, _) = tokio::join!(login, async {
+        server.reply("Set-Cookie: NMTID=qr\r\n", KEY).await;
+        for code in [801, 802, 803] {
+            let cookie = if code == 803 { "Set-Cookie: MUSIC_U=synthetic\r\n" } else { "" };
+            let request = server.reply(cookie, &json!({"code":code}).to_string()).await;
+            assert!(request.contains("NMTID=qr"));
+            let Account::SigningIn(Prompt::Qr { modules, scanned, paste }) = api.account() else {
+                panic!()
+            };
+            assert!(paste && scanned == (code == 803));
+            assert!(modules[4][4] && modules[..4].iter().flatten().all(|v| !v));
+        }
+        assert!(api.session.lock().unwrap().identity.cookies.is_empty());
+        assert!(server.reply("", PROFILE).await.contains("MUSIC_U=synthetic"));
+    });
+    result.unwrap();
+    assert!(api.account() == Account::SignedIn("Listener".into()));
+    assert_eq!(api.epoch(), 1);
+    assert!(api.observed.lock().unwrap().is_empty());
+    let restored = Ncm::new().unwrap();
+    restored.restore(Box::new(file.clone())).unwrap();
+    assert!(restored.account() == api.account());
+    restored.act(AuthAction::SignOut).await.unwrap();
+    assert!(restored.account() == Account::SignedOut);
+    assert!(Session::open(Box::new(file)).unwrap().identity.cookies.is_empty());
+}
+
+#[tokio::test]
+async fn paste_supersedes_pending_profile_and_cancel_discards_it() {
+    use provider::{Account, Auth, AuthAction::*};
+    let (api, server) = Server::start().await;
+    for action in [Cancel, Paste("new".into())] {
+        let (result, _) = tokio::join!(api.act(Paste("old".into())), async {
+            let (mut stream, _) = server.receive().await;
+            let next = api.act(action);
+            if matches!(api.account(), Account::SigningIn(_)) {
+                let (result, request) = tokio::join!(next, server.reply("", PROFILE));
+                result.unwrap();
+                assert!(request.contains("MUSIC_U=new"));
+            } else {
+                next.await.unwrap();
+            }
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{PROFILE}",
+                        PROFILE.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+        result.unwrap();
+        assert!(api.session.lock().unwrap().identity.cookies.values().all(|value| value == "new"));
+    }
+    assert!(api.account() == Account::SignedIn("Listener".into()));
+    assert_eq!(api.epoch(), 1);
+}
+
+#[tokio::test]
+async fn failed_login_never_installs_a_cookie() {
+    use provider::{Account, Auth, AuthAction::*, Prompt};
+    let (api, server) = Server::start().await;
+    let (result, _) = tokio::join!(api.act(Start), server.reply("", r#"{"code":405}"#));
+    assert!(result.is_err() && api.account() == Account::SigningIn(Prompt::Paste));
+    let (result, _) = tokio::join!(
+        api.act(Paste("invalid".into())),
+        server.reply("", r#"{"code":200,"profile":null}"#)
+    );
+    assert!(result.is_err());
+    for code in [800, 803] {
+        let (result, _) = tokio::join!(api.act(Start), async {
+            server.reply("", KEY).await;
+            server.reply("", &json!({"code":code}).to_string()).await;
+        });
+        assert!(result.is_err() && api.account() == Account::SignedOut);
+        assert!(api.session.lock().unwrap().identity.cookies.is_empty());
+    }
+    assert_eq!(api.epoch(), 0);
 }

@@ -7,6 +7,7 @@ use serde_json::json;
 
 use crate::{Endpoint, ID, Ncm, Transport};
 
+const PRIVATE_RADAR: u64 = 3136952023;
 const BATCH: usize = 400;
 const DETAIL: Endpoint = Endpoint {
     name: "song_detail",
@@ -68,7 +69,13 @@ impl Ncm {
     }
 
     pub async fn playlist(&self, id: u64) -> Result<Vec<SearchTrack>, Error> {
-        let epoch = self.epoch();
+        let epoch = {
+            let session = self.session.lock().unwrap();
+            if id == PRIVATE_RADAR && session.identity.profile.is_none() {
+                return Err(Error::SignInRequired);
+            }
+            session.epoch
+        };
         // n limits the embedded songs. Only trackIds defines membership and order.
         let reply: PlaylistReply = self.request(epoch, PLAYLIST, json!({"id":id,"n":1})).await?;
         if reply.playlist.id != id {

@@ -2,61 +2,88 @@ use std::collections::BTreeMap;
 use std::io;
 
 use cookie::{Cookie, time::OffsetDateTime};
-use provider::Credentials;
+use provider::{Credentials, Prompt};
 use reqwest::header::{HeaderMap, SET_COOKIE};
 use serde::{Deserialize, Serialize};
 
 const DEVICE_BYTES: usize = 26;
-const LOGIN: &str = "MUSIC_U";
+pub(super) const LOGIN: &str = "MUSIC_U";
 const KEYS: [&str; 3] = [LOGIN, "__csrf", "NMTID"];
 
 #[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Profile {
+    #[serde(rename = "userId")]
+    pub id: u64,
+    pub nickname: String,
+}
+
+impl Profile {
+    pub fn valid(&self) -> bool {
+        self.id != 0
+            && !self.nickname.trim().is_empty()
+            && !self.nickname.contains(char::is_control)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Identity {
+    pub profile: Option<Profile>,
     pub device: String,
     pub cookies: BTreeMap<String, String>,
 }
 
 impl Identity {
     fn valid(&self) -> bool {
-        self.device.len() == DEVICE_BYTES * 2
+        self.profile.as_ref().is_none_or(Profile::valid)
+            && self.profile.is_some() == self.cookies.contains_key(LOGIN)
+            && self.device.len() == DEVICE_BYTES * 2
             && self.device.bytes().all(|b| b.is_ascii_hexdigit())
             && self.cookies.iter().all(|(k, v)| KEYS.contains(&k.as_str()) && valid_value(v))
     }
 }
 
-fn valid_value(value: &str) -> bool {
+pub(super) fn valid_value(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|b| b.is_ascii_graphic() && b != b';')
 }
 
 pub(super) struct Session {
+    pub attempt: u64,
+    pub prompt: Option<Prompt>,
     pub epoch: u64,
     pub identity: Identity,
     file: Option<Box<dyn Credentials>>,
 }
 
 impl Session {
-    pub fn open(file: Option<Box<dyn Credentials>>) -> io::Result<Self> {
+    pub fn fresh() -> Self {
+        let mut bytes = [0; DEVICE_BYTES];
+        fastrand::fill(&mut bytes);
+        Self::anonymous(hex::encode_upper(bytes))
+    }
+
+    pub fn anonymous(device: String) -> Self {
+        let identity = Identity { profile: None, device, cookies: BTreeMap::new() };
+        Self { attempt: 0, prompt: None, epoch: 0, identity, file: None }
+    }
+
+    pub fn open(file: Box<dyn Credentials>) -> io::Result<Self> {
         let saved = file
-            .as_ref()
-            .map(|f| f.read())
-            .transpose()?
-            .flatten()
+            .read()?
             .and_then(|bytes| serde_json::from_slice::<Identity>(&bytes).ok())
             .filter(Identity::valid);
         let fresh = saved.is_none();
-        let identity = saved.unwrap_or_else(|| {
-            let mut bytes = [0; DEVICE_BYTES];
-            fastrand::fill(&mut bytes);
-            Identity { device: hex::encode_upper(bytes), cookies: BTreeMap::new() }
-        });
-        let session = Self { epoch: 0, identity, file };
+        let mut session = match saved {
+            Some(identity) => Self { attempt: 0, prompt: None, epoch: 0, identity, file: None },
+            None => Self::fresh(),
+        };
+        session.file = Some(file);
         if fresh {
             session.save()?;
         }
         Ok(session)
     }
 
-    fn save(&self) -> io::Result<()> {
+    pub fn save(&self) -> io::Result<()> {
         if let Some(file) = &self.file {
             file.write(&serde_json::to_vec(&self.identity)?)?;
         }
@@ -64,12 +91,19 @@ impl Session {
     }
 
     pub fn sign_out(&mut self) -> io::Result<()> {
-        self.epoch += 1;
-        self.identity.cookies.clear();
+        self.clear();
         self.save()
     }
 
-    pub fn accept(&mut self, headers: &HeaderMap, expired: bool) -> io::Result<bool> {
+    pub fn clear(&mut self) {
+        self.epoch += 1;
+        self.attempt += 1;
+        self.prompt = None;
+        self.identity.profile = None;
+        self.identity.cookies.clear();
+    }
+
+    pub fn accept(&mut self, headers: &HeaderMap, expired: bool, login: bool) -> io::Result<bool> {
         let mut next = self.identity.cookies.clone();
         for line in headers.get_all(SET_COOKIE) {
             let Some(cookie) = line.to_str().ok().and_then(|line| Cookie::parse(line).ok()) else {
@@ -84,7 +118,9 @@ impl Session {
                 );
             if removed || cookie.value().is_empty() {
                 next.remove(cookie.name());
-            } else if valid_value(cookie.value()) {
+            } else if valid_value(cookie.value())
+                && (cookie.name() != LOGIN || login || self.identity.cookies.contains_key(LOGIN))
+            {
                 next.insert(cookie.name().into(), cookie.value().into());
             }
         }

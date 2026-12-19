@@ -85,8 +85,7 @@ pub fn run(
         #[cfg(feature = "ncm")]
         let providers = {
             let mut providers = providers;
-            let file = crate::credentials::file(db, ncm::ID)?;
-            let remote = ncm::Ncm::new(Some(file))?;
+            let remote = ncm::Ncm::new()?;
             providers.insert(remote.id(), Arc::new(remote));
             providers
         };

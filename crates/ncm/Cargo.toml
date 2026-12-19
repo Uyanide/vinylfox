@@ -20,6 +20,7 @@ fastrand.workspace = true
 hex.workspace = true
 md-5.workspace = true
 provider.workspace = true
+qrcode.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 serde.workspace = true
@@ -30,5 +31,6 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["net", "io-util"] }

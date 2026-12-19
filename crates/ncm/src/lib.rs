@@ -1,5 +1,6 @@
 //! NetEase Cloud Music metadata client.
 
+mod auth;
 mod catalog;
 mod session;
 mod wire;
@@ -9,10 +10,10 @@ mod live;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use provider::{BoxFuture, Credentials, Error, Playback, Provider};
+use provider::{BoxFuture, Error, Playback, Provider};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use session::Session;
@@ -25,13 +26,14 @@ const RETRY_DELAY: Duration = Duration::from_secs(1);
 #[cfg(test)]
 type Capture = (&'static str, fn(&Value));
 
+#[derive(Clone)]
 pub struct Ncm {
     #[cfg(test)]
     capture: Option<Capture>,
     http: reqwest::Client,
-    session: Mutex<Session>,
+    session: Arc<Mutex<Session>>,
     #[cfg(test)]
-    observed: Mutex<Vec<(Endpoint, Value, Value)>>,
+    observed: Arc<Mutex<Vec<(Endpoint, Value, Value)>>>,
     #[cfg(test)]
     server: Option<reqwest::Url>,
 }
@@ -43,8 +45,8 @@ impl Provider for Ncm {
     fn name(&self) -> &'static str {
         "网易云音乐"
     }
-    fn account_epoch(&self) -> u64 {
-        self.epoch()
+    fn auth(&self) -> Option<&dyn provider::Auth> {
+        Some(self)
     }
     fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {
         Box::pin(async { Err(Error::Unplayable("audio resolution unavailable".into())) })
@@ -151,7 +153,7 @@ fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, Failure> {
 }
 
 impl Ncm {
-    pub fn new(file: Option<Box<dyn Credentials>>) -> std::io::Result<Self> {
+    pub fn new() -> std::io::Result<Self> {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = reqwest::Client::builder()
             .https_only(true)
@@ -162,11 +164,11 @@ impl Ncm {
             .map_err(|_| std::io::Error::other("cannot build metadata client"))?;
         Ok(Self {
             http,
-            session: Mutex::new(Session::open(file)?),
+            session: Arc::new(Mutex::new(Session::fresh())),
             #[cfg(test)]
             capture: None,
             #[cfg(test)]
-            observed: Mutex::default(),
+            observed: Arc::default(),
             #[cfg(test)]
             server: None,
         })
@@ -241,7 +243,16 @@ impl Ncm {
             if session.epoch != epoch {
                 return Err(Failure::Stale);
             }
-            if session.accept(&headers, expired).map_err(|_| Failure::Storage)? {
+            if session
+                .accept(
+                    &headers,
+                    expired,
+                    endpoint.path == auth::POLL.path
+                        && meta.code == Some(803)
+                        && status.is_success(),
+                )
+                .map_err(|_| Failure::Storage)?
+            {
                 return Err(Failure::SignIn);
             }
         }
@@ -252,8 +263,14 @@ impl Ncm {
             return Err(Failure::Http);
         }
         let body = body?;
+        if endpoint.path == auth::POLL.path {
+            return match meta.code {
+                Some(800..=803) => decode(&body),
+                _ => Err(Failure::Service),
+            };
+        }
         #[cfg(test)]
-        {
+        if !endpoint.action && !endpoint.account {
             if let Some((name, capture)) = self.capture
                 && name == endpoint.name
                 && meta.code == Some(200)
