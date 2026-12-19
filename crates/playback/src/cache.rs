@@ -1,8 +1,9 @@
 //! Shared disk budget for remote audio and artwork.
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
 
 use engine::{
@@ -12,25 +13,52 @@ use engine::{
 use provider::{Error, Gain, Input, Playback, Provider, ReplayGain, Segment, Source, TrackRef};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tempfile::{Builder, NamedTempFile};
+use tokio::sync::Notify;
 
 const STALE: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_ARTWORK: usize = 16 * 1024 * 1024;
+
+// Three encoded components, separators and a generation fit a 255-byte filename.
+const INLINE_KEY_BYTES: usize = 32;
+
+struct Temporary {
+    file: NamedTempFile,
+    meta: Metadata,
+}
+
+// The owner holds the slot from lookup through publication. A cancelled download releases
+// the waiter to resolve afresh. An oversized file lives only across consecutive plays.
+type Slot = tokio::sync::Mutex<Option<Arc<Temporary>>>;
 
 #[derive(Clone)]
 pub struct Cache {
     dir: PathBuf,
     cap: u64,
     client: Client,
+    maintenance: Arc<Mutex<()>>,
+    slots: Arc<Mutex<HashMap<TrackRef, Weak<Slot>>>>,
 }
 
 #[derive(Default)]
 pub(crate) struct Resolution {
     pub stream: Monitor,
+    cancelled: Notify,
+    slot: OnceLock<Arc<Slot>>,
     hit: OnceLock<PathBuf>,
 }
 
 impl Resolution {
+    pub fn cancel(&self) {
+        self.stream.cancel();
+        self.cancelled.notify_one();
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        if self.stream.failed() { Err(cancelled()) } else { Ok(()) }
+    }
+
     pub fn started(&self, runtime: &tokio::runtime::Handle) {
         if let Some(path) = self.hit.get().cloned() {
             runtime.spawn_blocking(move || touch(&path));
@@ -40,6 +68,7 @@ impl Resolution {
 
 #[derive(Serialize, Deserialize)]
 struct Metadata {
+    generation: Option<u64>,
     size: u64,
     format: Option<String>,
     quality: String,
@@ -48,8 +77,34 @@ struct Metadata {
     segment: Option<(Duration, Option<Duration>)>,
 }
 
+impl Metadata {
+    fn read(path: &Path) -> Option<Self> {
+        serde_json::from_slice(&fs::read(path).ok()?).ok()
+    }
+
+    fn audio(&self, sidecar: &Path) -> PathBuf {
+        match self.generation {
+            Some(id) => sidecar.with_extension(format!("{id:016x}.audio")),
+            None => sidecar.with_extension("audio"),
+        }
+    }
+
+    fn prepare(&self, path: &Path) -> Option<Prepared> {
+        let gain = |(db, peak)| Gain { db, peak };
+        let source = Source {
+            input: Input::File(path.into()),
+            segment: self.segment.map(|(start, end)| Segment { start, end }),
+            gain: ReplayGain { track: self.track.map(gain), album: self.album.map(gain) },
+        };
+        Prepared::cached(source, self.format.as_deref()).ok()
+    }
+}
+
 fn encode(s: &str) -> String {
     use std::fmt::Write;
+    if s.len() > INLINE_KEY_BYTES {
+        return format!("h{:x}", Sha256::digest(s.as_bytes()));
+    }
     let mut out = String::new();
     for byte in s.bytes() {
         write!(out, "{byte:02x}").unwrap();
@@ -69,7 +124,22 @@ fn touch(path: &Path) {
 
 impl Cache {
     pub fn new(dir: PathBuf, cap: u64, client: Client) -> Self {
-        Self { dir, cap, client }
+        Self { dir, cap, client, maintenance: Default::default(), slots: Default::default() }
+    }
+
+    fn slot(&self, track: &TrackRef) -> Arc<Slot> {
+        let mut slots = self.slots.lock().unwrap();
+        slots.retain(|_, slot| slot.strong_count() > 0);
+        if let Some(slot) = slots.get(track).and_then(Weak::upgrade) {
+            return slot;
+        }
+        let slot = Arc::new(Slot::default());
+        slots.insert(track.clone(), Arc::downgrade(&slot));
+        slot
+    }
+
+    fn sidecar(&self, track: &TrackRef, quality: &str) -> PathBuf {
+        self.dir.join(format!("{}-{}.json", key(track), encode(quality)))
     }
 
     fn temp(&self) -> io::Result<NamedTempFile> {
@@ -85,6 +155,11 @@ impl Cache {
     }
 
     pub fn clean(&self) {
+        let _guard = self.maintenance.lock().unwrap();
+        self.evict();
+    }
+
+    fn evict(&self) {
         let Ok(entries) = fs::read_dir(&self.dir) else { return };
         let mut files = Vec::new();
         let mut total = 0;
@@ -101,7 +176,9 @@ impl Cache {
                 Some("part") if stale => {
                     let _ = fs::remove_file(path);
                 }
-                Some("json") if stale && !path.with_extension("audio").exists() => {
+                Some("json")
+                    if stale && Metadata::read(&path).is_none_or(|m| !m.audio(&path).exists()) =>
+                {
                     let _ = fs::remove_file(path);
                 }
                 _ => {}
@@ -115,7 +192,10 @@ impl Cache {
             if fs::remove_file(&path).is_ok() {
                 total -= size;
                 if path.extension().is_some_and(|ext| ext == "audio") {
-                    let _ = fs::remove_file(path.with_extension("json"));
+                    let sidecar = path.with_extension("").with_extension("json");
+                    if Metadata::read(&sidecar).is_some_and(|m| m.audio(&sidecar) == path) {
+                        let _ = fs::remove_file(sidecar);
+                    }
                 }
             }
         }
@@ -169,42 +249,48 @@ impl Cache {
     }
 
     fn lookup(&self, track: &TrackRef, quality: &str) -> Option<(Prepared, PathBuf)> {
-        let path = self.dir.join(format!("{}-{}.audio", key(track), encode(quality)));
-        let meta: Metadata =
-            serde_json::from_slice(&fs::read(path.with_extension("json")).ok()?).ok()?;
+        let sidecar = self.sidecar(track, quality);
+        let meta = Metadata::read(&sidecar)?;
+        let path = meta.audio(&sidecar);
         if meta.quality != quality
             || meta.size > self.cap
             || fs::metadata(&path).ok()?.len() != meta.size
         {
             return None;
         }
-        let gain = |(db, peak)| Gain { db, peak };
-        let source = Source {
-            input: Input::File(path.clone()),
-            segment: meta.segment.map(|(start, end)| Segment { start, end }),
-            gain: ReplayGain { track: meta.track.map(gain), album: meta.album.map(gain) },
-        };
-        Some((Prepared::cached(source, meta.format.as_deref()).ok()?, path))
+        Some((meta.prepare(&path)?, path))
     }
 
     fn publish(&self, temp: NamedTempFile, track: TrackRef, meta: Metadata) -> io::Result<()> {
-        if meta.size > self.cap || meta.size == 0 {
-            return Ok(());
-        }
-        let path = self.dir.join(format!("{}-{}.audio", key(&track), encode(&meta.quality)));
-        let sidecar = path.with_extension("json");
+        // Eviction must see the same generation when checking and deleting a sidecar.
+        let _guard = self.maintenance.lock().unwrap();
+        // A single atomic sidecar replacement selects both the data and its metadata.
+        let sidecar = self.sidecar(&track, &meta.quality);
+        let previous = Metadata::read(&sidecar).map(|m| m.audio(&sidecar));
+        let path = meta.audio(&sidecar);
         fs::create_dir_all(&self.dir)?;
-        let _ = fs::remove_file(&sidecar);
         // The reader can still have the temporary file open on Windows.
         if let Err(err) = temp.persist(&path) {
             let mut copy = self.temp()?;
             io::copy(&mut err.file.reopen()?, &mut copy)?;
             copy.persist(&path)?;
         }
-        self.write(&sidecar, &serde_json::to_vec(&meta)?)?;
-        self.clean();
+        if let Err(err) = self.write(&sidecar, &serde_json::to_vec(&meta)?) {
+            let _ = fs::remove_file(path);
+            return Err(err);
+        }
+        if let Some(old) = previous
+            && old != path
+        {
+            let _ = fs::remove_file(old);
+        }
+        self.evict();
         Ok(())
     }
+}
+
+fn cancelled() -> Error {
+    Error::Other("cancelled playback request".into())
 }
 
 pub(crate) async fn resolve(
@@ -213,9 +299,38 @@ pub(crate) async fn resolve(
     track: TrackRef,
     resolution: Arc<Resolution>,
 ) -> Result<Prepared, Error> {
+    tokio::select! {
+        biased;
+        _ = resolution.cancelled.notified() => Err(cancelled()),
+        result = prepare(cache, provider, track, &resolution) => result,
+    }
+}
+
+async fn prepare(
+    cache: Option<Cache>,
+    provider: Arc<dyn Provider>,
+    track: TrackRef,
+    resolution: &Resolution,
+) -> Result<Prepared, Error> {
+    let mut lease = if let Some(cache) = &cache
+        && track.provider != store::LOCAL_PROVIDER
+    {
+        let slot = resolution.slot.get_or_init(|| cache.slot(&track));
+        Some(slot.clone().lock_owned().await)
+    } else {
+        None
+    };
     let qualities = provider.cached_qualities(&track.id);
+    if let Some(temp) = lease.as_deref().and_then(Option::as_ref).cloned()
+        && (qualities.is_empty() || qualities.contains(&temp.meta.quality))
+        && let Ok(Some(prepared)) =
+            tokio::task::spawn_blocking(move || temp.meta.prepare(temp.file.path())).await
+    {
+        return Ok(prepared);
+    }
+    let cacheable = !qualities.is_empty();
     if let Some(cache) = cache.clone()
-        && !qualities.is_empty()
+        && cacheable
     {
         let id = track.clone();
         if let Ok(Some((source, path))) =
@@ -229,6 +344,7 @@ pub(crate) async fn resolve(
     let Playback::Engine(source) = provider.resolve(&track.id).await? else {
         return Err(Error::Unplayable("unsupported playback".into()));
     };
+    resolution.check()?;
     let Input::Http(input) = &source.input else {
         return Ok(source.into());
     };
@@ -243,6 +359,7 @@ pub(crate) async fn resolve(
     .await
     .map_err(|e| Error::Other(Box::new(e)))?
     .map_err(|e| Error::Other(Box::new(e)))?;
+    resolution.check()?;
     let id = track.id.clone();
     let refresh = Box::new(move || -> provider::BoxFuture<'static, _> {
         let provider = provider.clone();
@@ -259,6 +376,7 @@ pub(crate) async fn resolve(
     });
     let gain = |g: Gain| (g.db, g.peak);
     let mut meta = Metadata {
+        generation: Some(fastrand::u64(..)),
         size: 0,
         quality: input.quality_key.clone(),
         format: input.format.clone(),
@@ -275,9 +393,16 @@ pub(crate) async fn resolve(
         writer,
         move |size| {
             meta.size = size;
+            if size > cache.cap || !cacheable {
+                if let Some(slot) = &mut lease {
+                    **slot = Some(Arc::new(Temporary { file: temp, meta }));
+                }
+                return;
+            }
             if let Err(err) = cache.publish(temp, track, meta) {
                 tracing::warn!(%err, "cannot cache audio");
             }
+            drop(lease);
         },
         monitor.clone(),
     );
@@ -292,4 +417,37 @@ pub(crate) async fn resolve(
     })
     .await
     .map_err(|e| Error::Other(Box::new(e)))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_replacement_preserves_the_published_pair() -> io::Result<()> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let dir = tempfile::tempdir()?;
+        let cache = Cache::new(dir.path().into(), 1024, Client::new());
+        let track = TrackRef { provider: "remote".into(), id: "1".into() };
+        let meta = |generation| Metadata {
+            generation: Some(generation),
+            size: 3,
+            format: None,
+            quality: "q".into(),
+            track: None,
+            album: None,
+            segment: None,
+        };
+        let sidecar = cache.sidecar(&track, "q");
+        let mut first = cache.temp()?;
+        first.write_all(b"old")?;
+        cache.publish(first, track.clone(), meta(1))?;
+        fs::create_dir(meta(2).audio(&sidecar))?;
+        let mut next = cache.temp()?;
+        next.write_all(b"new")?;
+        assert!(cache.publish(next, track, meta(2)).is_err());
+        let current = Metadata::read(&sidecar).unwrap();
+        assert_eq!(fs::read(current.audio(&sidecar))?, b"old");
+        Ok(())
+    }
 }

@@ -36,9 +36,11 @@ pub struct CacheConfig {
     pub max_mib: u32,
 }
 
+const DEFAULT_CACHE_MIB: u32 = 2048;
+
 impl Default for CacheConfig {
     fn default() -> Self {
-        Self { max_mib: 2048 }
+        Self { max_mib: DEFAULT_CACHE_MIB }
     }
 }
 

@@ -252,13 +252,13 @@ impl Player {
     fn cancel_pending(&self) {
         match &self.current {
             Current::Loading(loading) if matches!(loading.stage, Stage::Resolving(_)) => {
-                loading.resolution.stream.cancel()
+                loading.resolution.cancel()
             }
             Current::Running(running) => {
                 if let Some(lined) = &running.lined
                     && lined.token.is_none()
                 {
-                    lined.resolution.stream.cancel();
+                    lined.resolution.cancel();
                 }
             }
             _ => {}

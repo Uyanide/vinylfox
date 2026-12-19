@@ -24,7 +24,10 @@ impl Provider for Remote {
     fn name(&self) -> &'static str {
         "测试"
     }
-    fn cached_qualities(&self, _track_id: &str) -> Vec<String> {
+    fn cached_qualities(&self, track_id: &str) -> Vec<String> {
+        if track_id.starts_with("cut") && self.calls.load(Ordering::Relaxed) == 1 {
+            return vec!["high".into()];
+        }
         vec!["high".into(), "low".into()]
     }
     fn resolve<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Playback, provider::Error>> {
@@ -37,19 +40,52 @@ impl Provider for Remote {
                 }));
             }
             let call = self.calls.fetch_add(1, Ordering::Relaxed);
+            if id == "pending" {
+                std::future::pending::<()>().await;
+            }
             if id == "offline" || call >= 2 {
                 return Err(provider::Error::Transient("offline".into()));
             }
+            let cut = id.starts_with("cut");
+            let low = cut && call == 0;
             let input = Input::Http(HttpInput {
                 url: format!("{}/{call}", self.url),
                 headers: vec![("X-Test".into(), "yes".into())],
                 format: Some("flac".into()),
                 size: None,
-                quality_key: "high".into(),
+                quality_key: if low { "low" } else { "high" }.into(),
             });
-            Ok(Playback::Engine(Source { input, segment: None, gain: Default::default() }))
+            let segment = cut.then_some(provider::Segment {
+                start: Duration::ZERO,
+                end: Some(Duration::from_millis(if low { 100 } else { 200 })),
+            });
+            let gain = provider::ReplayGain {
+                track: cut.then_some(provider::Gain { db: 6.0, peak: Some(2.0) }),
+                album: None,
+            };
+            Ok(Playback::Engine(Source { input, segment, gain }))
         })
     }
+}
+
+fn wait_until(ready: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !ready() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn published(dir: &tempfile::TempDir, count: usize) {
+    wait_until(|| {
+        dir.path()
+            .read_dir()
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+            .count()
+            == count
+    });
 }
 
 fn accept(listener: &TcpListener, path: usize, offset: usize) -> TcpStream {
@@ -103,17 +139,7 @@ fn refreshes_at_the_writer_cursor_and_replays_offline() {
     rig.render(SINE + CHUNK);
     server.join().unwrap();
     assert_matches(&rig.audio, &reference(), "resumed");
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while !dir
-        .path()
-        .read_dir()
-        .unwrap()
-        .flatten()
-        .any(|e| e.path().extension().is_some_and(|ext| ext == "json"))
-    {
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    published(&dir, 1);
     rig.audio.clear();
     rig.player.play_source(scripted(&["song", "offline", "offline"]), None);
     rig.render(SINE + CHUNK);
@@ -190,4 +216,104 @@ fn artwork_is_reused_and_shares_the_disk_budget() {
     assert_eq!(cache.artwork(&track).unwrap(), b"cover");
     dir.close().unwrap();
     assert!(cache.artwork(&track).is_none());
+}
+
+#[test]
+fn adjacent_plays_share_an_unfinished_download() {
+    for cap in [0, 1024 * 1024] {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = disk(&dir, cap);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let remote = Arc::new(Remote {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            calls: AtomicUsize::new(0),
+        });
+        let mut rig = Rig::with(remote.clone()).map(|p| p.with_cache(Some(cache)));
+        rig.player.play_source(scripted(&["song", "song"]), None);
+        let mut socket = accept(&listener, 0, 0);
+        drop(listener);
+        let data = std::fs::read(engine_fixture("sine.flac")).unwrap();
+        // Hold the last chunk until the first track is heard and its successor requested.
+        write!(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n", data.len())
+            .unwrap();
+        socket.write_all(&data).unwrap();
+        socket.write_all(b"\r\n").unwrap();
+        rig.pump();
+        rig.render_raw(CHUNK);
+        assert!(rig.player.resolving());
+        socket.write_all(b"0\r\n\r\n").unwrap();
+        rig.render(2 * SINE);
+        assert_eq!(remote.calls.load(Ordering::Relaxed), 1);
+        assert_matches(&rig.audio, &[reference(), reference()].concat(), "repeat");
+    }
+}
+
+#[test]
+fn highest_acceptable_copy_restores_segment_and_gain_only_touching_on_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = disk(&dir, 1024 * 1024);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let remote = Arc::new(Remote {
+        url: format!("http://{}", listener.local_addr().unwrap()),
+        calls: AtomicUsize::new(0),
+    });
+    let server = std::thread::spawn(move || {
+        let data = std::fs::read(engine_fixture("sine.flac")).unwrap();
+        for call in 0..2 {
+            let mut socket = accept(&listener, call, 0);
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", data.len()).unwrap();
+            socket.write_all(&data).unwrap();
+        }
+    });
+    let mut rig = Rig::with(remote.clone()).map(|p| p.with_cache(Some(cache)));
+    let id = "cut/长".repeat(120);
+    for _ in 0..2 {
+        rig.player.play_source(scripted(&[&id]), None);
+        rig.render(SINE);
+    }
+    server.join().unwrap();
+    published(&dir, 2);
+    let files: Vec<_> = dir
+        .path()
+        .read_dir()
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "audio"))
+        .collect();
+    assert_eq!(files.len(), 2);
+    let old = std::time::UNIX_EPOCH + Duration::from_secs(10);
+    for path in &files {
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+    }
+    let touched =
+        || files.iter().filter(|p| p.metadata().unwrap().modified().unwrap() > old).count();
+    rig.player.play_source(scripted(&["local", &id]), None);
+    rig.render(CHUNK);
+    rig.player.stop();
+    assert_eq!(touched(), 0);
+    rig.audio.clear();
+    rig.player.play_source(scripted(&[&id]), None);
+    rig.render(SINE);
+    let cut = RATE as usize / 5 * 2;
+    let expected: Vec<_> = reference()[..cut].iter().map(|sample| sample * 0.5).collect();
+    assert_matches(&rig.audio, &expected, "cached segment with peak limit");
+    assert!(rig.audio[cut..].iter().all(|&sample| sample == 0.0));
+    assert_eq!(remote.calls.load(Ordering::Relaxed), 2);
+    wait_until(|| touched() > 0);
+    assert_eq!(touched(), 1);
+}
+
+#[test]
+fn stopping_cancels_an_outstanding_provider_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = disk(&dir, 1024 * 1024);
+    let remote = Arc::new(Remote { url: String::new(), calls: AtomicUsize::new(0) });
+    let mut rig = Rig::with(remote.clone()).map(|p| p.with_cache(Some(cache)));
+    rig.player.play_source(scripted(&["pending"]), None);
+    wait_until(|| remote.calls.load(Ordering::Relaxed) == 1);
+    rig.player.stop();
+    rig.pump();
+    assert!(rig.notices().is_empty());
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 }
