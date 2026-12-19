@@ -292,7 +292,7 @@ fn matching(lists: &[(Playlist, usize)], query: &str) -> Vec<Item> {
             let detail = if matches!(playlist.kind, playlists::Kind::Smart(_)) {
                 strings::SMART_GROUP
             } else {
-                strings::LOCAL_GROUP
+                strings::REGULAR_GROUP
             };
             terms.iter().all(|term| text::contains(&folded, term)).then(|| Item {
                 name: name.to_owned(),

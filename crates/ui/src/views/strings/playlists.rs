@@ -10,7 +10,7 @@ pub fn playlist_name(name: Option<&str>) -> &str {
 }
 
 /// Group labels in the Playlists page's list: the app's lists, and its smart playlists.
-pub const LOCAL_GROUP: &str = "本地";
+pub const REGULAR_GROUP: &str = "普通";
 pub const SMART_GROUP: &str = "智能";
 pub const PLAYLIST_EMPTY: &str = "歌单为空";
 /// What an empty playlist suggests: adding tracks on `pages`, each with the key it goes to

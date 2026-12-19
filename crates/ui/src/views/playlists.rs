@@ -262,7 +262,7 @@ impl PlaylistsPage {
     /// The list pane's rows: Favorites and lists, then smart playlists when there are any.
     fn rows(&self) -> Vec<Row> {
         let Some(summaries) = &self.summaries else { return Vec::new() };
-        let mut rows = vec![Row::Group(strings::LOCAL_GROUP)];
+        let mut rows = vec![Row::Group(strings::REGULAR_GROUP)];
         let smart = |i: &usize| matches!(summaries[*i].0.kind, Kind::Smart(_));
         rows.extend((0..summaries.len()).filter(|i| !smart(i)).map(Row::Playlist));
         let smart: Vec<Row> = (0..summaries.len()).filter(smart).map(Row::Playlist).collect();
