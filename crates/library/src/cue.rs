@@ -7,6 +7,7 @@ use std::rc::Rc;
 use anyhow::{Context, Result, bail, ensure};
 use encoding_rs::{Encoding, GB18030};
 use provider::{Gain, ReplayGain};
+use unicode_normalization::UnicodeNormalization;
 
 use super::meta::{TrackMeta, parse_number};
 use super::scan::{FoundFile, SheetFile};
@@ -236,14 +237,7 @@ fn parse_time(time: &str) -> Result<u64> {
 /// Reads every sheet and claims the walked audio files it references, keyed by index in
 /// `files`; a file already claimed by an earlier sheet stays with that one.
 pub fn claim(sheets: &[SheetFile], files: &[(Vec<u8>, FoundFile)]) -> HashMap<usize, Claim> {
-    let exact: HashMap<&[u8], usize> =
-        files.iter().enumerate().map(|(index, (key, _))| (key.as_slice(), index)).collect();
-    let mut by_stem: HashMap<(PathBuf, String), Vec<usize>> = HashMap::new();
-    for (index, (_, file)) in files.iter().enumerate() {
-        if let Some(key) = stem_key(&file.path) {
-            by_stem.entry(key).or_default().push(index);
-        }
-    }
+    let names = Names::new(files);
     let mut claims = HashMap::new();
     for sheet_file in sheets {
         let sheet = match read(&sheet_file.path) {
@@ -263,7 +257,7 @@ pub fn claim(sheets: &[SheetFile], files: &[(Vec<u8>, FoundFile)]) -> HashMap<us
         }
         let cue = sheet_file.path.display();
         for (name, mut tracks) in by_file {
-            let Some(index) = resolve(&sheet_file.path, &name, &exact, &by_stem) else {
+            let Some(index) = names.resolve(&sheet_file.path, &name) else {
                 tracing::warn!("{cue}: referenced file {name} not found; its tracks are skipped");
                 continue;
             };
@@ -280,26 +274,55 @@ pub fn claim(sheets: &[SheetFile], files: &[(Vec<u8>, FoundFile)]) -> HashMap<us
     claims
 }
 
-/// The walked file a `FILE` name refers to: that exact path, else the only audio file
-/// with the same stem in that directory (sheets often still name the ripped `.wav`).
-fn resolve(
-    sheet: &Path,
-    name: &str,
-    exact: &HashMap<&[u8], usize>,
-    by_stem: &HashMap<(PathBuf, String), Vec<usize>>,
-) -> Option<usize> {
-    // Sheets written on Windows separate directories with backslashes.
-    let name = if cfg!(unix) { name.replace('\\', "/") } else { name.to_owned() };
-    // Names such as "" or "." point at a directory, whose stem would match a sibling file.
-    Path::new(&name).file_name()?;
-    let path: PathBuf = sheet.parent()?.join(name).components().collect();
-    if let Some(index) = path_blob(&path).ok().and_then(|key| exact.get(key.as_slice()).copied()) {
-        return Some(index);
+/// The walked audio files by the names a sheet may give them.
+#[derive(Default)]
+struct Names<'a> {
+    exact: HashMap<&'a [u8], usize>,
+    /// By path in NFC.
+    composed: HashMap<PathBuf, Vec<usize>>,
+    by_stem: HashMap<(PathBuf, String), Vec<usize>>,
+}
+
+impl<'a> Names<'a> {
+    fn new(files: &'a [(Vec<u8>, FoundFile)]) -> Self {
+        let mut names = Self::default();
+        for (index, (key, file)) in files.iter().enumerate() {
+            names.exact.insert(key, index);
+            let path = composed(&file.path);
+            if let Some(key) = stem_key(&path) {
+                names.by_stem.entry(key).or_default().push(index);
+            }
+            names.composed.entry(path).or_default().push(index);
+        }
+        names
     }
-    match by_stem.get(&stem_key(&path)?).map(Vec::as_slice) {
-        Some(&[index]) => Some(index),
-        _ => None,
+
+    /// The walked file a `FILE` name refers to: that exact path, else the only one equal in NFC,
+    /// else the only one with the same stem there (sheets often still name the ripped `.wav`).
+    ///
+    /// Files copied from macOS often have decomposed names (NFD), while sheets are written in
+    /// NFC. The exact path goes first, as most file systems allow both spellings side by side.
+    fn resolve(&self, sheet: &Path, name: &str) -> Option<usize> {
+        // Sheets written on Windows separate directories with backslashes.
+        let name = if cfg!(unix) { name.replace('\\', "/") } else { name.to_owned() };
+        // Names such as "" or "." point at a directory, whose stem would match a sibling file.
+        Path::new(&name).file_name()?;
+        let path: PathBuf = sheet.parent()?.join(name).components().collect();
+        if let Some(&index) = path_blob(&path).ok().and_then(|key| self.exact.get(key.as_slice())) {
+            return Some(index);
+        }
+        let path = composed(&path);
+        let only = |indices: Option<&Vec<usize>>| match indices.map(Vec::as_slice) {
+            Some(&[index]) => Some(index),
+            _ => None,
+        };
+        only(self.composed.get(&path)).or_else(|| only(self.by_stem.get(&stem_key(&path)?)))
     }
+}
+
+/// `path` in NFC; one that is not Unicode stays as it is.
+fn composed(path: &Path) -> PathBuf {
+    path.to_str().map_or_else(|| path.to_owned(), |text| text.nfc().collect::<String>().into())
 }
 
 /// Directory and case-folded stem.
@@ -396,13 +419,41 @@ mod tests {
         assert!(parse(&sheet("00", "00:00:00")).is_err(), "0 marks a whole file");
     }
 
+    fn found(paths: &[&str]) -> Vec<(Vec<u8>, FoundFile)> {
+        let file = |path: &&str| {
+            let path = PathBuf::from(path);
+            let key = path_blob(&path).unwrap();
+            let (mtime, class) = (std::time::UNIX_EPOCH, crate::scan::FileClass::Decodable);
+            (key, FoundFile { root: 0, path, size: 0, mtime, class })
+        };
+        paths.iter().map(file).collect()
+    }
+
     #[test]
     fn a_file_name_without_a_file_matches_nothing() {
-        let sheet = Path::new("/music/album/a.cue");
-        let by_stem = HashMap::from([(stem_key(Path::new("/music/album.flac")).unwrap(), vec![0])]);
+        let files = found(&["/music/album.flac"]);
         for name in ["", ".", "sub/.."] {
-            assert_eq!(resolve(sheet, name, &HashMap::new(), &by_stem), None, "{name:?}");
+            let sheet = Path::new("/music/album/a.cue");
+            assert_eq!(Names::new(&files).resolve(sheet, name), None, "{name:?}");
         }
+    }
+
+    #[test]
+    fn file_names_match_across_unicode_forms() {
+        let (nfc, nfd) = ("\u{e9}", "e\u{301}");
+        let resolve = |paths: &[&str], name: &str| {
+            Names::new(&found(paths)).resolve(Path::new("/music/a.cue"), name)
+        };
+        let decomposed = format!("/music/{nfd}/{nfd}.flac");
+        let sibling = format!("/music/{nfd}/{nfd}.mp3");
+        let composed = format!("/music/{nfc}/{nfc}.flac");
+        let name = |form: &str, ext: &str| format!("{form}/{form}.{ext}");
+        assert_eq!(resolve(&[&sibling, &decomposed], &name(nfc, "flac")), Some(1));
+        assert_eq!(resolve(&[&composed], &name(nfd, "flac")), Some(0));
+        assert_eq!(resolve(&[&decomposed], &name(nfc, "wav")), Some(0), "by stem");
+        let both = [decomposed.as_str(), composed.as_str()];
+        assert_eq!(resolve(&both, &name(nfc, "flac")), Some(1), "the exact spelling wins");
+        assert_eq!(resolve(&both, &name(nfd, "flac")), Some(0), "the exact spelling wins");
     }
 
     #[test]

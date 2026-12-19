@@ -25,6 +25,7 @@ lofty.workspace = true
 encoding_rs.workspace = true
 walkdir.workspace = true
 tracing.workspace = true
+unicode-normalization.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

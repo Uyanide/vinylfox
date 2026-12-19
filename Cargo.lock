@@ -4344,6 +4344,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "unicode-normalization",
  "vinylfox-config",
  "vinylfox-engine",
  "vinylfox-lyrics",
