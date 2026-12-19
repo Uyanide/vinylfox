@@ -79,7 +79,7 @@ impl Provider for Ncm {
         Some(self)
     }
     fn cached_qualities(&self, _: &str) -> Vec<String> {
-        config::NcmQuality::ALL.iter().rev().map(|q| q.as_str().into()).collect()
+        stream::CACHE_LEVELS.iter().map(|s| (*s).into()).collect()
     }
     fn resolve<'a>(&'a self, track: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {
         Box::pin(async move {

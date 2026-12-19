@@ -415,7 +415,10 @@ async fn stream_caps_once_and_caches_the_delivered_level() {
     assert_eq!(input.url, "https://m12c.music.126.net/audio?file=m12.music.126.net");
     assert_eq!(input.headers.last().unwrap().1, "no-cache");
     assert_eq!(input.quality_key, "standard");
-    assert_eq!(api.cached_qualities("42"), ["hires", "lossless", "exhigh", "standard"]);
+    assert_eq!(
+        api.cached_qualities("42"),
+        ["hires", "lossless", "exhigh", "higher", "standard", "unrated"]
+    );
     assert_eq!(input.size, Some(2300000));
     assert_eq!(gain.track, Some(provider::Gain { db: -8.7978, peak: Some(1.0) }));
 }
@@ -543,6 +546,30 @@ async fn desktop_word_timing_and_web_fallback() {
         assert!(web.starts_with("GET"));
     });
     assert!(matches!(answer, Ok(LyricAnswer::Documents(v)) if v[0].original == "[00:03]web"));
+}
+
+#[tokio::test]
+async fn cloud_audio_with_non_configurable_levels_is_reusable() {
+    let (api, server) = Server::start().await;
+    for level in ["jymaster", "sky", "jyeffect"] {
+        assert_eq!(catalog::quality(level), Some(config::NcmQuality::Hires));
+    }
+    for level in [Value::Null, json!("higher")] {
+        let body = json!({"code":200,"data":[{
+            "id":1,"code":200,"level":level,"type":"wav","url":"https://m1.music.126.net/a"
+        }]})
+        .to_string();
+        let (play, _) = tokio::join!(api.resolve("cloud:1"), async {
+            let rights = r#"{"code":200,"privileges":[
+                {"id":1,"plLevel":"jymaster","st":0,"pl":999000}
+            ]}"#;
+            server.reply("", rights).await;
+            server.reply("", &body).await;
+        });
+        let Playback::Engine(source) = play.unwrap() else { panic!() };
+        let provider::Input::Http(input) = source.input else { panic!() };
+        assert!(api.cached_qualities("cloud:1").contains(&input.quality_key));
+    }
 }
 
 #[tokio::test]

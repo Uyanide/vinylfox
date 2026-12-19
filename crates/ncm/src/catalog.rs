@@ -66,6 +66,11 @@ struct Privilege {
 }
 
 pub(super) fn quality(level: &str) -> Option<config::NcmQuality> {
+    // Enhanced mixes are candidates for the highest ordinary tier. The player
+    // response still determines which tier was actually delivered.
+    if matches!(level, "jymaster" | "sky" | "jyeffect" | "vivid") {
+        return Some(config::NcmQuality::Hires);
+    }
     config::NcmQuality::ALL.iter().copied().find(|q| q.as_str() == level)
 }
 

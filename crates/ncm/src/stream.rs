@@ -13,6 +13,15 @@ const PLAYER: Endpoint = Endpoint {
     account: false,
     action: false,
 };
+const UNRATED: &str = "unrated";
+pub(super) const CACHE_LEVELS: &[&str] = &[
+    NcmQuality::Hires.as_str(),
+    NcmQuality::Lossless.as_str(),
+    NcmQuality::Exhigh.as_str(),
+    "higher",
+    NcmQuality::Standard.as_str(),
+    UNRATED,
+];
 const CDN: &str = ".music.126.net";
 
 #[derive(Deserialize)]
@@ -66,7 +75,20 @@ impl Item {
             return None;
         }
         let format = self.format?.to_ascii_lowercase();
-        if !matches!(format.as_str(), "mp3" | "flac" | "ogg" | "m4a" | "mp4" | "aac") {
+        if !matches!(
+            format.as_str(),
+            "mp3"
+                | "flac"
+                | "ogg"
+                | "m4a"
+                | "mp4"
+                | "aac"
+                | "wav"
+                | "opus"
+                | "aiff"
+                | "aif"
+                | "alac"
+        ) {
             return None;
         }
         let url = cdn_url(&self.url?, regional)?;
@@ -82,7 +104,7 @@ impl Item {
             headers,
             format: Some(format),
             size: self.size.filter(|n| *n > 0),
-            quality_key: self.level?,
+            quality_key: self.level.filter(|l| !l.is_empty()).unwrap_or_else(|| UNRATED.into()),
         };
         let track = self
             .gain
@@ -102,7 +124,11 @@ pub(super) fn cdn_url(raw: &str, regional: bool) -> Option<Url> {
     if url.scheme() == "http" {
         url.set_scheme("https").ok()?;
     }
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+    if url.port().is_some()
+        || url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return None;
     }
     let prefix = url.host_str()?.strip_suffix(CDN)?;
@@ -125,6 +151,7 @@ pub(super) fn cdn_url(raw: &str, regional: bool) -> Option<Url> {
 #[test]
 fn cdn_boundary() {
     for raw in [
+        "http://m1.music.126.net:8080/a",
         "ftp://m1.music.126.net/a",
         "https://m1.music.126.net.example/a",
         "https://music.126.net/a",
