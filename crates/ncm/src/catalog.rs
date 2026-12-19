@@ -31,7 +31,7 @@ pub(super) struct PlaylistReply {
 #[derive(Deserialize, PartialEq)]
 pub(super) struct Playlist {
     pub id: u64,
-    #[serde(rename = "trackIds")]
+    #[serde(rename = "trackIds", deserialize_with = "crate::nullable_list")]
     pub ids: Vec<Id>,
 }
 #[derive(Deserialize, PartialEq)]
@@ -40,21 +40,39 @@ pub(super) struct Id {
 }
 #[derive(Deserialize, PartialEq)]
 pub(super) struct Details {
+    #[serde(deserialize_with = "crate::nullable_list")]
     pub songs: Vec<Song>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::nullable_list")]
     privileges: Vec<Privilege>,
 }
 #[derive(Deserialize, PartialEq)]
 pub(super) struct Song {
     pub id: u64,
     pub name: String,
-    ar: Vec<Name>,
-    al: Name,
-    dt: u64,
+    ar: Option<Vec<Name>>,
+    al: Option<Name>,
+    dt: Option<u64>,
 }
 #[derive(Deserialize, PartialEq)]
-struct Name {
+pub(super) struct Name {
     name: Option<String>,
+}
+
+impl Name {
+    pub fn text(self) -> Option<String> {
+        self.name.filter(|s| !s.trim().is_empty())
+    }
+}
+
+impl From<Song> for TrackInfo {
+    fn from(song: Song) -> Self {
+        Self {
+            title: Some(song.name),
+            artists: song.ar.into_iter().flatten().filter_map(Name::text).collect(),
+            album: song.al.and_then(Name::text),
+            duration: song.dt.map(Duration::from_millis),
+        }
+    }
 }
 #[derive(Deserialize, PartialEq)]
 struct Privilege {
@@ -130,21 +148,7 @@ impl Ncm {
                 self.request(epoch, DETAIL, json!({"c":json!(c).to_string()})).await?;
             let rights: HashMap<_, _> =
                 reply.privileges.into_iter().map(|p| (p.id, p.st >= 0 && p.pl > 0)).collect();
-            let songs: HashMap<_, _> = reply
-                .songs
-                .into_iter()
-                .map(|s| {
-                    (
-                        s.id,
-                        TrackInfo {
-                            title: Some(s.name),
-                            artists: s.ar.into_iter().filter_map(|a| a.name).collect(),
-                            album: s.al.name,
-                            duration: Some(Duration::from_millis(s.dt)),
-                        },
-                    )
-                })
-                .collect();
+            let songs: HashMap<_, _> = reply.songs.into_iter().map(|s| (s.id, s.into())).collect();
             tracks.extend(batch.iter().map(|id| SearchTrack {
                 track: TrackRef { provider: ID.into(), id: id.to_string() },
                 playable: songs.contains_key(id) && rights.get(id).copied().unwrap_or(true),

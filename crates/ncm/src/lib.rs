@@ -195,6 +195,13 @@ fn network(err: reqwest::Error) -> Failure {
     if err.is_timeout() { Failure::Timeout } else { Failure::Transport }
 }
 
+fn nullable_list<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Vec<T>, D::Error> {
+    use serde::Deserialize;
+    Ok(Option::<Vec<T>>::deserialize(de)?.unwrap_or_default())
+}
+
 fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, Failure> {
     // Only fixed-field structs and arrays are decoded. The serde error itself can quote input.
     serde_path_to_error::deserialize(value).map_err(|e| Failure::Decode(e.path().to_string()))

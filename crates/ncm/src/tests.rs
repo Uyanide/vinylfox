@@ -549,6 +549,148 @@ async fn desktop_word_timing_and_web_fallback() {
 }
 
 #[tokio::test]
+async fn incomplete_metadata_keeps_the_batch_and_upload_fallbacks() {
+    use provider::{Collection, Library};
+    let (api, server) = Server::start().await;
+    let (tracks, _) = tokio::join!(
+        api.song_details(&[1, 2]),
+        server.reply(
+            "",
+            r#"{"code":200,"privileges":null,"songs":[
+        {"id":1,"name":"old","ar":null,"al":null,"dt":null},
+        {"id":2,"name":"new","ar":[{"name":null},{"name":"A"}],"dt":42}]}"#
+        )
+    );
+    let tracks = tracks.unwrap();
+    assert!(tracks[0].info.as_ref().unwrap().duration.is_none());
+    assert_eq!(tracks[1].info.as_ref().unwrap().artists, ["A"]);
+    let (tracks, _) = tokio::join!(
+        api.playlist(7),
+        server.reply("", r#"{"code":200,"playlist":{"id":7,"trackIds":null}}"#)
+    );
+    assert!(tracks.unwrap().is_empty());
+    sign_in(&api);
+    let drive = Collection::Custom("cloud".into());
+    let (tracks, _) = tokio::join!(Library::tracks(&api, &drive),server.reply("",r#"{"code":200,"hasMore":false,"data":[
+        {"songId":1,"artist":"A","album":"B","simpleSong":{"ar":[{"name":null}],"al":{"name":null}}},
+        {"songId":2,"artist":"","album":" "}]}"#));
+    let tracks = tracks.unwrap();
+    let first = tracks[0].info.as_ref().unwrap();
+    assert_eq!(first.artists, ["A"]);
+    assert_eq!(first.album.as_deref(), Some("B"));
+    let second = tracks[1].info.as_ref().unwrap();
+    assert!(second.artists.is_empty() && second.album.is_none());
+}
+
+#[tokio::test]
+async fn paging_rejects_stalled_continuations() {
+    use provider::Library;
+    let (api, server) = Server::start().await;
+    sign_in(&api);
+    let page = r#"{"code":200,"playlist":[{"id":7,"name":"list"}],"more":true}"#;
+    let (lists, _) = tokio::join!(api.collections(), async {
+        server.reply("", page).await;
+        server.reply("", page).await;
+    });
+    assert!(lists.is_err());
+    let (lists, _) = tokio::join!(
+        api.collections(),
+        server.reply("", r#"{"code":200,"playlist":null,"more":true}"#)
+    );
+    assert!(lists.is_err());
+    let (lists, _) = tokio::join!(api.collections(), async {
+        server.reply("", r#"{"code":200,"playlist":null,"more":false}"#).await;
+        server.reply("", r#"{"code":200,"data":null,"count":0}"#).await;
+    });
+    let lists = lists.unwrap();
+    let (tracks, _) = tokio::join!(
+        Library::tracks(&api, &lists[0].collection),
+        server.reply("", r#"{"code":200,"data":null,"hasMore":false}"#)
+    );
+    assert!(tracks.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn browse_continues_albums_and_checks_the_radar_session() {
+    use provider::{Account, Auth, Browse, Content};
+    let (api, server) = Server::start().await;
+    let sections = api.sections(None).await.unwrap();
+    for page in ["daily", "personal", "radar"] {
+        assert!(sections.iter().any(|s| s.page == page));
+        assert!(matches!(api.section(page).await, Err(Error::SignInRequired)));
+    }
+    assert!(
+        matches!(api.section("stations").await.unwrap().items, Content::Stations(v) if !v.is_empty())
+    );
+    for (page, body) in [
+        ("charts", include_str!("../tests/fixtures/charts.json")),
+        ("recommended", include_str!("../tests/fixtures/recommended.json")),
+    ] {
+        let (r, _) = tokio::join!(api.section(page), server.reply("", body));
+        assert!(matches!(r.unwrap().items, Content::Playlists(v) if v[0].track_count > 0));
+    }
+    let (r, _) = tokio::join!(
+        api.section("albums"),
+        server.reply("", include_str!("../tests/fixtures/new_albums.json"))
+    );
+    let next = r.unwrap().next.unwrap();
+    let (r, _) =
+        tokio::join!(api.section(&next), server.reply("", r#"{"code":200,"albums":[],"total":2}"#));
+    assert!(r.unwrap().next.is_none());
+    assert_eq!(api.observed.lock().unwrap().last().unwrap().1["offset"], 1);
+    sign_in(&api);
+    let body = r#"{"code":200,"recommend":[
+        {"id":1,"name":"list","trackcount":3},{"id":2,"name":"other"}
+    ]}"#;
+    let (r, _) = tokio::join!(api.section("personal"), server.reply("", body));
+    assert!(
+        matches!(r.unwrap().items, Content::Playlists(v) if v[0].track_count == 3 && v[1].track_count == 0)
+    );
+    let (r, _) = tokio::join!(api.section("radar"), async {
+        server.reply("", PROFILE).await;
+        server.reply("", r#"{"code":401}"#).await;
+    });
+    assert!(matches!(r, Err(Error::SignInRequired)));
+    assert!(api.account() == Account::SignedOut);
+}
+
+#[tokio::test]
+async fn collection_ids_drive_song_requests() {
+    use provider::{Browse, Collection, Content, Search};
+    let (api, server) = Server::start().await;
+    for (list, body, id) in [
+        (
+            Some(Collection::Album("1".into())),
+            include_str!("../tests/fixtures/album.json"),
+            "2116996",
+        ),
+        (
+            Some(Collection::ArtistHotTracks("2".into())),
+            include_str!("../tests/fixtures/artist.json"),
+            "16435051",
+        ),
+        (None, include_str!("../tests/fixtures/new_songs.json"), "3469218224"),
+    ] {
+        let (tracks, _) = tokio::join!(
+            async {
+                if let Some(list) = list {
+                    return Search::tracks(&api, &list).await.unwrap();
+                }
+                let Content::Tracks(tracks) = api.section("songs").await.unwrap().items else {
+                    panic!()
+                };
+                tracks
+            },
+            async {
+                server.reply("", body).await;
+                server.reply("", r#"{"code":200,"songs":[]}"#).await;
+            }
+        );
+        assert_eq!(tracks[0].track.id, id);
+    }
+}
+
+#[tokio::test]
 async fn cloud_audio_with_non_configurable_levels_is_reusable() {
     let (api, server) = Server::start().await;
     for level in ["jymaster", "sky", "jyeffect"] {

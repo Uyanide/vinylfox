@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::{
     Endpoint, ID, Ncm, Transport,
-    catalog::{Id, PRIVATE_RADAR},
+    catalog::{Id, Name, PRIVATE_RADAR},
     strings,
 };
 
@@ -23,7 +23,7 @@ const DISABLED: u8 = 2;
 const CLOUD: &str = "cloud";
 // An upload can carry embedded lyrics even when its song ID also has a catalogue entry.
 pub(super) const CLOUD_PREFIX: &str = "cloud:";
-const SEARCH: Endpoint = Endpoint::web("search", "/api/cloudsearch/pc");
+pub(super) const SEARCH: Endpoint = Endpoint::web("search", "/api/cloudsearch/pc");
 const ARTIST: Endpoint = Endpoint::web("artist", "/api/artist/top/song");
 const LISTS: Endpoint = Endpoint::personal("playlists", "/api/user/playlist");
 const SAVED: Endpoint = Endpoint::personal("saved_albums", "/api/album/sublist");
@@ -50,16 +50,12 @@ pub(super) fn song_id(track: &str) -> Result<u64, Error> {
     number(track.strip_prefix(CLOUD_PREFIX).unwrap_or(track))
 }
 
-#[derive(Deserialize)]
-struct Named {
-    name: String,
-}
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Record {
     id: u64,
     name: String,
-    artists: Option<Vec<Named>>,
-    artist: Option<Named>,
+    artists: Option<Vec<Name>>,
+    artist: Option<Name>,
     size: Option<usize>,
 }
 impl From<Record> for Album {
@@ -69,23 +65,24 @@ impl From<Record> for Album {
         Self {
             id: r.id.to_string(),
             name: r.name,
-            artists: artists.into_iter().map(|a| a.name).collect(),
+            artists: artists.into_iter().filter_map(Name::text).collect(),
         }
     }
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Creator {
     nickname: Option<String>,
     #[serde(rename = "userId")]
     id: Option<u64>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct List {
     id: u64,
     name: String,
     creator: Option<Creator>,
-    track_count: usize,
+    #[serde(alias = "trackcount")]
+    track_count: Option<usize>,
     special_type: Option<i64>,
 }
 impl From<List> for Playlist {
@@ -94,18 +91,18 @@ impl From<List> for Playlist {
             id: l.id.to_string(),
             name: l.name,
             creator: l.creator.and_then(|c| c.nickname).unwrap_or_default(),
-            track_count: l.track_count,
+            track_count: l.track_count.unwrap_or_default(),
         }
     }
 }
-#[derive(Deserialize)]
-struct Results {
-    result: Hits,
+#[derive(Deserialize, PartialEq)]
+pub(super) struct Results<T = Id> {
+    pub result: Hits<T>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-struct Hits {
-    songs: Option<Vec<Id>>,
+pub(super) struct Hits<T> {
+    pub songs: Option<Vec<T>>,
     song_count: Option<usize>,
     albums: Option<Vec<Record>>,
     album_count: Option<usize>,
@@ -114,9 +111,9 @@ struct Hits {
     playlists: Option<Vec<List>>,
     playlist_count: Option<usize>,
 }
-#[derive(Deserialize)]
-struct Songs {
-    #[serde(alias = "data", alias = "dailySongs")]
+#[derive(Deserialize, PartialEq)]
+pub(super) struct Songs {
+    #[serde(alias = "data", alias = "dailySongs", deserialize_with = "crate::nullable_list")]
     songs: Vec<Id>,
 }
 
@@ -249,11 +246,13 @@ impl Pages {
 
 #[derive(Deserialize)]
 struct Lists {
+    #[serde(deserialize_with = "crate::nullable_list")]
     playlist: Vec<List>,
     more: bool,
 }
 #[derive(Deserialize)]
 struct Albums {
+    #[serde(deserialize_with = "crate::nullable_list")]
     data: Vec<Record>,
     #[serde(alias = "hasMore")]
     more: Option<bool>,
@@ -262,6 +261,7 @@ struct Albums {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Drive {
+    #[serde(deserialize_with = "crate::nullable_list")]
     data: Vec<Upload>,
     has_more: bool,
 }
@@ -277,8 +277,8 @@ struct Upload {
 #[derive(Deserialize, Default)]
 struct Simple {
     name: Option<String>,
-    ar: Option<Vec<Named>>,
-    al: Option<Named>,
+    ar: Option<Vec<Name>>,
+    al: Option<Name>,
     dt: Option<u64>,
     privilege: Option<Rights>,
 }
@@ -291,14 +291,25 @@ struct Rights {
 impl From<Upload> for SearchTrack {
     fn from(u: Upload) -> Self {
         let s = u.simple_song.unwrap_or_default();
-        let artists = s.ar.unwrap_or_default().into_iter().map(|a| a.name).collect::<Vec<_>>();
+        let artists =
+            s.ar.unwrap_or_default().into_iter().filter_map(Name::text).collect::<Vec<_>>();
         Self {
             track: TrackRef { provider: ID.into(), id: format!("{CLOUD_PREFIX}{}", u.song_id) },
             playable: s.privilege.is_none_or(|p| p.st >= 0 && p.pl > 0),
             info: Some(TrackInfo {
-                title: u.song_name.filter(|s| !s.is_empty()).or(s.name),
-                artists: if artists.is_empty() { u.artist.into_iter().collect() } else { artists },
-                album: s.al.map(|a| a.name).or(u.album),
+                title: u
+                    .song_name
+                    .filter(|s| !s.trim().is_empty())
+                    .or(s.name.filter(|s| !s.trim().is_empty())),
+                artists: if artists.is_empty() {
+                    u.artist.filter(|a| !a.trim().is_empty()).into_iter().collect()
+                } else {
+                    artists
+                },
+                album: s
+                    .al
+                    .and_then(Name::text)
+                    .or_else(|| u.album.filter(|a| !a.trim().is_empty())),
                 duration: s.dt.map(Duration::from_millis),
             }),
         }
@@ -340,7 +351,7 @@ impl Library for Ncm {
                 lists.extend(page.playlist.into_iter().map(|p| SavedCollection {
                     collection: Collection::Playlist(p.id.to_string()),
                     name: p.name,
-                    count: Some(p.track_count),
+                    count: p.track_count,
                     liked: p.special_type == Some(LIKED)
                         && p.creator.and_then(|c| c.id).is_none_or(|id| id == uid),
                 }));
@@ -392,13 +403,14 @@ impl Library for Ncm {
 struct Daily {
     data: Songs,
 }
-#[derive(Deserialize)]
-struct Recommendations {
-    #[serde(alias = "list", alias = "recommend")]
+#[derive(Deserialize, PartialEq)]
+pub(super) struct Recommendations {
+    #[serde(alias = "list", alias = "recommend", deserialize_with = "crate::nullable_list")]
     result: Vec<List>,
 }
-#[derive(Deserialize)]
-struct NewAlbums {
+#[derive(Deserialize, PartialEq)]
+pub(super) struct NewAlbums {
+    #[serde(deserialize_with = "crate::nullable_list")]
     albums: Vec<Record>,
     total: usize,
 }
