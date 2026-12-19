@@ -35,8 +35,8 @@ const HIDE_ORDER: &[Part] = &[
     Part::Column(Column::Quality),
     Part::Column(Column::Album),
     Part::Column(Column::Source),
-    Part::Card,
     Part::ListPane,
+    Part::Card,
     Part::Column(Column::Duration),
     Part::Column(Column::Artist),
 ];
@@ -185,6 +185,9 @@ mod tests {
             let plan = plan(width, columns, source, list_pane, min_box);
             assert!(parts(&plan) >= last, "{width}: {plan:?}");
             assert!(list_pane || !plan.list_pane, "{width}");
+            if min_box == TABS {
+                assert_eq!(plan.card, width >= CARD_WIDTH + TABS, "{width}: {plan:?}");
+            }
             assert_eq!(plan.columns[0].0, Column::Title, "{width}");
             let card = if plan.card { CARD_WIDTH } else { 0 };
             let pane = if plan.list_pane { LIST_PANE_WIDTH + LIST_PANE_CHROME } else { 0 };
@@ -209,9 +212,8 @@ mod tests {
         assert_eq!(shown(80, false), (true, false, vec![Title, Artist, Duration, Source]));
         let all = vec![Title, Artist, Album, Duration, Source, Quality];
         assert_eq!(shown(120, false), (true, false, all));
-        // The card goes before the list pane.
         assert_eq!(shown(120, true), (true, true, vec![Title, Artist, Album, Duration, Source]));
-        assert_eq!(shown(80, true), (false, true, vec![Title, Artist, Duration]));
+        assert_eq!(shown(80, true), (true, false, vec![Title, Artist, Duration]));
         assert_eq!(shown(MIN_TERMINAL_WIDTH, true), (false, false, vec![Title, Artist, Duration]));
     }
 }
