@@ -122,6 +122,11 @@ pub struct CoverArt {
     pub accent: Option<Accent>,
 }
 
+struct AccountState {
+    epoch: u64,
+    auth_seq: u64,
+}
+
 pub struct Ui {
     lyric_services: Option<(lyrics::lookup::Chain, tokio::runtime::Handle)>,
     page: Page,
@@ -140,7 +145,7 @@ pub struct Ui {
     live_bitrate: LiveBitrate,
     queue: QueuePage,
     discover: search::Search,
-    epochs: std::collections::HashMap<&'static str, u64>,
+    accounts: std::collections::HashMap<&'static str, AccountState>,
     auth_requests: Vec<crate::search::Request>,
     providers: Providers,
     search: search::Search,
@@ -214,10 +219,10 @@ impl Ui {
             cover: CoverPlace::default(),
             live_bitrate: LiveBitrate::default(),
             queue: QueuePage::default(),
-            epochs: providers
+            accounts: providers
                 .values()
                 .filter(|p| p.auth().is_some())
-                .map(|p| (p.id(), p.account_epoch()))
+                .map(|p| (p.id(), AccountState { epoch: p.account_epoch(), auth_seq: 0 }))
                 .collect(),
             auth_requests: Vec::new(),
             providers: providers.clone(),

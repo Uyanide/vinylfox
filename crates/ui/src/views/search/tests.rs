@@ -907,12 +907,14 @@ impl provider::Auth for Mock {
                 scanned: false,
                 paste: true,
             }),
+            Cancel => SignedOut,
+            Paste(token) if token == "pending" => SigningIn(provider::Prompt::Waiting),
             Paste(token) => {
                 assert_eq!(token, "secret");
                 self.epoch.fetch_add(1, Ordering::SeqCst);
                 SignedIn("Listener".into())
             }
-            Cancel | SignOut => {
+            SignOut => {
                 self.epoch.fetch_add(1, Ordering::SeqCst);
                 SignedOut
             }
@@ -1195,4 +1197,56 @@ fn discovery_retries_a_single_section_without_guessing_its_columns() {
     f.key(Enter);
     f.finish();
     assert!(f.draw(100, 20).contains("Song7"));
+}
+
+#[test]
+fn superseded_auth_failures_are_silent_within_one_account_epoch() {
+    for cancel in [true, false] {
+        let mut f = Fixture::new(true);
+        for key in [Char(','), End, Enter, Enter] {
+            f.key(key);
+        }
+        let failure = |f: &mut Fixture| {
+            let requests = f.ui.search_requests(f.now);
+            let [Request::Auth { provider, epoch, seq, .. }] = requests.as_slice() else {
+                panic!()
+            };
+            assert_eq!(*epoch, 0);
+            Reply::Auth {
+                provider,
+                epoch: *epoch,
+                seq: *seq,
+                result: Err(Error::Other("expired".into())),
+            }
+        };
+        let old = failure(&mut f);
+        if cancel {
+            f.key(Esc);
+        } else {
+            f.ui.paste("pending");
+        }
+        f.ui.searched(old, f.now);
+        assert!(!f.draw(120, 30).contains(strings::AUTH_FAILED));
+        let current = failure(&mut f);
+        f.ui.searched(current, f.now);
+        assert!(f.draw(120, 30).contains(strings::AUTH_FAILED));
+    }
+}
+
+#[test]
+fn short_login_window_preserves_paste_and_confirmation_instructions() {
+    for (scanned, expected) in
+        [(false, strings::settings::PASTE), (true, strings::settings::SCANNED)]
+    {
+        let prompt =
+            provider::Prompt::Qr { modules: vec![vec![false; 29]; 29], scanned, paste: true };
+        let mut f = Fixture::with_mock(Some(Mock {
+            account: std::sync::Mutex::new(Some(provider::Account::SigningIn(prompt))),
+            ..Default::default()
+        }));
+        f.key(Char(','));
+        f.key(End);
+        let screen = f.draw(60, 16);
+        assert!(screen.contains(expected), "{screen}");
+    }
 }

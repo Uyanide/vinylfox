@@ -9,6 +9,7 @@ pub enum Request {
     Auth {
         provider: &'static str,
         epoch: u64,
+        seq: u64,
         future: provider::BoxFuture<'static, Result<(), Error>>,
     },
     Local {
@@ -39,6 +40,7 @@ pub enum Reply {
     Auth {
         provider: &'static str,
         epoch: u64,
+        seq: u64,
         result: Result<(), Error>,
     },
     Local {
@@ -74,9 +76,20 @@ const PAGE_SIZE: usize = 30;
 
 pub fn run(request: Request, runtime: &Handle, send: impl FnOnce(Reply) + Send + 'static) {
     match request {
-        Request::Auth { provider, epoch, future } => {
+        Request::Auth { provider, epoch, seq, future } => {
             runtime.spawn(async move {
-                send(Reply::Auth { provider, epoch, result: future.await });
+                let result = future.await;
+                if let Err(err) = &result {
+                    // Provider error payloads can echo credentials.
+                    let reason = match err {
+                        Error::SignInRequired => "sign in required",
+                        Error::Transient(_) => "transient",
+                        Error::Unplayable(_) => "unplayable",
+                        Error::Other(_) => "other",
+                    };
+                    tracing::warn!(provider, seq, reason, "account operation failed");
+                }
+                send(Reply::Auth { provider, epoch, seq, result });
             });
         }
         Request::Local { index, query, seq } => {

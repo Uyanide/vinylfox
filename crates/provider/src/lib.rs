@@ -328,6 +328,7 @@ pub enum AuthAction {
 
 pub trait Auth: Send + Sync {
     /// Called once at registration. Providers serialize updates to their own file.
+    /// Return I/O errors to the caller. Treat invalid credentials as signed out.
     fn restore(&self, file: Box<dyn Credentials>) -> std::io::Result<()>;
     fn account(&self) -> Account;
     /// Changes on every account boundary, even when signing back into the same account.

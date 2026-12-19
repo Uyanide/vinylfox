@@ -321,9 +321,18 @@ impl Ui {
 
     fn take_auth(&mut self) {
         if let Some(Overlay::Settings(s)) = &mut self.overlay
-            && let Some(request) = s.request.take()
+            && let Some((provider, action)) = s.request.take()
         {
-            self.auth_requests.push(request);
+            let state = self.accounts.get_mut(provider).expect("registered account");
+            state.auth_seq += 1;
+            let auth = self.providers[provider].auth().expect("registered account");
+            let future = auth.act(action);
+            self.auth_requests.push(crate::search::Request::Auth {
+                provider,
+                epoch: auth.epoch(),
+                seq: state.auth_seq,
+                future,
+            });
         }
     }
 

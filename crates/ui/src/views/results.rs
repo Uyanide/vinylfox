@@ -31,7 +31,12 @@ impl Ui {
             Reply::Remote { destination: Destination::Library, provider, seq, result, .. } => {
                 self.playlists.received(provider, seq, result)
             }
-            Reply::Auth { result, .. } => result.err().map(|_| strings::AUTH_FAILED),
+            Reply::Auth { provider, seq, result, .. } => {
+                if self.accounts[provider].auth_seq != seq {
+                    return;
+                }
+                result.err().map(|_| strings::AUTH_FAILED)
+            }
             _ => self.search.received(reply),
         };
         if let Some(message) = error {
@@ -178,10 +183,10 @@ impl Ui {
 
     fn accounts_changed(&mut self) -> bool {
         let mut changed = false;
-        for (&id, epoch) in &mut self.epochs {
+        for (&id, state) in &mut self.accounts {
             let current = self.providers[id].account_epoch();
-            if *epoch != current {
-                *epoch = current;
+            if state.epoch != current {
+                state.epoch = current;
                 self.search.invalidate(id);
                 self.discover.invalidate(id);
                 self.playlists.invalidate(id);

@@ -45,7 +45,7 @@ pub fn startup(config: &Config) -> Vec<(Setting, Value)> {
 pub struct Settings {
     accounts: Vec<std::sync::Arc<dyn provider::Provider>>,
     last: Option<Account>,
-    pub(super) request: Option<crate::search::Request>,
+    pub(super) request: Option<(&'static str, AuthAction)>,
     log_override: Option<&'static str>,
     sources: Vec<String>,
     category: List,

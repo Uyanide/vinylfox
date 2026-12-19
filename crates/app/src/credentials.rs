@@ -6,11 +6,21 @@ use std::path::{Path, PathBuf};
 
 struct File(PathBuf);
 
+fn create_directory(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(dir)
+}
+
 pub fn restore(db: &Path, providers: &Providers) -> io::Result<()> {
     let dir = db.with_file_name(crate::consts::CREDENTIALS_DIR_NAME);
     for p in providers.values() {
         if let Some(auth) = p.auth() {
-            fs::create_dir_all(&dir)?;
+            create_directory(&dir)?;
             // Provider ids are opaque and can differ only by case on a case-insensitive disk.
             use std::fmt::Write as _;
             let mut id = String::new();
@@ -47,7 +57,9 @@ impl Credentials for File {
 #[test]
 fn replacing_credentials_keeps_them_private() {
     let dir = tempfile::tempdir().unwrap();
-    let file = File(dir.path().join("mock"));
+    let folder = dir.path().join(crate::consts::CREDENTIALS_DIR_NAME);
+    create_directory(&folder).unwrap();
+    let file = File(folder.join("mock"));
     assert!(file.read().unwrap().is_none());
     file.write(b"first").unwrap();
     file.write(b"next").unwrap();
@@ -55,6 +67,7 @@ fn replacing_credentials_keeps_them_private() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(folder).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(fs::metadata(file.0).unwrap().permissions().mode() & 0o777, 0o600);
     }
 }
