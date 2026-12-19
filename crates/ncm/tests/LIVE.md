@@ -41,6 +41,39 @@ before contacting the service. Pick a fresh path for each attempt, including
 after an interrupted run. Never pass a cookie as an argument or save login
 traffic as a sample.
 
+## Playback
+
+Allow HTTPS to the audio CDN. Run the public checks signed out. They ignore
+the credentials path. The gain check streams three full tracks into a local
+`ffmpeg` with the ebur128 filter. It checks integrated loudness plus the
+reported gain against -18 LUFS within 0.5 dB.
+
+```sh
+cargo test -p vinylfox-ncm live::playback::public_tiers -- --ignored --nocapture
+cargo test -p vinylfox-ncm live::playback::denied -- --ignored --nocapture
+cargo test -p vinylfox-ncm live::playback::gain -- --ignored --nocapture
+```
+
+The public check reads audio at each eligible tier for song 1973665667.
+Song 186016 must be listed but denied. For signed-in checks reuse the
+dedicated session from QR login. The test selects eligible tracks from
+chart 3778678. A full pass requires rights through hires.
+
+```sh
+cargo test -p vinylfox-ncm live::playback::account_tiers -- --ignored --nocapture --test-threads=1
+```
+
+Run the two regional checks separately. Both use an anonymous identity.
+The API check needs a network where the public sample is region-restricted.
+It compares desktop responses for the same song, tier and device with the
+headers off and on. An already playable baseline gives `UNVERIFIED:`.
+The CDN check independently reads audio from a rewritten numbered host.
+
+```sh
+cargo test -p vinylfox-ncm live::playback::regional_api -- --ignored --nocapture
+cargo test -p vinylfox-ncm live::playback::regional_cdn -- --ignored --nocapture
+```
+
 ## Review a sample
 
 Select one check and give it a fresh absolute directory outside the workspace.

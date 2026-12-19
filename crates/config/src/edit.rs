@@ -44,6 +44,9 @@ macro_rules! settings {
 settings! {
     Device: playback.output_device,
     MediaControls: playback.media_controls,
+    Quality: ncm.quality,
+    RegionUnblock: ncm.region_unblock,
+    RealIp: ncm.real_ip,
     CacheSize: cache.max_mib,
     Mode: playback.replaygain.mode,
     Preamp: playback.replaygain.preamp_db,
@@ -70,6 +73,8 @@ settings! {
 pub enum Value {
     /// An `engine::OutputDevice` id; `None` follows the host's default.
     Device(Option<String>),
+    Quality(NcmQuality),
+    Ip(Option<std::net::Ipv4Addr>),
     Mode(ReplayGainMode),
     Gain(f32),
     Mib(u32),
@@ -94,6 +99,9 @@ impl Setting {
             self,
             Self::Device
                 | Self::MediaControls
+                | Self::Quality
+                | Self::RealIp
+                | Self::RegionUnblock
                 | Self::CacheSize
                 | Self::Level
                 | Self::Graphics
@@ -105,6 +113,7 @@ impl Setting {
     /// Every value of a setting with a fixed set of them; empty for the others.
     pub fn choices(self) -> Vec<Value> {
         match self {
+            Self::Quality => NcmQuality::ALL.iter().copied().map(Value::Quality).collect(),
             Self::Mode => ReplayGainMode::ALL.iter().copied().map(Value::Mode).collect(),
             Self::Graphics => Graphics::ALL.iter().copied().map(Value::Graphics).collect(),
             Self::Background => Background::ALL.iter().copied().map(Value::Background).collect(),
@@ -121,6 +130,9 @@ impl Setting {
         match self {
             Self::Device => Value::Device(config.playback.device().map(str::to_owned)),
             Self::MediaControls => Value::Toggle(config.playback.media_controls),
+            Self::Quality => Value::Quality(config.ncm.quality),
+            Self::RegionUnblock => Value::Toggle(config.ncm.region_unblock),
+            Self::RealIp => Value::Ip(config.ncm.real_ip),
             Self::CacheSize => Value::Mib(config.cache.max_mib),
             Self::Mode => Value::Mode(gain.mode),
             Self::Preamp => Value::Gain(gain.preamp_db),
@@ -190,7 +202,9 @@ impl Setting {
     fn write_value(self, slot: &mut Item, value: Value, disk: &Config) -> Result<()> {
         let old = slot.as_value_mut().context("expected value")?;
         let mut next = match value {
-            Value::AllSources => {
+            Value::Quality(q) => q.as_str().into(),
+            Value::Ip(Some(ip)) => ip.to_string().into(),
+            Value::Ip(None) | Value::AllSources => {
                 *slot = Item::None;
                 return Ok(());
             }
@@ -282,6 +296,18 @@ mod tests {
         }
         let loaded = parse(&fs::read_to_string(&file).unwrap(), &file).unwrap();
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    fn clearing_the_region_address_restores_automatic_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let mut config = Config::default();
+        let ip = "192.0.2.1".parse().unwrap();
+        Setting::RealIp.save(&mut config, &file, Value::Ip(Some(ip))).unwrap();
+        assert_eq!(config.ncm.real_ip, Some(ip));
+        Setting::RealIp.save(&mut config, &file, Value::Ip(None)).unwrap();
+        assert_eq!(config.ncm.real_ip, None);
     }
 
     #[test]

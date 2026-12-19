@@ -33,7 +33,7 @@ pub(super) struct Identity {
 }
 
 impl Identity {
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         self.profile.as_ref().is_none_or(Profile::valid)
             && self.profile.is_some() == self.cookies.contains_key(LOGIN)
             && self.device.len() == DEVICE_BYTES * 2

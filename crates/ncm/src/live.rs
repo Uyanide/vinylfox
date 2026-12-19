@@ -97,7 +97,7 @@ mod anonymous {
                 body,
                 json!({
                     "code":0,"songs":[{"id":0,"name":"","ar":[{"name":""}],"al":{"name":""},"dt":0}],
-                    "privileges":[{"id":0,"st":0,"pl":0}]
+                    "privileges":[{"id":0,"st":0,"pl":0,"plLevel":""}]
                 }),
             );
         }));
@@ -268,4 +268,230 @@ async fn login() {
     assert!(matches!(restored.account(), Account::SignedIn(_)));
     assert!(restored.session.lock().unwrap().identity.profile.as_ref().unwrap().id == id);
     assert!(restored.profile().await.unwrap().id == id);
+}
+
+mod playback {
+    use super::*;
+    use config::NcmQuality;
+    use provider::{Auth, Error, HttpInput, Input, Playback, Provider, Source};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    const SONGS: [u64; 3] = [1973665667, 1842728629, 2163210456];
+    const DENIED: u64 = 186016;
+    const PREFIX: usize = 4096;
+    const TARGET_LUFS: f32 = -18.0;
+    const TOLERANCE_DB: f32 = 0.5;
+    const MEDIA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+
+    fn audio(play: Playback) -> (HttpInput, Option<provider::Gain>) {
+        let Playback::Engine(Source { input: Input::Http(input), gain, .. }) = play else {
+            panic!("expected audio")
+        };
+        (input, gain.track)
+    }
+
+    async fn read(input: &HttpInput, full: bool) -> Vec<u8> {
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .referer(false)
+            .timeout(MEDIA_TIMEOUT)
+            .build()
+            .unwrap();
+        let mut req = client.get(&input.url);
+        for (k, v) in &input.headers {
+            req = req.header(k, v);
+        }
+        if !full {
+            req = req.header("Range", format!("bytes=0-{}", PREFIX - 1));
+        }
+        let response = req.send().await.map_err(|_| "CDN request failed").unwrap();
+        assert!(response.status().is_success(), "CDN status {}", response.status());
+        let bytes = response.bytes().await.map_err(|_| "audio read failed").unwrap();
+        assert!(bytes.len() >= PREFIX);
+        assert!(
+            bytes.starts_with(b"ID3")
+                || bytes.starts_with(b"fLaC")
+                || bytes.starts_with(b"OggS")
+                || bytes[4..8] == *b"ftyp"
+                || (bytes[0] == 0xff && bytes[1] & 0xe0 == 0xe0),
+            "expected audio header"
+        );
+        if full && let Some(size) = input.size {
+            assert_eq!(bytes.len() as u64, size);
+        }
+        bytes.to_vec()
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn public_tiers() {
+        let mut api = Ncm::new().unwrap();
+        let id = SONGS[0];
+        let cap = api
+            .ceiling(api.epoch(), id)
+            .await
+            .unwrap()
+            .expect("UNVERIFIED: sample has no playable tier");
+        for &level in NcmQuality::ALL.iter().filter(|q| **q <= cap) {
+            verify_tier(&mut api, id, level).await;
+        }
+    }
+
+    async fn verify_tier(api: &mut Ncm, id: u64, level: NcmQuality) {
+        api.quality = level;
+        let (input, _) = audio(api.resolve(&id.to_string()).await.unwrap());
+        assert!(input.quality_key == level.as_str(), "unexpected delivered tier");
+        read(&input, false).await;
+        writeln!(std::io::stderr(), "{} audio verified", level.as_str()).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn denied() {
+        let api = Ncm::new().unwrap();
+        let tracks = api.song_details(&[DENIED]).await.unwrap();
+        if tracks[0].playable || tracks[0].info.is_none() {
+            panic!("UNVERIFIED: need a listed song without playback rights");
+        }
+        assert!(matches!(api.resolve(&DENIED.to_string()).await, Err(Error::Unplayable(_))));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn account_tiers() {
+        let path = std::env::var_os(variable("CREDENTIALS"))
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .expect("UNVERIFIED: existing test session required");
+        let mut api = Ncm::new().unwrap();
+        let file = TestFile(path);
+        let bytes = fs::read(&file.0).unwrap();
+        assert!(
+            serde_json::from_slice::<crate::session::Identity>(&bytes)
+                .is_ok_and(|i| i.valid() && i.profile.is_some()),
+            "UNVERIFIED: signed-in test session required"
+        );
+        api.restore(Box::new(file)).unwrap();
+        match api.profile().await {
+            Err(Error::SignInRequired) => panic!("UNVERIFIED: test session expired"),
+            result => {
+                result.unwrap();
+            }
+        }
+        api.playlist(3778678).await.unwrap();
+        let candidates: Vec<_> = api
+            .observed
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(ep, _, _)| ep.name == "song_detail")
+            .flat_map(|(_, _, body)| body["privileges"].as_array().unwrap())
+            .filter_map(|p| {
+                Some((p["id"].as_u64()?, crate::catalog::quality(p["plLevel"].as_str()?)?))
+            })
+            .collect();
+        for &level in NcmQuality::ALL {
+            let &(id, _) = candidates
+                .iter()
+                .find(|(_, cap)| *cap >= level)
+                .expect("UNVERIFIED: need an eligible account and chart track");
+            verify_tier(&mut api, id, level).await;
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn regional_api() {
+        let api = Ncm::new().unwrap();
+        let mut regional = api.clone();
+        regional.region = Some(crate::wire::region_ip());
+        let id = SONGS[0];
+        let tier = NcmQuality::Standard;
+        let baseline = api.stream(api.epoch(), id, tier).await;
+        let restricted = match baseline {
+            Ok(_) => false,
+            Err(Error::Unplayable(_)) => {
+                let observed = api.observed.lock().unwrap();
+                let item = &observed.last().unwrap().2["data"][0];
+                assert!(
+                    item["url"].is_null()
+                        || item["code"] != 200
+                        || !item["freeTrialInfo"].is_null()
+                );
+                true
+            }
+            Err(err) => panic!("baseline request failed: {err}"),
+        };
+        regional.stream(api.epoch(), id, tier).await.unwrap();
+        if !restricted {
+            panic!("UNVERIFIED: public track already available without region headers");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn regional_cdn() {
+        let api = Ncm::configured(config::NcmConfig { region_unblock: true, ..Default::default() })
+            .unwrap();
+        let (input, _) =
+            audio(api.stream(api.epoch(), SONGS[0], NcmQuality::Standard).await.unwrap());
+        let observed = api.observed.lock().unwrap().last().unwrap().2.clone();
+        let original = observed["data"][0]["url"].as_str().unwrap();
+        let host = |raw: &str| url::Url::parse(raw).ok().unwrap().host_str().unwrap().to_owned();
+        if host(original) == host(&input.url) {
+            panic!("UNVERIFIED: no numbered CDN host to rewrite");
+        }
+        read(&input, false).await;
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn gain() {
+        let api = Ncm::configured(config::NcmConfig {
+            quality: NcmQuality::Standard,
+            ..Default::default()
+        })
+        .unwrap();
+        for id in SONGS {
+            if api.ceiling(api.epoch(), id).await.unwrap().is_none() {
+                panic!("UNVERIFIED: gain sample unavailable");
+            }
+            let (input, gain) = audio(api.resolve(&id.to_string()).await.unwrap());
+            let bytes = read(&input, true).await;
+            let mut ff = Command::new("ffmpeg")
+                .args([
+                    "-hide_banner",
+                    "-nostats",
+                    "-i",
+                    "pipe:0",
+                    "-af",
+                    "ebur128=framelog=verbose",
+                    "-f",
+                    "null",
+                    "-",
+                ])
+                .stdin(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("ffmpeg required");
+            ff.stdin.take().unwrap().write_all(&bytes).unwrap();
+            let out = ff.wait_with_output().unwrap();
+            assert!(out.status.success());
+            let log = String::from_utf8_lossy(&out.stderr);
+            let integrated: f32 = log
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("I:"))
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
+            let db = gain.unwrap().db;
+            writeln!(std::io::stderr(), "{id}: {integrated} LUFS, {db} dB").unwrap();
+            assert!((integrated + db - TARGET_LUFS).abs() < TOLERANCE_DB);
+        }
+    }
 }

@@ -1,6 +1,15 @@
 use config::{REPLAYGAIN_DB_RANGE, ReplayGainMode, Setting, Value};
 
-pub const CATEGORIES: [&str; 6] = ["播放", "曲库", "界面", "日志", "歌词", "终端"];
+pub const CATEGORIES: &[&str] = &[
+    "播放",
+    "曲库",
+    "界面",
+    "日志",
+    "歌词",
+    "终端",
+    #[cfg(feature = "ncm")]
+    "网易云",
+];
 pub const PENDING: &str = "重启后生效";
 pub const LIVE: &str = "即时生效";
 pub const ENABLE: &str = "启用";
@@ -23,6 +32,9 @@ pub fn info(key: Setting) -> (&'static str, &'static str) {
     use Setting::*;
     match key {
         MediaControls => ("系统媒体控制", "允许通过系统媒体面板和媒体键控制播放。"),
+        Quality => ("音质", "优先请求的音质，受账号权限限制。播放时显示实际音质。"),
+        RegionUnblock => ("地区解锁", "向网易云发送地区 IP 并切换音频服务器。"),
+        RealIp => ("地区 IP", "仅在地区解锁开启时使用。留空随机选择中国大陆 IPv4 地址。"),
         CacheSize => ("缓存上限", "在线音频和封面共用的磁盘空间。设为 0 仅保留播放中的临时文件。"),
         Device => ("输出设备", "选择播放设备。指定设备不可用时，使用系统默认设备。"),
         Mode => ("响度均衡", "按单曲或专辑标签调整音量。"),
@@ -76,6 +88,8 @@ pub fn value(key: Setting, v: &Value) -> String {
         Value::Colors(colors) => colors.as_str().into(),
         Value::Level(level) => level.as_str().into(),
         Value::Gain(db) => format!("{db} dB"),
+        Value::Quality(q) => q.as_str().into(),
+        Value::Ip(ip) => ip.map_or_else(|| "随机".into(), |ip| ip.to_string()),
         Value::Mib(n) => format!("{n} MiB"),
         Value::Index(None) => config::AUTO_ACCENT.into(),
         Value::Index(Some(n)) => n.to_string(),
@@ -92,12 +106,14 @@ pub fn range(key: Setting, log_override: Option<&str>) -> String {
         Setting::Preamp | Setting::Untagged => {
             format!("{} 至 {} dB", REPLAYGAIN_DB_RANGE.start(), REPLAYGAIN_DB_RANGE.end())
         }
+        Setting::RealIp => "IPv4 或留空".into(),
         Setting::CacheSize => format!("{} 至 {} MiB", u32::MIN, u32::MAX),
         Setting::Accent => format!("{} / {} 至 {}", config::AUTO_ACCENT, u8::MIN, u8::MAX),
         Setting::Level if log_override.is_some() => {
             format!("受 {} 覆盖", log_override.unwrap_or_default())
         }
-        Setting::Cover
+        Setting::RegionUnblock
+        | Setting::Cover
         | Setting::CoverAccent
         | Setting::Spectrum
         | Setting::Translation

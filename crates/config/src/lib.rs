@@ -20,6 +20,7 @@ pub struct Config {
     pub log: LogConfig,
     pub library: LibraryConfig,
     pub playback: PlaybackConfig,
+    pub ncm: NcmConfig,
     pub cache: CacheConfig,
     pub terminal: TerminalConfig,
     pub ui: UiConfig,
@@ -236,6 +237,25 @@ macro_rules! named {
             }
         }
     };
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct NcmConfig {
+    pub quality: NcmQuality,
+    pub region_unblock: bool,
+    pub real_ip: Option<std::net::Ipv4Addr>,
+}
+
+named! {
+    #[derive(Default, PartialOrd, Ord)]
+    pub enum NcmQuality {
+        Standard = "standard",
+        Exhigh = "exhigh",
+        #[default]
+        Lossless = "lossless",
+        Hires = "hires",
+    }
 }
 
 named! {

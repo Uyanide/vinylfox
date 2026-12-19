@@ -30,6 +30,8 @@ const GROUPS: &[&[Setting]] = &[
     &[Level],
     &[LyricsEnabled, Online, Sources],
     &[Graphics, Background, Colors],
+    #[cfg(feature = "ncm")]
+    &[Quality, RegionUnblock, RealIp],
 ];
 
 /// What one press of an adjust key adds to or takes from a gain, in dB.
@@ -83,10 +85,10 @@ enum Draft {
         items: Vec<Value>,
         cursor: List,
     },
-    /// A number typed in, saved on submission.
-    Number {
+    /// A scalar typed in, saved on submission.
+    Scalar {
         input: Input,
-        kind: Number,
+        kind: Scalar,
     },
     /// The whole list, saved on confirmation so that an edit rebuilds once; `adding` holds
     /// an entry while it is typed.
@@ -98,8 +100,9 @@ enum Draft {
 }
 
 #[derive(Clone, Copy)]
-enum Number {
+enum Scalar {
     Gain,
+    Ip,
     Mib,
     Index,
 }
@@ -323,12 +326,14 @@ impl Settings {
             }
             Value::AllSources => unreachable!(),
             Value::List(items) => Draft::List { items, cursor: List::default(), adding: None },
-            Value::Gain(db) => number(Number::Gain, &db.to_string()),
-            Value::Mib(n) => number(Number::Mib, &n.to_string()),
+            Value::Gain(db) => scalar(Scalar::Gain, &db.to_string()),
+            Value::Ip(ip) => scalar(Scalar::Ip, &ip.map(|ip| ip.to_string()).unwrap_or_default()),
+            Value::Mib(n) => scalar(Scalar::Mib, &n.to_string()),
             Value::Index(index) => {
-                number(Number::Index, &index.map_or(config::AUTO_ACCENT.into(), |n| n.to_string()))
+                scalar(Scalar::Index, &index.map_or(config::AUTO_ACCENT.into(), |n| n.to_string()))
             }
-            current @ (Value::Mode(_)
+            current @ (Value::Quality(_)
+            | Value::Mode(_)
             | Value::Rate(_)
             | Value::Level(_)
             | Value::Graphics(_)
@@ -415,7 +420,7 @@ impl Settings {
                     add(Action::Decrease, s::EARLIER);
                     add(Action::Increase, s::LATER);
                 }
-                Draft::Number { .. } => hints.push(submit(strings::SAVE)),
+                Draft::Scalar { .. } => hints.push(submit(strings::SAVE)),
                 Draft::List { adding: Some(_), .. } => {
                     hints.push(submit(strings::action(Action::SettingsAdd)));
                 }
@@ -571,14 +576,14 @@ impl Editor {
     /// The input keys type into, if any.
     fn input(&mut self) -> Option<&mut Input> {
         match &mut self.draft {
-            Draft::Number { input, .. } | Draft::List { adding: Some(input), .. } => Some(input),
+            Draft::Scalar { input, .. } | Draft::List { adding: Some(input), .. } => Some(input),
             Draft::Sources { .. } | Draft::Pick { .. } | Draft::List { adding: None, .. } => None,
         }
     }
 
     fn submit(&mut self, setting: Setting) -> Outcome {
         match &mut self.draft {
-            Draft::Number { input, kind } => match kind.parse(input.text()) {
+            Draft::Scalar { input, kind } => match kind.parse(input.text()) {
                 Some(value) => return Outcome::Save(setting, value),
                 None => self.error = Some(s::range(setting, None)),
             },
@@ -704,7 +709,7 @@ impl Editor {
             Draft::List { items, cursor, .. } => {
                 (items.iter().map(|item| s::entry(key, item)).collect(), cursor)
             }
-            Draft::Number { .. } => return,
+            Draft::Scalar { .. } => return,
         };
         if labels.is_empty() && !typing {
             line(frame, &mut area, Line::styled(s::EMPTY, theme.detail()));
@@ -721,13 +726,15 @@ impl Editor {
     }
 }
 
-impl Number {
+impl Scalar {
     /// The typed value, if the setting accepts it.
     fn parse(self, text: &str) -> Option<Value> {
         match self {
             Self::Gain => {
                 text.parse().ok().filter(|db| REPLAYGAIN_DB_RANGE.contains(db)).map(Value::Gain)
             }
+            Self::Ip if text.is_empty() => Some(Value::Ip(None)),
+            Self::Ip => text.parse().ok().map(|ip| Value::Ip(Some(ip))),
             Self::Mib => text.parse().ok().map(Value::Mib),
             Self::Index if text == config::AUTO_ACCENT => Some(Value::Index(None)),
             Self::Index => text.parse().ok().map(|n| Value::Index(Some(n))),
@@ -741,10 +748,10 @@ fn pick(items: Vec<Value>, current: &Value) -> Draft {
     Draft::Pick { items, cursor }
 }
 
-fn number(kind: Number, text: &str) -> Draft {
+fn scalar(kind: Scalar, text: &str) -> Draft {
     let mut input = Input::default();
     input.paste(text);
-    Draft::Number { input, kind }
+    Draft::Scalar { input, kind }
 }
 
 /// The value one adjust step from `value`, choices wrapping and gains held in range; `None`
@@ -767,7 +774,8 @@ fn stepped(setting: Setting, value: Value, up: bool) -> Option<Value> {
             (db + if up { GAIN_STEP } else { -GAIN_STEP })
                 .clamp(*REPLAYGAIN_DB_RANGE.start(), *REPLAYGAIN_DB_RANGE.end()),
         ),
-        Value::Mode(_)
+        Value::Quality(_)
+        | Value::Mode(_)
         | Value::Rate(_)
         | Value::Level(_)
         | Value::Graphics(_)
@@ -779,7 +787,7 @@ fn stepped(setting: Setting, value: Value, up: bool) -> Option<Value> {
             choices[next % choices.len()].clone()
         }
         // Devices need a listing, lists their draft.
-        Value::AllSources | Value::Device(_) | Value::List(_) => return None,
+        Value::Ip(_) | Value::AllSources | Value::Device(_) | Value::List(_) => return None,
     })
 }
 

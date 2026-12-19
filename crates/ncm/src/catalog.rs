@@ -61,9 +61,35 @@ struct Privilege {
     id: u64,
     st: i64,
     pl: i64,
+    #[serde(rename = "plLevel")]
+    level: Option<String>,
+}
+
+pub(super) fn quality(level: &str) -> Option<config::NcmQuality> {
+    config::NcmQuality::ALL.iter().copied().find(|q| q.as_str() == level)
 }
 
 impl Ncm {
+    pub(super) async fn ceiling(
+        &self,
+        epoch: u64,
+        id: u64,
+    ) -> Result<Option<config::NcmQuality>, Error> {
+        #[derive(Deserialize)]
+        struct Rights {
+            privileges: Option<Vec<Privilege>>,
+        }
+        let reply: Rights =
+            self.request(epoch, DETAIL, json!({"c":json!([{"id":id}]).to_string()})).await?;
+        // A cloud upload can be absent from the public catalogue.
+        Ok(reply
+            .privileges
+            .into_iter()
+            .flatten()
+            .find(|p| p.id == id)
+            .and_then(|p| quality(p.level.as_deref()?)))
+    }
+
     pub async fn song_details(&self, ids: &[u64]) -> Result<Vec<SearchTrack>, Error> {
         self.details(self.epoch(), ids).await
     }

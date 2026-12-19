@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 
 use crate::session::Identity;
 
-const SITE: &str = "https://music.163.com";
+pub(super) const SITE: &str = "https://music.163.com";
 const DESKTOP: &str = "https://interfacepc.music.163.com";
-const WEB_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+pub(super) const WEB_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
 const VERSION: &str = "3.1.17.204416";
 const KEY: &[u8; 16] = b"e82ckenh8dichen8";
 const SEPARATOR: &str = "-36cd479b6b5-";
@@ -30,12 +30,19 @@ fn encrypt(path: &str, text: &str) -> String {
     hex::encode_upper(cipher.encrypt_padded_vec::<Pkcs7>(plain.as_bytes()))
 }
 
+// Keep a single address for the client lifetime, including login attempts.
+pub(super) fn region_ip() -> std::net::Ipv4Addr {
+    const PREFIX: [u8; 3] = [211, 161, 62];
+    std::net::Ipv4Addr::new(PREFIX[0], PREFIX[1], PREFIX[2], fastrand::u8(1..255))
+}
+
 pub(super) fn build(
     client: &Client,
     transport: Transport,
     path: &str,
     params: &Value,
     identity: &Identity,
+    region: Option<std::net::Ipv4Addr>,
 ) -> reqwest::Result<Request> {
     let request = match transport {
         Transport::Api => {
@@ -86,6 +93,11 @@ pub(super) fn build(
                 .header(COOKIE, cookies.join("; "))
                 .body(format!("params={}", encrypt(path, &data.to_string())))
         }
+    };
+    let request = if let Some(ip) = region {
+        request.header("X-Real-IP", ip.to_string()).header("X-Forwarded-For", ip.to_string())
+    } else {
+        request
     };
     let mut request = request.header(REFERER, format!("{SITE}/")).build()?;
     if let Some(cookie) = request.headers_mut().get_mut(COOKIE) {

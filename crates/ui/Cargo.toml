@@ -12,6 +12,9 @@ workspace = true
 [lib]
 name = "ui"
 
+[features]
+ncm = []
+
 [dependencies]
 lyrics.workspace = true
 config.workspace = true

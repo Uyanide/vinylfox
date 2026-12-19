@@ -1,8 +1,9 @@
-//! NetEase Cloud Music metadata client.
+//! NetEase Cloud Music provider.
 
 mod auth;
 mod catalog;
 mod session;
+mod stream;
 mod wire;
 
 #[cfg(test)]
@@ -31,6 +32,8 @@ pub struct Ncm {
     #[cfg(test)]
     capture: Option<Capture>,
     http: reqwest::Client,
+    quality: config::NcmQuality,
+    region: Option<std::net::Ipv4Addr>,
     session: Arc<Mutex<Session>>,
     #[cfg(test)]
     observed: Arc<Mutex<Vec<(Endpoint, Value, Value)>>>,
@@ -48,8 +51,17 @@ impl Provider for Ncm {
     fn auth(&self) -> Option<&dyn provider::Auth> {
         Some(self)
     }
-    fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {
-        Box::pin(async { Err(Error::Unplayable("audio resolution unavailable".into())) })
+    fn cached_qualities(&self, _: &str) -> Vec<String> {
+        config::NcmQuality::ALL.iter().rev().map(|q| q.as_str().into()).collect()
+    }
+    fn resolve<'a>(&'a self, track: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {
+        Box::pin(async move {
+            let id = track.parse().map_err(|_| Error::Unplayable("invalid song id".into()))?;
+            let epoch = self.epoch();
+            let level =
+                self.ceiling(epoch, id).await?.map_or(self.quality, |cap| cap.min(self.quality));
+            self.stream(epoch, id, level).await
+        })
     }
 }
 
@@ -154,6 +166,12 @@ fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, Failure> {
 
 impl Ncm {
     pub fn new() -> std::io::Result<Self> {
+        Self::configured(config::NcmConfig::default())
+    }
+
+    pub fn configured(settings: config::NcmConfig) -> std::io::Result<Self> {
+        let region =
+            settings.region_unblock.then(|| settings.real_ip.unwrap_or_else(wire::region_ip));
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = reqwest::Client::builder()
             .https_only(true)
@@ -161,9 +179,11 @@ impl Ncm {
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .build()
-            .map_err(|_| std::io::Error::other("cannot build metadata client"))?;
+            .map_err(|_| std::io::Error::other("cannot build provider"))?;
         Ok(Self {
             http,
+            quality: settings.quality,
+            region,
             session: Arc::new(Mutex::new(Session::fresh())),
             #[cfg(test)]
             capture: None,
@@ -218,8 +238,15 @@ impl Ncm {
             }
             session.identity.clone()
         };
-        let request = wire::build(&self.http, endpoint.transport, endpoint.path, params, &identity)
-            .map_err(network)?;
+        let request = wire::build(
+            &self.http,
+            endpoint.transport,
+            endpoint.path,
+            params,
+            &identity,
+            self.region,
+        )
+        .map_err(network)?;
         #[cfg(test)]
         let request = {
             let mut req = request;

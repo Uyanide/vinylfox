@@ -76,12 +76,12 @@ fn desktop_and_web_requests() {
     identity.cookies.insert("MUSIC_U".into(), "sentinel=".into());
     let path = "/api/sample";
     let params = json!({"id":42});
-    let web = wire::build(&api.http, Transport::Api, path, &params, &identity).unwrap();
+    let web = wire::build(&api.http, Transport::Api, path, &params, &identity, None).unwrap();
     assert!(
         web.method() == "GET" && web.url().as_str() == "https://music.163.com/api/sample?id=42"
     );
     assert!(web.headers()[COOKIE] == "MUSIC_U=sentinel=");
-    let post = wire::build(&api.http, Transport::Eapi, path, &params, &identity).unwrap();
+    let post = wire::build(&api.http, Transport::Eapi, path, &params, &identity, None).unwrap();
     assert!(
         post.method() == "POST"
             && post.url().as_str() == "https://interfacepc.music.163.com/eapi/sample"
@@ -389,4 +389,48 @@ async fn failed_login_never_installs_a_cookie() {
         assert!(api.session.lock().unwrap().identity.cookies.is_empty());
     }
     assert_eq!(api.epoch(), 0);
+}
+
+#[tokio::test]
+async fn stream_caps_once_and_caches_the_delivered_level() {
+    use provider::{Input, Source};
+    let (mut api, server) = Server::start().await;
+    api.region = Some("192.0.2.1".parse().unwrap());
+    let (play, headers) = tokio::join!(api.resolve("42"), async {
+        server.reply("",r#"{"code":200,"songs":[],"privileges":[{"id":42,"st":0,"pl":320000,"plLevel":"exhigh"}]}"#).await;
+        server.reply("", include_str!("../tests/fixtures/full.json")).await
+    });
+    let Playback::Engine(Source { input: Input::Http(input), gain, .. }) = play.unwrap() else {
+        panic!()
+    };
+    assert!(
+        headers.contains("x-real-ip: 192.0.2.1") && headers.contains("x-forwarded-for: 192.0.2.1")
+    );
+    assert_eq!(
+        api.observed.lock().unwrap()[1].1,
+        json!({"ids":"[42]","level":"exhigh","encodeType":"mp3"})
+    );
+    assert_eq!(input.url, "https://m12c.music.126.net/audio?file=m12.music.126.net");
+    assert_eq!(input.headers.last().unwrap().1, "no-cache");
+    assert_eq!(input.quality_key, "standard");
+    assert_eq!(api.cached_qualities("42"), ["hires", "lossless", "exhigh", "standard"]);
+    assert_eq!(input.size, Some(2300000));
+    assert_eq!(gain.track, Some(provider::Gain { db: -8.7978, peak: Some(1.0) }));
+}
+
+#[tokio::test]
+async fn absent_catalogue_entry_still_requests_full_audio() {
+    let (api, server) = Server::start().await;
+    let denied = include_str!("../tests/fixtures/unavailable.json");
+    for (id, body) in
+        [("42", denied), ("43", denied), ("42", include_str!("../tests/fixtures/preview.json"))]
+    {
+        let (play, headers) = tokio::join!(api.resolve(id), async {
+            server.reply("", r#"{"code":200,"songs":[]}"#).await;
+            server.reply("", body).await
+        });
+        assert!(!headers.contains("x-real-ip") && !headers.contains("x-forwarded-for"));
+        assert_eq!(api.observed.lock().unwrap().last().unwrap().1["level"], "lossless");
+        assert!(matches!(play, Err(Error::Unplayable(_))));
+    }
 }

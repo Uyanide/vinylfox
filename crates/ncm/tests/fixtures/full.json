@@ -1,0 +1,9 @@
+{
+  "code": 200,
+  "data": [{
+    "id": 42, "code": 200, "freeTrialInfo": null,
+    "url": "http://m12.music.126.net/audio?file=m12.music.126.net",
+    "type": "MP3", "level": "standard", "size": 2300000,
+    "gain": -8.7978, "peak": 1.0
+  }]
+}
