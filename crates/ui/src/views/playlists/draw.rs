@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 
 use crate::views::chrome::{self, Hint};
 use crate::views::keys::{Action, Keymap};
-use crate::views::layout::Column;
+use crate::views::layout::{Column, pane_table};
 use crate::views::mouse::{Target, Targets};
 use crate::views::page::Page;
 use crate::views::table::{self, Look};
@@ -251,6 +251,7 @@ impl PlaylistsPage {
                 chrome::empty(frame, area, s.status.message(), &guide, theme, targets);
                 return;
             }
+            let area = pane_table(area);
             table::header(frame, area, area.y, columns, theme);
             let visible = s.cursor.window(s.tracks.len(), usize::from(area.height - 1));
             for (y, at) in (area.y + 1..).zip(visible) {
@@ -292,6 +293,7 @@ impl PlaylistsPage {
             chrome::empty(frame, area, message, &guide, theme, targets);
             return;
         }
+        let area = pane_table(area);
         table::header(frame, area, area.y, columns, theme);
         let rows = Rect { y: area.y + 1, height: area.height.saturating_sub(1), ..area };
         self.entries.settle(len, |_| true);

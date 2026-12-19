@@ -1,5 +1,5 @@
 use super::*;
-use crate::views::layout::Plan;
+use crate::views::layout::{Plan, pane_table};
 use crate::views::search::discover::{Node, Tree};
 use crate::views::text;
 
@@ -182,7 +182,8 @@ impl Context<'_> {
         let count = matches!(g.kind, RowsKind::Catalog(Kind::Playlists));
         if header {
             if matches!(g.rows, Items::Tracks(_)) {
-                table::header(frame, area, body.y, self.columns, theme);
+                self.area = pane_table(area);
+                table::header(frame, self.area, body.y, self.columns, theme);
             } else {
                 let headers = g.kind.headers(true);
                 self.named(
@@ -198,7 +199,7 @@ impl Context<'_> {
             body.height -= 1;
         }
         for (y, i) in (body.y..).zip(g.list.window(len, body.height.into())) {
-            targets.add(Rect { y, height: 1, ..area }, mouse::Target::Row(pane, i));
+            targets.add(Rect { y, height: 1, ..self.area }, mouse::Target::Row(pane, i));
             let selected = self.focused && at == i;
             match &g.rows {
                 Items::Tracks(tracks) => self.track(frame, y, &tracks[i], selected),

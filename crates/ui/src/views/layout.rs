@@ -1,6 +1,7 @@
 //! Responsive layout: which parts a page shows at a given width.
 
 use crate::views::theme::CONTENT_INSET;
+use ratatui::layout::Rect;
 
 /// Below this the app draws only a "terminal too small" message.
 pub const MIN_TERMINAL_WIDTH: u16 = 60;
@@ -17,8 +18,8 @@ const LIST_PANE_CHROME: u16 = 2 * CONTENT_INSET + DIVIDER;
 pub const GUTTER: u16 = 1;
 /// Cells between two table columns: the divider line, with no padding beside it.
 pub const DIVIDER: u16 = 1;
-/// Cells a page box takes beside its columns: two borders, the content inset, the gutter.
-const PAGE_BOX_CHROME: u16 = 2 + 2 * CONTENT_INSET + GUTTER;
+/// Two borders and the content inset on either side.
+const PAGE_BOX_CHROME: u16 = 2 + 2 * CONTENT_INSET;
 /// Track table columns in display order; spare width goes 3:2:2 to title, artist, album.
 /// The source column's `min` is a placeholder: `plan` takes it from the provider names.
 const COLUMNS: &[ColumnSpec] = &[
@@ -92,6 +93,13 @@ pub const TRACK_TABLE: [Column; 6] = [
 pub const SINGLE_SOURCE_TABLE: [Column; 5] =
     [Column::Title, Column::Artist, Column::Album, Column::Duration, Column::Quality];
 
+/// Share the pane's inset with the playback mark so the table aligns with
+/// the pane title and with lists that have no playback marks.
+pub fn pane_table(area: Rect) -> Rect {
+    const { assert!(GUTTER <= CONTENT_INSET) }
+    Rect { x: area.x - GUTTER, width: area.width + GUTTER, ..area }
+}
+
 /// Hides parts in `HIDE_ORDER` until the page's `columns` (and list pane, when it has one)
 /// fit `width` and its box is at least `min_box` wide.
 ///
@@ -103,6 +111,8 @@ pub const SINGLE_SOURCE_TABLE: [Column; 5] =
 pub fn plan(width: u16, columns: &[Column], source: u16, list_pane: bool, min_box: u16) -> Plan {
     let mut card = true;
     let mut pane = list_pane;
+    // A pane table keeps its inset even when the directory is hidden.
+    let gutter = if list_pane { 0 } else { GUTTER };
     let mut shown: Vec<ColumnSpec> = COLUMNS
         .iter()
         .filter(|spec| columns.contains(&spec.column))
@@ -116,7 +126,7 @@ pub fn plan(width: u16, columns: &[Column], source: u16, list_pane: bool, min_bo
         let card_width = if card { CARD_WIDTH } else { 0 };
         let box_width = width.saturating_sub(card_width);
         let pane_width = if pane { LIST_PANE_WIDTH + LIST_PANE_CHROME } else { 0 };
-        let room = box_width.saturating_sub(PAGE_BOX_CHROME + pane_width);
+        let room = box_width.saturating_sub(PAGE_BOX_CHROME + pane_width + gutter);
         let fits = needed(&shown) <= room && box_width >= min_box;
         let next = if fits { None } else { hide.next() };
         match next {
@@ -194,7 +204,9 @@ mod tests {
             let pane = if plan.list_pane { LIST_PANE_WIDTH + LIST_PANE_CHROME } else { 0 };
             let gaps = DIVIDER * (plan.columns.len() as u16 - 1);
             let used: u16 = plan.columns.iter().map(|(_, w)| w).sum::<u16>() + gaps;
-            assert_eq!(used, width - card - pane - PAGE_BOX_CHROME, "{width}: {plan:?}");
+            let content = Rect::new(CONTENT_INSET, 0, width - card - pane - PAGE_BOX_CHROME, 1);
+            let table = if list_pane { pane_table(content) } else { content };
+            assert_eq!(used + GUTTER, table.width, "{width}: {plan:?}");
             last = parts(&plan);
         }
         assert_eq!(last, columns.len() + 1 + usize::from(list_pane));

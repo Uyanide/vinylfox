@@ -1109,7 +1109,7 @@ fn account_changes_clear_personal_content_and_reject_late_replies() {
     f.finish();
     let screen = f.draw(150, 30);
     assert!(
-        screen.lines().any(|line| line.contains("Song42") && line.contains("Cloud")),
+        screen.lines().any(|line| line.contains("│  Song42") && line.contains("Cloud")),
         "{screen}"
     );
     let refs = f
@@ -1229,7 +1229,7 @@ fn discovery_previews_only_the_selected_branch_and_restores_each_cursor() {
     );
     f.deliver(requests);
     let screen = f.draw(126, 24);
-    assert!(screen.contains("Top") && !screen.contains("创建者"), "{screen}");
+    assert!(screen.contains("│  Top") && !screen.contains("创建者"), "{screen}");
     f.key(Enter);
     assert!(f.ui.search_requests(f.now).is_empty());
     f.now += Duration::from_secs(1);
@@ -1245,7 +1245,10 @@ fn discovery_previews_only_the_selected_branch_and_restores_each_cursor() {
     f.deliver(late);
     let screen = f.draw(126, 22);
     assert!(
-        screen.contains("Song21") && !screen.contains("Song10") && !screen.contains("Stations"),
+        screen.contains("│  标题")
+            && screen.contains("│  Song21")
+            && !screen.contains("Song10")
+            && !screen.contains("Stations"),
         "{screen}"
     );
     assert!(
@@ -1262,7 +1265,7 @@ fn discovery_previews_only_the_selected_branch_and_restores_each_cursor() {
     let screen = f.draw(60, 16);
     assert!(screen.contains("New") && !screen.contains("Song21"), "{screen}");
     f.key(Enter);
-    assert!(f.draw(60, 16).contains("Song21"));
+    assert!(f.draw(60, 16).contains("│  Song21"));
     assert!(matches!(f.key(Enter), Outcome::Run(Command::PlaySearch { start: 1, .. })));
 }
 
