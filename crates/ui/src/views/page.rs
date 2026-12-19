@@ -27,7 +27,8 @@ impl Page {
             Page::Queue => Some(Scope::Queue),
             Page::Playlists => Some(Scope::Playlists),
             Page::Local => Some(Scope::Local),
-            Page::Search | Page::Discover => Some(Scope::Search),
+            Page::Search => Some(Scope::Search),
+            Page::Discover => Some(Scope::Discover),
             Page::Play => None,
         }
     }

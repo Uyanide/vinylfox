@@ -61,17 +61,22 @@ ls -ld "$trial/data/credentials" "$trial/data/credentials/"*
    a group with `v` and move beyond the first page. Check continuity. Open
    an album, artist or playlist and play a track. Check its position in 队列
    (`2`) against the list.
-2. Open 发现 (`6`), enter a collection and use `a` on a different song.
-   Check 待播 and listen through the insertion and return to the source.
-   Check that moving between sections keeps results in the right section.
+2. In 发现 (`6`) select a category. Check that only its preview appears.
+   Enter a collection and use `a` on a different song. Check 待播 and
+   listen through the insertion and return to the source. Use `tab` to
+   move between panes and `esc` to return one level at a time. At 60
+   columns only the focused pane should be visible.
 
 ## NetEase content
 
 1. Signed out, search for Adele. Open a track, an album, an artist's hot
    tracks and a playlist separately. Return with `esc` and check that the
    selection stays on the result. Expand tracks and use `G` to fetch more.
-2. On 发现 open a 推荐歌单 and a 排行榜 entry. Play a listed track from
-   新歌速递. Expand 新碟上架, move to the last row, then open a later album.
+2. On 发现 enter 排行榜. Move between charts in the left pane and check
+   that the tracks follow the selected chart. Enter one, move down, go
+   back and revisit it. Check the cursor position. Repeat with 推荐歌单.
+   Play a track from 新歌速递. Enter 新碟上架 and reach the last row to
+   fetch more albums. Open a later album.
    The personal sections should prompt for sign-in.
 3. On 播放 check the cover on both the card and full page. Switch tracks with a
    slow cover download and check that the empty slot appears until the new

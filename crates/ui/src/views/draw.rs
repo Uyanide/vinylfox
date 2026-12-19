@@ -63,12 +63,13 @@ impl Ui {
             fill(frame, &areas, view, theme);
             page_area
         } else {
-            let list_pane = self.page == Page::Playlists;
+            let list_pane = self.page == Page::Playlists
+                || (self.page == Page::Discover && self.discover.available());
             let tabs = chrome::tabs_width(&view.config.keymap);
             let columns: &[Column] = match self.page {
                 Page::Local => &SINGLE_SOURCE_TABLE,
                 Page::Search => self.search.columns(),
-                Page::Discover => self.discover.columns(),
+                Page::Discover => search::BROWSE_COLUMNS,
                 _ => &TRACK_TABLE,
             };
             let plan = layout::plan(area.width, columns, self.source_width, list_pane, tabs);
@@ -105,7 +106,7 @@ impl Ui {
                 _ => None,
             };
             let mut hints = if self.page == Page::Discover {
-                self.discover.prepare(page_area.height - 2, &view.config.keymap)
+                self.discover.hints(&view.config.keymap)
             } else if self.page == Page::Search {
                 self.search.prepare(page_area.height - 2, &view.config.keymap)
             } else {
@@ -167,10 +168,18 @@ impl Ui {
                     wanted,
                     &mut self.targets,
                 );
-            } else if matches!(self.page, Page::Search | Page::Discover) {
-                let page =
-                    if self.page == Page::Search { &mut self.search } else { &mut self.discover };
-                page.draw(
+            } else if self.page == Page::Discover {
+                self.discover.draw(
+                    frame,
+                    content,
+                    &plan,
+                    view,
+                    theme,
+                    &mut self.wanted,
+                    &mut self.targets,
+                );
+            } else if self.page == Page::Search {
+                self.search.draw(
                     frame,
                     content,
                     &plan.columns,

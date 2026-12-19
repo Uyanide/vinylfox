@@ -2,6 +2,8 @@
 
 mod browser;
 pub(super) use browser::track_action;
+mod discover;
+pub(super) use discover::Discover;
 mod draw;
 mod model;
 
@@ -28,8 +30,10 @@ use store::playlists::{self, Playlist};
 /// How long typing rests before a local search runs, coalescing rapid edits and held keys.
 const LOCAL_DEBOUNCE: Duration = Duration::from_millis(80);
 
+pub(super) const BROWSE_COLUMNS: &[Column] =
+    &[Column::Title, Column::Artist, Column::Album, Column::Duration];
+
 pub struct Search {
-    discover: bool,
     input: Input,
     focused: bool,
     sources: Vec<Browser>,
@@ -56,12 +60,7 @@ impl Search {
             .collect();
         remote.sort_by_key(|p| p.id());
         sources.extend(remote.into_iter().cloned().map(Browser::new));
-        Self::with_sources(sources, false)
-    }
-
-    fn with_sources(sources: Vec<Browser>, discover: bool) -> Self {
         Self {
-            discover,
             input: Input::default(),
             focused: false,
             sources,
@@ -71,22 +70,6 @@ impl Search {
             local_pending: None,
             playlists: Vec::new(),
         }
-    }
-
-    pub fn discover(providers: &Providers) -> Self {
-        let mut sources: Vec<_> = providers
-            .values()
-            .filter(|p| p.browse().is_some())
-            .cloned()
-            .map(|provider| {
-                let mut b = Browser::new(provider);
-                b.discover = true;
-                b.root = model::Status::Pending;
-                b
-            })
-            .collect();
-        sources.sort_by_key(|s| (s.provider.id() != LOCAL_PROVIDER, s.provider.id()));
-        Self::with_sources(sources, true)
     }
 
     pub fn invalidate(&mut self, provider: &str) {
@@ -101,7 +84,7 @@ impl Search {
         if self.sources.get(self.active).is_some_and(|b| b.provider.id() == LOCAL_PROVIDER) {
             &SINGLE_SOURCE_TABLE
         } else {
-            &[Column::Title, Column::Artist, Column::Album, Column::Duration]
+            BROWSE_COLUMNS
         }
     }
 
@@ -196,7 +179,7 @@ impl Search {
     }
 
     pub fn key(&mut self, action: Action, rows: &Rows) -> Done {
-        if self.sources.is_empty() || (self.discover && action == Action::Search) {
+        if self.sources.is_empty() {
             return Done::Page(Outcome::Ignored);
         }
         match action {
@@ -229,12 +212,6 @@ impl Search {
         now: Instant,
     ) -> Vec<Request> {
         let mut requests = Vec::new();
-        if self.discover {
-            if visible && let Some(b) = self.sources.get_mut(self.active) {
-                b.requests(&mut requests);
-            }
-            return requests;
-        }
         let local_ready = visible
             && self.active == 0
             && match self.local_pending {

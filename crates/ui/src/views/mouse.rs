@@ -42,6 +42,8 @@ pub enum Pane {
     SearchGroup(usize),
     /// The tracks of a list opened on Search.
     SearchList,
+    Directory,
+    Preview,
     Picker,
     Relink,
     Lyrics,

@@ -90,6 +90,4 @@ pub const NO_BROWSE: &str = "没有支持发现的来源";
 pub const NO_CONTENT: &str = "暂无内容";
 pub const AUTH_FAILED: &str = "账号操作失败";
 
-pub fn browse_title(provider: &str, title: &str) -> String {
-    format!("{provider} · {title}")
-}
+pub const BROWSE_SEPARATOR: &str = " › ";

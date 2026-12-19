@@ -1,0 +1,264 @@
+use super::*;
+use crate::views::layout::Plan;
+use crate::views::search::discover::{Node, Tree};
+use crate::views::text;
+
+impl Discover {
+    pub fn hints(&self, keys: &Keymap) -> Vec<Hint> {
+        let mut hints = Vec::new();
+        if let Some(tree) = self.sources.get(self.active) {
+            if tree.right() || tree.nodes[tree.left].parent.is_some() {
+                hints.push(fixed(input::LEAVE_KEY, strings::BACK));
+            }
+            if tree.child().is_some() {
+                hints.extend(Hint::of(
+                    keys,
+                    Action::DiscoverSwitch,
+                    strings::action(Action::DiscoverSwitch),
+                ));
+            }
+            if self.multiple_sources() {
+                hints.extend(Hint::of(
+                    keys,
+                    Action::DiscoverSource,
+                    strings::action(Action::DiscoverSource),
+                ));
+            }
+        }
+        hints.extend(
+            chrome::GLOBAL_HINTS.into_iter().filter_map(|a| Hint::of(keys, a, strings::action(a))),
+        );
+        hints
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "one draw call, one place it is made from")]
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        plan: &Plan,
+        view: &View,
+        theme: Theme,
+        wanted: &mut Vec<TrackRef>,
+        targets: &mut Targets,
+    ) {
+        let Some(tree) = self.sources.get_mut(self.active) else {
+            chrome::empty(frame, area, strings::NO_BROWSE, &[], theme, targets);
+            return;
+        };
+        let (left, right) = chrome::panes(frame, area, plan.list_pane, tree.right(), theme);
+        let mut ctx = Context {
+            area,
+            columns: &plan.columns,
+            keys: &view.config.keymap,
+            theme,
+            wanted,
+            rows: view.rows.unwrap_or(&NO_ROWS),
+            current: view.session.and_then(|s| s.player().queue().current()).map(|p| &p.track),
+            focused: !tree.right(),
+        };
+        if let Some(area) = left {
+            ctx.area = area;
+            let name = tree.path(tree.left);
+            ctx.browse(frame, &mut tree.nodes[tree.left], &name, Pane::Directory, targets);
+        }
+        if let Some(area) = right
+            && let Some(id) = tree.child()
+        {
+            ctx.area = area;
+            ctx.focused = tree.right();
+            let name = if plan.list_pane { tree.nodes[id].name.clone() } else { tree.path(id) };
+            ctx.browse(frame, &mut tree.nodes[id], &name, Pane::Preview, targets);
+        }
+    }
+}
+
+impl Tree {
+    fn path(&self, mut id: usize) -> String {
+        let mut path = vec![self.nodes[id].name.as_str()];
+        while let Some(parent) = self.nodes[id].parent {
+            path.push(&self.nodes[parent].name);
+            id = parent;
+        }
+        path.reverse();
+        path.join(strings::BROWSE_SEPARATOR)
+    }
+}
+
+impl Context<'_> {
+    fn browse(
+        &mut self,
+        frame: &mut Frame,
+        node: &mut Node,
+        name: &str,
+        pane: Pane,
+        targets: &mut Targets,
+    ) {
+        let area = self.area;
+        let theme = self.theme;
+        let g = &mut node.group;
+        let left = pane == Pane::Directory;
+        let len = g.len();
+        let top = Rect { height: 1, ..area };
+        targets.add(area, mouse::Target::Pane(pane));
+        let body = Rect { y: area.y + 2, height: area.height - 2, ..area };
+        let at = g.list.selected();
+        let header = !left && matches!(g.kind, RowsKind::Catalog(_));
+        let capacity = usize::from(body.height)
+            - usize::from(header)
+            - usize::from(!matches!(g.status, Status::Ready));
+        let mut hints = Vec::new();
+        if !left && len > 0 {
+            let play = matches!(g.kind, RowsKind::Stations | RowsKind::Catalog(Kind::Tracks));
+            hints.extend(hint(
+                self.keys,
+                Action::Confirm,
+                if play { strings::ROW_PLAY } else { strings::OPEN },
+            ));
+            if let Items::Tracks(tracks) = &g.rows {
+                let row = self.rows.get(&tracks[at].track);
+                hints.extend(
+                    track::hints(row, self.keys, Action::DiscoverNext, Some(Action::DiscoverAddTo))
+                        .into_iter()
+                        .flatten(),
+                );
+            }
+        }
+        let hints = chrome::fitting(hints.into_iter(), area.width / 2, theme, self.focused);
+        let width =
+            area.width.saturating_sub(hints.width() + if hints.is_empty() { 0 } else { GAP });
+        let state = if len > 0 && !left {
+            if g.more || len > capacity {
+                if self.focused {
+                    strings::search_position(at + 1, g.total)
+                } else {
+                    strings::search_shown(len.min(capacity), g.total)
+                }
+            } else {
+                len.to_string()
+            }
+        } else {
+            String::new()
+        };
+        let room = width.saturating_sub(if state.is_empty() {
+            0
+        } else {
+            text::width(&state) as u16 + GAP
+        });
+        let title = Line::from(vec![
+            Span::styled(
+                text::fit_middle(name, room),
+                if self.focused { theme.heading() } else { theme.text() },
+            ),
+            Span::raw(" ".repeat(GAP.into())),
+            Span::styled(state, theme.detail()),
+        ]);
+        frame.render_widget(title, Rect { width, ..top });
+        let x = area.right() - hints.width();
+        frame.render_widget(hints.line(), Rect { x, width: hints.width(), ..top });
+        hints.take_pointer(frame, (x, area.y), Some(pane), theme, targets);
+        if len == 0 {
+            let (message, guide) = match &g.status {
+                Status::Failed(message) => (*message, chrome::retry_guide(self.keys, true)),
+                Status::Ready => (strings::NO_CONTENT, Vec::new()),
+                _ => (strings::LOADING, Vec::new()),
+            };
+            chrome::empty(frame, body, message, &guide, theme, targets);
+            return;
+        }
+        let mut body = body;
+        if !matches!(g.status, Status::Ready) {
+            body.height -= 1;
+            let msg = match g.status {
+                Status::Failed(m) => m,
+                _ => strings::LOADING,
+            };
+            frame.render_widget(
+                Line::styled(msg, theme.detail()).centered(),
+                Rect { y: body.bottom(), height: 1, ..body },
+            );
+        }
+        let show_detail = matches!(&g.rows, Items::Named(items) if header && items.iter().any(|i| !i.detail.is_empty()));
+        let count = matches!(g.kind, RowsKind::Catalog(Kind::Playlists));
+        if header {
+            if matches!(g.rows, Items::Tracks(_)) {
+                table::header(frame, area, body.y, self.columns, theme);
+            } else {
+                let headers = g.kind.headers(true);
+                self.named(
+                    frame,
+                    body.y,
+                    headers[0],
+                    show_detail.then(|| headers[1]),
+                    count.then(|| headers[2]),
+                    theme.table_header(),
+                );
+            }
+            body.y += 1;
+            body.height -= 1;
+        }
+        for (y, i) in (body.y..).zip(g.list.window(len, body.height.into())) {
+            targets.add(Rect { y, height: 1, ..area }, mouse::Target::Row(pane, i));
+            let selected = self.focused && at == i;
+            match &g.rows {
+                Items::Tracks(tracks) => self.track(frame, y, &tracks[i], selected),
+                Items::Named(items) => {
+                    let item = &items[i];
+                    let style = if selected {
+                        theme.selected()
+                    } else if left && i == at {
+                        theme.heading()
+                    } else {
+                        theme.text()
+                    };
+                    let number = item.count.map(|n| n.to_string());
+                    self.named(
+                        frame,
+                        y,
+                        &item.name,
+                        show_detail.then_some(item.detail.as_str()),
+                        number.as_deref(),
+                        style,
+                    );
+                }
+            }
+        }
+    }
+
+    fn named(
+        &self,
+        frame: &mut Frame,
+        y: u16,
+        name: &str,
+        detail: Option<&str>,
+        count: Option<&str>,
+        style: ratatui::style::Style,
+    ) {
+        let area = Rect { y, height: 1, ..self.area };
+        frame.buffer_mut().set_style(area, style);
+        let count_width = if count.is_some() {
+            self.columns.iter().find(|(col, _)| *col == Column::Duration).map_or(0, |(_, w)| *w)
+        } else {
+            0
+        };
+        let width = area.width.saturating_sub(count_width + if count.is_some() { GAP } else { 0 });
+        let title_width = if detail.is_some() { width / 2 } else { width };
+        frame.render_widget(
+            Line::styled(text::fit(name, title_width), style),
+            Rect { width: title_width, ..area },
+        );
+        if let Some(detail) = detail {
+            let w = width.saturating_sub(title_width + GAP);
+            frame.render_widget(
+                Line::styled(text::fit(detail, w), style),
+                Rect { x: area.x + title_width + GAP, width: w, ..area },
+            );
+        }
+        if let Some(count) = count {
+            frame.render_widget(
+                Line::styled(text::fit(count, count_width), style).right_aligned(),
+                Rect { x: area.right() - count_width, width: count_width, ..area },
+            );
+        }
+    }
+}

@@ -24,7 +24,7 @@ pub enum Request {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Job {
     Page { query: String, kind: SearchKind, offset: usize },
     Open(Collection),

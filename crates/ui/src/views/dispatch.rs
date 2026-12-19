@@ -50,11 +50,6 @@ impl Ui {
             };
             return self.overlay_outcome(outcome);
         }
-        if self.page == Page::Discover
-            && let Some(outcome) = self.discover.fixed(key, now)
-        {
-            return outcome;
-        }
         if self.page == Page::Search
             && let Some(outcome) = self.search.fixed(key, now)
         {
@@ -64,6 +59,7 @@ impl Ui {
             let changed = match self.page {
                 Page::Local => self.local.cancel() || self.local.unmark(),
                 Page::Playlists => self.playlists.back(),
+                Page::Discover => self.discover.back(),
                 _ => false,
             };
             return if changed { Outcome::Redraw } else { Outcome::Ignored };
@@ -132,7 +128,7 @@ impl Ui {
             self.queue.key(action, view.session, rows)
         } else if self.page == Page::Search && matches!(scope, Scope::List | Scope::Search) {
             self.search.key(action, rows)
-        } else if self.page == Page::Discover && matches!(scope, Scope::List | Scope::Search) {
+        } else if self.page == Page::Discover && matches!(scope, Scope::List | Scope::Discover) {
             self.discover.key(action, rows)
         } else if self.page == Page::Playlists && matches!(scope, Scope::List | Scope::Playlists) {
             self.playlists.key(action, rows, now)
@@ -187,7 +183,10 @@ impl Ui {
             }
             Action::Help => self.open(Overlay::Help(Help::new(
                 view.config_file,
-                self.search.multiple_sources() || self.discover.multiple_sources(),
+                help::MultipleSources {
+                    search: self.search.multiple_sources(),
+                    discover: self.discover.multiple_sources(),
+                },
                 view.config.lyrics.enabled,
             ))),
             Action::ReloadAudio => playback(Playback::ReloadAudio),
@@ -249,6 +248,10 @@ impl Ui {
             }
             // The pages take their own keys before they get here.
             Action::Search
+            | Action::DiscoverSource
+            | Action::DiscoverSwitch
+            | Action::DiscoverNext
+            | Action::DiscoverAddTo
             | Action::SwitchSource
             | Action::Expand
             | Action::SearchNext

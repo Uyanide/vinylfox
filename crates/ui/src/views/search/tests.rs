@@ -707,7 +707,7 @@ fn only_the_topmost_input_reports_its_cursor_cell() {
     let theme = Theme::new(f.config.ui.accent(true));
     assert!(cell.modifier.contains(theme.cursor().add_modifier));
 
-    f.ui.overlay = Some(Overlay::Help(Help::new(Path::new(""), false, false)));
+    f.ui.overlay = Some(Overlay::Help(Help::new(Path::new(""), Default::default(), false)));
     assert!(draw(&mut f).is_none());
     f.store.close();
 }
@@ -962,7 +962,11 @@ impl provider::Browse for Mock {
         page: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Vec<provider::Section>, Error>> {
         Box::pin(async move {
-            let sections = if page.is_none() { vec!["Links", "Stations"] } else { vec!["Picks"] };
+            let sections = if page.is_none() {
+                vec!["Links", "Stations", "Charts", "Albums"]
+            } else {
+                vec!["Picks"]
+            };
             Ok(sections
                 .into_iter()
                 .map(|name| provider::Section { title: name.into(), page: name.into() })
@@ -975,6 +979,22 @@ impl provider::Browse for Mock {
             let items = match page {
                 "Links" => Links(vec![Link { name: "More".into(), id: "page".into() }]),
                 "Stations" => Stations(vec![Link { name: "Radio".into(), id: "mix".into() }]),
+                "Charts" => Playlists(
+                    ["Top", "New"]
+                        .into_iter()
+                        .map(|name| provider::Playlist {
+                            id: name.into(),
+                            name: name.into(),
+                            creator: String::new(),
+                            track_count: 2,
+                        })
+                        .collect(),
+                ),
+                "Albums" => Albums(vec![provider::Album {
+                    id: "album".into(),
+                    name: "Record".into(),
+                    artists: vec!["Singer".into()],
+                }]),
                 "Picks" => Tracks(vec![SearchTrack { playable: false, ..track(7) }]),
                 "next" => Tracks(vec![track(8)]),
                 _ => unreachable!(),
@@ -990,7 +1010,15 @@ impl provider::Browse for Mock {
         &'a self,
         list: &'a Collection,
     ) -> BoxFuture<'a, Result<Vec<SearchTrack>, Error>> {
-        provider::Search::tracks(self, list)
+        Box::pin(async move {
+            let first = match list {
+                Collection::Playlist(id) if id == "Top" => 10,
+                Collection::Playlist(id) if id == "New" => 20,
+                Collection::Album(id) if id == "album" => 40,
+                _ => unreachable!(),
+            };
+            Ok(vec![track(first), track(first + 1)])
+        })
     }
 }
 
@@ -1028,13 +1056,17 @@ fn discovery_pages_return_to_their_own_cursor() {
     f.key(Char('6'));
     f.finish();
     f.finish();
-    let screen = f.draw(90, 22);
-    assert!(screen.contains("Cloud") && screen.contains("Radio"), "{screen}");
+    let screen = f.draw(120, 22);
+    assert!(
+        screen.contains("Cloud") && screen.contains("More") && !screen.contains("Radio"),
+        "{screen}"
+    );
     f.key(Enter);
     f.finish();
     f.finish();
     let screen = f.draw(120, 30);
     assert!(screen.contains(strings::FAILED_MARK), "{screen}");
+    f.key(Enter);
     f.key(Down);
     f.finish();
     f.key(Down);
@@ -1042,8 +1074,11 @@ fn discovery_pages_return_to_their_own_cursor() {
         matches!(f.key(Enter), Outcome::Run(Command::PlaySearch { start: 1, source: Source::Collection { name }, .. }) if name == "Picks")
     );
     f.key(Esc);
+    f.key(Esc);
     f.key(Down);
-    assert!(f.draw(100, 24).contains("enter 播放"));
+    f.finish();
+    f.key(Tab);
+    assert!(f.draw(120, 24).contains("enter 播放"));
     assert!(matches!(f.key(Enter), Outcome::Run(Command::Station { id, .. }) if id == "mix"));
 }
 
@@ -1182,22 +1217,87 @@ fn failed_refresh_keeps_uncached_saved_lists_loadable() {
 }
 
 #[test]
-fn discovery_overview_navigates_unseen_blocks() {
+fn discovery_previews_only_the_selected_branch_and_restores_each_cursor() {
     let mut f = Fixture::new(true);
     f.key(Char('6'));
-    let b = &mut f.ui.discover.sources[0];
-    b.root = Status::Ready;
-    b.groups = (0..9)
-        .map(|_| Group::new(Kind::Tracks, model::Items::Tracks((0..12).map(track).collect())))
-        .collect();
-    f.draw(100, 16);
-    f.key(PageDown);
-    assert_eq!(f.ui.discover.sources[0].selected, 4);
-    f.draw(100, 16);
-    f.key(Char('G'));
-    let b = &f.ui.discover.sources[0];
-    assert_eq!(b.selected, 8);
-    assert_eq!(b.groups[8].list.selected(), 9);
+    f.finish();
+    f.key(Down);
+    f.key(Down);
+    let requests = f.ui.search_requests(f.now);
+    assert!(
+        matches!(requests.as_slice(), [Request::Remote { job: Job::Section(page), .. }] if page == "Charts")
+    );
+    f.deliver(requests);
+    let screen = f.draw(126, 24);
+    assert!(screen.contains("Top") && !screen.contains("创建者"), "{screen}");
+    f.key(Enter);
+    assert!(f.ui.search_requests(f.now).is_empty());
+    f.now += Duration::from_secs(1);
+    assert!(f.ui.tick(f.now));
+    let late = f.ui.search_requests(f.now);
+    assert!(
+        matches!(late.as_slice(), [Request::Remote { job: Job::BrowseTracks(Collection::Playlist(id)), .. }] if id == "Top")
+    );
+    f.key(Down);
+    f.key(Tab);
+    f.finish();
+    f.key(Down);
+    f.deliver(late);
+    let screen = f.draw(126, 22);
+    assert!(
+        screen.contains("Song21") && !screen.contains("Song10") && !screen.contains("Stations"),
+        "{screen}"
+    );
+    assert!(
+        matches!(f.key(Enter), Outcome::Run(Command::PlaySearch { start: 1, source: Source::RemotePlaylist { name }, .. }) if name == "New")
+    );
+    f.key(Esc);
+    f.key(Up);
+    assert!(f.ui.search_requests(f.now).is_empty());
+    assert!(f.draw(126, 22).contains("Song10"));
+    f.key(Down);
+    f.key(Esc);
+    assert!(f.draw(60, 16).contains("Stations"));
+    f.key(Enter);
+    let screen = f.draw(60, 16);
+    assert!(screen.contains("New") && !screen.contains("Song21"), "{screen}");
+    f.key(Enter);
+    assert!(f.draw(60, 16).contains("Song21"));
+    assert!(matches!(f.key(Enter), Outcome::Run(Command::PlaySearch { start: 1, .. })));
+}
+
+#[test]
+fn leaving_a_loading_directory_cancels_the_pending_navigation() {
+    let mut f = Fixture::new(true);
+    f.key(Char('6'));
+    f.finish();
+    f.key(End);
+    f.key(Enter);
+    let late = f.ui.search_requests(f.now);
+    f.key(Esc);
+    f.key(Up);
+    f.finish();
+    f.deliver(late);
+    let screen = f.draw(126, 24);
+    assert!(screen.contains("Top") && !screen.contains("Record"), "{screen}");
+    f.key(Down);
+    assert!(f.ui.search_requests(f.now).is_empty());
+    assert!(f.draw(126, 24).contains("Record"));
+}
+
+#[test]
+fn discovery_can_enter_while_the_section_is_loading() {
+    let mut f = Fixture::new(true);
+    f.key(Char('6'));
+    f.finish();
+    f.key(End);
+    f.key(Enter);
+    f.finish();
+    f.key(Enter);
+    f.finish();
+    assert!(
+        matches!(f.key(Enter), Outcome::Run(Command::PlaySearch { source: Source::Album { name }, .. }) if name == "Record")
+    );
 }
 
 #[test]

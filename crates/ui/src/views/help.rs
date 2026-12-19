@@ -19,6 +19,12 @@ use crate::views::page::Page;
 use crate::views::strings;
 use crate::views::theme::{GAP, Theme};
 
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct MultipleSources {
+    pub search: bool,
+    pub discover: bool,
+}
+
 #[derive(Debug)]
 pub struct Help {
     query: Input,
@@ -29,7 +35,7 @@ pub struct Help {
     /// Rows the last draw had room for; paging moves by it.
     viewport: Cell<usize>,
     config_file: PathBuf,
-    multiple_sources: bool,
+    multiple_sources: MultipleSources,
     lyrics_enabled: bool,
 }
 
@@ -50,7 +56,11 @@ enum Row {
 }
 
 impl Help {
-    pub fn new(config_file: &Path, multiple_sources: bool, lyrics_enabled: bool) -> Self {
+    pub(super) fn new(
+        config_file: &Path,
+        multiple_sources: MultipleSources,
+        lyrics_enabled: bool,
+    ) -> Self {
         Self {
             query: Input::default(),
             focused: false,
@@ -200,7 +210,7 @@ fn rows(
     page: Page,
     keymap: &Keymap,
     query: &str,
-    multiple_sources: bool,
+    multiple_sources: MultipleSources,
     lyrics_enabled: bool,
 ) -> Vec<Row> {
     let current = page.scope();
@@ -234,7 +244,11 @@ fn rows(
             .filter(|action| {
                 super::available(**action, lyrics_enabled)
                     && action.scope() == scope
-                    && (multiple_sources || **action != Action::SwitchSource)
+                    && match action {
+                        Action::SwitchSource => multiple_sources.search,
+                        Action::DiscoverSource => multiple_sources.discover,
+                        _ => true,
+                    }
             })
             .map(|&action| Row::Binding {
                 keys: joined(keymap.keys(action)),
@@ -244,11 +258,12 @@ fn rows(
             .collect();
         if scope == Scope::Search {
             bindings.push(fixed(input::LEAVE_KEY, strings::SEARCH_ESCAPE));
-            if multiple_sources {
+            if multiple_sources.search {
                 bindings.push(fixed(config::keys::SOURCE_KEY, strings::INPUT_SWITCH));
             }
         }
         match scope {
+            Scope::Discover => bindings.push(fixed(input::LEAVE_KEY, strings::BACK)),
             Scope::Playlists => bindings.push(fixed(input::LEAVE_KEY, strings::BACK_TO_LIST)),
             Scope::SettingsOverlay | Scope::FilterOverlay => {
                 bindings.push(fixed(input::LEAVE_KEY, strings::BACK_OR_CLOSE));
@@ -313,7 +328,7 @@ mod tests {
     use super::*;
 
     fn descriptions(page: Page, query: &str) -> Vec<&'static str> {
-        rows(page, &Keymap::default(), query, false, true)
+        rows(page, &Keymap::default(), query, Default::default(), true)
             .into_iter()
             .filter_map(|row| match row {
                 Row::Binding { description, .. } => Some(description),
@@ -334,7 +349,7 @@ mod tests {
     #[test]
     fn disabled_lyrics_leave_no_bindings_or_overlay_section() {
         let keys = Keymap::default();
-        let listing = rows(Page::Local, &keys, "", false, false);
+        let listing = rows(Page::Local, &keys, "", Default::default(), false);
         assert!(!listing.iter().any(|row| match row {
             Row::Section { title, .. } => *title == strings::scope(Scope::LyricsOverlay),
             Row::Binding { config_key, .. } => config_key.contains("lyrics"),
@@ -344,7 +359,7 @@ mod tests {
 
     #[test]
     fn current_page_comes_first() {
-        let rows = rows(Page::Local, &Keymap::default(), "", false, true);
+        let rows = rows(Page::Local, &Keymap::default(), "", Default::default(), true);
         assert!(matches!(rows[0], Row::Section { current: true, .. }));
         assert!(
             matches!(&rows[1], Row::Binding { config_key, .. } if config_key == "keybindings.local.filter")

@@ -26,9 +26,8 @@ pub(super) enum Status {
 }
 
 impl Status {
-    pub(super) fn fail(&mut self, err: provider::Error, discover: bool) -> Option<&'static str> {
-        let message =
-            if discover { strings::content_failure(&err) } else { strings::search_failure(&err) };
+    pub(super) fn fail(&mut self, err: provider::Error) -> Option<&'static str> {
+        let message = strings::search_failure(&err);
         *self = Self::Failed(message);
         Some(message)
     }
@@ -58,7 +57,7 @@ impl RowsKind {
 }
 
 pub(super) struct Group {
-    pub(super) section: Option<provider::Section>,
+    pub(super) next: Option<String>,
     pub(super) status: Status,
     pub(super) kind: RowsKind,
     pub(super) rows: Items,
@@ -116,7 +115,7 @@ impl Group {
             Items::Named(n) => n.len(),
         };
         Self {
-            section: None,
+            next: None,
             status: Status::Ready,
             kind: RowsKind::Catalog(kind),
             rows,
@@ -235,13 +234,8 @@ impl Group {
             self.append(SearchPage { items, total: 0, more: false });
         }
         self.total = page.total.unwrap_or(self.len());
-        self.more = false;
-        if let Some(next) = page.next
-            && self.len() > offset
-        {
-            self.more = true;
-            self.section.as_mut().unwrap().page = next;
-        }
+        self.next = page.next.filter(|_| self.len() > offset);
+        self.more = self.next.is_some();
         Ok(())
     }
 }

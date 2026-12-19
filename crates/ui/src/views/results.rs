@@ -15,7 +15,9 @@ impl Ui {
             self.playlists.remote_requests(&self.providers, &mut requests);
         }
         requests.append(&mut self.auth_requests);
-        requests.extend(self.discover.requests(&[], self.page == Page::Discover, now));
+        if self.page == Page::Discover {
+            self.discover.requests(now, &mut requests);
+        }
         requests
     }
 
@@ -206,7 +208,12 @@ impl Ui {
         };
         let expired = self.notices.expire(now);
         let settled = self.page == Page::Search && self.search.tick(now);
-        self.playlists.retry_due(now) || expired || settled || changed || account
+        (self.page == Page::Discover && self.discover.due(now))
+            || self.playlists.retry_due(now)
+            || expired
+            || settled
+            || changed
+            || account
     }
 
     /// A command the UI runs on its own, before what the next key or click returns: the

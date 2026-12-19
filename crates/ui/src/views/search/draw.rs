@@ -1,3 +1,5 @@
+mod discover;
+
 use super::model::{Items, RowsKind, Status};
 use crate::views::track;
 use provider::TrackRef;
@@ -16,7 +18,6 @@ use crate::views::theme::{CONTENT_INSET, GAP, LABEL_INSET, LABEL_PADDING, Theme}
 use crate::views::{NO_ROWS, View, chrome, table};
 
 const INPUT_HEIGHT: usize = 3;
-const DISCOVERY_HEADER: usize = 1;
 const GROUP_CHROME: usize = 2;
 
 fn hint(keys: &Keymap, action: Action, label: &'static str) -> Option<Hint> {
@@ -28,58 +29,40 @@ fn fixed(spelled: &str, label: &'static str) -> Hint {
 }
 
 impl Browser {
-    fn block_size(&self, room: usize) -> usize {
-        if self.discover { room / (GROUP_CHROME + 1) } else { self.groups.len() }.max(1)
-    }
-
-    fn visible(&self, room: usize) -> std::ops::Range<usize> {
-        let n = self.groups.len();
-        let count = self.block_size(room);
-        let start = (self.selected / count) * count;
-        start..(start + count).min(n)
-    }
-
     fn shared_border(&self, room: usize) -> bool {
-        if self.discover {
-            return false;
-        }
         self.before.is_none() && self.sub.is_none() && self.groups.len() * (GROUP_CHROME + 1) > room
     }
 
     fn layout(&mut self, room: usize) {
-        let visible = self.visible(room);
         let room = room + usize::from(self.shared_border(room));
         if self.full() {
-            let height = room - visible.len() - 1;
-            for i in visible {
-                self.groups[i].height = if i == self.selected { height } else { 0 };
+            let height = room - self.groups.len() - 1;
+            for (i, g) in self.groups.iter_mut().enumerate() {
+                g.height = if i == self.selected { height } else { 0 };
             }
             return;
         }
-        // Overview navigation flattens the visible rows of every block, including unseen ones.
-        let block = self.block_size(room);
-        for groups in self.groups.chunks_mut(block) {
-            let mut left = room - groups.len() * (GROUP_CHROME + 1);
+        let groups = &mut self.groups[..];
+        let mut left = room - groups.len() * (GROUP_CHROME + 1);
+        for g in &mut *groups {
+            g.height = 1;
+        }
+        while left > 0 {
+            let start = left;
             for g in &mut *groups {
-                g.height = 1;
-            }
-            while left > 0 {
-                let start = left;
-                for g in &mut *groups {
-                    if left > 0 && g.height < g.cap().min(g.len()) {
-                        g.height += 1;
-                        left -= 1;
-                    }
-                }
-                if left == start {
-                    break;
+                if left > 0 && g.height < g.cap().min(g.len()) {
+                    g.height += 1;
+                    left -= 1;
                 }
             }
-            for g in &mut *groups {
-                g.first = g.list.window(g.len(), g.height).start;
+            if left == start {
+                break;
             }
         }
-        self.overview_rows = self.groups[visible].iter().map(|g| g.height).sum();
+        for g in &mut *groups {
+            g.first = g.list.window(g.len(), g.height).start;
+        }
+        self.overview_rows = groups.iter().map(|g| g.height).sum();
     }
 }
 
@@ -100,15 +83,12 @@ impl Search {
             }
             hints.push(fixed(input::LEAVE_KEY, strings::END_INPUT));
         } else {
-            if b.sub.is_some() || b.parent.is_some() {
+            if b.sub.is_some() {
                 hints.push(fixed(input::LEAVE_KEY, strings::BACK));
             } else if b.before.is_some() && keys.keys(Action::Expand).is_empty() {
                 hints.push(fixed(input::LEAVE_KEY, strings::COLLAPSE));
             }
             for action in [Action::Search, Action::Expand].into_iter().chain(chrome::GLOBAL_HINTS) {
-                if self.discover && action == Action::Search {
-                    continue;
-                }
                 if action != Action::Expand {
                     hints.extend(hint(keys, action, strings::action(action)));
                 } else if b.before.is_some() && b.sub.is_none() {
@@ -129,9 +109,7 @@ impl Search {
                 .collect();
         };
         if b.sub.is_none() {
-            b.layout(
-                usize::from(height) - if self.discover { DISCOVERY_HEADER } else { INPUT_HEIGHT },
-            );
+            b.layout(usize::from(height) - INPUT_HEIGHT);
         }
         self.hints(keys)
     }
@@ -152,11 +130,8 @@ impl Search {
             chrome::empty(frame, area, strings::NO_BROWSE, &[], theme, targets);
             return;
         }
-        let input = Rect {
-            height: if self.discover { DISCOVERY_HEADER as u16 } else { INPUT_HEIGHT as u16 },
-            ..area
-        };
-        if !self.discover {
+        let input = Rect { height: INPUT_HEIGHT as u16, ..area };
+        {
             targets.add(input, Target::Action(Action::Search));
             let border = if self.focused { theme.focused_border() } else { theme.border() };
             let block = Block::bordered().border_style(border);
@@ -166,7 +141,7 @@ impl Search {
         }
         let multiple = self.multiple_sources();
         let b = &mut self.sources[self.active];
-        if multiple || self.discover {
+        if multiple {
             let label = strings::action(Action::SwitchSource);
             let hint = if !multiple {
                 None
@@ -175,22 +150,15 @@ impl Search {
             } else {
                 hint(keys, Action::SwitchSource, label)
             };
-            let name = if self.discover && !b.query.is_empty() {
-                strings::browse_title(b.provider.name(), &b.query)
-            } else {
-                b.provider.name().to_owned()
-            };
+            let name = b.provider.name();
             let name = Span::styled(
                 crate::views::text::fit(
-                    &name,
+                    name,
                     area.width.saturating_sub(2 * LABEL_INSET + 2 * LABEL_PADDING),
                 ),
                 theme.heading(),
             );
             let border_y = input.y;
-            if self.discover {
-                chrome::split(frame, area, border_y, theme);
-            }
             // What the border leaves past the label's insets and padding, the name and the gap.
             let room = area.width.saturating_sub(2 * (LABEL_INSET + LABEL_PADDING) + GAP);
             let room = room.saturating_sub(chrome::width(&Line::from(name.clone())));
@@ -247,27 +215,23 @@ impl Search {
             }
         }
         let rest = Rect { y, height: area.bottom() - y, ..area };
-        match b.sub.as_ref().map_or(&b.root, |sub| &sub.status) {
-            Status::Failed(message) => {
-                let guide = chrome::retry_guide(keys, ctx.focused);
-                chrome::empty(frame, rest, message, &guide, theme, targets);
-                return;
+        if let Some(sub) = &b.sub {
+            match &sub.status {
+                Status::Failed(message) => {
+                    let guide = chrome::retry_guide(keys, ctx.focused);
+                    chrome::empty(frame, rest, message, &guide, theme, targets);
+                    return;
+                }
+                Status::Pending | Status::Loading(_) => {
+                    chrome::empty(frame, rest, strings::LOADING, &[], theme, targets);
+                    return;
+                }
+                _ => {}
             }
-            Status::Pending | Status::Loading(_) => {
-                chrome::empty(frame, rest, strings::LOADING, &[], theme, targets);
-                return;
-            }
-            _ => {}
-        }
-        if b.sub.is_some() {
             chrome::empty(frame, rest, strings::SOURCE_EMPTY, &[], theme, targets);
             return;
         }
         if b.groups.is_empty() {
-            if self.discover {
-                chrome::empty(frame, rest, strings::NO_CONTENT, &[], theme, targets);
-                return;
-            }
             let search_key = keys.keys(Action::Search).first().copied();
             let query = self.input.text().trim();
             let (message, guide) = if b.query.is_empty() {
@@ -293,7 +257,7 @@ impl Search {
             return;
         }
         let full = b.full();
-        for i in b.visible(rest.height.into()) {
+        for i in 0..b.groups.len() {
             let g = &mut b.groups[i];
             let selected = i == b.selected;
             let state = if g.height == 0 {
@@ -314,10 +278,7 @@ impl Search {
             let pane = Rect { y, height: g.height as u16 + chrome, ..area };
             targets.add(pane, Target::Pane(Pane::SearchGroup(i)));
             let title = chrome::Title {
-                name: g.section.as_ref().map_or_else(
-                    || strings::search_group(g.kind.search()).into(),
-                    |s| s.title.clone(),
-                ),
+                name: strings::search_group(g.kind.search()).into(),
                 state,
                 focused: selected && ctx.focused,
                 pane: Pane::SearchGroup(i),
