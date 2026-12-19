@@ -79,7 +79,7 @@ static NO_ROWS: std::sync::LazyLock<Rows> = std::sync::LazyLock::new(Rows::defau
 pub use crate::views::local::Request as FilterRequest;
 pub use crate::views::play::{CoverPlace, MAX_COVER_ROWS};
 pub use crate::views::playlists::{EntriesRead, Request as PlaylistsRequest};
-pub use crate::views::theme::{Accent, Canvas};
+pub use crate::views::theme::{Accent, Canvas, TerminalColors};
 
 /// What an input did: a key, a click, a paste.
 #[derive(Debug, Clone, PartialEq)]

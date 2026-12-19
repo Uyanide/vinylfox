@@ -52,6 +52,8 @@ pub enum Capability {
     CellSize(Option<(u16, u16)>),
     /// Reports supporting text sizing protocol.
     TextSizingProtocol,
+    /// Reports the default text color.
+    Foreground(u8, u8, u8),
     /// Reports a background color.
     Background(u8, u8, u8),
 }
@@ -506,6 +508,7 @@ fn interpret_parser_responses(
                 cursor_position_reports.push((x, y));
                 None
             }
+            Response::Foreground(r, g, b) => Some(Capability::Foreground(*r, *g, *b)),
             Response::Background(r, g, b) => Some(Capability::Background(*r, *g, *b)),
             Response::CellScale(s) => {
                 scale = Some(*s);

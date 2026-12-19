@@ -29,6 +29,7 @@ pub enum Response {
     /// Device pixels per cell-size unit, from iTerm2's `ReportCellSize`.
     CellScale(f64),
     CursorPositionReport(u16, u16),
+    Foreground(u8, u8, u8),
     Background(u8, u8, u8),
     Status,
 }
@@ -42,6 +43,8 @@ pub struct QueryStdioOptions {
     ///
     /// [Text Sizing Protocol] <https://sw.kovidgoyal.net/kitty/text-sizing-protocol//>
     pub text_sizing_protocol: bool,
+    /// Query the default text color (OSC 10).
+    pub terminal_foreground_color_osc: bool,
     /// Query the terminal background color. The result will be
     /// [`crate::picker::Capability::Background`], with the RGB value, in the capabilities.
     ///
@@ -139,6 +142,7 @@ impl Default for QueryStdioOptions {
         Self {
             timeout_ms: STDIN_READ_TIMEOUT_MILLIS,
             text_sizing_protocol: false,
+            terminal_foreground_color_osc: false,
             terminal_background_color_osc: false,
             blacklist_protocols: Vec::new(),
             iterm2_cell_scale: false,
@@ -156,6 +160,30 @@ impl Default for Parser {
             data: String::new(),
             sequence: ResponseParseState::Unknown,
         }
+    }
+}
+
+fn parse_color(data: &str) -> Option<Response> {
+    let (osc, rgb) = data.split_once(";rgb:")?;
+    let channel = |s: &str| {
+        // X RGB components have one to four hex digits. Keep the high byte.
+        if !(1..=4).contains(&s.len()) || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let value = u16::from_str_radix(s, 16).ok()?;
+        Some(match s.len() {
+            1 => (value * 0x11) as u8,
+            n => (value >> (4 * (n - 2))) as u8,
+        })
+    };
+    let mut parts = rgb.split('/');
+    let r = channel(parts.next()?)?;
+    let g = channel(parts.next()?)?;
+    let b = channel(parts.next()?)?;
+    match (osc, parts.next()) {
+        ("]10", None) => Some(Response::Foreground(r, g, b)),
+        ("]11", None) => Some(Response::Background(r, g, b)),
+        _ => None,
     }
 }
 
@@ -181,6 +209,14 @@ impl Parser {
         let (start, escape, end) = Parser::tmux_start_escape_end(is_tmux);
 
         let mut buf = String::with_capacity(100);
+        // tmux consumes outer color replies. Query the pane before passthrough
+        // so both colors arrive before the status report ends the read.
+        if options.terminal_foreground_color_osc {
+            buf.push_str("\x1b]10;?\x07");
+        }
+        if options.terminal_background_color_osc {
+            buf.push_str("\x1b]11;?\x07");
+        }
         buf.push_str(start);
 
         if !options.blacklist_protocols.contains(&ProtocolType::Kitty) {
@@ -235,11 +271,6 @@ impl Parser {
 
         // iTerm2 proprietary, unknown response, untested so far.
         //write!(buf, "{escape}[1337n").unwrap();
-
-        if options.terminal_background_color_osc {
-            // Background color
-            write!(buf, "{escape}]11;?{BEL}").unwrap();
-        }
 
         if options.text_sizing_protocol {
             // Send CPR (Cursor Position Report) and Text Sizing Protocol commands.
@@ -358,28 +389,9 @@ impl Parser {
                             .into_iter()
                             .collect();
                     }
-                    let Some(rgb) = self.data.split("rgb:").nth(1) else {
-                        return self.restart();
-                    };
-                    let rgb = rgb.trim_matches(|c| c == '\x07' || c == '\x1b' || c == '\\');
-                    let parts: Vec<&str> = rgb.split('/').collect();
-                    if parts.len() != 3 {
-                        return self.restart();
-                    }
-                    let (Some(r), Some(g), Some(b)) = (
-                        u16::from_str_radix(parts[0], 16).ok(),
-                        u16::from_str_radix(parts[1], 16).ok(),
-                        u16::from_str_radix(parts[2], 16).ok(),
-                    ) else {
-                        return self.restart();
-                    };
+                    let color = parse_color(self.data.trim_end_matches(['\x07', '\x1b', '\\']));
                     self.restart();
-                    // Scale from 16-bit to 8-bit
-                    return vec![Response::Background(
-                        (r >> 8) as u8,
-                        (g >> 8) as u8,
-                        (b >> 8) as u8,
-                    )];
+                    return color.into_iter().collect();
                 }
             }
             ResponseParseState::KittyResponse => match next {

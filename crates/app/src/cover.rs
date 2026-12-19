@@ -457,7 +457,10 @@ mod tests {
     fn capabilities(kind: ProtocolType, colors: ColorDepth) -> Capabilities {
         let mut picker = Picker::halfblocks();
         picker.set_protocol_type(kind);
-        Capabilities { picker, canvas: ui::Canvas::resolve(config::Background::Auto, None, colors) }
+        Capabilities {
+            picker,
+            canvas: ui::Canvas::resolve(config::Background::Auto, Default::default(), colors),
+        }
     }
 
     fn place(at: Rect) -> CoverPlace {

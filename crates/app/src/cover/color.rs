@@ -1,14 +1,7 @@
 //! sRGB, Oklab and WCAG contrast, and the terminal's 256-color palette.
 
-pub use ui::colors::{PALETTE_START, nearest_srgb, palette};
-
-// WCAG 2.2 relative luminance and contrast ratio.
-const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
-const FLARE: f64 = 0.05;
-const SRGB_KNEE: f64 = 0.04045;
-const SRGB_SLOPE: f64 = 12.92;
-const SRGB_OFFSET: f64 = 0.055;
-const GAMMA: f64 = 2.4;
+use ui::colors::linear;
+pub use ui::colors::{PALETTE_START, contrast, luminance, nearest_srgb, palette, srgb};
 
 // Bjorn Ottosson, https://bottosson.github.io/posts/oklab/
 type Matrix = [[f64; 3]; 3];
@@ -37,29 +30,6 @@ fn dot([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> f64 {
     a * x + b * y + c * z
 }
 
-fn linear(rgb: [u8; 3]) -> [f64; 3] {
-    rgb.map(|byte| {
-        let c = f64::from(byte) / 255.0;
-        if c <= SRGB_KNEE {
-            c / SRGB_SLOPE
-        } else {
-            ((c + SRGB_OFFSET) / (1.0 + SRGB_OFFSET)).powf(GAMMA)
-        }
-    })
-}
-
-/// Encodes linear light; channels outside 0-1 saturate.
-pub fn srgb(rgb: [f64; 3]) -> [u8; 3] {
-    rgb.map(|c| {
-        let c = if c <= SRGB_KNEE / SRGB_SLOPE {
-            c * SRGB_SLOPE
-        } else {
-            (1.0 + SRGB_OFFSET) * c.powf(1.0 / GAMMA) - SRGB_OFFSET
-        };
-        (c * 255.0).round() as u8
-    })
-}
-
 pub fn oklab(rgb: [u8; 3]) -> [f64; 3] {
     let rgb = linear(rgb);
     let root = RGB_TO_LMS.map(|row| dot(row, rgb).cbrt());
@@ -72,19 +42,10 @@ pub fn linear_from_oklab(lab: [f64; 3]) -> [f64; 3] {
     LMS_TO_RGB.map(|row| dot(row, lms))
 }
 
-pub fn luminance(rgb: [u8; 3]) -> f64 {
-    dot(LUMA, linear(rgb))
-}
-
 /// White text reads better on it than black.
 pub fn dark(background: [u8; 3]) -> bool {
     let bg = luminance(background);
     contrast(1.0, bg) > contrast(0.0, bg)
-}
-
-/// WCAG contrast ratio of two relative luminances.
-pub fn contrast(a: f64, b: f64) -> f64 {
-    (a.max(b) + FLARE) / (a.min(b) + FLARE)
 }
 
 /// The palette entry nearest `rgb` in Oklab among those `accept` lets through.

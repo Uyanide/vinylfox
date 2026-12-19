@@ -1,5 +1,5 @@
 use std::env;
-use std::io::{self, Write};
+use std::io;
 use std::time::{Duration, Instant};
 
 use config::{Colors, Graphics, TerminalConfig};
@@ -7,11 +7,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crossterm::terminal::{Clear, ClearType};
 use ratatui_image::picker::cap_parser::QueryStdioOptions;
 use ratatui_image::picker::{Capability, Picker, ProtocolType};
-use ui::Canvas;
+use ui::{Canvas, TerminalColors};
 
 const PROBE_TIMEOUT_MS: i32 = 1000;
 const LATE_REPLY_WINDOW: Duration = Duration::from_secs(1);
-const QUERY_BACKGROUND: &[u8] = b"\x1b]11;?\x07";
 
 pub use ui::colors::ColorDepth;
 
@@ -24,16 +23,6 @@ pub struct Capabilities {
 pub fn run(config: &TerminalConfig) -> Capabilities {
     let program = env::var("TERM_PROGRAM").ok();
     let term = env::var("TERM").ok();
-    // tmux consumes outer OSC 11 replies. Ask the pane before the wrapped queries
-    // so the picker reads its reply in the same round trip, before DSR.
-    let tmux = program.as_deref() == Some("tmux")
-        || term.as_deref().is_some_and(|s| s.starts_with("tmux"));
-    if tmux {
-        let mut out = io::stdout().lock();
-        if let Err(err) = out.write_all(QUERY_BACKGROUND).and_then(|_| out.flush()) {
-            tracing::warn!("terminal background query failed: {err}");
-        }
-    }
     // The kitty shared memory probe stays off: the cover splits the in-band transfer from the
     // placeholder cells, and a shared memory transfer has no such prefix to split.
     let iterm2 = is_iterm2(
@@ -44,7 +33,8 @@ pub fn run(config: &TerminalConfig) -> Capabilities {
     // iTerm2 answers the kitty query but can delay image display by seconds.
     let options = QueryStdioOptions {
         timeout_ms: PROBE_TIMEOUT_MS,
-        terminal_background_color_osc: !tmux,
+        terminal_foreground_color_osc: true,
+        terminal_background_color_osc: true,
         blacklist_protocols: if iterm2 { vec![ProtocolType::Kitty] } else { Vec::new() },
         iterm2_cell_scale: iterm2,
         ..Default::default()
@@ -61,10 +51,7 @@ pub fn run(config: &TerminalConfig) -> Capabilities {
         tracing::warn!("cannot clear the probe's output: {err}");
     }
     let detected = picker.protocol_type();
-    let background = picker.capabilities().iter().find_map(|cap| match cap {
-        Capability::Background(r, g, b) => Some([*r, *g, *b]),
-        _ => None,
-    });
+    let reported = terminal_colors(picker.capabilities());
     let fallback =
         !picker.capabilities().iter().any(|cap| matches!(cap, Capability::CellSize(Some(_))));
     let colors = color_depth(
@@ -72,22 +59,35 @@ pub fn run(config: &TerminalConfig) -> Capabilities {
         env::var_os("WT_SESSION").is_some(),
         term.as_deref(),
     );
-    let result = resolve(config, picker, background, colors);
+    let result = resolve(config, picker, reported, colors);
     let cell = result.picker.font_size();
     tracing::info!(
         ?elapsed, tmux = result.picker.tmux_detected(), fallback,
         ?detected, graphics = ?result.picker.protocol_type(),
         cell = %format_args!("{}x{}", cell.width, cell.height),
-        osc11 = ?background, background = ?result.canvas.rgb(), colors = ?result.canvas.depth(),
+        osc10 = ?reported.foreground, osc11 = ?reported.background,
+        background = ?result.canvas.rgb(), colors = ?result.canvas.depth(),
         "terminal probe"
     );
     result
 }
 
+fn terminal_colors(caps: &[Capability]) -> TerminalColors {
+    let mut colors = TerminalColors::default();
+    for cap in caps {
+        match *cap {
+            Capability::Foreground(r, g, b) => colors.foreground = Some([r, g, b]),
+            Capability::Background(r, g, b) => colors.background = Some([r, g, b]),
+            _ => {}
+        }
+    }
+    colors
+}
+
 fn resolve(
     config: &TerminalConfig,
     mut picker: Picker,
-    rgb: Option<[u8; 3]>,
+    reported: TerminalColors,
     colors: ColorDepth,
 ) -> Capabilities {
     let detected = picker.protocol_type();
@@ -108,7 +108,7 @@ fn resolve(
         Colors::Indexed => ColorDepth::Indexed,
         Colors::Ansi => ColorDepth::Ansi,
     };
-    let canvas = Canvas::resolve(config.background, rgb, colors);
+    let canvas = Canvas::resolve(config.background, reported, colors);
     if protocol == ProtocolType::Halfblocks {
         // Halfblocks discard alpha after filtering the padding into edge pixels.
         let [r, g, b] = canvas.rgb();
@@ -137,13 +137,18 @@ fn is_iterm2(program: Option<&str>, terminal: Option<&str>, session: Option<&str
 pub struct LateReplies {
     until: Option<Instant>,
     inside: bool,
+    filter_kitty: bool,
 }
 
 impl LateReplies {
-    pub fn new(caps: &Capabilities) -> Self {
-        let until =
-            caps.picker.capabilities().is_empty().then(|| Instant::now() + LATE_REPLY_WINDOW);
-        Self { until, inside: false }
+    pub fn new(caps: &[Capability]) -> Self {
+        let colors = terminal_colors(caps);
+        let missing = colors.foreground.is_none() || colors.background.is_none();
+        Self {
+            until: missing.then(|| Instant::now() + LATE_REPLY_WINDOW),
+            inside: false,
+            filter_kitty: caps.is_empty(),
+        }
     }
 
     pub fn consumes(&mut self, key: KeyEvent) -> bool {
@@ -154,7 +159,8 @@ impl LateReplies {
         }
         use KeyCode::Char;
         match (key.modifiers, key.code) {
-            (KeyModifiers::ALT, Char('_' | ']')) => self.inside = true,
+            (KeyModifiers::ALT, Char('_')) if self.filter_kitty => self.inside = true,
+            (KeyModifiers::ALT, Char(']')) => self.inside = true,
             (KeyModifiers::ALT, Char('\\')) | (KeyModifiers::CONTROL, Char('g')) if self.inside => {
                 self.inside = false;
                 return true;
@@ -188,9 +194,28 @@ mod tests {
     }
 
     #[test]
+    fn colors_are_identified_by_osc_even_out_of_order() {
+        use ratatui_image::picker::cap_parser::{Parser, Response};
+
+        let mut parser = Parser::new();
+        let caps: Vec<_> = "\x1b]11;rgb:1212/3434/5656\x1b\\\x1b]4;1;rgb:ff/00/00\x07\
+             \x1b]10;rgb:4c/4f/69\x07\x1b[0n"
+            .chars()
+            .flat_map(|ch| parser.push(ch))
+            .collect();
+        assert_eq!(
+            caps,
+            vec![
+                Response::Background(0x12, 0x34, 0x56),
+                Response::Foreground(0x4c, 0x4f, 0x69),
+                Response::Status,
+            ]
+        );
+    }
+
+    #[test]
     fn late_strings_end_before_the_next_real_key() {
-        let mut replies =
-            LateReplies { until: Some(Instant::now() + LATE_REPLY_WINDOW), inside: false };
+        let mut replies = LateReplies::new(&[]);
         let key = |c, modifiers| KeyEvent::new(KeyCode::Char(c), modifiers);
         let quit = key('q', KeyModifiers::NONE);
         for (start, end) in
@@ -204,6 +229,21 @@ mod tests {
     }
 
     #[test]
+    fn a_late_color_is_filtered_even_when_the_other_arrived() {
+        let fg = Capability::Foreground(1, 2, 3);
+        let bg = Capability::Background(4, 5, 6);
+        let alt = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
+        for cap in [&fg, &bg] {
+            let mut replies = LateReplies::new(std::slice::from_ref(cap));
+            assert!(!replies.consumes(alt('_')));
+            assert!(replies.consumes(alt(']')));
+            assert!(replies.consumes(alt('\\')));
+            assert!(!replies.consumes(alt('a')));
+        }
+        assert!(!LateReplies::new(&[fg, bg]).consumes(alt(']')));
+    }
+
+    #[test]
     fn halfblocks_blend_partial_rows_into_the_resolved_background() {
         use ratatui::{buffer::Buffer, layout::Rect, style::Color, widgets::Widget};
         use ratatui_image::{Image, Resize};
@@ -211,7 +251,7 @@ mod tests {
         let caps = resolve(
             &TerminalConfig::default(),
             Picker::halfblocks(),
-            Some([u8::MAX; 3]),
+            TerminalColors { background: Some([u8::MAX; 3]), ..Default::default() },
             ColorDepth::Truecolor,
         );
         // Three columns of square art leave the lower half of the second row empty.
@@ -229,7 +269,8 @@ mod tests {
     fn overrides_are_independent_and_survive_a_missing_reply() {
         let rgb = [21, 33, 54];
         let config = TerminalConfig { graphics: Graphics::Kitty, ..Default::default() };
-        let result = resolve(&config, Picker::halfblocks(), Some(rgb), ColorDepth::Indexed);
+        let reported = TerminalColors { background: Some(rgb), ..Default::default() };
+        let result = resolve(&config, Picker::halfblocks(), reported, ColorDepth::Indexed);
         assert_eq!(result.picker.protocol_type(), ProtocolType::Kitty);
         assert_eq!(result.canvas.rgb(), rgb);
         assert_eq!(result.canvas.depth(), ColorDepth::Indexed);
@@ -239,9 +280,12 @@ mod tests {
             colors: Colors::Ansi,
             ..Default::default()
         };
-        let result = resolve(&config, result.picker, None, ColorDepth::Truecolor);
+        let result = resolve(&config, result.picker, Default::default(), ColorDepth::Truecolor);
         assert_eq!(result.picker.protocol_type(), ProtocolType::Kitty);
-        assert_eq!(result.canvas, Canvas::resolve(Background::Light, None, ColorDepth::Ansi));
+        assert_eq!(
+            result.canvas,
+            Canvas::resolve(Background::Light, Default::default(), ColorDepth::Ansi)
+        );
         assert_eq!(result.canvas.depth(), ColorDepth::Ansi);
     }
 }

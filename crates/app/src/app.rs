@@ -98,7 +98,7 @@ pub fn run(
         input = Some(event::spawn_input(
             tx.clone(),
             Arc::clone(&stop),
-            terminal::probe::LateReplies::new(&capabilities),
+            terminal::probe::LateReplies::new(capabilities.picker.capabilities()),
         )?);
         let mut ui = Ui::new(
             &config,

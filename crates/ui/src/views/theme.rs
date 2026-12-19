@@ -7,7 +7,7 @@ use ratatui::style::{Color, Modifier, Style};
 
 use config::Background;
 
-use crate::colors::{self, ColorDepth, PALETTE_START};
+use crate::colors::{self, ColorDepth, PALETTE_START, contrast, linear, luminance, srgb};
 
 /// Cells between a box's border and its content.
 pub const CONTENT_INSET: u16 = 2;
@@ -41,9 +41,21 @@ const ATTENTION: Color = Color::Yellow;
 const DARK_CANVAS: [u8; 3] = [0x1c; 3];
 const LIGHT_CANVAS: [u8; 3] = [0xe4; 3];
 
-/// Header bands on the two fixed canvases, also on the 256-color gray ramp.
-const DARK_HEADER: [u8; 3] = [0x3a; 3];
-const LIGHT_HEADER: [u8; 3] = [0xc6; 3];
+/// Detail ink stands off the background by the text's contrast to this power, so a pair with
+/// more contrast keeps detail further from text.
+const DETAIL_POWER: f64 = 2.0 / 3.0;
+/// The least contrast detail ink keeps. Below the text's, as detail keeps its distance from text
+/// before it keeps the contrast body text needs.
+const DETAIL_FLOOR: f64 = 3.0;
+/// The header band's contrast against the page, enough to read as a band.
+const BAND_STEP: f64 = 1.25;
+/// The least contrast column names keep on the band, as for body text (WCAG AA).
+const HEADER_FLOOR: f64 = 4.5;
+/// Halvings when searching the mix that reaches a contrast; finer than a byte step.
+const MIX_STEPS: u32 = 24;
+/// Points tried on the way toward the foreground when fitting a color into 256 colors; finer
+/// than the cube's and gray ramp's steps.
+const PATH_STEPS: u8 = 32;
 
 /// Light levels the visualizer's glow tells apart.
 const GLOW_LEVELS: usize = 256;
@@ -65,7 +77,9 @@ const GLOW_LIFT_POWER: i32 = 4;
 pub struct Theme {
     accent: Color,
     text: Color,
+    detail: Style,
     header: Style,
+    header_divider: Style,
 }
 
 /// An accent taken from outside the palette index the config names.
@@ -90,7 +104,13 @@ impl Theme {
             Some(Accent::Indexed(index)) => Color::Indexed(index),
             None => Color::Indexed(ui.accent(dark)),
         };
-        Self { accent, text: canvas.text, header: canvas.header }
+        Self {
+            accent,
+            text: canvas.text,
+            detail: canvas.detail,
+            header: canvas.header,
+            header_divider: canvas.header_divider,
+        }
     }
 
     #[cfg(test)]
@@ -122,7 +142,7 @@ impl Theme {
 
     /// What backs up the text next to it.
     pub fn detail(self) -> Style {
-        Style::new().fg(self.text).add_modifier(Modifier::DIM)
+        self.detail
     }
 
     /// What may need the user: the signs around a track row's mark, the border of a notice
@@ -183,7 +203,7 @@ impl Theme {
 
     /// The line between two column names, on the header band.
     pub fn header_divider(self) -> Style {
-        self.table_header().add_modifier(Modifier::DIM)
+        self.header_divider
     }
 
     /// Borders of a window drawn over the page: overlays, notices.
@@ -240,6 +260,13 @@ impl Theme {
     }
 }
 
+/// The default colors the terminal reported.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TerminalColors {
+    pub foreground: Option<[u8; 3]>,
+    pub background: Option<[u8; 3]>,
+}
+
 /// The terminal's base colors, shared by text, artwork and the visualizer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Canvas {
@@ -248,48 +275,97 @@ pub struct Canvas {
     rgb: [u8; 3],
     fill: Color,
     text: Color,
+    detail: Style,
     header: Style,
+    header_divider: Style,
 }
 
 impl Default for Canvas {
     fn default() -> Self {
-        Self::resolve(Background::Auto, None, ColorDepth::Truecolor)
+        Self::resolve(Background::Auto, TerminalColors::default(), ColorDepth::Truecolor)
     }
 }
 
 impl Canvas {
-    pub fn resolve(background: Background, reported: Option<[u8; 3]>, depth: ColorDepth) -> Self {
+    pub fn resolve(background: Background, reported: TerminalColors, depth: ColorDepth) -> Self {
+        let TerminalColors { foreground, background: reported } = reported;
         let inherit =
             background == Background::Auto && (reported.is_some() || depth == ColorDepth::Ansi);
         let light = background == Background::Light;
-        let (base, ink, band) = if light {
-            (LIGHT_CANVAS, DARK_CANVAS, LIGHT_HEADER)
-        } else {
-            (DARK_CANVAS, LIGHT_CANVAS, DARK_HEADER)
-        };
+        let (base, ink) =
+            if light { (LIGHT_CANVAS, DARK_CANVAS) } else { (DARK_CANVAS, LIGHT_CANVAS) };
         let mut rgb = if inherit { reported.unwrap_or(base) } else { base };
         if depth == ColorDepth::Truecolor {
             rgb = apart(reported, rgb);
         }
-        let (fill, text, header) = if inherit {
+        // A color derived on the way from the background to `fg`, painted where it passes
+        // `accept` as shown.
+        //
+        // In 256 colors the nearest entry of a point further on toward `fg` may pass instead.
+        //
+        // Candidates stay near that path: the nearest passing entry overall can lie off the
+        // hue, or on the far side of the background.
+        let paint = |value: [u8; 3], fg: [u8; 3], accept: &dyn Fn([u8; 3]) -> bool| match depth {
+            ColorDepth::Truecolor => accept(value).then_some(color(value)),
+            ColorDepth::Indexed => (0..=PATH_STEPS)
+                .map(|step| {
+                    colors::nearest_srgb(mix(value, fg, f64::from(step) / f64::from(PATH_STEPS)))
+                })
+                .find(|&index| accept(colors::palette(index)))
+                .map(Color::Indexed),
+            ColorDepth::Ansi => None,
+        };
+        let (fill, text) = if inherit {
             // Only truecolor needs an opaque surface for the glow. Quantizing the terminal's
             // background can lose contrast against both its foreground and the fitted accent.
             let fill = if depth == ColorDepth::Truecolor { color(rgb) } else { Color::Reset };
-            (fill, Color::Reset, Style::new().fg(Color::Reset).bg(STRUCTURE))
+            (fill, Color::Reset)
         } else if depth == ColorDepth::Ansi {
-            let (fill, text) =
-                if light { (Color::White, Color::Black) } else { (Color::Black, Color::White) };
-            (fill, text, Style::new().fg(text).add_modifier(Modifier::REVERSED))
+            if light { (Color::White, Color::Black) } else { (Color::Black, Color::White) }
         } else {
-            let paint = |value| match depth {
+            let exact = |value| match depth {
                 ColorDepth::Truecolor => color(value),
                 _ => Color::Indexed(colors::nearest_srgb(value)),
             };
-            let text = paint(ink);
-            let band = if depth == ColorDepth::Truecolor { apart(reported, band) } else { band };
-            (paint(rgb), text, Style::new().fg(text).bg(paint(band)))
+            (exact(rgb), exact(ink))
         };
-        Self { reported, depth, rgb, fill, text, header }
+        // The pair text is read in, where both are known.
+        let pair = if inherit { foreground.map(|fg| (fg, rgb)) } else { Some((ink, rgb)) };
+        let detail = pair.and_then(|(fg, bg)| {
+            let text = ratio(fg, bg);
+            let target = text.powf(DETAIL_POWER).max(DETAIL_FLOOR);
+            // Halfway to the text, so palette rounding cannot land detail on it.
+            let ceiling = (target * text).sqrt();
+            (text > target).then(|| between(bg, fg, target)).and_then(|value| {
+                paint(value, fg, &|c| (DETAIL_FLOOR..=ceiling).contains(&ratio(c, bg)))
+            })
+        });
+        let band = pair.and_then(|(fg, bg)| {
+            let value = between(bg, fg, BAND_STEP);
+            let value = if depth == ColorDepth::Truecolor { apart(reported, value) } else { value };
+            paint(value, fg, &|c| ratio(c, bg) >= BAND_STEP && ratio(fg, c) >= HEADER_FLOOR)
+        });
+        // Without known colors faint stands in, though some terminals fade it past reading.
+        let detail = match detail {
+            Some(ink) => Style::new().fg(ink),
+            None => Style::new().fg(text).add_modifier(Modifier::DIM),
+        };
+        let (header, header_divider) = match band {
+            Some(band) => {
+                let header = Style::new().fg(text).bg(band);
+                (header, detail.bg(band))
+            }
+            // The theme owns both ANSI colors of a forced canvas, so their reversal is a band.
+            None if !inherit && depth == ColorDepth::Ansi => {
+                let header = Style::new().fg(text).add_modifier(Modifier::REVERSED);
+                (header, header.add_modifier(Modifier::DIM))
+            }
+            None => {
+                let header = Style::new().fg(text).add_modifier(Modifier::UNDERLINED);
+                (header.add_modifier(Modifier::BOLD), header)
+            }
+        };
+        Self { reported, depth, rgb, fill, text, detail, header, header_divider }
     }
 
     /// The displayed background for color calculations. In 16 colors the theme owns the
@@ -305,6 +381,27 @@ impl Canvas {
 
 fn color([r, g, b]: [u8; 3]) -> Color {
     Color::Rgb(r, g, b)
+}
+
+fn ratio(a: [u8; 3], b: [u8; 3]) -> f64 {
+    contrast(luminance(a), luminance(b))
+}
+
+/// The color on the way from `bg` to `fg` in linear light nearest `bg` that stands `target` off
+/// it, or `fg` where the pair has less contrast.
+fn between(bg: [u8; 3], fg: [u8; 3], target: f64) -> [u8; 3] {
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..MIX_STEPS {
+        let share = (low + high) / 2.0;
+        if ratio(mix(bg, fg, share), bg) >= target { high = share } else { low = share }
+    }
+    mix(bg, fg, high)
+}
+
+/// The color `share` of the way from `from` to `to` in linear light.
+fn mix(from: [u8; 3], to: [u8; 3], share: f64) -> [u8; 3] {
+    let (from, to) = (linear(from), linear(to));
+    srgb(std::array::from_fn(|i| from[i] + (to[i] - from[i]) * share))
 }
 
 /// `rgb`, one step off where it is the reported background.
@@ -368,11 +465,26 @@ impl Glow {
     }
 }
 
+#[cfg(test)]
+fn reported(background: Option<[u8; 3]>, foreground: Option<[u8; 3]>) -> TerminalColors {
+    TerminalColors { foreground, background }
+}
+
+#[cfg(test)]
+fn shown(color: Color) -> [u8; 3] {
+    match color {
+        Color::Rgb(r, g, b) => [r, g, b],
+        Color::Indexed(i) => colors::palette(i),
+        _ => panic!("no known RGB in {color:?}"),
+    }
+}
+
 #[test]
 fn the_filled_background_is_the_glow_without_light_apart_from_the_reported() {
     use ratatui::layout::Rect;
-    let reported = [29, 31, 33];
-    let canvas = Canvas::resolve(Background::Auto, Some(reported), ColorDepth::Truecolor);
+    let rgb = [29, 31, 33];
+    let canvas =
+        Canvas::resolve(Background::Auto, reported(Some(rgb), None), ColorDepth::Truecolor);
     let mut buf = Buffer::empty(Rect::new(0, 0, 2, 1));
     buf[(1, 0)].set_bg(Color::Blue);
     fill_background(&mut buf, canvas);
@@ -388,46 +500,78 @@ fn the_filled_background_is_the_glow_without_light_apart_from_the_reported() {
 #[test]
 fn palette_terminals_keep_the_reported_background_and_foreground_together() {
     // #123456 rounds to #005f5f in the cube, spoiling the contrast of a blue cover accent.
-    let reported = [18, 52, 86];
+    let rgb = [18, 52, 86];
     for depth in [ColorDepth::Indexed, ColorDepth::Ansi] {
-        let canvas = Canvas::resolve(Background::Auto, Some(reported), depth);
-        assert_eq!(canvas.rgb(), reported);
+        let canvas = Canvas::resolve(Background::Auto, reported(Some(rgb), None), depth);
+        assert_eq!(canvas.rgb(), rgb);
         assert_eq!((canvas.fill, canvas.text), (Color::Reset, Color::Reset));
     }
-    let ansi = Canvas::resolve(Background::Auto, None, ColorDepth::Ansi);
+    let ansi = Canvas::resolve(Background::Auto, reported(None, None), ColorDepth::Ansi);
     assert_eq!((ansi.fill, ansi.text), (Color::Reset, Color::Reset));
 }
 
 #[test]
+fn detail_and_header_keep_their_contrast_across_terminal_themes() {
+    // Default colors of light and dark themes. The last has 4.52:1: no room for a band, and in
+    // 256 colors no entry near the way to its foreground fits detail.
+    let tight = [0x37, 0x60, 0xbf];
+    let themes = [
+        ([0x4c, 0x4f, 0x69], [0xef, 0xf1, 0xf5]),
+        ([0x50, 0x4e, 0x55], [0xfc, 0xfc, 0xfc]),
+        ([0xff, 0xff, 0xff], [0x1c, 0x1c, 0x1f]),
+        ([0xc0, 0xca, 0xf5], [0x1a, 0x1b, 0x26]),
+        (tight, [0xe1, 0xe2, 0xe7]),
+    ];
+    for (fg, bg) in themes {
+        for depth in [ColorDepth::Truecolor, ColorDepth::Indexed] {
+            let canvas = Canvas::resolve(Background::Auto, reported(Some(bg), Some(fg)), depth);
+            let theme = Theme::for_frame(&Default::default(), None, true, canvas);
+            let bg = canvas.rgb();
+            if fg == tight && depth == ColorDepth::Indexed {
+                assert!(theme.detail().add_modifier.contains(Modifier::DIM));
+            } else {
+                let detail = ratio(shown(theme.detail().fg.unwrap()), bg);
+                assert!((DETAIL_FLOOR..ratio(fg, bg)).contains(&detail), "{fg:?} {depth:?}");
+            }
+            match theme.table_header().bg {
+                Some(band) => {
+                    assert!(ratio(fg, shown(band)) >= HEADER_FLOOR, "{fg:?} {depth:?}");
+                    assert!(ratio(shown(band), bg) >= BAND_STEP, "{fg:?} {depth:?}");
+                }
+                None => assert!(theme.table_header().add_modifier.contains(Modifier::UNDERLINED)),
+            }
+        }
+    }
+    // Without the foreground nothing can be fitted.
+    let canvas =
+        Canvas::resolve(Background::Auto, reported(Some([0; 3]), None), ColorDepth::Truecolor);
+    assert!(canvas.detail.add_modifier.contains(Modifier::DIM));
+}
+
+#[test]
 fn fixed_canvases_pair_text_and_headers_even_on_the_opposite_terminal_theme() {
-    for (mode, reported, base, ink, band) in [
-        (Background::Auto, None, DARK_CANVAS, LIGHT_CANVAS, DARK_HEADER),
-        (Background::Dark, Some(LIGHT_CANVAS), DARK_CANVAS, LIGHT_CANVAS, DARK_HEADER),
-        (Background::Light, Some(DARK_CANVAS), LIGHT_CANVAS, DARK_CANVAS, LIGHT_HEADER),
+    for (mode, terminal, base, ink) in [
+        (Background::Auto, None, DARK_CANVAS, LIGHT_CANVAS),
+        (Background::Dark, Some(LIGHT_CANVAS), DARK_CANVAS, LIGHT_CANVAS),
+        (Background::Light, Some(DARK_CANVAS), LIGHT_CANVAS, DARK_CANVAS),
     ] {
         for depth in [ColorDepth::Truecolor, ColorDepth::Indexed] {
-            let canvas = Canvas::resolve(mode, reported, depth);
+            let canvas = Canvas::resolve(mode, reported(terminal, terminal), depth);
             let theme = Theme::for_frame(&Default::default(), None, base == DARK_CANVAS, canvas);
-            let rgb = |c| match c {
-                Color::Rgb(r, g, b) if depth == ColorDepth::Truecolor => [r, g, b],
-                Color::Indexed(i) if depth == ColorDepth::Indexed => colors::palette(i),
-                _ => panic!("unexpected {c:?} at {depth:?}"),
-            };
-            assert_eq!(rgb(canvas.fill), base);
+            assert_eq!(shown(canvas.fill), base);
             assert_eq!(canvas.rgb(), base);
-            for style in
-                [theme.text(), theme.detail(), theme.hover(), theme.cursor(), theme.table_header()]
-            {
-                assert_eq!(rgb(style.fg.unwrap()), ink);
+            for style in [theme.text(), theme.hover(), theme.cursor(), theme.table_header()] {
+                assert_eq!(shown(style.fg.unwrap()), ink);
             }
-            assert_eq!(rgb(theme.table_header().bg.unwrap()), band);
+            assert!(ratio(shown(theme.detail().fg.unwrap()), base) < ratio(ink, base));
+            assert!(theme.table_header().bg.is_some());
         }
     }
     for (mode, fill, text) in [
         (Background::Light, Color::White, Color::Black),
         (Background::Dark, Color::Black, Color::White),
     ] {
-        let canvas = Canvas::resolve(mode, None, ColorDepth::Ansi);
+        let canvas = Canvas::resolve(mode, reported(None, None), ColorDepth::Ansi);
         assert_eq!((canvas.fill, canvas.text), (fill, text));
         assert!(canvas.header.add_modifier.contains(Modifier::REVERSED));
     }
