@@ -104,39 +104,49 @@ pub fn draw(
         placeholder(frame, area, s::INTERLUDE, theme, align);
     }
     let mut paint = |line, y| frame.render_widget(line, Rect::new(area.x, y, area.width, 1));
-    let mut y = middle;
-    for group in groups[..current.unwrap_or(0)].iter().rev().filter(|g| !g.lines.is_empty()) {
-        if y <= area.y + SPACING {
-            break;
-        }
-        y -= SPACING;
-        for line in
-            rows(group, area.width, theme.text(), theme, translation, align).into_iter().rev()
-        {
-            if y == area.y {
-                break;
-            }
-            y -= 1;
-            paint(line, y);
-        }
-    }
+    let mut top = middle;
     let mut y = if gap { middle + 1 + SPACING } else { middle };
-    for (i, group) in groups.iter().enumerate().skip(current.unwrap_or(0)) {
+    'below: for (i, group) in groups.iter().enumerate().skip(current.unwrap_or(0)) {
         if y >= area.bottom() {
-            return;
+            break;
         }
         if group.lines.is_empty() {
             continue;
         }
-        let style = if Some(i) == current { theme.current() } else { theme.text() };
-        for line in rows(group, area.width, style, theme, translation, align) {
+        let active = Some(i) == current;
+        let style = if active { theme.current() } else { theme.text() };
+        let lines = rows(group, area.width, style, theme, translation, align);
+        if active {
+            // Keep the first line steady until the group needs the space above it.
+            let height = u16::try_from(lines.len()).unwrap_or(u16::MAX).min(area.height);
+            top = middle.min(area.bottom() - height);
+            y = top;
+        }
+        for line in lines {
             if y >= area.bottom() {
-                return;
+                break 'below;
             }
             paint(line, y);
             y += 1;
         }
         y += SPACING;
+    }
+
+    // A preview can end mid-phrase, but a trailing translation alone loses its context.
+    let mut y = top;
+    for group in groups[..current.unwrap_or(0)].iter().rev().filter(|g| !g.lines.is_empty()) {
+        if y <= area.y + SPACING {
+            break;
+        }
+        y -= SPACING;
+        let lines = rows(group, area.width, theme.text(), theme, translation, align);
+        if lines.len() > usize::from(y - area.y) {
+            break;
+        }
+        for line in lines.into_iter().rev() {
+            y -= 1;
+            paint(line, y);
+        }
     }
 }
 
@@ -145,16 +155,26 @@ mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
     #[test]
-    fn one_gap_between_phrases_with_or_without_translation() {
+    fn lyric_rows_around_the_current_phrase() {
         let t = lyrics::parse("[0:01]a\n[0:02]b\n[0:03]c", Some("[0:02]B")).unwrap();
-        let mut term = Terminal::new(TestBackend::new(1, 9)).unwrap();
-        for (show, expected) in [(true, "  a bB c "), (false, "  a b c  ")] {
+        let long = lyrics::parse("[0:01]abc", Some("[0:01]D")).unwrap();
+        for (timeline, current, show, expected) in [
+            (&t, 1, true, "  a bB c "),
+            (&t, 1, false, "  a b c  "),
+            (&t, 2, true, "  c  "),
+            (&t, 2, true, "bB c   "),
+            (&t, 0, true, "  a b"),
+            (&long, 0, true, " abcD"),
+            (&long, 0, true, "abc"),
+        ] {
+            let height = u16::try_from(expected.len()).unwrap();
+            let mut term = Terminal::new(TestBackend::new(1, height)).unwrap();
             let frame = term
                 .draw(|f| {
                     draw(
                         f,
                         Some(f.area()),
-                        Some((&t, Some(1))),
+                        Some((timeline, Some(current))),
                         Theme::new(5),
                         show,
                         Alignment::Center,
