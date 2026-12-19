@@ -223,7 +223,7 @@ impl Ui {
             providers: providers.clone(),
             discover: search::Search::discover(providers),
             search: search::Search::new(providers),
-            playlists: PlaylistsPage::new(),
+            playlists: PlaylistsPage::with_providers(providers),
             queued: None,
             lyric_services: None,
             local: LocalPage::default(),

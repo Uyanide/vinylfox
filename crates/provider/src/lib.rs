@@ -168,6 +168,7 @@ pub enum SearchKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Collection {
+    Custom(String),
     Album(String),
     ArtistHotTracks(String),
     Playlist(String),

@@ -11,6 +11,9 @@ impl Ui {
         self.accounts_changed();
         let mut requests =
             self.search.requests(self.playlists.summaries(), self.page == Page::Search, now);
+        if self.page == Page::Playlists {
+            self.playlists.remote_requests(&self.providers, &mut requests);
+        }
         requests.append(&mut self.auth_requests);
         requests.extend(self.discover.requests(&[], self.page == Page::Discover, now));
         requests
@@ -25,6 +28,9 @@ impl Ui {
         }
         let error = match reply {
             Reply::Remote { destination: Destination::Browse, .. } => self.discover.received(reply),
+            Reply::Remote { destination: Destination::Library, provider, seq, result, .. } => {
+                self.playlists.received(provider, seq, result)
+            }
             Reply::Auth { result, .. } => result.err().map(|_| strings::AUTH_FAILED),
             _ => self.search.received(reply),
         };
@@ -178,6 +184,7 @@ impl Ui {
                 *epoch = current;
                 self.search.invalidate(id);
                 self.discover.invalidate(id);
+                self.playlists.invalidate(id);
                 changed = true;
             }
         }

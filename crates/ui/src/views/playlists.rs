@@ -7,6 +7,7 @@
 mod draw;
 mod edit;
 mod read;
+mod remote;
 #[cfg(test)]
 mod tests;
 
@@ -30,6 +31,8 @@ use store::refs::Total;
 
 #[derive(Debug, Default)]
 pub struct PlaylistsPage {
+    remote: Vec<remote::Group>,
+    remote_seq: u64,
     focus: Pane,
     /// Cursor over the list pane's rows, group labels and blanks included.
     list: List,
@@ -82,8 +85,14 @@ enum Row {
     Blank,
     /// Index in the summaries.
     Playlist(usize),
+    Remote(usize, usize),
 }
 
+impl Row {
+    fn selectable(self) -> bool {
+        matches!(self, Self::Playlist(_) | Self::Remote(..))
+    }
+}
 impl PlaylistsPage {
     pub fn new() -> Self {
         Self { list_stale: true, entries_stale: true, ..Self::default() }
@@ -131,6 +140,9 @@ impl PlaylistsPage {
 
     /// The counts at the bottom: the shown playlist's tracks and length.
     pub fn counts(&self) -> Option<String> {
+        if let Some(s) = self.saved() {
+            return Some(strings::list_counts(s.tracks.len(), None));
+        }
         let shown = self.current_entries()?;
         Some(strings::list_counts(shown.entries.len(), Some(shown.total)))
     }
@@ -145,6 +157,10 @@ impl PlaylistsPage {
                 self.anchor = self.selected().map(|(playlist, _)| playlist.id);
             }
             Pane::Entries => {
+                if let Some((g, i)) = self.remote_row() {
+                    self.remote[g].lists[i].cursor.select(at);
+                    return;
+                }
                 self.entries.select(at);
                 let shown = self.current_entries();
                 self.entry_anchor = shown.and_then(|shown| shown.entries.get(at)).map(|e| e.id);
@@ -154,12 +170,17 @@ impl PlaylistsPage {
 
     pub fn key(&mut self, action: Action, rows: &Rows, now: Instant) -> Done {
         let page = Done::Page;
-        let Some(playlist) = self.selected().map(|(playlist, _)| playlist.clone()) else {
-            return match action {
-                Action::CreatePlaylist => create(),
-                _ => page(Outcome::Ignored),
-            };
-        };
+        if action == Action::RefreshLibrary && self.has_remote() {
+            self.refresh();
+            return page(Outcome::Redraw);
+        }
+        if self.focus == Pane::List {
+            let list = self.rows();
+            if self.list.act(action, list.len(), |at| list[at].selectable()) {
+                self.anchor = self.selected().map(|(playlist, _)| playlist.id);
+                return page(Outcome::Redraw);
+            }
+        }
         match action {
             Action::CreatePlaylist => return create(),
             Action::PlaylistsSwitch => {
@@ -171,6 +192,17 @@ impl PlaylistsPage {
             }
             _ => {}
         }
+        if let Some((g, i)) = self.remote_row() {
+            if self.focus == Pane::Entries {
+                return self.remote_key(g, i, action, rows);
+            }
+            if action == Action::Confirm {
+                self.focus = Pane::Entries;
+                return page(Outcome::Redraw);
+            }
+            return page(Outcome::Ignored);
+        }
+        let Some((playlist, _)) = self.selected() else { return page(Outcome::Ignored) };
         let id = playlist.id;
         let list = !matches!(playlist.kind, Kind::Smart(_));
         if self.focus == Pane::List {
@@ -181,24 +213,16 @@ impl PlaylistsPage {
                     page(Outcome::Redraw)
                 }
                 Action::RenamePlaylist if !builtin => {
-                    let prompt = Prompt::new(Naming::Rename(id), name(&playlist));
+                    let prompt = Prompt::new(Naming::Rename(id), name(playlist));
                     Done::Open(Box::new(Overlay::Prompt(prompt)))
                 }
                 Action::Delete if !builtin => {
-                    let name = name(&playlist).to_owned();
+                    let name = name(playlist).to_owned();
                     let message = strings::confirm_delete(&name);
                     let command = Command::DeletePlaylist { id, name };
                     Done::Open(Box::new(Overlay::Confirm(Confirm::new(message, command))))
                 }
-                _ => {
-                    let rows = self.rows();
-                    let selectable = |at: usize| matches!(rows[at], Row::Playlist(_));
-                    if !self.list.act(action, rows.len(), selectable) {
-                        return page(Outcome::Ignored);
-                    }
-                    self.anchor = self.selected().map(|(playlist, _)| playlist.id);
-                    page(Outcome::Redraw)
-                }
+                _ => page(Outcome::Ignored),
             };
         }
         let Some(shown) = self.current_entries() else { return page(Outcome::Ignored) };
@@ -243,6 +267,13 @@ impl PlaylistsPage {
         if !smart.is_empty() {
             rows.extend([Row::Blank, Row::Group(strings::SMART_GROUP)]);
             rows.extend(smart);
+        }
+        for (g, group) in self.remote.iter().enumerate() {
+            rows.extend([Row::Blank, Row::Group(group.name)]);
+            if group.lists.is_empty() {
+                rows.push(Row::Group(group.status.message()));
+            }
+            rows.extend((0..group.lists.len()).map(|i| Row::Remote(g, i)));
         }
         rows
     }

@@ -253,6 +253,7 @@ impl Ui {
             | Action::SwitchPane
             | Action::Locate
             | Action::LeaveStation
+            | Action::RefreshLibrary
             | Action::ClearQueue
             | Action::QueueAddTo
             | Action::PlaylistsSwitch
@@ -349,6 +350,9 @@ impl Ui {
             self.local.cancel();
         }
         self.page = page;
+        if page == Page::Playlists {
+            self.playlists.refresh();
+        }
         if page == Page::Search {
             self.search.show();
         }

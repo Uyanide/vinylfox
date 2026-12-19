@@ -68,7 +68,10 @@ impl PlaylistsPage {
         }
         if let Some(entries_area) = entries_area {
             let state = if bound { strings::BOUND } else { "" };
-            let name = selected.as_ref().map(|playlist| (name(playlist), state));
+            let name = selected
+                .as_ref()
+                .map(|playlist| (name(playlist), state))
+                .or_else(|| self.saved().map(|s| (s.list.name.as_str(), "")));
             targets.add(entries_area, Target::Pane(mouse::Pane::Entries));
             let keys = (known, keymap);
             self.title_line(frame, entries_area, Pane::Entries, name, keys, theme, targets);
@@ -130,6 +133,13 @@ impl PlaylistsPage {
         let key = |action| keymap.keys(action).first().copied();
         let hint = |action, label| Hint::of(keymap, action, label);
         let mut hints = Vec::new();
+        if let Some(s) = self.saved()
+            && pane == Pane::Entries
+            && !s.tracks.is_empty()
+        {
+            hints.push(hint(Action::Confirm, strings::ROW_PLAY));
+            hints.extend(track::hints(None, keymap, Action::PushEntry, Some(Action::EntryAddTo)));
+        }
         let Some((playlist, _)) = self.selected() else { return hints.into_iter().flatten() };
         let list = !matches!(playlist.kind, Kind::Smart(_));
         // `enter` on a playlist only moves into its entries, which every two-pane view does,
@@ -173,7 +183,7 @@ impl PlaylistsPage {
 
     fn draw_list(&mut self, frame: &mut Frame, area: Rect, theme: Theme, targets: &mut Targets) {
         let rows = self.rows();
-        self.list.settle(rows.len(), |at| matches!(rows[at], Row::Playlist(_)));
+        self.list.settle(rows.len(), |at| rows[at].selectable());
         let selected = self.list.selected();
         let window = self.list.window(rows.len(), usize::from(area.height));
         let Some(summaries) = &self.summaries else { return };
@@ -184,11 +194,18 @@ impl PlaylistsPage {
                 Row::Group(label) => {
                     frame.render_widget(Line::styled(label, theme.heading()), line);
                 }
-                Row::Playlist(i) => {
+                row @ (Row::Playlist(_) | Row::Remote(..)) => {
                     // Only a playlist takes the cursor, so only it takes a click: a double
                     // click on a heading would open the playlist under the cursor.
                     targets.add(line, Target::Row(mouse::Pane::Playlists, at));
-                    let (playlist, count) = &summaries[i];
+                    let (label, count) = match row {
+                        Row::Playlist(i) => (name(&summaries[i].0), Some(summaries[i].1)),
+                        Row::Remote(g, i) => {
+                            let l = &self.remote[g].lists[i].list;
+                            (l.name.as_str(), l.count)
+                        }
+                        _ => unreachable!(),
+                    };
                     let style = match (at == selected, self.focus) {
                         (true, Pane::List) => theme.selected(),
                         // As the filter dialog's dimension the values belong to.
@@ -196,13 +213,13 @@ impl PlaylistsPage {
                         (false, _) => theme.text(),
                     };
                     frame.buffer_mut().set_style(line, style);
-                    let count = count.to_string();
+                    let count = count.map(|n| n.to_string()).unwrap_or_default();
                     let count_width = u16::try_from(count.len()).unwrap_or(u16::MAX);
                     // One cell in from the group label, and one off the right edge, so the
                     // cursor bar reaches past the text on both sides.
                     let inner = Rect { x: line.x + 1, width: line.width.saturating_sub(2), ..line };
                     let room = inner.width.saturating_sub(count_width + GAP / 2);
-                    let name = Line::from(text::fit(name(playlist), room));
+                    let name = Line::from(text::fit(label, room));
                     frame.render_widget(name, Rect { width: room, ..inner });
                     let count_style = if at == selected { style } else { theme.detail() };
                     let x = inner.right().saturating_sub(count_width);
@@ -228,6 +245,35 @@ impl PlaylistsPage {
         wanted: &mut Vec<TrackRef>,
         targets: &mut Targets,
     ) {
+        if let Some((g, i)) = self.remote_row() {
+            let s = &mut self.remote[g].lists[i];
+            if s.tracks.is_empty() {
+                chrome::empty(frame, area, s.status.message(), &[], theme, targets);
+                return;
+            }
+            table::header(frame, area, area.y, columns, theme);
+            let visible = s.cursor.window(s.tracks.len(), usize::from(area.height - 1));
+            for (y, at) in (area.y + 1..).zip(visible) {
+                let item = &s.tracks[at];
+                let snapshot = item
+                    .info
+                    .as_ref()
+                    .map(|info| TrackRow { info: info.clone(), ..Default::default() });
+                let row = snapshot.as_ref().or_else(|| known.get(&item.track));
+                if row.is_none() {
+                    wanted.push(item.track.clone());
+                }
+                targets.add(Rect { y, height: 1, ..area }, Target::Row(mouse::Pane::Entries, at));
+                let look = Look {
+                    failed: !item.playable,
+                    current: matches!(current,Current::Track(t) if t==&item.track),
+                    selected: self.focus == Pane::Entries && s.cursor.selected() == at,
+                    ..Default::default()
+                };
+                table::row(frame, area, y, columns, row, look, theme);
+            }
+            return;
+        }
         let smart = matches!(self.selected().map(|(p, _)| &p.kind), Some(Kind::Smart(_)));
         let Some(shown) = self.current_entries() else { return };
         let len = shown.entries.len();

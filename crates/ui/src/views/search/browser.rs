@@ -395,6 +395,7 @@ impl Browser {
                         let source = match list {
                             Collection::Album(_) => Source::Album { name },
                             Collection::ArtistHotTracks(_) => Source::ArtistHotTracks { name },
+                            Collection::Custom(_) => Source::Collection { name },
                             Collection::Playlist(_) => Source::RemotePlaylist { name },
                         };
                         self.sub = Some(Subpage {

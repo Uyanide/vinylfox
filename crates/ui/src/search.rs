@@ -1,4 +1,4 @@
-//! Background requests for search, discovery and sign-in.
+//! Background requests for search, discovery, account collections and sign-in.
 
 use library::search::{Hits, SearchIndex};
 use provider::{Collection, Error, Provider, SearchKind, SearchPage, SearchTrack};
@@ -30,6 +30,8 @@ pub enum Job {
     Sections(Option<String>),
     Section(String),
     BrowseTracks(Collection),
+    Library,
+    SavedTracks(Collection),
 }
 
 #[derive(Debug)]
@@ -56,12 +58,14 @@ pub enum Reply {
 pub enum Destination {
     Search,
     Browse,
+    Library,
 }
 
 #[derive(Debug)]
 pub enum Response {
     Sections(Vec<provider::Section>),
     Section(provider::SectionPage),
+    Library(Vec<provider::SavedCollection>),
     Page(SearchPage),
     Tracks(Vec<SearchTrack>),
 }
@@ -85,6 +89,7 @@ pub fn run(request: Request, runtime: &Handle, send: impl FnOnce(Reply) + Send +
             let epoch = provider.account_epoch();
             let destination = match &job {
                 Job::Page { .. } | Job::Open(_) => Destination::Search,
+                Job::Library | Job::SavedTracks(_) => Destination::Library,
                 _ => Destination::Browse,
             };
             runtime.spawn(async move {
@@ -101,11 +106,14 @@ pub fn run(request: Request, runtime: &Handle, send: impl FnOnce(Reply) + Send +
 async fn fetch(job: Job, provider: &dyn Provider) -> Result<Response, Error> {
     let missing = || Error::Other("missing capability".into());
     let browse = || provider.browse().ok_or_else(missing);
+    let library = || provider.library().ok_or_else(missing);
     let search = || provider.search().ok_or_else(missing);
     match job {
         Job::Sections(page) => browse()?.sections(page.as_deref()).await.map(Response::Sections),
         Job::Section(page) => browse()?.section(&page).await.map(Response::Section),
         Job::BrowseTracks(list) => browse()?.tracks(&list).await.map(Response::Tracks),
+        Job::Library => library()?.collections().await.map(Response::Library),
+        Job::SavedTracks(list) => library()?.tracks(&list).await.map(Response::Tracks),
         Job::Page { query, kind, offset } => {
             let page = search()?.page(&query, kind, offset, PAGE_SIZE).await?;
             let actual = page.items.kind();

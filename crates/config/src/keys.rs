@@ -122,6 +122,7 @@ table! {
         add_to_playlist: SearchAddTo ["A"],
     }
     playlists: Playlists, PlaylistsOverrides {
+        refresh: RefreshLibrary ["u"],
         switch_pane: PlaylistsSwitch ["tab"],
         create: CreatePlaylist ["n"],
         rename: RenamePlaylist ["e"],

@@ -49,6 +49,9 @@ impl Provider for Mock {
     fn auth(&self) -> Option<&dyn provider::Auth> {
         Some(self)
     }
+    fn library(&self) -> Option<&dyn provider::Library> {
+        Some(self)
+    }
     fn search(&self) -> Option<&dyn provider::Search> {
         Some(self)
     }
@@ -917,6 +920,35 @@ impl provider::Auth for Mock {
         Box::pin(async { Ok(()) })
     }
 }
+impl provider::Library for Mock {
+    fn collections(&self) -> BoxFuture<'_, Result<Vec<provider::SavedCollection>, Error>> {
+        Box::pin(async {
+            Ok(vec![
+                provider::SavedCollection {
+                    collection: Collection::Custom("drive".into()),
+                    name: "Drive".into(),
+                    count: None,
+                    liked: false,
+                },
+                provider::SavedCollection {
+                    collection: Collection::Playlist("liked".into()),
+                    name: "Liked".into(),
+                    count: Some(1),
+                    liked: true,
+                },
+            ])
+        })
+    }
+    fn tracks<'a>(
+        &'a self,
+        list: &'a Collection,
+    ) -> BoxFuture<'a, Result<Vec<SearchTrack>, Error>> {
+        Box::pin(async move {
+            assert_eq!(list, &Collection::Playlist("liked".into()));
+            Ok(vec![track(42)])
+        })
+    }
+}
 impl provider::Browse for Mock {
     fn sections<'a>(
         &'a self,
@@ -980,4 +1012,60 @@ fn discovery_pages_return_to_their_own_cursor() {
     f.key(Esc);
     f.key(Down);
     assert!(matches!(f.key(Enter), Outcome::Run(Command::Station { id, .. }) if id == "mix"));
+}
+
+#[test]
+fn account_changes_clear_personal_content_and_reject_late_replies() {
+    let mut f = Fixture::new(true);
+    f.key(Char('4'));
+    assert!(f.ui.search_requests(f.now).is_empty());
+    assert!(f.draw(120, 30).contains(strings::SIGN_IN_REQUIRED));
+    f.key(Char(','));
+    f.key(End);
+    f.key(Enter);
+    f.key(Enter);
+    let screen = f.draw(120, 30);
+    assert!(screen.contains(strings::settings::SCAN_OR_PASTE), "{screen}");
+    f.ui.paste("secret");
+    let screen = f.draw(120, 30);
+    assert!(screen.contains("Listener") && !screen.contains("secret"), "{screen}");
+    f.finish();
+    f.key(Esc);
+    let screen = f.draw(120, 30);
+    assert!(screen.find("Liked").unwrap() < screen.find("Drive").unwrap(), "{screen}");
+    f.key(End);
+    f.key(Up);
+    f.finish();
+    let refs = f
+        .store
+        .handle()
+        .call(|db| {
+            db.query_row("SELECT count(*) FROM track_refs WHERE provider='mock'", [], |row| {
+                row.get::<_, i64>(0)
+            })
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(refs, 0);
+    f.key(Enter);
+    assert!(
+        matches!(f.key(Enter), Outcome::Run(Command::PlaySearch { source: Source::RemotePlaylist { name }, .. }) if name == "Liked")
+    );
+    f.key(Char('u'));
+    let requests = f.ui.search_requests(f.now);
+    let (tx, rx) = mpsc::channel();
+    for req in requests {
+        let tx = tx.clone();
+        crate::search::run(req, f.runtime.handle(), move |reply| tx.send(reply).unwrap());
+    }
+    let late = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    f.key(Char(','));
+    f.key(End);
+    f.key(Enter);
+    f.key(Enter);
+    f.ui.tick(f.now);
+    f.ui.searched(late, f.now);
+    f.key(Esc);
+    let screen = f.draw(120, 30);
+    assert!(!screen.contains("Liked") && !screen.contains("Song42"), "{screen}");
 }

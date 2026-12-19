@@ -70,18 +70,21 @@ impl PlaylistsPage {
             self.list_retry = Some(now + ROW_RETRY_DELAY);
             return false;
         };
+        let remote = self.remote_row();
         self.summaries = Some(summaries);
         let rows = self.rows();
         let at = self.anchor.and_then(|id| {
             rows.iter().position(|row| matches!(row, Row::Playlist(i) if self.id(*i) == Some(id)))
         });
-        if let Some(at) = at {
+        if let Some(at) = at.or_else(|| {
+            remote.and_then(|(g, i)| rows.iter().position(|row| *row == Row::Remote(g, i)))
+        }) {
             self.list.select(at);
         }
-        self.list.settle(rows.len(), |at| matches!(rows[at], Row::Playlist(_)));
+        self.list.settle(rows.len(), |at| rows[at].selectable());
         self.anchor = self.selected().map(|(playlist, _)| playlist.id);
         // A deleted playlist leaves the entries pane with nothing to show.
-        if self.anchor.is_none() {
+        if self.anchor.is_none() && self.remote_row().is_none() {
             self.focus = Pane::List;
         }
         true

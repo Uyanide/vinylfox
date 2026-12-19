@@ -124,6 +124,16 @@ impl Ui {
             {
                 hints.insert(0, h);
             }
+            if self.page == Page::Playlists
+                && self.playlists.has_remote()
+                && let Some(h) = chrome::Hint::of(
+                    &view.config.keymap,
+                    Action::RefreshLibrary,
+                    strings::action(Action::RefreshLibrary),
+                )
+            {
+                hints.insert(0, h);
+            }
             let inner = chrome::page_box(
                 frame,
                 page_area,
