@@ -232,7 +232,15 @@ impl FilterDialog {
             .iter()
             .filter_map(|&action| Hint::of(keymap, action, strings::filter_hint(action, excluded)));
         let title = strings::FILTER_TITLE;
-        let inner = overlay::hinted_window(frame, area, title, hints, leave, theme, pointer);
+        let inner = overlay::hinted_window(
+            frame,
+            area.inner(overlay::OVERLAY_MARGIN),
+            title,
+            hints,
+            leave,
+            theme,
+            pointer,
+        );
         if inner.height == 0 {
             return;
         }

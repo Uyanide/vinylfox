@@ -11,6 +11,48 @@ pub fn width(text: &str) -> usize {
     text.width()
 }
 
+/// Rows of `line` at most `width` cells wide, broken at word boundaries (each CJK
+/// ideograph is one) and within a word only when it alone is wider than a row.
+pub fn wrap(line: &str, limit: usize) -> Vec<&str> {
+    let mut rows = Vec::new();
+    let (mut start, mut end, mut used) = (0, 0, 0);
+    for (at, word) in line.split_word_bound_indices() {
+        let cells = width(word);
+        if word.trim().is_empty() {
+            if used == 0 {
+                start = at + word.len();
+            } else if used + cells > limit {
+                rows.push(&line[start..end]);
+                (start, used) = (at + word.len(), 0);
+            } else {
+                used += cells;
+            }
+            continue;
+        }
+        if used > 0 && used + cells > limit {
+            rows.push(line[start..end].trim_end());
+            (start, used) = (at, 0);
+        }
+        if cells <= limit {
+            (end, used) = (at + word.len(), used + cells);
+            continue;
+        }
+        for (i, g) in word.grapheme_indices(true) {
+            let cells = width(g);
+            if used > 0 && used + cells > limit {
+                rows.push(&line[start..at + i]);
+                (start, used) = (at + i, 0);
+            }
+            used += cells;
+        }
+        end = at + word.len();
+    }
+    if used > 0 || rows.is_empty() {
+        rows.push(line[start..end.max(start)].trim_end());
+    }
+    rows
+}
+
 /// `text` within `cells`; cut text ends in the ellipsis.
 ///
 /// Cuts between graphemes, which ratatui draws as one: an emoji sequence or a letter with
@@ -91,6 +133,14 @@ pub fn fit_spans(spans: Vec<Span<'static>>, cells: u16) -> Vec<Span<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wraps_between_words() {
+        assert_eq!(wrap("hello  world", 8), ["hello", "world"]);
+        assert_eq!(wrap("a bc", 4), ["a bc"]);
+        assert_eq!(wrap("abcdefgh x", 3), ["abc", "def", "gh", "x"]);
+        assert_eq!(wrap("一二三 go", 4), ["一二", "三", "go"]);
+    }
 
     #[test]
     fn cuts_by_cells_never_splitting_a_wide_character() {

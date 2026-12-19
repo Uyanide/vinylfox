@@ -13,7 +13,10 @@ pub use add_to::AddTo;
 pub use confirm::Confirm;
 pub use prompt::{Naming, Prompt};
 pub use relink::Relink;
-pub use window::{OVERLAY_MARGIN, footer_at, hinted_window, right_pane, top_line, window};
+pub use window::{
+    OVERLAY_MARGIN, PANE_GAP, body_limit, content_window, footer_at, hinted_window, right_pane,
+    top_line, window,
+};
 
 use crate::action::Command;
 use crate::views::filter::FilterDialog;

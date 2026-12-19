@@ -5,7 +5,7 @@ use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 
 use super::chrome::Hint;
 use super::input::{self, Input};
@@ -289,6 +289,48 @@ impl Settings {
         Outcome::Redraw
     }
 
+    /// Size every category at the same width so moving the cursor keeps both panes in place.
+    fn descriptions(&self, room: usize, theme: Theme) -> (usize, usize, Vec<Line<'static>>) {
+        let defaults = Config::default();
+        let mut width = 0;
+        let mut height = GROUPS.len();
+        let mut details = Vec::new();
+        let selected = self.selected();
+        for group in GROUPS {
+            for &key in *group {
+                let range = s::range(key, self.log_override);
+                let default = s::default_value(key, &self.displayed(key, &defaults));
+                let lines = [
+                    (key.name(), theme.detail()),
+                    (s::info(key).1, theme.text()),
+                    (range.as_str(), theme.detail()),
+                    (default.as_str(), theme.detail()),
+                ];
+                let mut rows = group.len() + 1;
+                for (line, style) in lines {
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let cells = text::width(line);
+                    width = width.max(cells);
+                    if cells <= room && key != selected {
+                        rows += 1;
+                        continue;
+                    }
+                    let wrapped = text::wrap(line, room);
+                    rows += wrapped.len();
+                    if key == selected {
+                        details.extend(
+                            wrapped.into_iter().map(|part| Line::styled(part.to_owned(), style)),
+                        );
+                    }
+                }
+                height = height.max(rows);
+            }
+        }
+        (width, height, details)
+    }
+
     pub fn draw(
         &mut self,
         frame: &mut Frame,
@@ -340,12 +382,18 @@ impl Settings {
         }
         let close = if matches!(self.focus, Focus::Edit(_)) { s::CANCEL } else { strings::CLOSE };
         let title = strings::action(Action::Settings);
+        let left =
+            s::CATEGORIES.iter().map(|s| text::width(s)).max().unwrap_or_default() as u16 + 2 * GAP;
+        let sidebar = left + overlay::PANE_GAP;
+        let room = usize::from(overlay::body_limit(area).saturating_sub(sidebar));
+        let (width, height, details) = self.descriptions(room, theme);
+        let rect =
+            overlay::content_window(area, usize::from(sidebar) + width, height, &hints, close);
         let body =
-            overlay::hinted_window(frame, area, title, hints.into_iter(), close, theme, pointer);
+            overlay::hinted_window(frame, rect, title, hints.into_iter(), close, theme, pointer);
         if body.is_empty() {
             return;
         }
-        let left = s::CATEGORIES.iter().map(|s| text::width(s)).max().unwrap_or_default() as u16;
         let right = overlay::right_pane(frame, body, left, theme);
         let group = GROUPS[self.category.selected()];
 
@@ -355,6 +403,7 @@ impl Settings {
         if !editing {
             pointer.add(categories, Target::Pane(Pane::Categories));
         }
+        let padding = " ".repeat(GAP.into());
         for (row, i) in self.category.window(GROUPS.len(), usize::from(body.height)).enumerate() {
             let style = if i != self.category.selected() {
                 theme.text()
@@ -367,7 +416,10 @@ impl Settings {
             if !editing {
                 pointer.add(area, Target::Row(Pane::Categories, i));
             }
-            frame.render_widget(Line::styled(s::CATEGORIES[i], style), area);
+            frame.render_widget(
+                Line::styled(format!("{padding}{}{padding}", s::CATEGORIES[i]), style),
+                area,
+            );
         }
         if right.is_empty() {
             return;
@@ -430,20 +482,8 @@ impl Settings {
             ),
             Rect::new(right.x, y, right.width, 1),
         );
-        let mut lines = vec![
-            Line::styled(selected.name(), theme.detail()),
-            Line::styled(s::info(selected).1, theme.text()),
-        ];
-        let range = s::range(selected, self.log_override);
-        if !range.is_empty() {
-            lines.push(Line::styled(range, theme.detail()));
-        }
-        lines.push(Line::styled(
-            s::default_value(selected, &self.displayed(selected, &Config::default())),
-            theme.detail(),
-        ));
         frame.render_widget(
-            Paragraph::new(lines).wrap(Wrap { trim: false }),
+            Paragraph::new(details),
             Rect::new(right.x, y + 1, right.width, right.bottom() - y - 1),
         );
     }
@@ -706,8 +746,13 @@ mod tests {
     }
 
     fn draw(settings: &mut Settings, config: &Config) -> Targets {
+        draw_at(settings, config, 80, 24)
+    }
+
+    fn draw_at(settings: &mut Settings, config: &Config, width: u16, height: u16) -> Targets {
         let mut targets = Targets::default();
-        let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        let mut term =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
         term.draw(|frame| {
             settings.draw(
                 frame,
@@ -720,6 +765,21 @@ mod tests {
         })
         .unwrap();
         targets
+    }
+
+    #[test]
+    fn settings_stay_centered_across_categories_and_grow_for_wrapped_descriptions() {
+        let config = Config::default();
+        let wide = draw_at(&mut at(Level), &config, 200, 50).windows()[0];
+        let bounds = Rect::new(0, 0, 200, 50).inner(overlay::OVERLAY_MARGIN);
+        assert!(wide.width < bounds.width && wide.height < bounds.height);
+        assert_eq!(wide.x, (200 - wide.width) / 2);
+        assert_eq!(wide.y, (50 - wide.height) / 2);
+        assert_eq!(draw_at(&mut at(Accent), &config, 200, 50).windows(), &[wide]);
+        let narrow = draw_at(&mut at(Accent), &config, 64, 20).windows()[0];
+        assert_eq!(narrow.width, 64 - 2 * overlay::OVERLAY_MARGIN.horizontal);
+        assert!(narrow.height > wide.height);
+        assert_eq!(draw_at(&mut at(Level), &config, 64, 20).windows(), &[narrow]);
     }
 
     #[test]

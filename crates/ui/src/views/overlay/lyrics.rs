@@ -422,19 +422,6 @@ impl Picker {
                 }
             }
         }
-        let suggest = self.query.is_none()
-            && !self.groups.is_empty()
-            && self.groups.iter().all(|g| g.note == Some(s::NO_MATCH))
-            && matches!(result.status, Status::Missing | Status::Offline);
-        let mut inner = super::hinted_window(
-            frame,
-            area,
-            strings::action(Action::Lyrics),
-            hints.into_iter(),
-            if self.editing { strings::CANCEL } else { strings::CLOSE },
-            theme,
-            targets,
-        );
         let fallback = TrackInfo::default();
         let info = view
             .details
@@ -447,6 +434,51 @@ impl Picker {
             .iter()
             .find(|s| Some(s.id()) == result.source.as_deref())
             .map(Source::name);
+        let track = s::track(info);
+        let status = s::status(state, name);
+        let header = self.query.as_deref().map(s::query).unwrap_or_else(|| s::LOOKUP.into());
+        let notes = self.notes(result.status);
+        let search = self.editing.then(|| s::search(self.services[self.service].name()));
+        let mut width = text::width(&track);
+        for (label, value) in &status {
+            width = width.max(text::width(label) + usize::from(GAP) + text::width(value));
+        }
+        let gap = if self.switches.is_empty() { 0 } else { SPACING };
+        let mut count = 0;
+        let rows = if let Some(search) = &search {
+            width = width.max(text::width(search));
+            2
+        } else if self.fetching.is_some() {
+            width = width.max(text::width(s::FETCH));
+            1
+        } else {
+            for entry in self.entries() {
+                width = width.max(text::width(entry.label()));
+                count += 1;
+            }
+            width = width.max(text::width(&header));
+            for note in self.note.into_iter().chain(notes.iter().map(String::as_str)) {
+                width = width.max(text::width(note));
+            }
+            count + usize::from(gap) + 1 + notes.len() + usize::from(self.note.is_some())
+        };
+        let leave = if self.editing { strings::CANCEL } else { strings::CLOSE };
+        let rect = super::content_window(
+            area,
+            width,
+            1 + status.len() + usize::from(SPACING) + rows,
+            &hints,
+            leave,
+        );
+        let mut inner = super::hinted_window(
+            frame,
+            rect,
+            strings::action(Action::Lyrics),
+            hints.into_iter(),
+            leave,
+            theme,
+            targets,
+        );
         let width = inner.width;
         let mut line = |content: Line| {
             if inner.height > 0 {
@@ -455,8 +487,8 @@ impl Picker {
                 inner.height -= 1;
             }
         };
-        line(Line::styled(text::fit(&s::track(info), width), theme.title()));
-        for (label, value) in s::status(state, name) {
+        line(Line::styled(text::fit(&track, width), theme.title()));
+        for (label, value) in status {
             let room = width.saturating_sub(text::width(label) as u16 + GAP);
             line(Line::from(vec![
                 Span::styled(label, theme.text()),
@@ -467,8 +499,8 @@ impl Picker {
         for _ in 0..SPACING {
             line(Line::default());
         }
-        if self.editing {
-            line(Line::styled(s::search(self.services[self.service].name()), theme.heading()));
+        if let Some(search) = search {
+            line(Line::styled(search, theme.heading()));
             frame.render_widget(
                 self.input.line(strings::QUERY_PROMPT, true, inner.width, theme),
                 Rect { height: 1, ..inner },
@@ -483,8 +515,7 @@ impl Picker {
             line(Line::styled(note, theme.text()));
         }
         targets.add(inner, Target::Pane(Pane::Lyrics));
-        let count = self.entries().count();
-        let range = self.list.window(count, usize::from(inner.height.saturating_sub(1 + SPACING)));
+        let range = self.list.window(count, usize::from(inner.height.saturating_sub(1 + gap)));
         let labels: Vec<&str> = self.entries().map(|e| e.label()).collect();
         let switches = self.switches.len();
         let mut row = |area: Rect, at: usize, label: &str| {
@@ -500,7 +531,6 @@ impl Picker {
         if y != inner.y {
             y += SPACING;
         }
-        let header = self.query.as_deref().map(s::query).unwrap_or_else(|| s::LOOKUP.into());
         let header_area = Rect { y, height: 1, ..inner };
         y += 1;
         for at in range.filter(|&i| i >= switches) {
@@ -511,6 +541,19 @@ impl Picker {
             Line::styled(text::fit(&header, inner.width), theme.heading()),
             header_area,
         );
+        for (y, note) in (y..inner.bottom()).zip(notes) {
+            frame.render_widget(
+                Line::styled(text::fit(&note, inner.width), theme.detail()),
+                Rect { y, height: 1, ..inner },
+            );
+        }
+    }
+
+    fn notes(&self, status: Status) -> Vec<String> {
+        let suggest = self.query.is_none()
+            && !self.groups.is_empty()
+            && self.groups.iter().all(|g| g.note == Some(s::NO_MATCH))
+            && matches!(status, Status::Missing | Status::Offline);
         if suggest {
             let tip = if self.online && !self.services.is_empty() {
                 s::TRY_SEARCH
@@ -519,17 +562,84 @@ impl Picker {
             } else {
                 s::NO_MATCH
             };
-            frame.render_widget(Line::styled(tip, theme.detail()), Rect { y, height: 1, ..inner });
-            return;
+            return vec![tip.to_owned()];
         }
         let notes =
             self.groups.iter().filter_map(|g| g.note.map(|n| s::service(g.source.name(), n)));
         let empty = (self.started && self.groups.is_empty()).then(|| s::NO_SOURCES.to_owned());
-        for (y, note) in (y..inner.bottom()).zip(notes.chain(empty)) {
-            frame.render_widget(
-                Line::styled(text::fit(&note, inner.width), theme.detail()),
-                Rect { y, height: 1, ..inner },
-            );
-        }
+        notes.chain(empty).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[tokio::test]
+    async fn picker_fits_hints_and_wide_candidates_then_scrolls_inside_the_page() {
+        let store = store::Store::spawn(store::open(":memory:".as_ref()).unwrap()).unwrap();
+        let result = lookup::ResultSet { status: Status::Missing, ..Default::default() };
+        let view = View {
+            config: &config::Config::default(),
+            config_file: "".as_ref(),
+            session: None,
+            details: None,
+            position: None,
+            lyrics: None,
+            lyric_state: Some(lookup::State { result: &result, prepared: None, offset: 0 }),
+            rows: None,
+            total: None,
+            cover: Default::default(),
+        };
+        let track = TrackRef { provider: "local".into(), id: "1".into() };
+        let mut picker =
+            Picker::new(track, Chain::new(store.handle(), vec![]), Handle::current(), &view);
+        let mut term = Terminal::new(TestBackend::new(200, 50)).unwrap();
+        let mut draw = |picker: &mut Picker, area| {
+            let mut targets = Targets::default();
+            term.draw(|frame| picker.draw(frame, area, &view, Theme::new(4), &mut targets))
+                .unwrap();
+            targets
+        };
+        let page = Rect::new(30, 0, 170, 50);
+        let initial = draw(&mut picker, page);
+        let short = initial.windows()[0];
+        let reload = view.config.keymap.keys(Action::LyricsReload)[0];
+        assert!((short.x..short.right()).any(|x| {
+            initial
+                .at((x, short.bottom() - 1).into())
+                .is_some_and(|(_, target)| target == Target::Hint(None, reload))
+        }));
+        let source = Source::Audio(std::sync::Arc::new(library::local::LocalProvider::new(
+            store::open(":memory:".as_ref()).unwrap(),
+        )));
+        let row = || Row {
+            label: "歌".repeat(40),
+            candidate: LyricCandidate {
+                id: "1".into(),
+                info: TrackInfo::default(),
+                matched: false,
+                inline: None,
+            },
+        };
+        picker.groups.push(Group { source, task: None, rows: vec![row()], note: None });
+        let wide = draw(&mut picker, page).windows()[0];
+        assert!(short.width < wide.width);
+        assert_eq!(wide.width, 80 + 2 * (1 + crate::views::theme::CONTENT_INSET));
+        assert_eq!(wide.x, page.x + (page.width - wide.width) / 2);
+        assert_eq!(wide.y, (page.height - wide.height) / 2);
+        assert_eq!(wide.height, short.height + 1);
+        picker.groups[0].rows.extend((0..20).map(|_| row()));
+        picker.list.select(21);
+        let small = Rect::new(30, 0, 64, 16);
+        let targets = draw(&mut picker, small);
+        let bounds = small.inner(super::super::OVERLAY_MARGIN);
+        assert_eq!(targets.windows(), &[bounds]);
+        assert!((bounds.y..bounds.bottom()).any(|y| {
+            targets
+                .at((bounds.x + 4, y).into())
+                .is_some_and(|(_, target)| target == Target::Row(Pane::Lyrics, 21))
+        }));
     }
 }

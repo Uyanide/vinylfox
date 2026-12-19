@@ -10,26 +10,53 @@ use ratatui::layout::{Margin, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear};
 
-/// Cells between a page-sized window and the page area's edges.
+/// Cells between a window and the page area's edges.
 pub const OVERLAY_MARGIN: Margin = Margin { horizontal: 2, vertical: 1 };
 /// Widest a small dialog grows, borders included.
 const DIALOG_MAX_WIDTH: u16 = 64;
 
+const BODY_EDGES: u16 = 2 * (1 + CONTENT_INSET);
+const LABEL_EDGES: u16 = 2 * (LABEL_INSET + LABEL_PADDING);
+pub const PANE_GAP: u16 = 2 * (GAP / 2) + 1;
+
 fn footer_room(rect: Rect) -> u16 {
-    rect.width.saturating_sub(2 * (LABEL_INSET + LABEL_PADDING))
+    rect.width.saturating_sub(LABEL_EDGES)
+}
+
+pub fn body_limit(area: Rect) -> u16 {
+    area.inner(OVERLAY_MARGIN).width.saturating_sub(BODY_EDGES)
+}
+
+/// Fit the body and the complete row of hints independently inside the page margins.
+pub fn content_window(
+    area: Rect,
+    width: usize,
+    rows: usize,
+    hints: &[Hint],
+    leave: &'static str,
+) -> Rect {
+    let bounds = area.inner(OVERLAY_MARGIN);
+    let exit = Hint::new(input::fixed_key(input::LEAVE_KEY), leave);
+    let footer = hints.iter().fold(exit.width(), |sum, hint| sum + GAP + hint.width());
+    let width = u16::try_from(width)
+        .unwrap_or(u16::MAX)
+        .saturating_add(BODY_EDGES)
+        .max(footer + LABEL_EDGES)
+        .min(bounds.width);
+    let height = u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(2).min(bounds.height);
+    centered(bounds, width, height)
 }
 
 /// Reserve the last hint for Esc even when the page shares the terminal with the card.
 pub fn hinted_window(
     frame: &mut Frame,
-    area: Rect,
+    rect: Rect,
     title: &str,
     hints: impl Iterator<Item = Hint>,
     leave: &'static str,
     theme: Theme,
     pointer: &mut Targets,
 ) -> Rect {
-    let rect = area.inner(OVERLAY_MARGIN);
     let exit = Hint::new(input::fixed_key(input::LEAVE_KEY), leave);
     let mut room = footer_room(rect).saturating_sub(exit.width());
     let hints = hints.take_while(|hint| {
@@ -77,7 +104,7 @@ pub fn right_pane(frame: &mut Frame, inner: Rect, left_width: u16, theme: Theme)
         let line = Line::styled(ratatui::symbols::line::VERTICAL, theme.divider());
         frame.render_widget(line, Rect::new(divider_x, y, 1, 1));
     }
-    let x = divider_x + 1 + GAP / 2;
+    let x = inner.x + left_width + PANE_GAP;
     Rect::new(x, inner.y, inner.right().saturating_sub(x), inner.height)
 }
 
@@ -122,6 +149,10 @@ pub fn top_line(frame: &mut Frame, area: Rect, line: Line<'static>) -> Rect {
 pub(super) fn dialog(area: Rect, rows: u16) -> Rect {
     let width = DIALOG_MAX_WIDTH.min(area.width.saturating_sub(2 * OVERLAY_MARGIN.horizontal));
     let height = (rows + 2).min(area.height);
+    centered(area, width, height)
+}
+
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let x = area.x + (area.width - width) / 2;
     let y = area.y + (area.height - height) / 2;
     Rect::new(x, y, width, height)
@@ -129,7 +160,7 @@ pub(super) fn dialog(area: Rect, rows: u16) -> Rect {
 
 /// Content width inside a dialog of `area`.
 pub(super) fn dialog_inner_width(area: Rect) -> u16 {
-    dialog(area, 1).width.saturating_sub(2 + 2 * CONTENT_INSET)
+    dialog(area, 1).width.saturating_sub(BODY_EDGES)
 }
 
 /// The first key of `list.confirm`, its label still to be given.
