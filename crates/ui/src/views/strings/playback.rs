@@ -6,6 +6,7 @@ use std::time::Duration;
 /// What a player notice tells the user; a lower layer's reason goes only to the log.
 pub fn notice(notice: &Notice) -> String {
     match notice {
+        Notice::Unreachable => "暂时无法连接音乐平台".to_owned(),
         Notice::Unplayable { .. } => "有曲目无法播放, 原因见日志".to_owned(),
         Notice::NothingPlayable => "没有可播放的曲目, 已停止".to_owned(),
         Notice::DeviceMissing { requested } => format!("找不到输出设备 {requested}, 改用默认设备"),
@@ -18,6 +19,7 @@ pub const NOT_PLAYING: &str = "未在播放";
 pub const UNKNOWN_TRACK: &str = "未知曲目";
 /// Stands where quality is shown, until the chosen track is heard.
 pub const LOADING: &str = "加载中";
+pub const BUFFERING: &str = "缓冲中";
 pub const VOLUME: &str = "音量";
 
 /// Labels of the playback controls; each names its control, whatever state it is in.

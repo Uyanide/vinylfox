@@ -22,7 +22,7 @@ use config::{self, Config, REPLAYGAIN_DB_RANGE, Setting, Value};
 
 /// Settings by category, in `s::CATEGORIES` order.
 const GROUPS: &[&[Setting]] = &[
-    &[Device, Mode, Preamp, Untagged, MediaControls],
+    &[Device, Mode, Preamp, Untagged, MediaControls, CacheSize],
     &[Roots, Separators],
     &[Accent, Spectrum, FrameRate, Translation, Cover, CoverAccent],
     &[Level],
@@ -32,6 +32,7 @@ const GROUPS: &[&[Setting]] = &[
 
 /// What one press of an adjust key adds to or takes from a gain, in dB.
 const GAIN_STEP: f32 = 0.5;
+const CACHE_STEP_MIB: u32 = 128;
 
 /// The values the session started with of the settings that apply only after a restart.
 pub fn startup(config: &Config) -> Vec<(Setting, Value)> {
@@ -94,6 +95,7 @@ enum Draft {
 #[derive(Clone, Copy)]
 enum Number {
     Gain,
+    Mib,
     Index,
 }
 
@@ -275,6 +277,7 @@ impl Settings {
             Value::AllSources => unreachable!(),
             Value::List(items) => Draft::List { items, cursor: List::default(), adding: None },
             Value::Gain(db) => number(Number::Gain, &db.to_string()),
+            Value::Mib(n) => number(Number::Mib, &n.to_string()),
             Value::Index(index) => {
                 number(Number::Index, &index.map_or(config::AUTO_ACCENT.into(), |n| n.to_string()))
             }
@@ -650,6 +653,7 @@ impl Number {
             Self::Gain => {
                 text.parse().ok().filter(|db| REPLAYGAIN_DB_RANGE.contains(db)).map(Value::Gain)
             }
+            Self::Mib => text.parse().ok().map(Value::Mib),
             Self::Index if text == config::AUTO_ACCENT => Some(Value::Index(None)),
             Self::Index => text.parse().ok().map(|n| Value::Index(Some(n))),
         }
@@ -678,6 +682,11 @@ fn stepped(setting: Setting, value: Value, up: bool) -> Option<Value> {
             (None, true) => Some(0),
             (Some(0) | None, false) => None,
             (Some(n), up) => Some(if up { n.saturating_add(1) } else { n - 1 }),
+        }),
+        Value::Mib(n) => Value::Mib(if up {
+            n.saturating_add(CACHE_STEP_MIB)
+        } else {
+            n.saturating_sub(CACHE_STEP_MIB)
         }),
         Value::Gain(db) => Value::Gain(
             (db + if up { GAIN_STEP } else { -GAIN_STEP })

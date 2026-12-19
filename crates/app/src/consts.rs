@@ -11,6 +11,7 @@ pub const CONFIG_FILE_NAME: &str = "config.toml";
 pub const LOCK_FILE_NAME: &str = "lock";
 pub const DB_FILE_NAME: &str = "store.db";
 pub const COVER_DIR_NAME: &str = "now-playing";
+pub const CACHE_DIR_NAME: &str = "cache";
 pub const LOG_DIR_NAME: &str = "log";
 
 /// Report overruns through store close. Pending writes drain even past this budget.

@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use engine::{Engine, Event, Token, TrackInfo};
-use provider::{Playback, Provider, TrackRef};
+use crate::cache::{Cache, Resolution};
+use engine::{Engine, Event, Prepared, Token, TrackInfo};
+use provider::{Provider, TrackRef};
 use tokio::runtime::Handle;
 
 use queue::{Changes, EntryId, Origin, Pick, Queue, Repeat, SourceEntry, StackId};
@@ -29,7 +30,7 @@ pub struct RequestId(u64);
 #[derive(Debug)]
 pub enum PlayerEvent {
     Engine(Event),
-    Resolved { request: RequestId, result: Result<Playback, provider::Error> },
+    Resolved { request: RequestId, result: Result<Prepared, provider::Error> },
 }
 
 /// What the user should be told.
@@ -38,6 +39,7 @@ pub enum PlayerEvent {
 /// in its own words and never shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
+    Unreachable,
     Unplayable {
         track: TrackRef,
         reason: String,
@@ -75,6 +77,7 @@ enum Current {
 
 /// A choice on its way into the engine; nothing else plays meanwhile.
 struct Loading {
+    resolution: Arc<Resolution>,
     pick: Pick,
     direction: Direction,
     stage: Stage,
@@ -98,13 +101,14 @@ struct Running {
     /// Next tracks taken back from the engine, which may have started before it got the word.
     ///
     /// Only their `Started` counts; cleared once any track starts.
-    withdrawn: Vec<(Token, Pick)>,
+    withdrawn: Vec<(Token, Pick, Arc<Resolution>)>,
     /// Told when the heard track ends, where a skipped next track would have started.
     held: Vec<Notice>,
 }
 
 /// The track the engine plays.
 struct Heard {
+    resolution: Arc<Resolution>,
     token: Token,
     /// What the engine measured when it opened the track.
     info: TrackInfo,
@@ -114,6 +118,7 @@ struct Heard {
 
 /// The track lined up to follow the one heard.
 struct Lined {
+    resolution: Arc<Resolution>,
     pick: Pick,
     request: RequestId,
     /// Set once the engine took it.
@@ -136,6 +141,8 @@ pub struct Player {
     providers: Providers,
     runtime: Handle,
     feed: Feed,
+    cache: Option<Cache>,
+    unreachable: bool,
     next_request: u64,
     /// Resolves sent and not handled yet.
     in_flight: usize,
@@ -160,6 +167,8 @@ impl Player {
             providers,
             runtime,
             feed,
+            cache: None,
+            unreachable: false,
             next_request: 0,
             in_flight: 0,
             current: Current::Stopped,
@@ -219,6 +228,40 @@ impl Player {
                 Some(pick) => self.navigate(pick, Direction::Forward),
                 None => engine.play(),
             },
+        }
+    }
+
+    pub fn with_cache(mut self, cache: Option<Cache>) -> Self {
+        self.cache = cache;
+        self
+    }
+
+    pub fn buffering(&self) -> bool {
+        match &self.current {
+            Current::Loading(loading) => loading.resolution.stream.buffering(),
+            Current::Running(running) => running
+                .heard
+                .as_ref()
+                .map(|h| &h.resolution)
+                .or_else(|| running.lined.as_ref().map(|l| &l.resolution))
+                .is_some_and(|r| r.stream.buffering()),
+            _ => false,
+        }
+    }
+
+    fn cancel_pending(&self) {
+        match &self.current {
+            Current::Loading(loading) if matches!(loading.stage, Stage::Resolving(_)) => {
+                loading.resolution.stream.cancel()
+            }
+            Current::Running(running) => {
+                if let Some(lined) = &running.lined
+                    && lined.token.is_none()
+                {
+                    lined.resolution.stream.cancel();
+                }
+            }
+            _ => {}
         }
     }
 
@@ -300,7 +343,7 @@ impl Player {
             Current::Loading(loading) => tracks.push(&mut loading.pick.track),
             Current::Running(running) => {
                 tracks.extend(running.heard.as_mut().map(|heard| &mut heard.track));
-                tracks.extend(running.withdrawn.iter_mut().map(|(_, pick)| &mut pick.track));
+                tracks.extend(running.withdrawn.iter_mut().map(|(_, pick, _)| &mut pick.track));
             }
             Current::Stopped | Current::Parked(_) => {}
         }
@@ -382,6 +425,8 @@ impl Player {
     }
 
     pub fn stop(&mut self) {
+        self.cancel_pending();
+        self.unreachable = false;
         if let Some(engine) = &self.engine {
             engine.stop();
         }
@@ -449,6 +494,10 @@ impl Player {
     /// Makes `pick` current at once: the queue commits it and what played stops, so
     /// everything showing the current track moves with the choice, before it is heard.
     fn begin(&mut self, pick: Pick, direction: Direction, start_at: Option<Duration>, play: bool) {
+        self.cancel_pending();
+        if self.failures == 0 {
+            self.unreachable = false;
+        }
         self.queue.advance_to(&pick);
         let Some(engine) = &self.engine else {
             self.current = Current::Stopped;
@@ -458,46 +507,44 @@ impl Player {
         if play {
             engine.play();
         }
-        let request = self.resolve(&pick);
+        let (request, resolution) = self.resolve(&pick);
         let stage = Stage::Resolving(request);
-        self.current = Current::Loading(Loading { pick, direction, stage, start_at });
+        self.current = Current::Loading(Loading { resolution, pick, direction, stage, start_at });
     }
 
-    fn resolve(&mut self, pick: &Pick) -> RequestId {
+    fn resolve(&mut self, pick: &Pick) -> (RequestId, Arc<Resolution>) {
         let request = RequestId(self.next_request);
         self.next_request += 1;
         self.in_flight += 1;
         let provider = self.providers.get(pick.track.provider.as_str()).cloned();
-        let id = pick.track.id.clone();
+        let track = pick.track.clone();
+        let cache = self.cache.clone();
+        let resolution = Arc::new(Resolution::default());
+        let handle = resolution.clone();
         let feed = Arc::clone(&self.feed);
         self.runtime.spawn(async move {
             let result = match provider {
-                Some(provider) => provider.resolve(&id).await,
+                Some(provider) => crate::cache::resolve(cache, provider, track, resolution).await,
                 None => Err(provider::Error::Unplayable("unknown provider".into())),
             };
             feed(PlayerEvent::Resolved { request, result });
         });
-        request
+        (request, handle)
     }
 
     /// A result for anything but the current load or the lined-up track is stale and dropped.
     fn resolved(
         &mut self,
         request: RequestId,
-        result: Result<Playback, provider::Error>,
+        result: Result<Prepared, provider::Error>,
         notices: &mut Vec<Notice>,
     ) {
         let Some(engine) = &mut self.engine else {
             return;
         };
-        let source = match result {
-            Ok(Playback::Engine(source)) => Ok(source),
-            Ok(Playback::Remote) => Err("remote playback is not supported".to_owned()),
-            Err(error) => Err(error.to_string()),
-        };
         match &mut self.current {
             Current::Loading(loading) if matches!(loading.stage, Stage::Resolving(r) if r == request) => {
-                match source {
+                match result {
                     Ok(source) => {
                         let token = engine.load(source);
                         if let Some(at) = loading.start_at {
@@ -505,7 +552,7 @@ impl Player {
                         }
                         loading.stage = Stage::Opening(token);
                     }
-                    Err(reason) => self.load_failed(reason, notices),
+                    Err(error) => self.load_failed(error, notices),
                 }
             }
             Current::Running(running) => {
@@ -513,11 +560,11 @@ impl Player {
                 else {
                     return;
                 };
-                match source {
+                match result {
                     Ok(source) => lined.token = Some(engine.set_next(source)),
-                    Err(reason) => {
+                    Err(error) => {
                         let lined = running.lined.take().expect("checked");
-                        self.next_failed(lined.pick, reason, notices);
+                        self.next_failed(lined.pick, error, notices);
                     }
                 }
             }
@@ -536,7 +583,24 @@ impl Player {
                     notices.append(&mut running.held);
                 }
             }
-            Event::Failed { token, error } => self.failed(token, error.to_string(), notices),
+            Event::Failed { token, error } => {
+                let resolution = match &self.current {
+                    Current::Loading(loading) => Some(&loading.resolution),
+                    Current::Running(running) => running
+                        .heard
+                        .as_ref()
+                        .filter(|h| h.token == token)
+                        .map(|h| &h.resolution)
+                        .or_else(|| running.lined.as_ref().map(|l| &l.resolution)),
+                    _ => None,
+                };
+                let error = if resolution.is_some_and(|r| r.stream.transient()) {
+                    provider::Error::Transient(Box::new(error))
+                } else {
+                    provider::Error::Unplayable(error.to_string())
+                };
+                self.failed(token, error, notices);
+            }
             Event::DeviceFallback { requested } => {
                 notices.push(Notice::DeviceMissing { requested });
             }
@@ -544,23 +608,25 @@ impl Player {
         }
     }
 
-    fn failed(&mut self, token: Token, reason: String, notices: &mut Vec<Notice>) {
+    fn failed(&mut self, token: Token, error: provider::Error, notices: &mut Vec<Notice>) {
         match &mut self.current {
             Current::Loading(loading) if matches!(loading.stage, Stage::Opening(t) if t == token) =>
             {
-                self.load_failed(reason, notices);
+                self.load_failed(error, notices);
             }
             Current::Running(running) => {
                 if running.lined.as_ref().is_some_and(|lined| lined.token == Some(token)) {
                     let lined = running.lined.take().expect("checked");
-                    self.next_failed(lined.pick, reason, notices);
+                    self.next_failed(lined.pick, error, notices);
                 } else if running.heard.as_ref().is_some_and(|heard| heard.token == token) {
                     // The engine goes on into the next track, if one is lined up.
                     running.heard = None;
                     notices.append(&mut running.held);
                     self.queue.current_failed();
                     let track = self.queue.current().map(|pick| pick.track.clone());
-                    notices.extend(track.map(|track| Notice::Unplayable { track, reason }));
+                    if let Some(track) = track {
+                        notices.extend(self.failure_notice(track, error));
+                    }
                 }
             }
             Current::Stopped | Current::Parked(_) | Current::Loading(_) => {}
@@ -575,26 +641,38 @@ impl Player {
         match &mut self.current {
             Current::Loading(loading) if matches!(loading.stage, Stage::Opening(t) if t == token) =>
             {
-                let heard = Some(Heard { token, info, track: loading.pick.track.clone() });
+                let heard = Some(Heard {
+                    resolution: loading.resolution.clone(),
+                    token,
+                    info,
+                    track: loading.pick.track.clone(),
+                });
                 self.current = Current::Running(Running { heard, ..Running::default() });
             }
             Current::Running(running) => {
                 let pick = if let Some(lined) =
                     running.lined.take_if(|lined| lined.token == Some(token))
                 {
-                    Some(lined.pick)
+                    Some((lined.pick, lined.resolution))
                 } else {
                     let at =
-                        running.withdrawn.iter().position(|(withdrawn, _)| *withdrawn == token);
-                    at.map(|at| running.withdrawn.swap_remove(at).1)
+                        running.withdrawn.iter().position(|(withdrawn, _, _)| *withdrawn == token);
+                    at.map(|at| {
+                        let (_, pick, resolution) = running.withdrawn.swap_remove(at);
+                        (pick, resolution)
+                    })
                 };
                 running.withdrawn.clear();
-                let Some(pick) = pick else { return };
-                running.heard = Some(Heard { token, info, track: pick.track.clone() });
+                let Some((pick, resolution)) = pick else { return };
+                running.heard = Some(Heard { resolution, token, info, track: pick.track.clone() });
                 self.queue.advance_to(&pick);
             }
             Current::Stopped | Current::Parked(_) | Current::Loading(_) => return,
         }
+        if let Current::Running(Running { heard: Some(heard), .. }) = &self.current {
+            heard.resolution.started(&self.runtime);
+        }
+        self.unreachable = false;
         self.queue.current_plays();
         self.failures = 0;
         self.line_up();
@@ -614,20 +692,30 @@ impl Player {
         if running.lined.as_ref().map(|lined| &lined.pick) == want.as_ref() {
             return;
         }
+        self.cancel_pending();
         let lined = want.map(|pick| {
-            let request = self.resolve(&pick);
-            Lined { pick, request, token: None }
+            let (request, resolution) = self.resolve(&pick);
+            Lined { resolution, pick, request, token: None }
         });
         let Current::Running(running) = &mut self.current else { return };
         // Taken back at once, so a slow replacement cannot let it play.
-        if let Some(Lined { pick, token: Some(token), .. }) =
+        if let Some(Lined { resolution, pick, token: Some(token), .. }) =
             std::mem::replace(&mut running.lined, lined)
         {
             if let Some(engine) = &self.engine {
                 engine.clear_next();
             }
-            running.withdrawn.push((token, pick));
+            running.withdrawn.push((token, pick, resolution));
         }
+    }
+
+    fn failure_notice(&mut self, track: TrackRef, error: provider::Error) -> Option<Notice> {
+        if matches!(error, provider::Error::Transient(_)) {
+            tracing::warn!(?track, "provider unavailable");
+            return (!std::mem::replace(&mut self.unreachable, true))
+                .then_some(Notice::Unreachable);
+        }
+        Some(Notice::Unplayable { track, reason: error.to_string() })
     }
 
     /// Counts a failure; `false` once a whole pass over the queue failed in a row.
@@ -645,12 +733,14 @@ impl Player {
     /// It never becomes current: the track before it is still heard.
     ///
     /// Its notice waits for the heard track's end, or goes out now when nothing is heard.
-    fn next_failed(&mut self, pick: Pick, reason: String, notices: &mut Vec<Notice>) {
-        let mut told = vec![Notice::Unplayable { track: pick.track.clone(), reason }];
+    fn next_failed(&mut self, pick: Pick, error: provider::Error, notices: &mut Vec<Notice>) {
+        let mut told: Vec<_> = self.failure_notice(pick.track.clone(), error).into_iter().collect();
         self.queue.pass_over(&pick);
         let more = self.count_failure();
         if !more {
-            told.push(Notice::NothingPlayable);
+            if !self.unreachable {
+                told.push(Notice::NothingPlayable);
+            }
             // Otherwise a next pass whose every entry failed is left with nothing to play.
             self.queue.retry_next_pass();
         }
@@ -669,14 +759,14 @@ impl Player {
 
     /// The current load cannot play: a direct choice stays and parks, anything else skips on
     /// in its direction.
-    fn load_failed(&mut self, reason: String, notices: &mut Vec<Notice>) {
+    fn load_failed(&mut self, error: provider::Error, notices: &mut Vec<Notice>) {
         let Current::Loading(Loading { pick, direction, start_at, .. }) =
             std::mem::replace(&mut self.current, Current::Stopped)
         else {
             return;
         };
         self.queue.current_failed();
-        notices.push(Notice::Unplayable { track: pick.track, reason });
+        notices.extend(self.failure_notice(pick.track, error));
         if direction == Direction::Stay {
             self.stop();
             if let Some(at) = start_at {
@@ -685,8 +775,10 @@ impl Player {
             return;
         }
         if !self.count_failure() {
+            if !self.unreachable {
+                notices.push(Notice::NothingPlayable);
+            }
             self.stop();
-            notices.push(Notice::NothingPlayable);
             return;
         }
         let skip = match direction {
@@ -697,5 +789,11 @@ impl Player {
             Some(next) if next.origin != Origin::Again => self.begin(next, direction, None, true),
             _ => self.stop(),
         }
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.cancel_pending();
     }
 }

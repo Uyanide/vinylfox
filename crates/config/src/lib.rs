@@ -20,6 +20,7 @@ pub struct Config {
     pub log: LogConfig,
     pub library: LibraryConfig,
     pub playback: PlaybackConfig,
+    pub cache: CacheConfig,
     pub terminal: TerminalConfig,
     pub ui: UiConfig,
     pub lyrics: LyricsConfig,
@@ -27,6 +28,18 @@ pub struct Config {
     /// Built from `keybindings` while parsing, where conflicts can name their line.
     #[serde(skip)]
     pub keymap: Keymap,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct CacheConfig {
+    pub max_mib: u32,
+}
+
+impl Default for CacheConfig {
+    fn default() -> Self {
+        Self { max_mib: 2048 }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

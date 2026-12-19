@@ -32,6 +32,7 @@ impl Tone {
     pub fn of(notice: &Notice) -> Self {
         match notice {
             Notice::Unplayable { .. }
+            | Notice::Unreachable
             | Notice::NothingPlayable
             | Notice::DeviceMissing { .. }
             | Notice::DeviceLost { .. } => Self::Attention,

@@ -19,6 +19,9 @@ test-support = []
 [dependencies]
 engine.workspace = true
 provider.workspace = true
+reqwest.workspace = true
+tempfile.workspace = true
+serde_json.workspace = true
 store.workspace = true
 queue.workspace = true
 anyhow.workspace = true
@@ -30,5 +33,4 @@ toml.workspace = true
 fastrand.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 library.workspace = true

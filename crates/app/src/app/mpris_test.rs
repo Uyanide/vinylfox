@@ -153,7 +153,7 @@ fn mpris_round_trip() -> Result<()> {
         canvas: ui::Canvas::default(),
     };
     let (cover, worker) =
-        Cover::spawn(Some(dir.path()), caps, providers, handle.clone(), tx.clone())?;
+        Cover::spawn(Some(dir.path()), None, caps, providers, handle.clone(), tx.clone())?;
     let pid = std::process::id();
     let mut media =
         crate::media::Publisher::start(pid, handle, tx.clone()).context("no backend")?;

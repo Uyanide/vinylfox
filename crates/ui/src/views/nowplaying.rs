@@ -42,6 +42,7 @@ pub enum State {
     Stopped,
     /// Chosen, not heard yet.
     Loading,
+    Buffering,
     Playing,
     Paused,
 }
@@ -108,6 +109,7 @@ impl Now {
         let track = queue.current().map(|pick| {
             let state = match player.phase() {
                 Phase::Idle => State::Stopped,
+                _ if player.is_running() && player.buffering() => State::Buffering,
                 Phase::Loading => State::Loading,
                 Phase::Loaded if !player.is_running() => State::Paused,
                 Phase::Loaded => State::Playing,
@@ -240,6 +242,7 @@ impl Block<'_> {
             return Line::default();
         };
         let quality = match (track.state, &track.quality) {
+            (State::Buffering, _) => Some(strings::BUFFERING.to_owned()),
             (State::Loading, _) => Some(strings::LOADING.to_owned()),
             (_, Some(quality)) => Some(strings::quality(quality)),
             (_, None) => None,

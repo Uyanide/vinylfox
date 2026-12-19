@@ -83,7 +83,21 @@ pub fn run(
         let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
         let providers = Providers::from([(local.id(), local.clone())]);
         let names = player::provider_names(&providers);
+        let cache = crate::http::streaming()
+            .inspect_err(|err| tracing::warn!(%err, "HTTP unavailable"))
+            .ok()
+            .map(|client| {
+                let cache = playback::cache::Cache::new(
+                    db.with_file_name(crate::consts::CACHE_DIR_NAME),
+                    u64::from(config.cache.max_mib) << 20,
+                    client,
+                );
+                let cleanup = cache.clone();
+                runtime.spawn_blocking(move || cleanup.clean());
+                cache
+            });
         let active = session.insert(start_playback(
+            cache.clone(),
             &store,
             saved,
             providers.clone(),
@@ -125,6 +139,7 @@ pub fn run(
         let media = media.as_mut();
         let (cover, worker) = Cover::spawn(
             media.as_ref().and(db.parent()),
+            cache,
             capabilities,
             providers,
             runtime.handle().clone(),
@@ -187,6 +202,7 @@ pub fn run(
 }
 
 fn start_playback(
+    cache: Option<playback::cache::Cache>,
     store: &Store,
     saved: Restore,
     providers: Providers,
@@ -211,7 +227,8 @@ fn start_playback(
         let _ = feed_tx.send(AppEvent::Player(event));
     });
     let player =
-        Player::new(engine, providers, runtime.handle().clone(), feed, fastrand::Rng::new());
+        Player::new(engine, providers, runtime.handle().clone(), feed, fastrand::Rng::new())
+            .with_cache(cache);
     Session::from_saved(player, store.handle(), saved)
 }
 

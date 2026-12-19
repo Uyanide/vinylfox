@@ -1,3 +1,4 @@
+pub mod cache;
 pub mod player;
 pub mod session;
 mod source;

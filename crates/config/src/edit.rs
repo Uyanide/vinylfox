@@ -44,6 +44,7 @@ macro_rules! settings {
 settings! {
     Device: playback.output_device,
     MediaControls: playback.media_controls,
+    CacheSize: cache.max_mib,
     Mode: playback.replaygain.mode,
     Preamp: playback.replaygain.preamp_db,
     Untagged: playback.replaygain.untagged_db,
@@ -71,6 +72,7 @@ pub enum Value {
     Device(Option<String>),
     Mode(ReplayGainMode),
     Gain(f32),
+    Mib(u32),
     /// A terminal palette index; `None` picks by the background.
     Index(Option<u8>),
     Toggle(bool),
@@ -92,6 +94,7 @@ impl Setting {
             self,
             Self::Device
                 | Self::MediaControls
+                | Self::CacheSize
                 | Self::Level
                 | Self::Graphics
                 | Self::Background
@@ -118,6 +121,7 @@ impl Setting {
         match self {
             Self::Device => Value::Device(config.playback.device().map(str::to_owned)),
             Self::MediaControls => Value::Toggle(config.playback.media_controls),
+            Self::CacheSize => Value::Mib(config.cache.max_mib),
             Self::Mode => Value::Mode(gain.mode),
             Self::Preamp => Value::Gain(gain.preamp_db),
             Self::Untagged => Value::Gain(gain.untagged_db),
@@ -199,6 +203,7 @@ impl Setting {
             Value::Gain(v) => v.to_string().parse::<f64>()?.into(),
             Value::Index(Some(v)) => i64::from(v).into(),
             Value::Rate(v) => i64::from(v).into(),
+            Value::Mib(v) => i64::from(v).into(),
             Value::Index(None) => crate::AUTO_ACCENT.into(),
             Value::Toggle(v) => v.into(),
             Value::List(items) => {

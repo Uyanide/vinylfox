@@ -1,0 +1,193 @@
+//! Remote playback through a loopback server and the engine's test output.
+mod common;
+
+use common::*;
+use playback::{cache::Cache, player::Notice};
+use provider::{BoxFuture, HttpInput, Input, Playback, Provider, Source};
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use std::time::{Duration, Instant};
+
+struct Remote {
+    url: String,
+    calls: AtomicUsize,
+}
+
+impl Provider for Remote {
+    fn id(&self) -> &'static str {
+        "script"
+    }
+    fn name(&self) -> &'static str {
+        "测试"
+    }
+    fn cached_qualities(&self, _track_id: &str) -> Vec<String> {
+        vec!["high".into(), "low".into()]
+    }
+    fn resolve<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Playback, provider::Error>> {
+        Box::pin(async move {
+            if id == "local" {
+                return Ok(Playback::Engine(Source {
+                    input: Input::File(engine_fixture("sine.flac")),
+                    segment: None,
+                    gain: Default::default(),
+                }));
+            }
+            let call = self.calls.fetch_add(1, Ordering::Relaxed);
+            if id == "offline" || call >= 2 {
+                return Err(provider::Error::Transient("offline".into()));
+            }
+            let input = Input::Http(HttpInput {
+                url: format!("{}/{call}", self.url),
+                headers: vec![("X-Test".into(), "yes".into())],
+                format: Some("flac".into()),
+                size: None,
+                quality_key: "high".into(),
+            });
+            Ok(Playback::Engine(Source { input, segment: None, gain: Default::default() }))
+        })
+    }
+}
+
+fn accept(listener: &TcpListener, path: usize, offset: usize) -> TcpStream {
+    let (mut socket, _) = listener.accept().unwrap();
+    let lines: Vec<_> = BufReader::new(&mut socket)
+        .lines()
+        .map(|line| line.unwrap().to_lowercase())
+        .take_while(|line| !line.is_empty())
+        .collect();
+    assert!(lines[0].starts_with(&format!("get /{path} ")));
+    assert!(lines.contains(&format!("range: bytes={offset}-")));
+    assert!(lines.contains(&"x-test: yes".to_owned()));
+    socket
+}
+
+fn disk(dir: &tempfile::TempDir, cap: u64) -> Cache {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    Cache::new(dir.path().into(), cap, reqwest::Client::builder().no_proxy().build().unwrap())
+}
+
+#[test]
+fn refreshes_at_the_writer_cursor_and_replays_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = disk(&dir, 1024 * 1024);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let remote = Arc::new(Remote {
+        url: format!("http://{}", listener.local_addr().unwrap()),
+        calls: AtomicUsize::new(0),
+    });
+    let server = std::thread::spawn(move || {
+        let data = std::fs::read(engine_fixture("sine.flac")).unwrap();
+        let size = data.len();
+        let mut first = accept(&listener, 0, 0);
+        let last = size - 1;
+        write!(
+            first,
+            "HTTP/1.1 206 Partial Content\r\n\
+            Content-Range: bytes 0-{last}/{size}\r\nContent-Length: {size}\r\n\r\n"
+        )
+        .unwrap();
+        first.write_all(&data[..512]).unwrap();
+        drop(first);
+        write!(accept(&listener, 0, 512), "HTTP/1.1 410 Gone\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+        let mut last = accept(&listener, 1, 512);
+        write!(last, "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n").unwrap();
+        last.write_all(&data).unwrap();
+    });
+    let mut rig = Rig::with(remote.clone()).map(|player| player.with_cache(Some(cache)));
+    rig.player.play_source(scripted(&["song"]), None);
+    rig.render(SINE + CHUNK);
+    server.join().unwrap();
+    assert_matches(&rig.audio, &reference(), "resumed");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !dir
+        .path()
+        .read_dir()
+        .unwrap()
+        .flatten()
+        .any(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+    {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    rig.audio.clear();
+    rig.player.play_source(scripted(&["song", "offline", "offline"]), None);
+    rig.render(SINE + CHUNK);
+    assert_matches(&rig.audio, &reference(), "cached");
+    assert_eq!(remote.calls.load(Ordering::Relaxed), 4);
+    assert_eq!(rig.notices(), [&Notice::Unreachable]);
+
+    let sidecar = dir
+        .path()
+        .read_dir()
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .unwrap();
+    std::fs::remove_file(sidecar).unwrap();
+    rig.player.play_source(scripted(&["song"]), None);
+    rig.pump();
+    assert_eq!(remote.calls.load(Ordering::Relaxed), 5);
+}
+
+#[test]
+fn a_stalled_next_probe_leaves_the_current_decoder_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = disk(&dir, 1024 * 1024);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let remote = Arc::new(Remote {
+        url: format!("http://{}", listener.local_addr().unwrap()),
+        calls: AtomicUsize::new(0),
+    });
+    let mut rig = Rig::with(remote).map(|p| p.with_cache(Some(cache)));
+    rig.player.play_source(scripted(&["local", "song"]), None);
+    rig.pump();
+    rig.render_raw(CHUNK);
+    let mut socket = accept(&listener, 0, 0);
+    // More than the 500 ms ring, with the server still holding the next track.
+    rig.render_raw(RATE as usize / 2);
+    assert!(!rig.player.buffering());
+    let data = std::fs::read(engine_fixture("sine.flac")).unwrap();
+    write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", data.len()).unwrap();
+    socket.write_all(&data).unwrap();
+    rig.render(SINE + SINE / 2);
+    assert_matches(&rig.audio, &[reference(), reference()].concat(), "remote join");
+}
+
+#[test]
+fn artwork_is_reused_and_shares_the_disk_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = disk(&dir, 8);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        for line in BufReader::new(&mut socket).lines() {
+            if line.unwrap().is_empty() {
+                break;
+            }
+        }
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\ncover").unwrap();
+    });
+    let old = dir.path().join("old.audio");
+    std::fs::write(&old, b"data").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1))
+        .unwrap();
+    let track = script_track("../track");
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(cache.fetch_artwork(&track, &url)).unwrap();
+    server.join().unwrap();
+    assert!(!old.exists());
+    assert_eq!(cache.artwork(&track).unwrap(), b"cover");
+    dir.close().unwrap();
+    assert!(cache.artwork(&track).is_none());
+}

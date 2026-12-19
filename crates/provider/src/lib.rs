@@ -19,6 +19,11 @@ pub trait Provider: Send + Sync {
     /// language (Simplified Chinese).
     fn name(&self) -> &'static str;
 
+    /// Acceptable cached qualities, in descending preference order, including higher tiers.
+    fn cached_qualities(&self, _track_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     fn artwork(&self) -> Option<&dyn Artwork> {
         None
     }
@@ -236,7 +241,7 @@ pub struct HttpInput {
     pub format: Option<String>,
     /// Total size in bytes when known ahead.
     pub size: Option<u64>,
-    /// The provider's opaque quality level; only used to name cache files.
+    /// Opaque quality level, matched against the provider's acceptable cache keys.
     pub quality_key: String,
 }
 

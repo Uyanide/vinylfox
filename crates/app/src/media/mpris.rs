@@ -60,7 +60,6 @@ fn metadata(snapshot: &Snapshot) -> Metadata {
     }
     let url = match cover {
         Some(Location::File(path)) => url::Url::from_file_path(path).ok().map(String::from),
-        Some(Location::Url(url)) => Some(url.clone()),
         None => None,
     };
     if let Some(url) = url {

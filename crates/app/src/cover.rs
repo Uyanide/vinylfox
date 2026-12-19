@@ -97,6 +97,7 @@ impl Cover {
     /// can point the OS to it.
     pub fn spawn(
         export: Option<&Path>,
+        disk: Option<playback::cache::Cache>,
         caps: Capabilities,
         providers: Providers,
         runtime: Handle,
@@ -113,20 +114,18 @@ impl Cover {
                 let request = rx.try_iter().last().unwrap_or(first);
                 if track_seq != request.track_seq {
                     track_seq = request.track_seq;
-                    location = None;
                     if let Some(export) = &mut export {
                         export.clear();
                     }
                     let bytes = request.track.as_ref().and_then(|track| {
+                        if let Some(bytes) = disk.as_ref().and_then(|cache| cache.artwork(track)) {
+                            return Some(bytes);
+                        }
                         let source = providers.get(track.provider.as_str())?.artwork()?;
                         match runtime.block_on(source.get(&track.id)) {
-                            Ok(Some(ArtworkSource::Bytes(bytes))) => {
-                                location = export.as_mut().and_then(|e| e.write(&bytes));
-                                Some(bytes)
-                            }
+                            Ok(Some(ArtworkSource::Bytes(bytes))) => Some(bytes),
                             Ok(Some(ArtworkSource::Url(url))) => {
-                                location = export.is_some().then_some(Location::Url(url));
-                                None
+                                runtime.block_on(disk.as_ref()?.fetch_artwork(track, &url))
                             }
                             Ok(None) => None,
                             Err(err) => {
@@ -135,6 +134,7 @@ impl Cover {
                             }
                         }
                     });
+                    location = bytes.as_deref().and_then(|bytes| export.as_mut()?.write(bytes));
                     cache.replace(bytes, &caps);
                 }
                 let image = request.size.and_then(|size| cache.encode(size, &caps));
@@ -287,7 +287,6 @@ impl Cover {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Location {
     File(PathBuf),
-    Url(String),
 }
 
 /// The current artwork as a file of its own directory, a new name per track: OS media

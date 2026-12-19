@@ -23,6 +23,7 @@ pub fn info(key: Setting) -> (&'static str, &'static str) {
     use Setting::*;
     match key {
         MediaControls => ("系统媒体控制", "允许通过系统媒体面板和媒体键控制播放。"),
+        CacheSize => ("缓存上限", "在线音频和封面共用的磁盘空间。设为 0 仅保留播放中的临时文件。"),
         Device => ("输出设备", "选择播放设备。指定设备不可用时，使用系统默认设备。"),
         Mode => ("响度均衡", "按单曲或专辑标签调整音量。"),
         Preamp => ("预增益", "在响度均衡的基础上调整音量。"),
@@ -75,6 +76,7 @@ pub fn value(key: Setting, v: &Value) -> String {
         Value::Colors(colors) => colors.as_str().into(),
         Value::Level(level) => level.as_str().into(),
         Value::Gain(db) => format!("{db} dB"),
+        Value::Mib(n) => format!("{n} MiB"),
         Value::Index(None) => config::AUTO_ACCENT.into(),
         Value::Index(Some(n)) => n.to_string(),
         Value::Rate(fps) => format!("{fps} fps"),
@@ -90,6 +92,7 @@ pub fn range(key: Setting, log_override: Option<&str>) -> String {
         Setting::Preamp | Setting::Untagged => {
             format!("{} 至 {} dB", REPLAYGAIN_DB_RANGE.start(), REPLAYGAIN_DB_RANGE.end())
         }
+        Setting::CacheSize => format!("{} 至 {} MiB", u32::MIN, u32::MAX),
         Setting::Accent => format!("{} / {} 至 {}", config::AUTO_ACCENT, u8::MIN, u8::MAX),
         Setting::Level if log_override.is_some() => {
             format!("受 {} 覆盖", log_override.unwrap_or_default())
