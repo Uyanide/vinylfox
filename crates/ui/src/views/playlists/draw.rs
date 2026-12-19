@@ -2,17 +2,17 @@ use super::*;
 use provider::TrackRef;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::symbols;
+
 use ratatui::text::{Line, Span};
 
 use crate::views::chrome::{self, Hint};
 use crate::views::keys::{Action, Keymap};
-use crate::views::layout::{Column, DIVIDER, LIST_PANE_WIDTH};
+use crate::views::layout::Column;
 use crate::views::mouse::{Target, Targets};
 use crate::views::page::Page;
 use crate::views::table::{self, Look};
 use crate::views::text;
-use crate::views::theme::{CONTENT_INSET, GAP, Theme};
+use crate::views::theme::{GAP, Theme};
 use ::queue::{EntryId, Origin};
 use playback::session::Session;
 
@@ -45,20 +45,8 @@ impl PlaylistsPage {
         });
         // Each pane has its own column, title line included, so a title reads as its pane's
         // and the playlist's name as the entries pane's.
-        let split = chrome::split(frame, area, area.y + 1, theme);
-        let (list_area, entries_area) = if list_pane {
-            let divider = area.x + LIST_PANE_WIDTH + CONTENT_INSET;
-            divide(frame, divider, area, split.y, theme);
-            let list = Rect { width: LIST_PANE_WIDTH, ..area };
-            let x = divider + DIVIDER + CONTENT_INSET;
-            let entries = Rect { x, width: area.right().saturating_sub(x), ..area };
-            (Some(list), Some(entries))
-        } else {
-            match self.focus {
-                Pane::List => (Some(area), None),
-                Pane::Entries => (None, Some(area)),
-            }
-        };
+        let (list_area, entries_area) =
+            chrome::panes(frame, area, list_pane, self.focus == Pane::Entries, theme);
         let body = |pane: Rect| Rect { y: pane.y + 2, height: pane.height - 2, ..pane };
         if let Some(list_area) = list_area {
             targets.add(list_area, Target::Pane(mouse::Pane::Playlists));
@@ -351,28 +339,4 @@ fn current(session: Option<&Session>, bound: bool) -> Current<'_> {
         (true, _) => Current::None,
         (false, _) => Current::Track(&pick.track),
     }
-}
-
-/// The divider between the panes at column `x`, through `area` from its title line down.
-///
-/// It crosses the split line on `split` and joins the page box's borders where no label
-/// covers them.
-fn divide(frame: &mut Frame, x: u16, area: Rect, split: u16, theme: Theme) {
-    let buffer = frame.buffer_mut();
-    let joint = |buffer: &mut ratatui::buffer::Buffer, y: u16, symbol: &str| {
-        if let Some(cell) = buffer.cell_mut((x, y))
-            && cell.symbol() == symbols::line::HORIZONTAL
-        {
-            cell.set_symbol(symbol);
-        }
-    };
-    joint(buffer, area.y.saturating_sub(1), symbols::line::HORIZONTAL_DOWN);
-    for y in area.y..area.bottom() {
-        if y == split {
-            joint(buffer, y, symbols::line::CROSS);
-        } else if let Some(cell) = buffer.cell_mut((x, y)) {
-            cell.set_symbol(symbols::line::VERTICAL).set_style(theme.border());
-        }
-    }
-    joint(buffer, area.bottom(), symbols::line::HORIZONTAL_UP);
 }

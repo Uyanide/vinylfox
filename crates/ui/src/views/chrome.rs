@@ -237,6 +237,51 @@ pub fn split(frame: &mut Frame, content: Rect, y: u16, theme: Theme) -> Rect {
     row
 }
 
+/// At narrow widths the focused pane takes the entire page.
+pub fn panes(
+    frame: &mut Frame,
+    area: Rect,
+    both: bool,
+    right: bool,
+    theme: Theme,
+) -> (Option<Rect>, Option<Rect>) {
+    use crate::views::layout::{DIVIDER, LIST_PANE_WIDTH};
+    let split = split(frame, area, area.y + 1, theme);
+    if !both {
+        return ((!right).then_some(area), right.then_some(area));
+    }
+    let divider = area.x + LIST_PANE_WIDTH + CONTENT_INSET;
+    divide(frame, divider, area, split.y, theme);
+    let list = Rect { width: LIST_PANE_WIDTH, ..area };
+    let x = divider + DIVIDER + CONTENT_INSET;
+    let entries = Rect { x, width: area.right().saturating_sub(x), ..area };
+    (Some(list), Some(entries))
+}
+
+/// The divider between the panes at column `x`, through `area` from its title line down.
+///
+/// It crosses the split line on `split` and joins the page box's borders where no label
+/// covers them.
+fn divide(frame: &mut Frame, x: u16, area: Rect, split: u16, theme: Theme) {
+    let buffer = frame.buffer_mut();
+    let joint = |buffer: &mut ratatui::buffer::Buffer, y: u16, symbol: &str| {
+        if let Some(cell) = buffer.cell_mut((x, y))
+            && cell.symbol() == symbols::line::HORIZONTAL
+        {
+            cell.set_symbol(symbol);
+        }
+    };
+    joint(buffer, area.y.saturating_sub(1), symbols::line::HORIZONTAL_DOWN);
+    for y in area.y..area.bottom() {
+        if y == split {
+            joint(buffer, y, symbols::line::CROSS);
+        } else if let Some(cell) = buffer.cell_mut((x, y)) {
+            cell.set_symbol(symbols::line::VERTICAL).set_style(theme.border());
+        }
+    }
+    joint(buffer, area.bottom(), symbols::line::HORIZONTAL_UP);
+}
+
 /// Marks a cover square that has no image by its four corners: the square keeps its place, and
 /// a full frame would read as a box around nothing.
 pub fn corners(frame: &mut Frame, area: Rect, theme: Theme) {
