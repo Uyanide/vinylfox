@@ -10,6 +10,7 @@ pub fn action(action: Action) -> &'static str {
         Action::PageQueue => "队列页",
         Action::PageSearch => "搜索页",
         Action::PagePlaylists => "歌单页",
+        Action::LeaveStation => "离开电台",
         Action::PageLocal => "本地页",
         Action::Quit => QUIT,
         Action::Redraw => "清屏重绘",

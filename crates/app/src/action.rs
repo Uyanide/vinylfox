@@ -219,6 +219,7 @@ impl Commands {
             command,
             Command::PlayPlaylist { .. }
                 | Command::PlayFilter { .. }
+                | Command::Station { .. }
                 | Command::PlaySearch { .. }
                 | Command::Queue(QueueEdit::Pick(_) | QueueEdit::PlayNow(_) | QueueEdit::Clear)
                 | Command::Playback(
@@ -234,6 +235,7 @@ impl Commands {
                 )
         ) {
             self.cancel_start();
+            session.cancel_station_start();
         }
         let job = match command {
             Command::Playback(playback) => return run_playback(playback, session),
@@ -269,6 +271,10 @@ impl Commands {
             Command::PlayFilter { tracks, start, name } => {
                 return session.play_filter(&tracks.0, start, name);
             }
+            Command::Station { provider, id, name } => {
+                return session.play_station(provider, id, name);
+            }
+            Command::LeaveStation => return session.leave_station(),
             Command::PlaySearch { tracks, start, source } => {
                 return session.play_search(tracks.0, start, source);
             }
@@ -442,7 +448,7 @@ pub fn run_playback(playback: Playback, session: &mut Session) {
         Playback::VolumeUp => session.set_volume(volume_step(session.volume(), 1.0)),
         Playback::SetVolume(level) => session.set_volume(level),
         Playback::ToggleShuffle => {
-            let on = !player.queue().shuffle();
+            let on = !session.shuffle();
             session.set_shuffle(on);
         }
         Playback::CycleRepeat => {

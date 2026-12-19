@@ -1,0 +1,139 @@
+mod common;
+use common::*;
+use playback::{player::Phase, session::Session};
+use provider::{BoxFuture, Error, Playback, Provider, SearchTrack, Stations, TrackRef};
+use queue::{EntryId, Repeat};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+struct Radio {
+    seeds: Mutex<Vec<usize>>,
+    gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+
+impl Provider for Radio {
+    fn id(&self) -> &'static str {
+        "script"
+    }
+    fn name(&self) -> &'static str {
+        "Radio"
+    }
+    fn stations(&self) -> Option<&dyn Stations> {
+        Some(self)
+    }
+    fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {
+        Box::pin(async {
+            Ok(Playback::Engine(provider::Source {
+                input: provider::Input::File(engine_fixture("sine.flac")),
+                segment: None,
+                gain: Default::default(),
+            }))
+        })
+    }
+}
+impl Stations for Radio {
+    fn batch<'a>(
+        &'a self,
+        id: &'a str,
+        seed: Option<&'a TrackRef>,
+    ) -> BoxFuture<'a, Result<Vec<SearchTrack>, Error>> {
+        Box::pin(async move {
+            let last = seed.map_or(0, |t| t.id.parse().unwrap());
+            self.seeds.lock().unwrap().push(last);
+            if last != 0 {
+                let gate = self.gate.lock().unwrap().take();
+                if let Some(rx) = gate {
+                    rx.await.unwrap();
+                }
+            }
+            let end = match id {
+                "long" if last == 0 => 105,
+                "slow" if last == 0 => 1,
+                _ if last > 105 => last,
+                _ => last + 3,
+            };
+            Ok((last.max(1)..=end)
+                .map(|i| SearchTrack {
+                    track: script_track(&i.to_string()),
+                    info: None,
+                    playable: true,
+                })
+                .collect())
+        })
+    }
+}
+fn rig(lib: &Library, radio: &Arc<Radio>) -> Rig<Session> {
+    Rig::with(radio.clone()).map(|player| Session::restore(player, lib.store()).unwrap())
+}
+fn wait(r: &mut Rig<Session>, until: impl Fn(&Rig<Session>) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !until(r) {
+        assert!(Instant::now() < deadline, "{:?}", r.log);
+        std::thread::sleep(Duration::from_millis(1));
+        r.pump();
+        if r.player.player().phase() == Phase::Loading {
+            r.render(CHUNK);
+        }
+    }
+}
+
+#[test]
+fn gapless_refill_and_resume_from_last_delivered() {
+    let lib = Library::new(&[], &[]);
+    let radio = Arc::new(Radio::default());
+    let mut r = rig(&lib, &radio);
+    r.player.set_shuffle(true);
+    r.player.set_repeat(Repeat::All);
+    r.player.play_station("script".into(), "mix".into(), "Mix".into());
+    wait(&mut r, |r| r.player.player().queue().len() == 6);
+    r.render(SINE * 4 + CHUNK);
+    assert_matches(&r.audio, &reference().repeat(4), "across batches");
+    wait(&mut r, |r| r.player.player().queue().len() == 9);
+    r.player.pick(EntryId(7));
+    r.player.shutdown();
+    let mut r = rig(&lib, &radio);
+    wait(&mut r, |r| r.player.player().queue().len() == 12);
+    assert_eq!(*radio.seeds.lock().unwrap(), [0, 3, 6, 9]);
+    assert!(!r.player.player().is_running());
+    assert_eq!(r.player.player().heard_track(), Some(&script_track("7")));
+    r.player.leave_station();
+    assert!(r.player.player().queue().shuffle());
+}
+
+#[test]
+fn waits_without_wrapping_and_trims_history() {
+    let lib = Library::new(&[], &[]);
+    let radio = Arc::new(Radio::default());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    *radio.gate.lock().unwrap() = Some(rx);
+    let mut r = rig(&lib, &radio);
+    r.player.set_repeat(Repeat::All);
+    r.player.play_station("script".into(), "slow".into(), "Slow".into());
+    wait(&mut r, |r| r.started() == 1);
+    r.render(SINE + CHUNK);
+    assert_eq!(r.player.player().phase(), Phase::Loading);
+    tx.send(()).unwrap();
+    wait(&mut r, |r| r.started() == 2);
+    assert_eq!(r.player.player().heard_track(), Some(&script_track("2")));
+    r.player.play_station("script".into(), "long".into(), "Long".into());
+    wait(&mut r, |r| r.player.player().queue().len() == 105);
+    r.player.pick(EntryId(105));
+    wait(&mut r, |r| r.player.player().queue().entries().last().unwrap().id == EntryId(108));
+    assert_eq!(r.player.player().queue().entries()[0].id, EntryId(5));
+    let refs = lib
+        .store()
+        .call(|db| {
+            db.query_row("SELECT count(*) FROM track_refs WHERE provider='script'", [], |row| {
+                row.get::<_, i64>(0)
+            })
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(usize::try_from(refs).unwrap(), r.player.player().queue().len());
+    r.player.pick(EntryId(108));
+    wait(&mut r, |r| !r.notices().is_empty());
+    r.render(SINE + CHUNK);
+    assert_eq!(r.player.player().phase(), Phase::Idle);
+    assert_eq!(r.notices().len(), 1);
+}

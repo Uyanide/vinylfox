@@ -18,6 +18,17 @@ pub use crate::Source;
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Stored {
+    Station {
+        provider: String,
+        id: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        shuffle: bool,
+    },
+    Collection {
+        name: String,
+    },
     Playlist {
         id: i64,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -58,6 +69,10 @@ impl Source {
             Self::Album { name } => Stored::Album { name },
             Self::ArtistHotTracks { name } => Stored::ArtistHotTracks { name },
             Self::RemotePlaylist { name } => Stored::RemotePlaylist { name },
+            Self::Station { provider, id, name, shuffle } => {
+                Stored::Station { provider, id, name, shuffle }
+            }
+            Self::Collection { name } => Stored::Collection { name },
             Self::Unknown(raw) => return Ok(raw),
         };
         Ok(toml::to_string(&stored)?.trim_end().to_owned())
@@ -73,6 +88,10 @@ impl Source {
             Ok(Stored::Album { name }) => Self::Album { name },
             Ok(Stored::ArtistHotTracks { name }) => Self::ArtistHotTracks { name },
             Ok(Stored::RemotePlaylist { name }) => Self::RemotePlaylist { name },
+            Ok(Stored::Station { provider, id, name, shuffle }) => {
+                Self::Station { provider, id, name, shuffle }
+            }
+            Ok(Stored::Collection { name }) => Self::Collection { name },
             Err(_) => Self::Unknown(text),
         }
     }
@@ -447,7 +466,7 @@ mod tests {
         let mut conn = db();
         save(&mut conn, &Write { volume: f32::NAN, ..Write::default() }).unwrap();
         assert_eq!(load(&conn).unwrap().volume, 1.0);
-        let raw = "station = { provider = \"p\", id = \"s\" }";
+        let raw = "future = { provider = \"p\", id = \"s\" }";
         conn.execute("UPDATE playback_state SET volume = 7.0, repeat = 'x', source = ?1", [raw])
             .unwrap();
         let saved = load(&conn).unwrap();

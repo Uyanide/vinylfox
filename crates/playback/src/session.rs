@@ -6,8 +6,9 @@
 
 #[cfg(any(test, feature = "test-support"))]
 mod blocking;
+mod station;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::player::{Notice, Player, PlayerEvent};
@@ -65,6 +66,8 @@ struct Deferred {
 }
 
 pub struct Session {
+    station: station::Feed,
+    unavailable: HashSet<TrackRef>,
     deferred: Option<Deferred>,
     player: Player,
     store: StoreHandle,
@@ -89,8 +92,11 @@ impl Session {
         if unreadable {
             queue.mark_all_changed();
         }
+        queue.set_streaming(matches!(saved.source, Some(Source::Station { .. })));
         player.restore(queue, saved.position);
         Self {
+            station: station::Feed::default(),
+            unavailable: HashSet::new(),
             deferred: None,
             player,
             store,
@@ -113,6 +119,8 @@ impl Session {
             Kind::Smart(_) => Source::Smart { id, name: playlist.name.unwrap_or_default() },
             Kind::Favorites | Kind::Normal => Source::Playlist { id, name: playlist.name },
         };
+        self.unavailable.clear();
+        self.detach();
         self.source = Some(source);
         self.player.play_source(playlist_source(entries), start);
         self.write_source();
@@ -142,16 +150,20 @@ impl Session {
         start: usize,
         source: Source,
     ) {
+        let hints = tracks.iter().filter(|t| !t.playable).map(|t| t.track.clone()).collect();
         // The same track can appear twice in a collection. Each position needs its own id.
         let entries = (1..)
             .zip(tracks)
             .map(|(id, item)| Entry { id: EntryId(id), track: item.track, info: item.info })
             .collect();
         self.start(entries, Some(EntryId(start as u64 + 1)), Some(source));
+        self.unavailable = hints;
     }
 
     fn start(&mut self, entries: Vec<Entry>, start: Option<EntryId>, source: Option<Source>) {
         let (entries, snapshots) = split(entries);
+        self.unavailable.clear();
+        self.detach();
         self.source = source;
         self.player.play_source(entries, start);
         self.write(&snapshots, None);
@@ -282,6 +294,8 @@ impl Session {
 
     /// Empties the queue, which then has no source, and stops.
     pub fn clear_queue(&mut self) {
+        self.unavailable.clear();
+        self.detach();
         self.source = None;
         self.player.clear();
         self.write(&Snapshots::new(), None);
@@ -301,7 +315,11 @@ impl Session {
     }
 
     pub fn set_shuffle(&mut self, on: bool) {
-        self.player.set_shuffle(on);
+        if let Some(Source::Station { shuffle, .. }) = &mut self.source {
+            *shuffle = on;
+        } else {
+            self.player.set_shuffle(on);
+        }
         self.write(&Snapshots::new(), None);
     }
 
@@ -315,7 +333,20 @@ impl Session {
     }
 
     pub fn handle(&mut self, event: PlayerEvent) -> Vec<Notice> {
+        if let PlayerEvent::Batch { request, epoch, result } = event {
+            return self.receive_batch(request, epoch, result);
+        }
+        let started = match &event {
+            PlayerEvent::Engine(engine::Event::Started { token, .. }) => Some(*token),
+            _ => None,
+        };
         let notices = self.player.handle(event);
+        if started == self.player.heard_token()
+            && let Some(track) = self.player.heard_track()
+        {
+            self.unavailable.remove(track);
+            self.refill();
+        }
         self.dirty = true;
         self.save_changes(&Snapshots::new());
         notices
@@ -324,6 +355,7 @@ impl Session {
     /// Writes coalesced state once `STATE_FLUSH_INTERVAL` passed while playing or since an
     /// event.
     pub fn tick(&mut self, now: Instant) {
+        self.retry_station(now);
         let playing = self.player.is_running() && self.player.position().is_some();
         if (playing || self.dirty) && now.duration_since(self.flushed) >= STATE_FLUSH_INTERVAL {
             self.write(&Snapshots::new(), None);
@@ -335,6 +367,10 @@ impl Session {
         debug_assert!(!self.relinking());
         self.write(&Snapshots::new(), None);
         self.player
+    }
+
+    pub fn marked_unavailable(&self, track: &TrackRef) -> bool {
+        self.unavailable.contains(track)
     }
 
     pub fn player(&self) -> &Player {

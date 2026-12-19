@@ -24,6 +24,12 @@ pub enum Command {
         start: Option<i64>,
         name: String,
     },
+    Station {
+        provider: String,
+        id: String,
+        name: String,
+    },
+    LeaveStation,
     PlaySearch {
         tracks: Tracks<Vec<provider::SearchTrack>>,
         start: usize,

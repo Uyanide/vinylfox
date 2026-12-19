@@ -73,3 +73,5 @@ pub fn search_position(at: usize, total: usize) -> String {
 pub fn search_shown(shown: usize, total: usize) -> String {
     if total > shown { format!("显示 {shown} / {total}") } else { format!("显示 {shown}+") }
 }
+
+pub const STATION: &str = "电台";

@@ -30,7 +30,15 @@ pub struct RequestId(u64);
 #[derive(Debug)]
 pub enum PlayerEvent {
     Engine(Event),
-    Resolved { request: RequestId, result: Result<Prepared, provider::Error> },
+    Batch {
+        request: RequestId,
+        epoch: u64,
+        result: Result<Vec<provider::SearchTrack>, provider::Error>,
+    },
+    Resolved {
+        request: RequestId,
+        result: Result<Prepared, provider::Error>,
+    },
 }
 
 /// What the user should be told.
@@ -39,6 +47,8 @@ pub enum PlayerEvent {
 /// in its own words and never shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
+    StationUnavailable,
+    SignInRequired,
     Unreachable,
     Unplayable {
         track: TrackRef,
@@ -146,6 +156,7 @@ pub struct Player {
     next_request: u64,
     /// Resolves sent and not handled yet.
     in_flight: usize,
+    pub(crate) refilling: bool,
     current: Current,
     /// Failures since a track last started, and how many end the run: the queue's length when
     /// the run began, since failed stack entries leave the queue.
@@ -171,6 +182,7 @@ impl Player {
             unreachable: false,
             next_request: 0,
             in_flight: 0,
+            refilling: false,
             current: Current::Stopped,
             failures: 0,
             failure_limit: 0,
@@ -265,7 +277,51 @@ impl Player {
         }
     }
 
+    pub(crate) fn streaming(&mut self, on: bool) {
+        self.queue.set_streaming(on);
+        self.refilling = false;
+    }
+
+    pub(crate) fn epoch(&self, id: &str) -> u64 {
+        self.providers.get(id).map_or(0, |p| p.account_epoch())
+    }
+
+    pub(crate) fn batch(
+        &mut self,
+        provider: &str,
+        id: String,
+        seed: Option<TrackRef>,
+    ) -> RequestId {
+        let request = RequestId(self.next_request);
+        self.next_request += 1;
+        let epoch = self.epoch(provider);
+        let provider = self.providers.get(provider).cloned();
+        let feed = self.feed.clone();
+        self.runtime.spawn(async move {
+            let result = match provider.as_ref().and_then(|p| p.stations()) {
+                Some(stations) => stations.batch(&id, seed.as_ref()).await,
+                None => Err(provider::Error::Other("station unavailable".into())),
+            };
+            feed(PlayerEvent::Batch { request, epoch, result });
+        });
+        request
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        self.refilling
+            && matches!(&self.current,Current::Running(r) if r.heard.is_none() && r.lined.is_none())
+    }
+
+    pub(crate) fn resume_stream(&mut self) {
+        if let Some(pick) = self.queue.manual_next() {
+            self.begin(pick, Direction::Forward, None, false);
+        }
+    }
+
     pub fn phase(&self) -> Phase {
+        if self.waiting() {
+            return Phase::Loading;
+        }
         match &self.current {
             Current::Stopped | Current::Parked(_) => Phase::Idle,
             Current::Loading(_) => Phase::Loading,
@@ -366,6 +422,11 @@ impl Player {
         }
         match self.queue.manual_next() {
             Some(pick) => self.navigate(pick, Direction::Forward),
+            None if self.refilling => {
+                self.stop();
+                self.engine.as_ref().unwrap().play();
+                self.current = Current::Running(Running::default());
+            }
             None => self.stop(),
         }
     }
@@ -381,7 +442,11 @@ impl Player {
 
     pub fn push_next(&mut self, track: TrackRef) -> StackId {
         let id = self.queue.push_next(track);
-        self.line_up();
+        if self.waiting() {
+            self.resume_stream();
+        } else {
+            self.line_up();
+        }
         id
     }
 
@@ -480,6 +545,7 @@ impl Player {
                 self.in_flight = self.in_flight.saturating_sub(1);
                 self.resolved(request, result, &mut notices);
             }
+            PlayerEvent::Batch { .. } => {}
             PlayerEvent::Engine(event) => self.engine_event(event, &mut notices),
         }
         notices

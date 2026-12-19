@@ -6,6 +6,8 @@ use std::time::Duration;
 /// What a player notice tells the user; a lower layer's reason goes only to the log.
 pub fn notice(notice: &Notice) -> String {
     match notice {
+        Notice::StationUnavailable => "电台暂无更多曲目".into(),
+        Notice::SignInRequired => super::SIGN_IN_REQUIRED.into(),
         Notice::Unreachable => "暂时无法连接音乐平台".to_owned(),
         Notice::Unplayable { .. } => "有曲目无法播放, 原因见日志".to_owned(),
         Notice::NothingPlayable => "没有可播放的曲目, 已停止".to_owned(),

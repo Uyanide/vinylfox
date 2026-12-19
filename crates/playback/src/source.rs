@@ -40,6 +40,15 @@ pub enum Source {
     },
     /// Written by a version that knows more kinds; kept and written back as stored.
     Unknown(String),
+    Station {
+        provider: String,
+        id: String,
+        name: String,
+        shuffle: bool,
+    },
+    Collection {
+        name: String,
+    },
 }
 
 impl Source {

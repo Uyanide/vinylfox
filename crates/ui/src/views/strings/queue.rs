@@ -47,6 +47,9 @@ pub const DELETED: &str = "已删除";
 /// The source the queue plays, as its header names it.
 pub fn source(source: Option<&Source>) -> String {
     match source {
+        Some(Source::Station { name, .. }) if name.is_empty() => super::STATION.into(),
+        Some(Source::Station { name, .. }) => format!("电台「{name}」"),
+        Some(Source::Collection { name }) => name.clone(),
         Some(Source::Playlist { name, .. }) => {
             format!("歌单「{}」", name.as_deref().unwrap_or(FAVORITES))
         }

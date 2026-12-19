@@ -103,11 +103,24 @@ impl Ui {
                 }),
                 _ => None,
             };
-            let hints = if self.page == Page::Search {
+            let mut hints = if self.page == Page::Search {
                 self.search.prepare(page_area.height - 2, &view.config.keymap)
             } else {
                 chrome::hints(self.page, listed, self.local.scannable(), view.config)
             };
+            if self.page == Page::Queue
+                && matches!(
+                    view.session.and_then(|s| s.source()),
+                    Some(playback::Source::Station { .. })
+                )
+                && let Some(h) = chrome::Hint::of(
+                    &view.config.keymap,
+                    Action::LeaveStation,
+                    strings::action(Action::LeaveStation),
+                )
+            {
+                hints.insert(0, h);
+            }
             let inner = chrome::page_box(
                 frame,
                 page_area,

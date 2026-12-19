@@ -239,6 +239,7 @@ impl Ui {
             | Action::RemoveNext
             | Action::SwitchPane
             | Action::Locate
+            | Action::LeaveStation
             | Action::ClearQueue
             | Action::QueueAddTo
             | Action::PlaylistsSwitch

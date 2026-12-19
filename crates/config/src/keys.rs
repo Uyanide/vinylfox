@@ -110,6 +110,7 @@ table! {
         switch_pane: SwitchPane ["tab"],
         locate: Locate ["c"],
         add_to_playlist: QueueAddTo ["A"],
+        leave_station: LeaveStation ["x"],
         clear: ClearQueue ["C"],
     }
     search: Search, SearchOverrides {

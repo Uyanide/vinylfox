@@ -187,6 +187,11 @@ impl QueuePage {
         let Some(queue) = session.map(|session| session.player().queue()) else {
             return Done::Page(Outcome::Ignored);
         };
+        if action == Action::LeaveStation
+            && matches!(session.and_then(Session::source), Some(playback::Source::Station { .. }))
+        {
+            return Done::Page(Outcome::Run(Command::LeaveStation));
+        }
         if action == Action::ClearQueue {
             if !listed(session) {
                 return Done::Page(Outcome::Ignored);
@@ -341,7 +346,8 @@ impl QueuePage {
             let selected = focused && at == self.next_up.selected();
             let is_current = shown == Row::Current;
             let queued = matches!(shown, Row::Stack(_));
-            let failed = is_current && current.is_some_and(|id| queue.failed(id));
+            let failed = session.marked_unavailable(track)
+                || (is_current && current.is_some_and(|id| queue.failed(id)));
             let look = Look { current: is_current, queued, failed, selected, ..Look::default() };
             row(y, track, look);
         }
@@ -352,7 +358,7 @@ impl QueuePage {
         for (y, at) in (queue_area.y..queue_area.bottom()).zip(window) {
             targets.add(Rect { y, height: 1, ..area }, Target::Row(mouse::Pane::Queue, at));
             let entry = &entries[at];
-            let failed = queue.failed(entry.id);
+            let failed = queue.failed(entry.id) || session.marked_unavailable(&entry.track);
             let look = Look {
                 current: current == Some(entry.id),
                 queued: false,

@@ -67,6 +67,7 @@ enum LeftOut {
 
 #[derive(Debug)]
 pub struct Queue {
+    streaming: bool,
     source_generation: u64,
     entries: Vec<SourceEntry>,
     /// Source index of each entry, rebuilt whenever `entries` changes.
@@ -102,6 +103,7 @@ pub enum ItemId {
 impl Queue {
     pub fn new(rng: fastrand::Rng) -> Self {
         Self {
+            streaming: false,
             source_generation: 0,
             entries: Vec::new(),
             index: HashMap::new(),
@@ -161,6 +163,7 @@ impl Queue {
             .map(|id| (id, LeftOut::Skipped))
             .collect();
         let mut queue = Self {
+            streaming: false,
             source_generation: 0,
             entries,
             index,
@@ -225,6 +228,14 @@ impl Queue {
 
     pub fn repeat(&self) -> Repeat {
         self.repeat
+    }
+
+    /// A stream has no next pass. Repeat-one still replays the current entry.
+    pub fn set_streaming(&mut self, streaming: bool) {
+        self.streaming = streaming;
+        if streaming {
+            self.set_shuffle(false);
+        }
     }
 
     pub fn shuffle(&self) -> bool {
@@ -370,7 +381,7 @@ impl Queue {
         let kept = (from..self.entries.len()).find(|&at| !self.is_left_out(at));
         match kept {
             Some(at) => Some(source_pick(&self.entries[at])),
-            None if self.cursor.is_some() && self.repeat != Repeat::Off => {
+            None if self.cursor.is_some() && !self.streaming && self.repeat != Repeat::Off => {
                 let first =
                     self.entries.iter().find(|entry| !self.failed_next.contains(&entry.id))?;
                 Some(Pick { new_pass: true, ..source_pick(first) })
@@ -401,7 +412,7 @@ impl Queue {
         };
         let wrap = || match self.entries.len() {
             0 => None,
-            len if self.repeat != Repeat::Off => back(len - 1),
+            len if !self.streaming && self.repeat != Repeat::Off => back(len - 1),
             _ => None,
         };
         match at.or_else(wrap) {
@@ -496,7 +507,7 @@ impl Queue {
     /// Turning shuffle on deals a deck that opens with the current source entry; turning it
     /// off goes on in source order after that entry.
     pub fn set_shuffle(&mut self, on: bool) {
-        if on == self.deck.is_some() {
+        if (on && self.streaming) || on == self.deck.is_some() {
             return;
         }
         self.changes.deck = true;
@@ -568,7 +579,10 @@ impl Queue {
 
     fn following_pass(&self) -> impl Iterator<Item = &SourceEntry> {
         let shuffled = self.deck.iter().flat_map(Deck::next_order).filter_map(|&id| self.entry(id));
-        let wraps = self.deck.is_none() && self.cursor.is_some() && self.repeat != Repeat::Off;
+        let wraps = self.deck.is_none()
+            && self.cursor.is_some()
+            && !self.streaming
+            && self.repeat != Repeat::Off;
         let sequential = wraps.then_some(&self.entries).into_iter().flatten();
         shuffled.chain(sequential).filter(|entry| !self.failed_next.contains(&entry.id))
     }
