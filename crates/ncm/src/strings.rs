@@ -4,7 +4,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("daily", "每日推荐"),
     ("radar", "私人雷达"),
     ("personal", "个性化歌单"),
-    ("stations", "私人漫游"),
+    ("stations", "电台"),
     ("recommended", "推荐歌单"),
     ("charts", "排行榜"),
     ("songs", "新歌速递"),
