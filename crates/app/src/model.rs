@@ -60,11 +60,19 @@ impl Model {
         let current = current.map(|pick| &pick.track);
         self.lyrics.refresh(current, tx);
         cover.refresh(current);
-        if current != self.asked.as_ref() {
+        let snapshot = current.is_some_and(|track| track.provider != store::LOCAL_PROVIDER);
+        if current != self.asked.as_ref() && !(snapshot && session.relinking()) {
             self.details_retry = None;
             self.details_seq += 1;
             self.asked = current.cloned();
-            lookup.request(self.details_seq, self.asked.clone());
+            // The queue write may be the first time this reference has a snapshot.
+            let request = lookup.details(self.details_seq, self.asked.clone());
+            if !snapshot {
+                request();
+            } else if let Err(err) = session.after_writes(request) {
+                tracing::warn!(%err, "cannot schedule details");
+                self.details_retry = Some(now + ROW_RETRY_DELAY);
+            }
         }
         if !session.relinking() && Some(session.source_writes()) != self.asked_total {
             let (writes, tx) = (session.source_writes(), tx.clone());

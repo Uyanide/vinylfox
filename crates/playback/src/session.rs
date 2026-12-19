@@ -357,6 +357,10 @@ impl Session {
         self.source_writes
     }
 
+    pub fn after_writes(&self, done: impl FnOnce() + Send + 'static) -> Result<()> {
+        self.store.submit(move |_| done())
+    }
+
     /// Hands the saved source's total length to `done` on the store thread, after every
     /// write made so far.
     pub fn total(&self, done: impl FnOnce(Option<refs::Total>) + Send + 'static) -> Result<()> {

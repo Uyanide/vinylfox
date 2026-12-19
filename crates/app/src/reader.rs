@@ -74,10 +74,13 @@ impl Lookup {
         Ok((lookup, worker))
     }
 
-    pub fn request(&self, seq: u64, track: Option<TrackRef>) {
+    pub fn details(&self, seq: u64, track: Option<TrackRef>) -> impl FnOnce() + Send + 'static {
         self.latest.details.store(seq, Ordering::Relaxed);
-        if let Some(track) = track {
-            let _ = self.jobs.send(Read::Details(seq, track));
+        let jobs = self.jobs.clone();
+        move || {
+            if let Some(track) = track {
+                let _ = jobs.send(Read::Details(seq, track));
+            }
         }
     }
 
@@ -235,9 +238,9 @@ mod tests {
         let (release, gate) = mpsc::channel();
         lookup.jobs.send(Read::Barrier(gate)).unwrap();
         lookup.entries(1, id);
-        lookup.request(1, Some(store::refs::local(1)));
+        lookup.details(1, Some(store::refs::local(1)))();
         lookup.playlists(1);
-        lookup.request(2, Some(store::refs::local(2)));
+        lookup.details(2, Some(store::refs::local(2)))();
         lookup.entries(2, id);
         release.send(())?;
         let next = || rx.recv_timeout(std::time::Duration::from_secs(5));
