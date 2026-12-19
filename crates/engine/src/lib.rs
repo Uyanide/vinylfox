@@ -8,6 +8,7 @@
 
 mod consts;
 mod decode;
+pub mod download;
 mod downmix;
 mod error;
 mod gain;
@@ -94,6 +95,39 @@ pub struct Position {
     pub at: Duration,
     /// Compressed bitrate of the last second heard; `None` until enough was heard.
     pub bitrate_kbps: Option<u32>,
+}
+
+/// Remote probes can span several round trips. Prepare them outside the decode thread.
+pub struct Prepared {
+    source: Source,
+    track: Option<Box<source::Track>>,
+}
+
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Prepared").finish_non_exhaustive()
+    }
+}
+
+impl From<Source> for Prepared {
+    fn from(source: Source) -> Self {
+        Self { source, track: None }
+    }
+}
+
+impl Prepared {
+    /// Hold the file open across eviction and measure it before handing it to the decoder.
+    pub fn cached(source: Source, extension: Option<&str>) -> Result<Self, Error> {
+        let track = source::cached(&source, extension)?;
+        Ok(Self { source, track: Some(Box::new(track)) })
+    }
+
+    pub fn stream(source: Source, download: download::Download) -> Result<Self, Error> {
+        let monitor = download.monitor();
+        let mut track = source::stream(&source, download)?;
+        track.monitor = Some(monitor);
+        Ok(Self { source, track: Some(Box::new(track)) })
+    }
 }
 
 pub struct Engine {
@@ -183,6 +217,9 @@ impl Engine {
     }
 
     fn send(&self, command: Command) {
+        if command.interrupts() {
+            self.shared.interrupts.fetch_add(1, Ordering::Release);
+        }
         self.shared.backlog.fetch_add(1, Ordering::SeqCst);
         if self.commands.send(command).is_err() {
             self.shared.backlog.fetch_sub(1, Ordering::SeqCst);
@@ -196,9 +233,9 @@ impl Engine {
     }
 
     /// Replaces whatever plays and the next track with `source`; the paused state is kept.
-    pub fn load(&mut self, source: Source) -> Token {
+    pub fn load(&mut self, source: impl Into<Prepared>) -> Token {
         let token = self.token();
-        self.send(Command::Load(token, Box::new(source)));
+        self.send(Command::Load(token, Box::new(source.into())));
         token
     }
 
@@ -210,9 +247,9 @@ impl Engine {
     ///
     /// Once the engine decoded into the old next track (over the heard track's last ring
     /// buffer, about half a second), a change costs a short dropout; so does `clear_next`.
-    pub fn set_next(&mut self, source: Source) -> Token {
+    pub fn set_next(&mut self, source: impl Into<Prepared>) -> Token {
         let token = self.token();
-        self.send(Command::SetNext(token, Box::new(source)));
+        self.send(Command::SetNext(token, Box::new(source.into())));
         token
     }
 
@@ -277,7 +314,7 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        let _ = self.commands.send(Command::Quit);
+        self.send(Command::Quit);
         if let Some(thread) = self.decoder.take() {
             let _ = thread.join();
         }

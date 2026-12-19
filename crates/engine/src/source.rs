@@ -33,6 +33,7 @@ const AAC_PREROLL_FRAMES: u64 = 2 * 1024;
 const OPUS_PREROLL: Duration = Duration::from_millis(80);
 
 pub struct Track {
+    pub monitor: Option<crate::download::Monitor>,
     pub format: Box<dyn FormatReader>,
     pub decoder: Box<dyn AudioDecoder>,
     pub id: u32,
@@ -76,10 +77,32 @@ pub fn open(source: &Source) -> Result<Track, Error> {
     let Input::File(path) = &source.input else {
         return Err(Error::Unsupported("streamed input".into()));
     };
-    let format = open_format(path)?;
+    build(source, open_format(path)?)
+}
+
+pub fn cached(source: &Source, extension: Option<&str>) -> Result<Track, Error> {
+    let Input::File(path) = &source.input else {
+        return Err(Error::Unsupported("cached input".into()));
+    };
+    let file = File::open(path).map_err(Error::Open)?;
+    let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    build(source, probe(extension, stream)?)
+}
+
+pub fn stream(source: &Source, download: crate::download::Download) -> Result<Track, Error> {
+    let Input::Http(input) = &source.input else {
+        return Err(Error::Unsupported("stream input".into()));
+    };
+    let stream = MediaSourceStream::new(Box::new(download), Default::default());
+    build(source, probe(input.format.as_deref(), stream)?)
+}
+
+fn build(source: &Source, format: Box<dyn FormatReader>) -> Result<Track, Error> {
     let mut audio = AudioTrack::of(format.as_ref())?;
     // The whole file's, before a segment narrows the duration.
-    measure::lossy(&mut audio.info, format.as_ref(), audio.id, path);
+    if let Input::File(path) = &source.input {
+        measure::lossy(&mut audio.info, format.as_ref(), audio.id, path);
+    }
     let mut params = audio.params.clone();
     let mut shift = 0;
     let mut header_gain = 1.0;
@@ -113,7 +136,8 @@ pub fn open(source: &Source) -> Result<Track, Error> {
         }
     }
     let window = Window { time_base, shift, rate, from: 0, start: 0, end: None, preroll };
-    let mut track = Track { id, rate, info, downmix, format, decoder, window, header_gain };
+    let mut track =
+        Track { monitor: None, id, rate, info, downmix, format, decoder, window, header_gain };
     if let Some(segment) = source.segment {
         if time_base.is_none() {
             return Err(Error::Unsupported("part of a stream without timestamps".into()));
@@ -224,12 +248,19 @@ pub(crate) fn std_duration(time: Time) -> Option<Duration> {
 
 /// Reads the container headers; no decoder is created.
 pub fn open_format(path: &Path) -> Result<Box<dyn FormatReader>, Error> {
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension() {
-        hint.with_extension(&ext.to_string_lossy());
-    }
     let file = File::open(path).map_err(Error::Open)?;
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
+    probe(path.extension().and_then(|ext| ext.to_str()), stream)
+}
+
+fn probe(
+    extension: Option<&str>,
+    stream: MediaSourceStream<'static>,
+) -> Result<Box<dyn FormatReader>, Error> {
+    let mut hint = Hint::new();
+    if let Some(ext) = extension {
+        hint.with_extension(ext);
+    }
     Ok(symphonia::default::get_probe().probe(
         &hint,
         stream,

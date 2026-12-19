@@ -28,6 +28,7 @@ pub struct Shared {
     /// The decode thread will deliver more audio for the current track.
     pub playing: AtomicBool,
     /// Commands sent to the decode thread and not yet handled.
+    pub interrupts: Arc<AtomicU64>,
     pub backlog: AtomicU64,
     pub underrun_frames: AtomicU64,
     pub timeline: Mutex<Timeline>,
@@ -50,6 +51,7 @@ impl Shared {
             volume: AtomicU32::new(1.0f32.to_bits()),
             consumed: AtomicU64::new(0),
             playing: AtomicBool::new(false),
+            interrupts: Arc::default(),
             backlog: AtomicU64::new(0),
             underrun_frames: AtomicU64::new(0),
             timeline: Mutex::new(Timeline::new(rate)),

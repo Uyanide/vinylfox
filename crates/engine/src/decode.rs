@@ -19,14 +19,14 @@ use crate::resample::Resampler;
 use crate::shared::Shared;
 use crate::source::{self, Track};
 use crate::timeline::Mark;
-use crate::{Error, Event, Token};
+use crate::{Error, Event, Prepared, Token};
 
 /// Decode thread sleep while the ring is full; also bounds its command latency.
 const RING_FULL_BACKOFF: Duration = Duration::from_millis(5);
 
 pub enum Command {
-    Load(Token, Box<Source>),
-    SetNext(Token, Box<Source>),
+    Load(Token, Box<Prepared>),
+    SetNext(Token, Box<Prepared>),
     ClearNext,
     Seek(Duration),
     SetReplayGain(ReplayGainSettings),
@@ -34,9 +34,15 @@ pub enum Command {
     Quit,
 }
 
+impl Command {
+    pub fn interrupts(&self) -> bool {
+        matches!(self, Self::Load(..) | Self::Seek(_) | Self::Stop | Self::Quit)
+    }
+}
+
 struct Loaded {
     token: Token,
-    source: Box<Source>,
+    source: Source,
     track: Track,
     level: Level,
 }
@@ -124,9 +130,12 @@ impl Decoder {
     }
 
     fn handle(&mut self, command: Command) {
+        if command.interrupts() {
+            self.shared.interrupts.fetch_sub(1, Ordering::AcqRel);
+        }
         match command {
-            Command::Load(token, source) => self.load(token, source),
-            Command::SetNext(token, source) => self.set_next(token, source),
+            Command::Load(token, source) => self.load(token, *source),
+            Command::SetNext(token, source) => self.set_next(token, *source),
             Command::ClearNext => self.replace_next(None),
             Command::Seek(to) => self.seek_heard(to),
             Command::SetReplayGain(settings) => self.set_replaygain(settings),
@@ -167,23 +176,25 @@ impl Decoder {
         self.next = None;
     }
 
-    fn open(&self, token: Token, source: Box<Source>) -> Result<Loaded, Error> {
-        match source::open(&source) {
-            Ok(track) => {
-                let level = Level::new(factor(&self.replaygain, &source, &track), track.rate);
-                Ok(Loaded { token, source, track, level })
+    fn open(&self, token: Token, source: Prepared) -> Result<Loaded, Error> {
+        let Prepared { source, track } = source;
+        let track = match track {
+            Some(track) => {
+                if let Some(monitor) = &track.monitor {
+                    monitor.attach(self.shared.interrupts.clone());
+                }
+                *track
             }
-            Err(error) => {
-                tracing::warn!("cannot play {:?}: {error}", source.input);
-                Err(error)
-            }
-        }
+            None => source::open(&source)?,
+        };
+        let level = Level::new(factor(&self.replaygain, &source, &track), track.rate);
+        Ok(Loaded { token, source, track, level })
     }
 
     /// Opens a track that is not current yet; a failure is reported with the next report.
     ///
     /// Queued, not sent: a slow sink must not stall decoding.
-    fn open_next(&self, token: Token, source: Box<Source>) -> Option<Loaded> {
+    fn open_next(&self, token: Token, source: Prepared) -> Option<Loaded> {
         match self.open(token, source) {
             Ok(loaded) => Some(loaded),
             Err(error) => {
@@ -193,7 +204,7 @@ impl Decoder {
         }
     }
 
-    fn load(&mut self, token: Token, source: Box<Source>) {
+    fn load(&mut self, token: Token, source: Prepared) {
         self.flush();
         self.clear();
         self.stopped = false;
@@ -223,7 +234,7 @@ impl Decoder {
         Ok(())
     }
 
-    fn set_next(&mut self, token: Token, source: Box<Source>) {
+    fn set_next(&mut self, token: Token, source: Prepared) {
         if self.stopped {
             return;
         }
@@ -314,8 +325,19 @@ impl Decoder {
             Some(next) => self.next = next,
             // Decoding already moved past it: open it again from its start.
             None => {
-                if let Some(following) = later.into_iter().next() {
-                    self.next = self.open_next(following.token, following.source);
+                if let Some(mut following) = later.into_iter().next() {
+                    self.next = if following.track.monitor.is_some() {
+                        following.level.settle();
+                        match following.track.seek(Duration::ZERO) {
+                            Ok(()) => Some(following),
+                            Err(error) => {
+                                self.shared.queue(Event::Failed { token: following.token, error });
+                                None
+                            }
+                        }
+                    } else {
+                        self.open_next(following.token, following.source.into())
+                    };
                 }
             }
         }
@@ -325,8 +347,8 @@ impl Decoder {
             return;
         }
         self.current = Some(heard);
-        if !self.seek(to) {
-            self.finish();
+        if !self.seek(to) && self.shared.interrupts.load(Ordering::Acquire) == 0 {
+            self.end_input();
         }
     }
 
@@ -336,11 +358,17 @@ impl Decoder {
             self.emit();
             return;
         }
-        match self.decode_packet() {
+        let result = self.decode_packet();
+        if self.shared.interrupts.load(Ordering::Acquire) != 0
+            && self.current.as_ref().is_some_and(|c| c.track.monitor.is_some())
+        {
+            return;
+        }
+        match result {
             Ok(true) => {
                 self.emit();
             }
-            Ok(false) => self.finish(),
+            Ok(false) => self.end_input(),
             Err(error) => self.fail(error),
         }
     }
@@ -395,6 +423,20 @@ impl Decoder {
         Ok(!ended)
     }
 
+    fn end_input(&mut self) {
+        // A demuxer can turn a failed read into an apparent end of stream.
+        if self
+            .current
+            .as_ref()
+            .and_then(|c| c.track.monitor.as_ref())
+            .is_some_and(crate::download::Monitor::failed)
+        {
+            self.fail(Error::Decode("download failed".into()));
+        } else {
+            self.finish();
+        }
+    }
+
     /// The current track was decoded to its end; the next one, if any, follows without a gap.
     fn finish(&mut self) {
         let ended = self.current.take().expect("decoding");
@@ -414,7 +456,7 @@ impl Decoder {
     /// The current track stopped on an error; the next one, if any, follows.
     fn fail(&mut self, error: Error) {
         let failed = self.current.take().expect("decoding");
-        tracing::warn!("playback of {:?} failed: {error}", failed.source.input);
+        tracing::warn!("playback failed: {error}");
         let end = self.cut();
         self.mark(end, Mark::Failed(error));
         // Kept like an ended track: a seek may still recover it.

@@ -4322,11 +4322,15 @@ name = "vinylfox-engine"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "reqwest",
  "rtrb",
  "rubato",
+ "rustls",
  "symphonia",
  "symphonia-adapter-libopus",
  "symphonia-common",
+ "tempfile",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "vinylfox-provider",
