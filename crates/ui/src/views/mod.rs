@@ -80,7 +80,7 @@ static NO_ROWS: std::sync::LazyLock<Rows> = std::sync::LazyLock::new(Rows::defau
 pub use crate::views::local::Request as FilterRequest;
 pub use crate::views::play::{CoverPlace, MAX_COVER_ROWS};
 pub use crate::views::playlists::{EntriesRead, Request as PlaylistsRequest};
-pub use crate::views::theme::Accent;
+pub use crate::views::theme::{Accent, Canvas};
 
 /// What an input did: a key, a click, a paste.
 #[derive(Debug, Clone, PartialEq)]
@@ -153,8 +153,8 @@ pub struct Ui {
     source_width: u16,
     /// The terminal background is dark; the `auto` accent follows it.
     dark_background: bool,
-    /// The terminal's background color and how many colors it shows, for the visualizer.
-    background: [u8; 3],
+    /// The background cells show and how many colors the terminal shows.
+    canvas: Canvas,
     colors: ColorDepth,
     /// The Play page's visualizer while `ui.spectrum` is on and the terminal can show it.
     field: Option<field::Field>,
@@ -221,16 +221,16 @@ impl Ui {
             wanted: Vec::new(),
             source_width: u16::try_from(source_width).unwrap_or(u16::MAX),
             dark_background: true,
-            background: [0; 3],
+            canvas: Canvas::default(),
             colors: ColorDepth::Truecolor,
             field: None,
         }
     }
 
-    /// The terminal's background, `dark` or light, and how many colors it shows.
-    pub fn set_terminal(&mut self, background: [u8; 3], dark: bool, colors: ColorDepth) {
+    /// The background cells show, whether it is `dark`, and how many colors the terminal shows.
+    pub fn set_terminal(&mut self, canvas: Canvas, dark: bool, colors: ColorDepth) {
         self.dark_background = dark;
-        self.background = background;
+        self.canvas = canvas;
         self.colors = colors;
     }
 }

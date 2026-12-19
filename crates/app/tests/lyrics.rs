@@ -149,7 +149,7 @@ fn choose_adjust_restore_offline_and_reload() {
     key(&mut ui, KeyCode::Enter);
     wait(&mut ui);
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(84, 24)).unwrap();
-    let frame = term.draw(|f| ui.draw(f, &view)).unwrap();
+    let frame = term.draw(|f| ui.draw(f, &view, |_, _, _| ())).unwrap();
     let screen: String = frame.buffer.content.iter().map(|c| c.symbol()).collect();
     assert!(screen.contains("correct"));
     let compact = screen.replace(' ', "");

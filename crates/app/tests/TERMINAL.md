@@ -5,8 +5,8 @@ Linux under niri: `scripts/terminal-matrix` runs the Linux rows and the cover ch
 1. Build with `cargo build -p vinylfox`. Use a fresh data directory and an empty config file. Run `target/debug/vinylfox --config FILE --data-dir DIR` with `VINYLFOX_LOG` unset.
 2. Quit with `q`. Read the `terminal probe` line in `DIR/log/latest.log` before the next run. Record the terminal version, `graphics`, `cell` (width x height in pixels), `background` (RGB), `colors` and `fallback`.
 3. Repeat in a fresh tmux session started from the same terminal. Check `tmux=true`. The picker enables passthrough for the pane. Compare with the direct run at the same font size. An explicit pane background takes precedence inside tmux.
-4. Switch between a dark and a light profile and restart. Compare `osc11` with the profile or pane color. With no usable color the default is black. With `fallback=true` the cell size is estimated. A valid OSC 11 reply still supplies the background.
-5. In Settings, change the three terminal options. Check that they show as pending until restart. Force a protocol different from `detected`, choose `light` and `16`, then restart. Check the override warning, the forced protocol, white background and 16 colors. Restore all three to `auto`.
+4. Switch between a dark and a light profile and restart. Compare `osc11` with the profile or pane color. Without a reply, expect `[28, 28, 28]` in the log. In 16 colors `auto` keeps the terminal background. With `fallback=true` the cell size is estimated. A valid OSC 11 reply still supplies the background.
+5. In Settings, change the three terminal options. Check that they show as pending until restart. Force a protocol different from `detected`, choose `light` and `16`, then restart. Check the override warning, the forced protocol, ANSI 15 background and 16 colors. Restore all three to `auto`.
 
 Record each run as protocol / cell / RGB. Use a fresh session per emulator to avoid stale environment variables. For Windows Terminal, run the tmux check in WSL.
 
@@ -39,7 +39,7 @@ These use a simulated outer terminal on a Linux PTY. It answers the kitty query,
 
 Send only OSC 11 and DSR with a PTY of 150x42 cells and 1350x840 pixels. Expect Halfblocks / 9x20 / 18,52,86 and `fallback=true`.
 
-Withhold all replies for a second. Expect Halfblocks and black, then check that the first normal quit key works. Repeat with replies delayed by 1.03 seconds. Characters inside the kitty and background replies must not trigger actions.
+Withhold all replies for a second. Expect Halfblocks and the same background fallback as above, then check that the first normal quit key works. Repeat with replies delayed by 1.03 seconds. Characters inside the kitty and background replies must not trigger actions.
 
 ## Cover rendering
 

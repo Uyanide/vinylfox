@@ -2,9 +2,12 @@
 
 #![allow(clippy::disallowed_types, reason = "the module that defines the visual tokens")]
 
+use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier, Style};
 
-use crate::colors::{self, PALETTE_START};
+use config::Background;
+
+use crate::colors::{self, ColorDepth, PALETTE_START};
 
 /// Cells between a box's border and its content.
 pub const CONTENT_INSET: u16 = 2;
@@ -32,6 +35,13 @@ const STRUCTURE: Color = Color::DarkGray;
 /// Yellow rather than red: nothing it marks stops the app. Never for text, which yellow
 /// makes hard to read on light themes.
 const ATTENTION: Color = Color::Yellow;
+
+/// The canvas a forced dark background, or a background the terminal did not report, gets.
+///
+/// Grays off pure black and white, which look harsh; both sit on the 256-color gray ramp, so
+/// 256 colors show them as is.
+const DARK_CANVAS: [u8; 3] = [0x1c; 3];
+const LIGHT_CANVAS: [u8; 3] = [0xe4; 3];
 
 /// Light levels the visualizer's glow tells apart.
 const GLOW_LEVELS: usize = 256;
@@ -194,8 +204,9 @@ impl Theme {
         Style::new().fg(TEXT).add_modifier(Modifier::REVERSED)
     }
 
-    /// The visualizer's light as truecolor on `background`, from none (the background) to full.
-    pub fn glow(self, background: [u8; 3], dark: bool) -> Glow {
+    /// The visualizer's light as truecolor on `canvas`, from none (the canvas) to full.
+    pub fn glow(self, canvas: Canvas, dark: bool) -> Glow {
+        let background = canvas.rgb();
         let hue = match self.accent {
             Color::Rgb(r, g, b) => [r, g, b],
             Color::Indexed(index) if index >= PALETTE_START => colors::palette(index),
@@ -207,27 +218,99 @@ impl Theme {
                 let light = level as f32 / (GLOW_LEVELS - 1) as f32;
                 let toward = (light * GLOW_TOE).min(1.0) * light.powf(GLOW_HUE_POWER);
                 let lift = GLOW_LIFT * light.powi(GLOW_LIFT_POWER);
-                std::array::from_fn(|i| {
+                let rgb: [u8; 3] = std::array::from_fn(|i| {
                     let (bg, hue) = (f32::from(background[i]) / 255.0, f32::from(hue[i]) / 255.0);
                     let lit = bg + (hue - bg) * toward;
                     ((lit + (end - lit) * lift) * 255.0).round() as u8
-                })
+                });
+                rgb
             })
             .collect();
-        Glow { levels, accent: self.accent }
+        Glow { levels, canvas, accent: self.accent }
     }
 }
 
-/// The visualizer's light, from none (the terminal background) to full, as colors.
+/// The background every cell without one of its own shows, and the terminal's own as it
+/// replied.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Canvas {
+    pub reported: Option<[u8; 3]>,
+    pub background: Background,
+}
+
+impl Canvas {
+    /// The canvas color, which the accent fits and the visualizer's light rises from.
+    pub fn rgb(self) -> [u8; 3] {
+        match self.background {
+            Background::Auto => self.reported.unwrap_or(DARK_CANVAS),
+            Background::Dark => DARK_CANVAS,
+            Background::Light => LIGHT_CANVAS,
+        }
+    }
+
+    /// The canvas color as truecolor cells carry it.
+    pub fn cells(self) -> [u8; 3] {
+        self.apart(self.rgb())
+    }
+
+    /// `rgb`, one step off where it is the reported background.
+    ///
+    /// kitty 0.51 tells its background by value: a cell of exactly that color takes
+    /// `background_opacity` (`cell_has_default_bg` in its cell shader).
+    ///
+    /// Beside the visualizer's opaque light such cells would show as translucent holes.
+    fn apart(self, rgb @ [r, g, b]: [u8; 3]) -> [u8; 3] {
+        if self.reported != Some(rgb) {
+            return rgb;
+        }
+        [r, g, if b == u8::MAX { b - 1 } else { b + 1 }]
+    }
+
+    /// The color cells without a background of their own get at `depth`; `None` leaves them on
+    /// the terminal's own.
+    fn fill(self, depth: ColorDepth) -> Option<Color> {
+        match depth {
+            ColorDepth::Truecolor => {
+                let [r, g, b] = self.cells();
+                Some(Color::Rgb(r, g, b))
+            }
+            // No visualizer draws here, so a fill the terminal shows translucent stays one with
+            // every other cell.
+            ColorDepth::Indexed => Some(Color::Indexed(colors::nearest_srgb(self.rgb()))),
+            // The 16 colors' RGB is the user theme's: under `auto` the terminal's own background
+            // is the only true one.
+            ColorDepth::Ansi => match self.background {
+                Background::Auto => None,
+                Background::Dark => Some(Color::Black),
+                Background::Light => Some(Color::White),
+            },
+        }
+    }
+}
+
+/// Gives every cell of `buf` without a background of its own the `canvas` color.
+///
+/// The cells the visualizer lights and the rest then show one background, even where the
+/// terminal's own differs (a background it did not report, a forced one).
+pub fn fill_background(buf: &mut Buffer, canvas: Canvas, depth: ColorDepth) {
+    let Some(color) = canvas.fill(depth) else { return };
+    for cell in &mut buf.content {
+        if cell.bg == Color::Reset {
+            cell.bg = color;
+        }
+    }
+}
+
+/// The visualizer's light, from none (the canvas) to full, as colors.
 pub struct Glow {
     levels: Vec<[u8; 3]>,
+    canvas: Canvas,
     /// The accent the levels were made for.
     accent: Color,
 }
 
 impl Glow {
-    /// The color of `light` in `0.0..=1.0`, shown with `opacity` in `0.0..=1.0` over the
-    /// background.
+    /// The color of `light` in `0.0..=1.0`, shown with `opacity` in `0.0..=1.0` over the canvas.
     ///
     /// Opacity blends the shown color: scaling the light instead sends the faint haze through the
     /// levels' toe, so it vanishes long before the rim and a fading crest narrows to a point.
@@ -235,14 +318,15 @@ impl Glow {
         let top = self.levels.len() - 1;
         let lit = self.levels[((light.clamp(0.0, 1.0) * top as f32).round() as usize).min(top)];
         let opacity = opacity.clamp(0.0, 1.0);
-        let [r, g, b] = std::array::from_fn(|i| {
+        let shown = std::array::from_fn(|i| {
             let (base, lit) = (f32::from(self.levels[0][i]), f32::from(lit[i]));
             (base + (lit - base) * opacity).round() as u8
         });
+        let [r, g, b] = self.canvas.apart(shown);
         Color::Rgb(r, g, b)
     }
 
-    /// The color of no light, which a cell leaves to the terminal.
+    /// The color of no light: the canvas.
     pub fn none(&self) -> Color {
         self.color(0.0, 1.0)
     }
@@ -251,4 +335,18 @@ impl Glow {
     pub fn suits(&self, theme: Theme) -> bool {
         self.accent == theme.accent
     }
+}
+
+#[test]
+fn the_filled_background_is_the_glow_without_light_apart_from_the_reported() {
+    use ratatui::layout::Rect;
+    let reported = [29, 31, 33];
+    let canvas = Canvas { reported: Some(reported), background: Background::Auto };
+    let mut buf = Buffer::empty(Rect::new(0, 0, 2, 1));
+    buf[(1, 0)].set_bg(Color::Blue);
+    fill_background(&mut buf, canvas, ColorDepth::Truecolor);
+    let glow = Theme::new(12).glow(canvas, true);
+    assert_eq!(buf[(0, 0)].bg, glow.none());
+    assert_ne!(glow.none(), Color::Rgb(29, 31, 33));
+    assert_eq!(buf[(1, 0)].bg, Color::Blue, "a cell's own background stays");
 }

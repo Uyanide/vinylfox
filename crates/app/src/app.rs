@@ -107,8 +107,8 @@ pub fn run(
                 .map(|_| crate::consts::LOG_ENV_VAR),
             &providers,
         );
-        let background = capabilities.background;
-        ui.set_terminal(background, crate::cover::dark(background), capabilities.colors);
+        let canvas = capabilities.canvas;
+        ui.set_terminal(canvas, crate::cover::dark(canvas.rgb()), capabilities.colors);
 
         let (lookup, worker) =
             Lookup::spawn(store::open_reader(db)?, names, runtime.handle().clone(), tx.clone())?;
@@ -135,9 +135,7 @@ pub fn run(
         event_loop(
             |ui, view, cover, repaint| {
                 terminal::draw(tui, &mut last_frame, repaint, |frame| {
-                    ui.draw(frame, view);
-                    let (place, windows) = ui.cover();
-                    cover.draw(frame.buffer_mut(), place, windows);
+                    ui.draw(frame, view, |buf, place, windows| cover.draw(buf, place, windows));
                 })
             },
             &mut ui,

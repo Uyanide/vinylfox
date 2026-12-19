@@ -2,23 +2,22 @@ use std::env;
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
-use config::{Background, Colors, Graphics, TerminalConfig};
+use config::{Colors, Graphics, TerminalConfig};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crossterm::terminal::{Clear, ClearType};
 use ratatui_image::picker::cap_parser::QueryStdioOptions;
 use ratatui_image::picker::{Capability, Picker, ProtocolType};
+use ui::Canvas;
 
 const PROBE_TIMEOUT_MS: i32 = 1000;
 const LATE_REPLY_WINDOW: Duration = Duration::from_secs(1);
 const QUERY_BACKGROUND: &[u8] = b"\x1b]11;?\x07";
-const BLACK: [u8; 3] = [0; 3];
-const WHITE: [u8; 3] = [255; 3];
 
 pub use ui::colors::ColorDepth;
 
 pub struct Capabilities {
     pub picker: Picker,
-    pub background: [u8; 3],
+    pub canvas: Canvas,
     pub colors: ColorDepth,
 }
 
@@ -80,7 +79,7 @@ pub fn run(config: &TerminalConfig) -> Capabilities {
         ?elapsed, tmux = result.picker.tmux_detected(), fallback,
         ?detected, graphics = ?result.picker.protocol_type(),
         cell = %format_args!("{}x{}", cell.width, cell.height),
-        osc11 = ?background, background = ?result.background, colors = ?result.colors,
+        osc11 = ?background, background = ?result.canvas.rgb(), colors = ?result.colors,
         "terminal probe"
     );
     result
@@ -104,14 +103,10 @@ fn resolve(
         tracing::warn!(?detected, forced = ?protocol, "overriding terminal graphics protocol");
         picker.set_protocol_type(protocol);
     }
-    let background = match config.background {
-        Background::Auto => rgb.unwrap_or(BLACK),
-        Background::Dark => BLACK,
-        Background::Light => WHITE,
-    };
+    let canvas = Canvas { reported: rgb, background: config.background };
     if protocol == ProtocolType::Halfblocks {
         // Halfblocks discard alpha after filtering the padding into edge pixels.
-        let [r, g, b] = background;
+        let [r, g, b] = canvas.cells();
         picker.set_background_color(Some([r, g, b, u8::MAX]));
     }
     let colors = match config.colors {
@@ -120,7 +115,7 @@ fn resolve(
         Colors::Indexed => ColorDepth::Indexed,
         Colors::Ansi => ColorDepth::Ansi,
     };
-    Capabilities { picker, background, colors }
+    Capabilities { picker, canvas, colors }
 }
 
 fn color_depth(colorterm: Option<&str>, windows_terminal: bool, term: Option<&str>) -> ColorDepth {
@@ -174,6 +169,7 @@ impl LateReplies {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use config::Background;
 
     #[test]
     fn iterm_needs_a_session_when_only_the_locale_identifies_it() {
@@ -216,7 +212,7 @@ mod tests {
         let caps = resolve(
             &TerminalConfig::default(),
             Picker::halfblocks(),
-            Some(WHITE),
+            Some([u8::MAX; 3]),
             ColorDepth::Truecolor,
         );
         // Three columns of square art leave the lower half of the second row empty.
@@ -236,7 +232,7 @@ mod tests {
         let config = TerminalConfig { graphics: Graphics::Kitty, ..Default::default() };
         let result = resolve(&config, Picker::halfblocks(), Some(rgb), ColorDepth::Indexed);
         assert_eq!(result.picker.protocol_type(), ProtocolType::Kitty);
-        assert_eq!(result.background, rgb);
+        assert_eq!(result.canvas.rgb(), rgb);
         assert_eq!(result.colors, ColorDepth::Indexed);
 
         let config = TerminalConfig {
@@ -246,7 +242,7 @@ mod tests {
         };
         let result = resolve(&config, result.picker, None, ColorDepth::Truecolor);
         assert_eq!(result.picker.protocol_type(), ProtocolType::Kitty);
-        assert_eq!(result.background, WHITE);
+        assert_eq!(result.canvas, Canvas { reported: None, background: Background::Light });
         assert_eq!(result.colors, ColorDepth::Ansi);
     }
 }

@@ -150,7 +150,7 @@ fn mpris_round_trip() -> Result<()> {
     )?;
     let caps = terminal::probe::Capabilities {
         picker: ratatui_image::picker::Picker::halfblocks(),
-        background: [0; 3],
+        canvas: ui::Canvas::default(),
         colors: terminal::probe::ColorDepth::Truecolor,
     };
     let (cover, worker) =

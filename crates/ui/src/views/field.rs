@@ -395,14 +395,15 @@ fn close_gaps(row: &mut [bool]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::views::theme::Theme;
+    use crate::views::theme::{Canvas, Theme};
     use std::time::Duration;
 
     fn field(left: f32, right: f32) -> Field {
         let mut bands = [[0.0; BANDS]; 2];
         bands[0].fill(left);
         bands[1].fill(right);
-        let mut field = Field { glow: Some(Theme::new(12).glow([0; 3], true)), ..Field::default() };
+        let mut field =
+            Field { glow: Some(Theme::new(12).glow(Canvas::default(), true)), ..Field::default() };
         field.history.push_back(Sample { time: Instant::now(), bands });
         field
     }

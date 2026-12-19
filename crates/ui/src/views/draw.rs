@@ -6,11 +6,6 @@ use playback::player::Phase;
 use ratatui::buffer::Buffer;
 
 impl Ui {
-    /// Where this frame places the cover, and the windows drawn over the page.
-    pub fn cover(&self) -> (CoverPlace, &[Rect]) {
-        (self.cover, self.targets.windows())
-    }
-
     /// Whether the page moves on its own and needs frames at `ui.frame_rate`: the visualizer,
     /// while some of it shows, while something is heard and until it comes to rest.
     pub fn animating(&self, view: &View) -> bool {
@@ -21,7 +16,23 @@ impl Ui {
                 .is_some_and(|field| field.shown && (audible(view).is_some() || !field.is_still()))
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, view: &View) {
+    /// Draws the frame; `cover` draws the artwork where this frame places it, given the windows
+    /// drawn over the page.
+    ///
+    /// The background fill comes last: cells the cover copies in carry no background of their
+    /// own, and a kitty placeholder or the erase before a sixel shows it around the image.
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame,
+        view: &View,
+        cover: impl FnOnce(&mut Buffer, CoverPlace, &[Rect]),
+    ) {
+        self.draw_frame(frame, view);
+        cover(frame.buffer_mut(), self.cover, self.targets.windows());
+        theme::fill_background(frame.buffer_mut(), self.canvas, self.colors);
+    }
+
+    fn draw_frame(&mut self, frame: &mut Frame, view: &View) {
         let theme = Theme::for_frame(&view.config.ui, view.cover.accent, self.dark_background);
         self.cover = CoverPlace::default();
         if let Some(field) = &mut self.field {
@@ -203,7 +214,7 @@ impl Ui {
         }
         let field = self.field.get_or_insert_with(Field::default);
         if field.glow.as_ref().is_none_or(|glow| !glow.suits(theme)) {
-            field.glow = Some(theme.glow(self.background, self.dark_background));
+            field.glow = Some(theme.glow(self.canvas, self.dark_background));
         }
         field.advance(audible(view), Instant::now());
         let mut keep = self.targets.windows().to_vec();

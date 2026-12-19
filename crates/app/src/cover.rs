@@ -362,7 +362,7 @@ impl Cache {
             let image = image::load_from_memory(bytes)
                 .inspect_err(|err| tracing::warn!(%err, "cannot decode artwork"))
                 .ok()?;
-            self.accent = accent::extract(&image, caps.background, caps.colors);
+            self.accent = accent::extract(&image, caps.canvas.rgb(), caps.colors);
             let cell = caps.picker.font_size();
             let rows = u32::from(ui::MAX_COVER_ROWS);
             let width = rows * 2 * u32::from(cell.width);
@@ -457,7 +457,7 @@ mod tests {
     fn capabilities(kind: ProtocolType, colors: ColorDepth) -> Capabilities {
         let mut picker = Picker::halfblocks();
         picker.set_protocol_type(kind);
-        Capabilities { picker, background: [0; 3], colors }
+        Capabilities { picker, canvas: ui::Canvas::default(), colors }
     }
 
     fn place(at: Rect) -> CoverPlace {
