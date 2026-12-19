@@ -241,7 +241,11 @@ impl Settings {
             }
         }
         if key.code() == KeyCode::Esc {
-            return Outcome::Close;
+            return if matches!(self.focus, Focus::Rows) {
+                self.act(Action::SettingsSwitch, config)
+            } else {
+                Outcome::Close
+            };
         }
         let action = config
             .keymap
@@ -487,7 +491,11 @@ impl Settings {
             }
             Focus::Categories => add(Action::SettingsSwitch, s::SWITCH),
         }
-        let close = if matches!(self.focus, Focus::Edit(_)) { s::CANCEL } else { strings::CLOSE };
+        let close = match self.focus {
+            Focus::Edit(_) => s::CANCEL,
+            Focus::Rows => strings::BACK,
+            Focus::Categories => strings::CLOSE,
+        };
         let title = strings::action(Action::Settings);
         let left = (0..self.categories())
             .map(|i| text::width(self.group(i).name))

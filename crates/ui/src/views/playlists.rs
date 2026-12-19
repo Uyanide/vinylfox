@@ -170,6 +170,12 @@ impl PlaylistsPage {
         }
     }
 
+    pub fn back(&mut self) -> bool {
+        let changed = self.focus == Pane::Entries;
+        self.focus = Pane::List;
+        changed
+    }
+
     pub fn key(&mut self, action: Action, rows: &Rows, now: Instant) -> Done {
         let page = Done::Page;
         if action == Action::RefreshLibrary && self.has_remote() {

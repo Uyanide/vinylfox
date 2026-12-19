@@ -990,6 +990,27 @@ impl provider::Browse for Mock {
 }
 
 #[test]
+fn escape_leaves_the_innermost_pane_first() {
+    let mut f = Fixture::new(false);
+    f.key(Char('4'));
+    f.key(Enter);
+    assert!(!f.draw(60, 24).contains("Ab Mix"));
+    assert_eq!(f.key(Esc), Outcome::Redraw);
+    assert!(f.draw(60, 24).contains("Ab Mix"));
+    assert_eq!(f.key(Esc), Outcome::Ignored);
+
+    f.key(Char('5'));
+    f.key(Char('f'));
+    f.key(Char('/'));
+    f.key(Esc);
+    assert!(f.draw(120, 30).contains("esc 返回"));
+    f.key(Esc);
+    assert!(f.draw(120, 30).contains("esc 关闭"));
+    f.key(Esc);
+    assert!(f.ui.overlay.is_none());
+}
+
+#[test]
 fn discovery_pages_return_to_their_own_cursor() {
     let mut empty = Fixture::new(false);
     empty.key(Char('6'));
@@ -1037,6 +1058,9 @@ fn account_changes_clear_personal_content_and_reject_late_replies() {
     let screen = f.draw(120, 30);
     assert!(screen.contains("Listener") && !screen.contains("secret"), "{screen}");
     f.finish();
+    assert!(f.draw(120, 30).contains("esc 返回"));
+    f.key(Esc);
+    assert!(f.draw(120, 30).contains("esc 关闭"));
     f.key(Esc);
     let screen = f.draw(120, 30);
     assert!(screen.find("Liked").unwrap() < screen.find("Drive").unwrap(), "{screen}");
@@ -1081,6 +1105,7 @@ fn account_changes_clear_personal_content_and_reject_late_replies() {
     f.key(Enter);
     f.ui.tick(f.now);
     f.ui.searched(late, f.now);
+    f.key(Esc);
     f.key(Esc);
     let screen = f.draw(120, 30);
     assert!(!screen.contains("Liked") && !screen.contains("Song42"), "{screen}");

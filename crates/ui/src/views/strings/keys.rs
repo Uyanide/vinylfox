@@ -3,6 +3,9 @@ use crate::views::input::Edit;
 use crate::views::keys::{Action, Scope};
 use crate::views::page::Page;
 
+pub const BACK_TO_LIST: &str = "返回歌单列表";
+pub const BACK_OR_CLOSE: &str = "返回上一级或关闭";
+
 /// What an action does, in the help and in key hints.
 pub fn action(action: Action) -> &'static str {
     match action {

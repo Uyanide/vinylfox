@@ -248,8 +248,13 @@ fn rows(
                 bindings.push(fixed(KeyCode::Tab, strings::INPUT_SWITCH));
             }
         }
-        if scope.is_overlay() {
-            bindings.push(fixed(KeyCode::Esc, strings::CLOSE));
+        match scope {
+            Scope::Playlists => bindings.push(fixed(KeyCode::Esc, strings::BACK_TO_LIST)),
+            Scope::SettingsOverlay | Scope::FilterOverlay => {
+                bindings.push(fixed(KeyCode::Esc, strings::BACK_OR_CLOSE));
+            }
+            _ if scope.is_overlay() => bindings.push(fixed(KeyCode::Esc, strings::CLOSE)),
+            _ => {}
         }
         section(strings::scope(scope), Some(scope) == current, bindings);
     }

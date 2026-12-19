@@ -77,7 +77,10 @@ impl FilterDialog {
             return Outcome::Redraw;
         }
         if key.code() == KeyCode::Esc {
-            return Outcome::Close;
+            return match self.focus {
+                Pane::Dimensions => Outcome::Close,
+                Pane::Values => self.act(Action::FilterSwitch, local),
+            };
         }
         let action = keymap.action(Scope::FilterOverlay, key).or(keymap.action(Scope::List, key));
         let Some(action) = action else { return Outcome::Ignored };
@@ -227,7 +230,11 @@ impl FilterDialog {
         let excluded = local.filter().is_excluded(self.dimension());
         // While the query takes keys, they type: the dialog's own keys are not hinted.
         let actions = if self.typing { &[][..] } else { &HINTED[..] };
-        let leave = if self.typing { strings::END_INPUT } else { strings::CLOSE };
+        let leave = match (self.typing, self.focus) {
+            (true, _) => strings::END_INPUT,
+            (_, Pane::Values) => strings::BACK,
+            (_, Pane::Dimensions) => strings::CLOSE,
+        };
         let hints = actions
             .iter()
             .filter_map(|&action| Hint::of(keymap, action, strings::filter_hint(action, excluded)));

@@ -60,8 +60,12 @@ impl Ui {
         {
             return outcome;
         }
-        if self.page == Page::Local && key.code() == crossterm::event::KeyCode::Esc {
-            let changed = self.local.cancel() || self.local.unmark();
+        if key.code() == crossterm::event::KeyCode::Esc {
+            let changed = match self.page {
+                Page::Local => self.local.cancel() || self.local.unmark(),
+                Page::Playlists => self.playlists.back(),
+                _ => false,
+            };
             return if changed { Outcome::Redraw } else { Outcome::Ignored };
         }
         let page_scope = self.page.scope();
