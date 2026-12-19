@@ -79,6 +79,8 @@ ls -ld "$trial/data/credentials" "$trial/data/credentials/"*
    On a tagged local track open lyrics with `y`, search with `/`, select 网易云音乐 with `tab` if
    needed, submit with `enter` and apply a result. Verify that the selected lyrics survive replay.
 4. Sign in. On 歌单 (`4`) check that the account's liked list leads its group.
+   Move into the liked list, switch pages and return. Check that the cursor
+   and tracks remain visible without loading again.
    Open a created playlist, a subscription, a saved album and 音乐云盘.
    Refresh with `u`. Play a private upload with embedded lyrics. Check that
    the local like key changes only local Favorites.

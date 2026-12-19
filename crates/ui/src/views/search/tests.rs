@@ -1063,6 +1063,10 @@ fn account_changes_clear_personal_content_and_reject_late_replies() {
     assert!(
         matches!(f.key(Enter), Outcome::Run(Command::PlaySearch { source: Source::RemotePlaylist { name }, .. }) if name == "Liked")
     );
+    f.key(Char('2'));
+    f.key(Char('4'));
+    assert!(f.ui.search_requests(f.now).is_empty());
+    assert!(f.draw(150, 30).contains("Song42"));
     f.key(Char('u'));
     let requests = f.ui.search_requests(f.now);
     let (tx, rx) = mpsc::channel();
