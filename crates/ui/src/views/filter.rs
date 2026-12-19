@@ -234,7 +234,7 @@ impl FilterDialog {
         let title = strings::FILTER_TITLE;
         let inner = overlay::hinted_window(
             frame,
-            area.inner(overlay::OVERLAY_MARGIN),
+            overlay::page_window(area, frame.area().height),
             title,
             hints,
             leave,

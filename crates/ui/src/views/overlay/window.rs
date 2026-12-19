@@ -1,6 +1,7 @@
 use crate::views::chrome::{self, Hint};
 use crate::views::input;
 use crate::views::keys::{Action, Keymap};
+use crate::views::layout::MIN_TERMINAL_HEIGHT;
 use crate::views::mouse::Targets;
 use crate::views::strings;
 use crate::views::text;
@@ -19,8 +20,20 @@ const BODY_EDGES: u16 = 2 * (1 + CONTENT_INSET);
 const LABEL_EDGES: u16 = 2 * (LABEL_INSET + LABEL_PADDING);
 pub const PANE_GAP: u16 = 2 * (GAP / 2) + 1;
 
-fn footer_room(rect: Rect) -> u16 {
-    rect.width.saturating_sub(LABEL_EDGES)
+#[derive(Clone, Copy)]
+pub struct Window {
+    rect: Rect,
+    padding: u16,
+}
+
+/// Keep at least as many list rows as an unpadded window on the shortest terminal.
+pub fn page_window(area: Rect, terminal_height: u16) -> Window {
+    let padding = if terminal_height >= MIN_TERMINAL_HEIGHT + 2 * SPACING { SPACING } else { 0 };
+    Window { rect: area.inner(OVERLAY_MARGIN), padding }
+}
+
+fn footer_room(window: Window) -> u16 {
+    window.rect.width.saturating_sub(LABEL_EDGES)
 }
 
 pub fn body_limit(area: Rect) -> u16 {
@@ -34,7 +47,7 @@ pub fn content_window(
     rows: usize,
     hints: &[Hint],
     leave: &'static str,
-) -> Rect {
+) -> Window {
     let bounds = area.inner(OVERLAY_MARGIN);
     let exit = Hint::new(input::fixed_key(input::LEAVE_KEY), leave);
     let footer = hints.iter().fold(exit.width(), |sum, hint| sum + GAP + hint.width());
@@ -43,14 +56,13 @@ pub fn content_window(
         .saturating_add(BODY_EDGES)
         .max(footer + LABEL_EDGES)
         .min(bounds.width);
-    let height = u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(2).min(bounds.height);
-    centered(bounds, width, height)
+    centered(bounds, width, u16::try_from(rows).unwrap_or(u16::MAX))
 }
 
 /// Reserve the last hint for Esc even when the page shares the terminal with the card.
 pub fn hinted_window(
     frame: &mut Frame,
-    rect: Rect,
+    rect: Window,
     title: &str,
     hints: impl Iterator<Item = Hint>,
     leave: &'static str,
@@ -70,7 +82,7 @@ pub fn hinted_window(
 /// A window at `rect` with `hints` on its bottom border, as many as fit.
 pub(super) fn hinted(
     frame: &mut Frame,
-    rect: Rect,
+    rect: Window,
     title: &str,
     hints: impl Iterator<Item = Hint>,
     theme: Theme,
@@ -84,7 +96,8 @@ pub(super) fn hinted(
 }
 
 /// Where `window` puts the first cell of the footer of a window at `rect`.
-pub fn footer_at(rect: Rect) -> (u16, u16) {
+pub fn footer_at(window: Window) -> (u16, u16) {
+    let rect = window.rect;
     (rect.x + LABEL_INSET + LABEL_PADDING, rect.bottom().saturating_sub(1))
 }
 
@@ -111,14 +124,15 @@ pub fn right_pane(frame: &mut Frame, inner: Rect, left_width: u16, theme: Theme)
 /// Draws a window's border with `title` and `footer` on it; returns the area inside, inset.
 pub fn window(
     frame: &mut Frame,
-    window: Rect,
+    window: Window,
     title: &str,
     footer: Line<'static>,
     theme: Theme,
     pointer: &mut Targets,
 ) -> Rect {
     let block = Block::bordered().border_style(theme.popup_border());
-    let inner = block.inner(window).inner(Margin::new(CONTENT_INSET, 0));
+    let Window { rect: window, padding } = window;
+    let inner = block.inner(window).inner(Margin::new(CONTENT_INSET, padding));
     pointer.window(window);
     frame.render_widget(Clear, window);
     frame.render_widget(block, window);
@@ -146,21 +160,23 @@ pub fn top_line(frame: &mut Frame, area: Rect, line: Line<'static>) -> Rect {
 }
 
 /// A small dialog's window for `rows` rows of content, centered in `area`.
-pub(super) fn dialog(area: Rect, rows: u16) -> Rect {
+pub(super) fn dialog(area: Rect, rows: u16) -> Window {
     let width = DIALOG_MAX_WIDTH.min(area.width.saturating_sub(2 * OVERLAY_MARGIN.horizontal));
-    let height = (rows + 2).min(area.height);
-    centered(area, width, height)
+    centered(area, width, rows)
 }
 
-fn centered(area: Rect, width: u16, height: u16) -> Rect {
+fn centered(area: Rect, width: u16, rows: u16) -> Window {
+    let required = rows.saturating_add(2);
+    let padding = if area.height.saturating_sub(required) >= 2 * SPACING { SPACING } else { 0 };
+    let height = required.min(area.height) + 2 * padding;
     let x = area.x + (area.width - width) / 2;
     let y = area.y + (area.height - height) / 2;
-    Rect::new(x, y, width, height)
+    Window { rect: Rect::new(x, y, width, height), padding }
 }
 
 /// Content width inside a dialog of `area`.
 pub(super) fn dialog_inner_width(area: Rect) -> u16 {
-    dialog(area, 1).width.saturating_sub(BODY_EDGES)
+    dialog(area, 1).rect.width.saturating_sub(BODY_EDGES)
 }
 
 /// The first key of `list.confirm`, its label still to be given.

@@ -14,7 +14,7 @@ use crate::views::input::{self, EDIT_KEYS, Input};
 use crate::views::key::Key;
 use crate::views::keys::{Action, Keymap, Scope};
 use crate::views::mouse::{Pane, Target, Targets};
-use crate::views::overlay::{self, OVERLAY_MARGIN, Outcome};
+use crate::views::overlay::{self, Outcome};
 use crate::views::page::Page;
 use crate::views::strings;
 use crate::views::theme::{GAP, Theme};
@@ -131,7 +131,7 @@ impl Help {
         let mut footer = hints.line();
         footer.push_span(Span::raw(" ".repeat(GAP.into())));
         footer.push_span(Span::styled(path, theme.detail()));
-        let rect = area.inner(OVERLAY_MARGIN);
+        let rect = overlay::page_window(area, frame.area().height);
         let inner = overlay::window(frame, rect, strings::HELP_TITLE, footer, theme, pointer);
         hints.take_pointer(frame, overlay::footer_at(rect), None, theme, pointer);
 

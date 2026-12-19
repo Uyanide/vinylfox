@@ -436,7 +436,15 @@ impl Picker {
             .map(Source::name);
         let track = s::track(info);
         let status = s::status(state, name);
-        let header = self.query.as_deref().map(s::query).unwrap_or_else(|| s::LOOKUP.into());
+        let candidates: usize = self.groups.iter().map(|group| group.rows.len()).sum();
+        let header = match &self.query {
+            Some(query) => Line::from(Span::styled(s::query(query), theme.heading())),
+            None => Line::from(vec![
+                Span::styled(s::LOOKUP, theme.heading()),
+                Span::raw(" ".repeat(GAP.into())),
+                Span::styled(candidates.to_string(), theme.detail()),
+            ]),
+        };
         let notes = self.notes(result.status);
         let search = self.editing.then(|| s::search(self.services[self.service].name()));
         let mut width = text::width(&track);
@@ -444,7 +452,7 @@ impl Picker {
             width = width.max(text::width(label) + usize::from(GAP) + text::width(value));
         }
         let gap = if self.switches.is_empty() { 0 } else { SPACING };
-        let mut count = 0;
+        let count = self.switches.len() + candidates;
         let rows = if let Some(search) = &search {
             width = width.max(text::width(search));
             2
@@ -454,9 +462,8 @@ impl Picker {
         } else {
             for entry in self.entries() {
                 width = width.max(text::width(entry.label()));
-                count += 1;
             }
-            width = width.max(text::width(&header));
+            width = width.max(header.width());
             for note in self.note.into_iter().chain(notes.iter().map(String::as_str)) {
                 width = width.max(text::width(note));
             }
@@ -537,10 +544,7 @@ impl Picker {
             row(Rect { y, height: 1, ..inner }, at, labels[at]);
             y += 1;
         }
-        frame.render_widget(
-            Line::styled(text::fit(&header, inner.width), theme.heading()),
-            header_area,
-        );
+        frame.render_widget(Line::from(text::fit_spans(header.spans, inner.width)), header_area);
         for (y, note) in (y..inner.bottom()).zip(notes) {
             frame.render_widget(
                 Line::styled(text::fit(&note, inner.width), theme.detail()),
@@ -634,6 +638,11 @@ mod tests {
         picker.list.select(21);
         let small = Rect::new(30, 0, 64, 16);
         let targets = draw(&mut picker, small);
+        let buf = term.backend().buffer();
+        assert!((small.y..small.bottom()).any(|y| {
+            let row: String = (small.x..small.right()).map(|x| buf[(x, y)].symbol()).collect();
+            row.split_whitespace().collect::<String>().contains("候选歌词21")
+        }));
         let bounds = small.inner(super::super::OVERLAY_MARGIN);
         assert_eq!(targets.windows(), &[bounds]);
         assert!((bounds.y..bounds.bottom()).any(|y| {

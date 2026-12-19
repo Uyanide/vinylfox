@@ -13,8 +13,10 @@ pub use add_to::AddTo;
 pub use confirm::Confirm;
 pub use prompt::{Naming, Prompt};
 pub use relink::Relink;
+#[cfg(test)]
+pub use window::OVERLAY_MARGIN;
 pub use window::{
-    OVERLAY_MARGIN, PANE_GAP, body_limit, content_window, footer_at, hinted_window, right_pane,
+    PANE_GAP, body_limit, content_window, footer_at, hinted_window, page_window, right_pane,
     top_line, window,
 };
 
