@@ -24,10 +24,7 @@ impl Provider for Remote {
     fn name(&self) -> &'static str {
         "测试"
     }
-    fn cached_qualities(&self, track_id: &str) -> Vec<String> {
-        if track_id.starts_with("cut") && self.calls.load(Ordering::Relaxed) == 1 {
-            return vec!["high".into()];
-        }
+    fn cached_qualities(&self, _: &str) -> Vec<String> {
         vec!["high".into(), "low".into()]
     }
     fn resolve<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Playback, provider::Error>> {
@@ -267,10 +264,12 @@ fn highest_acceptable_copy_restores_segment_and_gain_only_touching_on_start() {
     });
     let mut rig = Rig::with(remote.clone()).map(|p| p.with_cache(Some(cache)));
     let id = "cut/长".repeat(120);
-    for _ in 0..2 {
-        rig.player.play_source(scripted(&[&id]), None);
-        rig.render(SINE);
-    }
+    rig.player.play_source(scripted(&[&id]), None);
+    rig.render(CHUNK);
+    published(&dir, 1);
+    rig.player.reload_audio();
+    rig.render(SINE);
+    assert_eq!(remote.calls.load(Ordering::Relaxed), 2);
     server.join().unwrap();
     published(&dir, 2);
     let files: Vec<_> = dir

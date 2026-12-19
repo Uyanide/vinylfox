@@ -82,6 +82,7 @@ table! {
         help: Help ["?"],
         settings: Settings [","],
         play_pause: PlayPause ["p"],
+        reload_audio: ReloadAudio ["ctrl+r"],
         next: Next [">"],
         previous: Previous ["<"],
         seek_backward: SeekBackward ["left"],

@@ -267,6 +267,11 @@ impl Session {
         self.save_changes(&Snapshots::new());
     }
 
+    pub fn reload_audio(&mut self) {
+        self.player.reload_audio();
+        self.save_changes(&Snapshots::new());
+    }
+
     pub fn play(&mut self) {
         self.player.play();
         self.save_changes(&Snapshots::new());

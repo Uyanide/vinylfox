@@ -186,6 +186,7 @@ impl Ui {
                 self.search.multiple_sources() || self.discover.multiple_sources(),
                 view.config.lyrics.enabled,
             ))),
+            Action::ReloadAudio => playback(Playback::ReloadAudio),
             Action::PlayPause => playback(Playback::PlayPause),
             Action::Next => playback(Playback::Next),
             Action::Previous => playback(Playback::Previous),

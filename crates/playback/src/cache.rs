@@ -44,12 +44,17 @@ pub struct Cache {
 #[derive(Default)]
 pub(crate) struct Resolution {
     pub stream: Monitor,
+    reload: bool,
     cancelled: Notify,
     slot: OnceLock<Arc<Slot>>,
     hit: OnceLock<PathBuf>,
 }
 
 impl Resolution {
+    pub fn new(reload: bool) -> Self {
+        Self { reload, ..Self::default() }
+    }
+
     pub fn cancel(&self) {
         self.stream.cancel();
         self.cancelled.notify_one();
@@ -321,7 +326,8 @@ async fn prepare(
         None
     };
     let qualities = provider.cached_qualities(&track.id);
-    if let Some(temp) = lease.as_deref().and_then(Option::as_ref).cloned()
+    if !resolution.reload
+        && let Some(temp) = lease.as_deref().and_then(Option::as_ref).cloned()
         && (qualities.is_empty() || qualities.contains(&temp.meta.quality))
         && let Ok(Some(prepared)) =
             tokio::task::spawn_blocking(move || temp.meta.prepare(temp.file.path())).await
@@ -329,7 +335,8 @@ async fn prepare(
         return Ok(prepared);
     }
     let cacheable = !qualities.is_empty();
-    if let Some(cache) = cache.clone()
+    if !resolution.reload
+        && let Some(cache) = cache.clone()
         && cacheable
     {
         let id = track.clone();

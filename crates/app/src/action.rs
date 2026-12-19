@@ -227,6 +227,7 @@ impl Commands {
                         | Playback::Pause
                         | Playback::Stop
                         | Playback::PlayPause
+                        | Playback::ReloadAudio
                         | Playback::Next
                         | Playback::Previous
                         | Playback::SeekBackward
@@ -422,6 +423,7 @@ pub fn run_playback(playback: Playback, session: &mut Session) {
         Playback::Stop => session.stop(),
         Playback::SetRepeat(mode) => session.set_repeat(mode),
         Playback::SetShuffle(on) => session.set_shuffle(on),
+        Playback::ReloadAudio => session.reload_audio(),
         Playback::PlayPause => {
             if player.is_running() {
                 session.pause();

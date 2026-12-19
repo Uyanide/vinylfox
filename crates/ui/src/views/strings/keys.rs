@@ -24,6 +24,7 @@ pub fn action(action: Action) -> &'static str {
         Action::SettingsClose => "关闭设置",
         Action::SettingsAdd => "添加",
         Action::SettingsDelete => "删除",
+        Action::ReloadAudio => "重新获取并播放当前在线曲目",
         Action::PlayPause => "播放/暂停",
         Action::Next => "下曲",
         Action::Previous => "上曲",

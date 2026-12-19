@@ -67,6 +67,12 @@ pub enum Notice {
     },
 }
 
+enum Start {
+    Play,
+    Paused,
+    Reload,
+}
+
 /// Where to look when a loaded pick fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Direction {
@@ -216,7 +222,7 @@ impl Player {
         };
         engine.pause();
         if let Some(pick) = self.queue.resume_pick() {
-            self.begin(pick, Direction::Stay, Some(at), false);
+            self.begin(pick, Direction::Stay, Some(at), Start::Paused);
         }
     }
 
@@ -237,12 +243,24 @@ impl Player {
                     _ => None,
                 };
                 self.failures = 0;
-                self.begin(pick, Direction::Stay, parked, true);
+                self.begin(pick, Direction::Stay, parked, Start::Play);
             }
             None => match self.queue.manual_next() {
                 Some(pick) => self.navigate(pick, Direction::Forward),
                 None => engine.play(),
             },
+        }
+    }
+
+    /// Restart the current remote track with a fresh request. The previous
+    /// download stays available for ordinary replay if this request fails.
+    pub fn reload_audio(&mut self) {
+        if let Some(pick) = self.queue.resume_pick()
+            && pick.track.provider != store::LOCAL_PROVIDER
+            && self.engine.is_some()
+        {
+            self.failures = 0;
+            self.begin(pick, Direction::Stay, None, Start::Reload);
         }
     }
 
@@ -325,7 +343,7 @@ impl Player {
 
     pub(crate) fn resume_stream(&mut self) {
         if let Some(pick) = self.queue.manual_next() {
-            self.begin(pick, Direction::Forward, None, false);
+            self.begin(pick, Direction::Forward, None, Start::Paused);
         }
     }
 
@@ -570,12 +588,18 @@ impl Player {
     /// A user's choice: a fresh run of failures; it plays, also when paused.
     fn navigate(&mut self, pick: Pick, direction: Direction) {
         self.failures = 0;
-        self.begin(pick, direction, None, true);
+        self.begin(pick, direction, None, Start::Play);
     }
 
     /// Makes `pick` current at once: the queue commits it and what played stops, so
     /// everything showing the current track moves with the choice, before it is heard.
-    fn begin(&mut self, pick: Pick, direction: Direction, start_at: Option<Duration>, play: bool) {
+    fn begin(
+        &mut self,
+        pick: Pick,
+        direction: Direction,
+        start_at: Option<Duration>,
+        start: Start,
+    ) {
         self.cancel_pending();
         if self.failures == 0 {
             self.unreachable = false;
@@ -587,22 +611,22 @@ impl Player {
             return;
         };
         engine.stop();
-        if play {
+        if !matches!(start, Start::Paused) {
             engine.play();
         }
-        let (request, resolution) = self.resolve(&pick);
+        let (request, resolution) = self.resolve(&pick, matches!(start, Start::Reload));
         let stage = Stage::Resolving(request);
         self.current = Current::Loading(Loading { resolution, pick, direction, stage, start_at });
     }
 
-    fn resolve(&mut self, pick: &Pick) -> (RequestId, Arc<Resolution>) {
+    fn resolve(&mut self, pick: &Pick, reload: bool) -> (RequestId, Arc<Resolution>) {
         let request = RequestId(self.next_request);
         self.next_request += 1;
         self.in_flight += 1;
         let provider = self.providers.get(pick.track.provider.as_str()).cloned();
         let track = pick.track.clone();
         let cache = self.cache.clone();
-        let resolution = Arc::new(Resolution::default());
+        let resolution = Arc::new(Resolution::new(reload));
         let handle = resolution.clone();
         let feed = Arc::clone(&self.feed);
         self.runtime.spawn(async move {
@@ -778,7 +802,7 @@ impl Player {
         }
         self.cancel_pending();
         let lined = want.map(|pick| {
-            let (request, resolution) = self.resolve(&pick);
+            let (request, resolution) = self.resolve(&pick, false);
             Lined { resolution, pick, request, token: None }
         });
         let Current::Running(running) = &mut self.current else { return };
@@ -875,7 +899,9 @@ impl Player {
             Direction::Backward | Direction::Stay => self.queue.prev(),
         };
         match skip {
-            Some(next) if next.origin != Origin::Again => self.begin(next, direction, None, true),
+            Some(next) if next.origin != Origin::Again => {
+                self.begin(next, direction, None, Start::Play)
+            }
             _ => self.stop(),
         }
     }

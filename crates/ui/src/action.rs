@@ -162,6 +162,7 @@ pub enum Playback {
     SetRepeat(queue::Repeat),
     SetShuffle(bool),
     PlayPause,
+    ReloadAudio,
     Next,
     Previous,
     SeekBackward,
