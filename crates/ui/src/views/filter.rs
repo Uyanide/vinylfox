@@ -298,8 +298,9 @@ impl FilterDialog {
         }
         let mut right = overlay::right_pane(frame, inner, left_width, theme);
         if self.typing || !self.query.text().is_empty() {
-            let line = self.query.line(strings::QUERY_PROMPT, self.typing, right.width, theme);
-            right = overlay::top_line(frame, right, line);
+            let (row, rest) = overlay::top_row(right);
+            self.query.draw(frame, row, strings::QUERY_PROMPT, self.typing, theme, pointer);
+            right = rest;
         }
         pointer.add(right, Target::Pane(mouse::Pane::Values));
         let rows = self.rows(local);

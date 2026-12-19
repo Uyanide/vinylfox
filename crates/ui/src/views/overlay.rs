@@ -17,7 +17,7 @@ pub use relink::Relink;
 pub use window::OVERLAY_MARGIN;
 pub use window::{
     PANE_GAP, body_limit, content_window, footer_at, hinted_window, page_window, right_pane,
-    top_line, window,
+    top_row, window,
 };
 
 use crate::action::Command;

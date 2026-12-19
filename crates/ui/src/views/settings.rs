@@ -594,24 +594,27 @@ impl Editor {
         if let Some(pane) = pane {
             pointer.add(area, Target::Pane(pane));
         }
-        let mut line = |content: Line| {
+        let line = |frame: &mut Frame, area: &mut Rect, content: Line| {
             if area.height > 0 {
-                frame.render_widget(content, Rect { height: 1, ..area });
+                frame.render_widget(content, Rect { height: 1, ..*area });
                 area.y += 1;
                 area.height -= 1;
             }
         };
         let width = area.width;
-        line(Line::styled(s::info(key).0, theme.heading()));
+        line(frame, &mut area, Line::styled(s::info(key).0, theme.heading()));
         let typing = match self.input() {
             Some(input) => {
-                line(input.line(s::PROMPT, true, width, theme));
+                input.draw(frame, area, s::PROMPT, true, theme, pointer);
+                let taken = area.height.min(1);
+                area.y += taken;
+                area.height -= taken;
                 true
             }
             None => false,
         };
         if let Some(error) = &self.error {
-            line(Line::styled(error.as_str(), theme.attention()));
+            line(frame, &mut area, Line::styled(error.as_str(), theme.attention()));
         }
         let (labels, cursor): (Vec<String>, &mut List) = match &mut self.draft {
             Draft::Sources { items, cursor } => {
@@ -626,7 +629,7 @@ impl Editor {
             Draft::Number { .. } => return,
         };
         if labels.is_empty() && !typing {
-            line(Line::styled(s::EMPTY, theme.detail()));
+            line(frame, &mut area, Line::styled(s::EMPTY, theme.detail()));
         }
         for (row, i) in cursor.window(labels.len(), usize::from(area.height)).enumerate() {
             let style =

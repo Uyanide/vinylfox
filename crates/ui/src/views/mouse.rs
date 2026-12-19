@@ -1,4 +1,5 @@
-//! What the pointer can act on: rebuilt by every draw, read by mouse events in between.
+//! What the pointer can act on and where typed text goes: rebuilt by every draw, read in
+//! between.
 
 use std::time::{Duration, Instant};
 
@@ -141,6 +142,8 @@ pub struct Targets {
     grab: Option<Target>,
     /// What is drawn shows no pointer: it lies under an overlay, drawn later.
     inert: bool,
+    /// The cell under the cursor of the input that takes typed text.
+    caret: Option<Position>,
 }
 
 impl Targets {
@@ -149,6 +152,18 @@ impl Targets {
         self.windows.clear();
         self.drawn.clear();
         self.inert = inert;
+        self.caret = None;
+    }
+
+    /// Records the cursor of a focused input, unless it lies under an overlay.
+    pub fn set_caret(&mut self, at: Position) {
+        if !self.inert {
+            self.caret = Some(at);
+        }
+    }
+
+    pub fn caret(&self) -> Option<Position> {
+        self.caret
     }
 
     pub fn add(&mut self, area: Rect, target: Target) {

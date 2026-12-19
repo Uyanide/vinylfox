@@ -4,6 +4,7 @@ use super::*;
 use crate::views::field::Field;
 use playback::player::Phase;
 use ratatui::buffer::Buffer;
+use ratatui::layout::Position;
 
 impl Ui {
     /// Whether the page moves on its own and needs frames at `ui.frame_rate`: the visualizer,
@@ -19,6 +20,8 @@ impl Ui {
     /// Draws the frame; `cover` draws the artwork where this frame places it, given the windows
     /// drawn over the page.
     ///
+    /// Returns the cell under the cursor of the input that takes typed text, if one is focused.
+    ///
     /// The background fill comes last: cells the cover copies in carry no background of their
     /// own, and a kitty placeholder or the erase before a sixel shows it around the image.
     pub fn draw(
@@ -26,10 +29,11 @@ impl Ui {
         frame: &mut Frame,
         view: &View,
         cover: impl FnOnce(&mut Buffer, CoverPlace, &[Rect]),
-    ) {
+    ) -> Option<Position> {
         self.draw_frame(frame, view);
         cover(frame.buffer_mut(), self.cover, self.targets.windows());
         theme::fill_background(frame.buffer_mut(), self.canvas);
+        self.targets.caret()
     }
 
     fn draw_frame(&mut self, frame: &mut Frame, view: &View) {

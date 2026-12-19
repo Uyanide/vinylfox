@@ -126,10 +126,7 @@ impl Search {
         let block = Block::bordered().border_style(border);
         let inner = block.inner(input).inner(Margin::new(CONTENT_INSET, 0));
         frame.render_widget(block, input);
-        frame.render_widget(
-            self.input.line(strings::QUERY_PROMPT, self.focused, inner.width, theme),
-            inner,
-        );
+        self.input.draw(frame, inner, strings::QUERY_PROMPT, self.focused, theme, targets);
         let multiple = self.multiple_sources();
         let b = &mut self.sources[self.active];
         if multiple {

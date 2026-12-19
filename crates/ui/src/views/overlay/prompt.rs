@@ -65,7 +65,6 @@ impl Prompt {
         let submit = Hint::new(input::fixed_key(input::SUBMIT_KEY), what);
         let keys = dialog_hints(Some(submit), what);
         let inner = hinted(frame, dialog(area, 1), title, keys, theme, pointer);
-        let line = self.input.line(strings::PLAYLIST_NAME_PROMPT, true, inner.width, theme);
-        frame.render_widget(line, Rect { height: 1, ..inner });
+        self.input.draw(frame, inner, strings::PLAYLIST_NAME_PROMPT, true, theme, pointer);
     }
 }

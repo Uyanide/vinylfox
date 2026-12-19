@@ -4,16 +4,18 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result};
-use crossterm::cursor::{Hide, Show};
+use crossterm::cursor::{Hide, MoveTo, Show};
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
 };
-use crossterm::execute;
 use crossterm::terminal::{
-    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen,
+    disable_raw_mode, enable_raw_mode,
 };
+use crossterm::{execute, queue};
 use ratatui::backend::CrosstermBackend;
 use ratatui::buffer::{Buffer, Cell, CellDiffOption, CellWidth};
+use ratatui::layout::Position;
 use ratatui::{Frame, Terminal};
 
 use crate::consts::APP_NAME;
@@ -57,11 +59,16 @@ pub fn enter() -> Result<Tui> {
 /// right half, which both buffers hold alike, so ratatui never repaints it.
 ///
 /// [issue: ratatui/ratatui#2933, open; drop this once a release fixes it]
+///
+/// `render` returns the cell text is typed at, if any. Terminals open the IME window at their
+/// cursor even while it is hidden, so every frame ends with the cursor there.
+///
+/// The synchronized update hides the places the cursor passes while drawing.
 pub fn draw(
     tui: &mut Tui,
     last: &mut Option<Buffer>,
     repaint: bool,
-    render: impl FnOnce(&mut Frame),
+    render: impl FnOnce(&mut Frame) -> Option<Position>,
 ) -> Result<()> {
     if !ACTIVE.load(Ordering::SeqCst) {
         return Ok(());
@@ -73,13 +80,21 @@ pub fn draw(
         tui.resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))?;
         *last = None;
     }
-    let completed = tui.draw(|frame| {
-        render(frame);
+    let mut caret = None;
+    let completed = tui.try_draw(|frame| -> io::Result<()> {
+        caret = render(frame);
         if let Some(last) = last.as_ref() {
             rewrite_orphans(last, frame.buffer_mut());
         }
+        if caret.is_some() {
+            queue!(io::stdout(), BeginSynchronizedUpdate)?;
+        }
+        Ok(())
     })?;
     *last = Some(completed.buffer.clone());
+    if let Some(Position { x, y }) = caret {
+        execute!(io::stdout(), MoveTo(x, y), EndSynchronizedUpdate)?;
+    }
     Ok(())
 }
 

@@ -137,8 +137,9 @@ impl Help {
 
         let mut table = inner;
         if self.focused || !self.query.text().is_empty() {
-            let line = self.query.line(strings::QUERY_PROMPT, self.focused, inner.width, theme);
-            table = overlay::top_line(frame, inner, line);
+            let (row, rest) = overlay::top_row(inner);
+            self.query.draw(frame, row, strings::QUERY_PROMPT, self.focused, theme, pointer);
+            table = rest;
         }
 
         let rows =

@@ -1,10 +1,13 @@
 //! A one-line text input; its editing keys are fixed, outside the keymap.
 
 use crossterm::event::KeyCode;
+use ratatui::Frame;
+use ratatui::layout::{Position, Rect};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::views::key::Key;
+use crate::views::mouse::Targets;
 use crate::views::text;
 use crate::views::theme::Theme;
 
@@ -70,15 +73,35 @@ impl Input {
         self.text.split_at(self.cursor)
     }
 
-    /// The text after `prompt` in `width` cells, with the cursor's cell marked while
-    /// `focused`; text before the cursor gives way at the front to keep the cursor in view.
-    pub fn line(
+    /// Draws the text after `prompt` on the first row of `area`, with the cursor's cell marked
+    /// and recorded while `focused`.
+    pub fn draw(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        prompt: &'static str,
+        focused: bool,
+        theme: Theme,
+        targets: &mut Targets,
+    ) {
+        let row = Rect { height: area.height.min(1), ..area };
+        let (line, caret) = self.line(prompt, focused, row.width, theme);
+        frame.render_widget(line, row);
+        let at = Position::new(row.x.saturating_add(caret), row.y);
+        if focused && row.contains(at) {
+            targets.set_caret(at);
+        }
+    }
+
+    /// The line `draw` shows in `width` cells, with the cursor's column in it; text before the
+    /// cursor gives way at the front to keep the cursor in view.
+    fn line(
         &self,
         prompt: &'static str,
         focused: bool,
         width: u16,
         theme: Theme,
-    ) -> Line<'static> {
+    ) -> (Line<'static>, u16) {
         let (mut before, after) = self.split();
         if focused {
             let room = usize::from(width).saturating_sub(text::width(prompt) + 1);
@@ -95,6 +118,7 @@ impl Input {
                 .unwrap_or(0);
             before = &before[start..];
         }
+        let caret = u16::try_from(text::width(prompt) + text::width(before)).unwrap_or(u16::MAX);
         let mut spans =
             vec![Span::styled(prompt, theme.key()), Span::styled(before.to_owned(), theme.text())];
         if focused {
@@ -105,7 +129,7 @@ impl Input {
         } else {
             spans.push(Span::styled(after.to_owned(), theme.text()));
         }
-        Line::from(spans)
+        (Line::from(spans), caret)
     }
 
     /// Inserts pasted text at the cursor; line breaks become spaces, as the input holds one line.
@@ -192,13 +216,16 @@ mod tests {
     fn a_long_text_keeps_the_cursor_in_view() {
         let mut input = Input::default();
         input.paste("abcdefghij");
-        let shown = |input: &Input| -> String {
-            let line = input.line("/ ", true, 6, Theme::new(4));
-            line.spans.iter().map(|span| span.content.as_ref()).collect()
+        let shown = |input: &Input| -> (String, u16) {
+            let (line, caret) = input.line("/ ", true, 6, Theme::new(4));
+            (line.spans.iter().map(|span| span.content.as_ref()).collect(), caret)
         };
-        assert_eq!(shown(&input), "/ hij ");
+        assert_eq!(shown(&input), ("/ hij ".into(), 5));
         press(&mut input, "home");
-        assert_eq!(shown(&input), "/ abcdefghij");
+        assert_eq!(shown(&input), ("/ abcdefghij".into(), 2));
+        let mut wide = Input::default();
+        wide.paste("周杰");
+        assert_eq!(shown(&wide), ("/ 杰 ".into(), 4), "a wide character takes two cells");
     }
 
     #[test]

@@ -152,11 +152,11 @@ pub fn window(
     inner
 }
 
-/// Draws `line` on the top row of `area`; returns the rows below it, past a spacing row.
-pub fn top_line(frame: &mut Frame, area: Rect, line: Line<'static>) -> Rect {
-    frame.render_widget(line, Rect { height: 1, ..area });
+/// Splits `area` into its top row and the rows below it, past a spacing row.
+pub fn top_row(area: Rect) -> (Rect, Rect) {
     let taken = (1 + SPACING).min(area.height);
-    Rect { y: area.y + taken, height: area.height - taken, ..area }
+    let rest = Rect { y: area.y + taken, height: area.height - taken, ..area };
+    (Rect { height: area.height.min(1), ..area }, rest)
 }
 
 /// A small dialog's window for `rows` rows of content, centered in `area`.

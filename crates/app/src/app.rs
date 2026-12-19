@@ -135,7 +135,7 @@ pub fn run(
         event_loop(
             |ui, view, cover, repaint| {
                 terminal::draw(tui, &mut last_frame, repaint, |frame| {
-                    ui.draw(frame, view, |buf, place, windows| cover.draw(buf, place, windows));
+                    ui.draw(frame, view, |buf, place, windows| cover.draw(buf, place, windows))
                 })
             },
             &mut ui,

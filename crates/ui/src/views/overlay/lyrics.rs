@@ -508,10 +508,7 @@ impl Picker {
         }
         if let Some(search) = search {
             line(Line::styled(search, theme.heading()));
-            frame.render_widget(
-                self.input.line(strings::QUERY_PROMPT, true, inner.width, theme),
-                Rect { height: 1, ..inner },
-            );
+            self.input.draw(frame, inner, strings::QUERY_PROMPT, true, theme, targets);
             return;
         }
         if self.fetching.is_some() {
