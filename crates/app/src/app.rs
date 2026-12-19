@@ -268,7 +268,7 @@ fn event_loop(
         ui.enable_lyrics(chain.clone(), runtime.clone());
         model.lyrics.attach(chain, runtime);
     }
-    let mut shown_second = None;
+    let mut shown = (None, false);
     let mut device_seq = 0;
     let mut listing = false;
     let result = loop {
@@ -290,8 +290,8 @@ fn event_loop(
             Outcome::Redraw => dirty = true,
             _ => {}
         }
-        let second = model.position.map(|at| at.as_secs());
-        dirty |= second != shown_second;
+        let playback = (model.position.map(|at| at.as_secs()), session.player().buffering());
+        dirty |= playback != shown;
         let animating = {
             let view = model.view(&config, config_file, session, &cover);
             ui.animating(&view)
@@ -309,10 +309,7 @@ fn event_loop(
             if let Err(err) = draw(ui, &view, &mut cover, std::mem::take(&mut repaint)) {
                 break Err(err);
             }
-            let wanted = model.rows.ask(ui.take_wanted());
-            if !wanted.is_empty() {
-                lookup.rows(model.rows.generation(), wanted);
-            }
+            model.request_rows(session, lookup, ui.take_wanted(), now);
             if let Some(request) = ui.take_filter_request() {
                 lookup.filter(request.catalog, request.filter, request.seq);
             }
@@ -326,7 +323,7 @@ fn event_loop(
                 }
             }
             dirty = false;
-            shown_second = second;
+            shown = playback;
             next_frame = now + Duration::from_secs(1) / u32::from(config.ui.frame_rate);
         }
         if let Some(media) = media.as_deref() {
@@ -557,6 +554,132 @@ mod tests {
     use provider::TrackRef;
     use store::playlists;
     use store::refs::Total;
+
+    #[test]
+    fn idle_page_redraws_when_a_read_stalls_and_recovers() -> Result<()> {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+        struct Remote(String);
+        impl Provider for Remote {
+            fn id(&self) -> &'static str {
+                "remote"
+            }
+            fn name(&self) -> &'static str {
+                "测试"
+            }
+            fn resolve<'a>(
+                &'a self,
+                _: &'a str,
+            ) -> provider::BoxFuture<'a, Result<provider::Playback, provider::Error>> {
+                Box::pin(async move {
+                    Ok(provider::Playback::Engine(provider::Source {
+                        input: provider::Input::Http(provider::HttpInput {
+                            url: self.0.clone(),
+                            headers: vec![],
+                            format: Some("flac".into()),
+                            size: None,
+                            quality_key: "q".into(),
+                        }),
+                        gain: Default::default(),
+                        segment: None,
+                    }))
+                })
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let remote: Arc<dyn Provider> =
+            Arc::new(Remote(format!("http://{}/", listener.local_addr()?)));
+        let mut providers = Providers::from([(remote.id(), remote)]);
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join(crate::consts::DB_FILE_NAME);
+        let mut config = Config::default();
+        config.ui.spectrum = false;
+        let (tx, rx) = mpsc::channel();
+        let (store, library, thread) =
+            start_library(store::open(&db)?, &db, &config.library, tx.clone())?;
+        providers
+            .insert(store::LOCAL_PROVIDER, Arc::new(LocalProvider::new(store::open_reader(&db)?)));
+        let runtime =
+            tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+        let (lookup, reader) = Lookup::spawn(
+            store::open_reader(&db)?,
+            Default::default(),
+            runtime.handle().clone(),
+            tx.clone(),
+        )?;
+        let mut ui = Ui::new(&config, None, &providers);
+        let (engine, _output) = Engine::with_test_output(44100, |_| {})?;
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let cache = playback::cache::Cache::new(
+            dir.path().into(),
+            0,
+            reqwest::Client::builder().no_proxy().build()?,
+        );
+        // Keep the result off the app channel so only the buffering transition wakes the view.
+        let player = Player::new(
+            engine,
+            providers,
+            runtime.handle().clone(),
+            Arc::new(|_| {}),
+            fastrand::Rng::new(),
+        )
+        .with_cache(Some(cache));
+        let mut session = Session::restore(player, store.handle())?;
+        session.play_search(
+            vec![provider::SearchTrack {
+                track: TrackRef { provider: "remote".into(), id: "1".into() },
+                info: None,
+            }],
+            0,
+            playback::Source::Search { name: String::new() },
+        );
+        let timeout = tx.clone();
+        runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            let _ = timeout.send(AppEvent::Quit(QuitReason::Signal("timeout")));
+        });
+        let mut stalled = false;
+        let mut recovered = false;
+        event_loop(
+            |ui, view, _, _| {
+                assert!(!ui.animating(view));
+                let buffering = view.session.unwrap().player().buffering();
+                if buffering && !stalled {
+                    stalled = true;
+                    let (mut socket, _) = listener.accept()?;
+                    for line in BufReader::new(&mut socket).lines() {
+                        if line?.is_empty() {
+                            break;
+                        }
+                    }
+                    let data = include_bytes!("../../engine/tests/fixtures/sine.flac");
+                    write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", data.len())?;
+                    socket.write_all(data)?;
+                } else if stalled && !buffering {
+                    recovered = true;
+                    tx.send(AppEvent::Quit(QuitReason::Signal("done"))).unwrap();
+                }
+                Ok(())
+            },
+            &mut ui,
+            (config, dir.path()),
+            (&tx, &rx),
+            &mut session,
+            (&library, &store.handle(), &mut Commands::default()),
+            (&lookup, None, Cover::default(), None),
+        )?;
+        library.stop();
+        drop(lookup);
+        let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
+        reader.finish(deadline);
+        thread.finish(deadline);
+        drop(session.shutdown());
+        store.close();
+        assert!(stalled && recovered);
+        Ok(())
+    }
 
     #[test]
     fn quitting_mid_scan_joins_in_time() -> Result<()> {

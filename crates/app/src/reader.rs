@@ -84,9 +84,12 @@ impl Lookup {
         }
     }
 
-    pub fn rows(&self, generation: u64, tracks: Vec<TrackRef>) {
+    pub fn rows(&self, generation: u64, tracks: Vec<TrackRef>) -> impl FnOnce() + Send + 'static {
         self.latest.rows.store(generation, Ordering::Relaxed);
-        let _ = self.jobs.send(Read::Rows(generation, tracks));
+        let jobs = self.jobs.clone();
+        move || {
+            let _ = jobs.send(Read::Rows(generation, tracks));
+        }
     }
 
     pub fn candidates(&self, lost: i64) {
@@ -213,7 +216,7 @@ mod tests {
         .unwrap();
         let mut rows = Rows::default();
         let tracks = vec![store::refs::local(1)];
-        lookup.rows(rows.generation(), rows.ask(tracks.clone()));
+        lookup.rows(rows.generation(), rows.ask(tracks.clone()))();
         let AppEvent::Rows { generation, found, failed } = rx.recv().unwrap() else { panic!() };
         assert_eq!(failed, tracks);
         let now = Instant::now();

@@ -42,6 +42,31 @@ impl Model {
         self.rows.clear();
     }
 
+    pub fn request_rows(
+        &mut self,
+        session: &Session,
+        lookup: &Lookup,
+        mut tracks: Vec<TrackRef>,
+        now: Instant,
+    ) {
+        // Leave deferred snapshots unclaimed until finish_relink submits their write.
+        let local = |track: &TrackRef| track.provider == store::LOCAL_PROVIDER;
+        if session.relinking() {
+            tracks.retain(local);
+        }
+        let wanted = self.rows.ask(tracks);
+        if wanted.is_empty() {
+            return;
+        }
+        let generation = self.rows.generation();
+        if wanted.iter().all(local) {
+            lookup.rows(generation, wanted)();
+        } else if let Err(err) = session.after_writes(lookup.rows(generation, wanted.clone())) {
+            tracing::warn!(%err, "cannot schedule rows");
+            self.rows.insert(generation, Vec::new(), wanted, now);
+        }
+    }
+
     pub fn refresh(
         &mut self,
         session: &Session,
@@ -153,5 +178,89 @@ impl Model {
             total: duration,
             cover: cover.art(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use playback::player::Player;
+    use std::{
+        sync::{Arc, mpsc},
+        time::Duration,
+    };
+    use store::Store;
+
+    #[test]
+    fn first_snapshot_precedes_details_and_rows_even_across_relink() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join(crate::consts::DB_FILE_NAME);
+        let store = Store::spawn(store::open(&db)?)?;
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let handle = runtime.handle().clone();
+        let player = Player::new(
+            None,
+            Default::default(),
+            handle.clone(),
+            Arc::new(|_| panic!()),
+            fastrand::Rng::new(),
+        );
+        let mut session = Session::restore(player, store.handle())?;
+        let (tx, rx) = mpsc::channel();
+        let (lookup, reader) =
+            Lookup::spawn(store::open_reader(&db)?, Default::default(), handle, tx.clone())?;
+        let mut model = Model::default();
+        let mut cover = crate::cover::Cover::default();
+        let wait = Duration::from_secs(3);
+        for id in ["first", "deferred"] {
+            let (release, gate) = mpsc::channel();
+            store.handle().submit(move |_| {
+                let _ = gate.recv_timeout(wait);
+            })?;
+            let track = TrackRef { provider: "remote".into(), id: id.into() };
+            let info = provider::TrackInfo { title: Some(id.into()), ..Default::default() };
+            if id == "deferred" {
+                session.begin_relink();
+            }
+            session.play_search(
+                vec![provider::SearchTrack { track: track.clone(), info: Some(info.clone()) }],
+                0,
+                playback::Source::Search { name: id.into() },
+            );
+            let mut request = |session: &Session| {
+                let now = Instant::now();
+                model.refresh(session, &lookup, &mut cover, &tx, now);
+                model.request_rows(session, &lookup, vec![track.clone()], now);
+            };
+            request(&session);
+            // A reader barrier would arrive after either premature lookup.
+            lookup.playlists(1);
+            assert!(matches!(rx.recv_timeout(wait)?, AppEvent::Playlists { .. }));
+            if session.relinking() {
+                session.finish_relink(None);
+                request(&session);
+            }
+            release.send(())?;
+            let (mut details, mut rows, mut total) = (false, false, false);
+            while !(details && rows && total) {
+                match rx.recv_timeout(wait)? {
+                    AppEvent::Details { details: Some(d), .. } => {
+                        assert_eq!(d.info.as_ref(), Some(&info));
+                        details = true;
+                    }
+                    AppEvent::Rows { found, .. } => {
+                        assert_eq!(found[0].1.info, info);
+                        rows = true;
+                    }
+                    AppEvent::SourceTotal { .. } => total = true,
+                    _ => panic!("unexpected lookup result"),
+                }
+            }
+        }
+        drop(lookup);
+        reader.finish(Instant::now() + wait);
+        drop(session.shutdown());
+        store.close();
+        Ok(())
     }
 }
