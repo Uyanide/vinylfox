@@ -587,7 +587,7 @@ mod content {
     use provider::{Browse, Collection, Content, Search, SearchItems};
 
     fn search_sample(name: &str, params: &Value, body: &Value) {
-        use crate::content::{Results, Songs};
+        use crate::content::{CollectionSongs, Results};
         match name {
             "search" if params["type"] == 1 && params["offset"] == 0 => {
                 capture::<Results<crate::catalog::Song>>(
@@ -600,7 +600,7 @@ mod content {
                     }),
                 );
             }
-            "album" | "artist" => capture::<Songs>(
+            "album" | "artist" => capture::<CollectionSongs>(
                 &format!("{name}.json"),
                 body,
                 json!({"code":0,"songs":[{"id":0}]}),
@@ -610,10 +610,10 @@ mod content {
     }
 
     fn browse_sample(name: &str, params: &Value, body: &Value) {
-        use crate::content::{NewAlbums, Recommendations, Songs};
+        use crate::content::browse::{Charts, NewAlbums, NewSongs, Recommendations};
         let file = format!("{name}.json");
         match name {
-            "new_songs" => capture::<Songs>(&file, body, json!({"code":0,"data":[{"id":0}]})),
+            "new_songs" => capture::<NewSongs>(&file, body, json!({"code":0,"data":[{"id":0}]})),
             "new_albums" if params["offset"] == 0 => capture::<NewAlbums>(
                 &file,
                 body,
@@ -632,13 +632,14 @@ mod content {
                         }
                     }
                 }
-                capture::<Recommendations>(
-                    &file,
-                    &public,
-                    json!({"code":0,key:[
-                        {"id":0,"name":"","trackCount":0,"trackcount":0,"specialType":0}
-                    ]}),
-                );
+                let schema = json!({"code":0,key:[
+                    {"id":0,"name":"","trackCount":0,"trackcount":0}
+                ]});
+                if name == "charts" {
+                    capture::<Charts>(&file, &public, schema);
+                } else {
+                    capture::<Recommendations>(&file, &public, schema);
+                }
             }
             _ => {}
         }

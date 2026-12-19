@@ -878,3 +878,18 @@ async fn only_a_successful_poll_can_install_a_login_cookie() {
         );
     }
 }
+
+#[tokio::test]
+async fn discovery_uses_each_endpoints_own_list_field() {
+    use provider::{Browse, Content};
+    let (api, server) = Server::start().await;
+    sign_in(&api);
+    let (daily, _) = tokio::join!(
+        api.section("daily"),
+        server.reply("", r#"{"code":200,"data":{"dailySongs":null,"songs":false}}"#)
+    );
+    assert!(matches!(daily.unwrap().items, Content::Tracks(v) if v.is_empty()));
+    let (charts, _) =
+        tokio::join!(api.section("charts"), server.reply("", r#"{"code":200,"result":[]}"#));
+    assert!(matches!(charts, Err(Error::Other(_))));
+}

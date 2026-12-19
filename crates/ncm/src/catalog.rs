@@ -102,11 +102,12 @@ impl Ncm {
             .and_then(|p| quality(p.level.as_deref()?)))
     }
 
-    pub async fn song_details(&self, ids: &[u64]) -> Result<Vec<SearchTrack>, Error> {
+    #[cfg(test)]
+    pub(super) async fn song_details(&self, ids: &[u64]) -> Result<Vec<SearchTrack>, Error> {
         self.details(self.epoch(), ids).await
     }
 
-    pub async fn playlist(&self, id: u64) -> Result<Vec<SearchTrack>, Error> {
+    pub(super) async fn playlist(&self, id: u64) -> Result<Vec<SearchTrack>, Error> {
         let personal = id == PRIVATE_RADAR;
         let epoch = if personal {
             // The public ID also serves an anonymous playlist on expired cookies.
