@@ -191,6 +191,13 @@ impl PlaylistsPage {
             let line = Rect { y, height: 1, ..area };
             match rows[at] {
                 Row::Blank => {}
+                Row::Status(message) => {
+                    let inner = Rect { x: line.x + 1, width: line.width.saturating_sub(2), ..line };
+                    frame.render_widget(
+                        Line::styled(text::fit(message, inner.width), theme.detail()),
+                        inner,
+                    );
+                }
                 Row::Group(label) => {
                     frame.render_widget(Line::styled(label, theme.heading()), line);
                 }
@@ -246,19 +253,25 @@ impl PlaylistsPage {
         targets: &mut Targets,
     ) {
         if let Some((g, i)) = self.remote_row() {
+            let source = Some(self.remote[g].name);
             let s = &mut self.remote[g].lists[i];
             if s.tracks.is_empty() {
-                chrome::empty(frame, area, s.status.message(), &[], theme, targets);
+                let guide = chrome::retry_guide(
+                    keymap,
+                    self.focus == Pane::Entries && matches!(s.status, remote::Load::Failed(_)),
+                );
+                chrome::empty(frame, area, s.status.message(), &guide, theme, targets);
                 return;
             }
             table::header(frame, area, area.y, columns, theme);
             let visible = s.cursor.window(s.tracks.len(), usize::from(area.height - 1));
             for (y, at) in (area.y + 1..).zip(visible) {
                 let item = &s.tracks[at];
-                let snapshot = item
-                    .info
-                    .as_ref()
-                    .map(|info| TrackRow { info: info.clone(), ..Default::default() });
+                let snapshot = item.info.as_ref().map(|info| TrackRow {
+                    info: info.clone(),
+                    source,
+                    ..Default::default()
+                });
                 let row = snapshot.as_ref().or_else(|| known.get(&item.track));
                 if row.is_none() {
                     wanted.push(item.track.clone());

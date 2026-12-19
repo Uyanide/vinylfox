@@ -74,10 +74,11 @@ impl PlaylistsPage {
     }
 
     pub fn invalidate(&mut self, id: &str) {
+        let anchor = self.remote_anchor();
         if let Some(group) = self.remote.iter_mut().find(|g| g.id == id) {
             group.lists.clear();
             group.status = Load::Stale;
-            self.settle_list();
+            self.settle_list(anchor);
         }
     }
 
@@ -93,8 +94,22 @@ impl PlaylistsPage {
         self.remote[g].lists.get(i)
     }
 
-    fn settle_list(&mut self) {
+    fn remote_anchor(&self) -> Option<(usize, Collection)> {
+        self.remote_row().map(|(g, i)| (g, self.remote[g].lists[i].list.collection.clone()))
+    }
+
+    fn settle_list(&mut self, anchor: Option<(usize, Collection)>) {
         let rows = self.rows();
+        if let Some((g, key)) = anchor {
+            if let Some(at) = rows.iter().position(|row| {
+                matches!(*row, Row::Remote(group, i)
+                if group == g && self.remote[g].lists[i].list.collection == key)
+            }) {
+                self.list.select(at);
+            } else {
+                self.focus = Pane::List;
+            }
+        }
         self.list.settle(rows.len(), |at| rows[at].selectable());
         self.anchor = self.selected().map(|(p, _)| p.id);
     }
@@ -114,7 +129,7 @@ impl PlaylistsPage {
             }
             if let Some((at, i)) = selected
                 && at == index
-                && matches!(g.status, Load::Ready)
+                && matches!(g.status, Load::Ready | Load::Failed(_))
                 && let Some(s) = g.lists.get_mut(i)
                 && matches!(s.status, Load::Stale)
             {
@@ -135,8 +150,7 @@ impl PlaylistsPage {
         seq: u64,
         result: Result<Response, provider::Error>,
     ) -> Option<&'static str> {
-        let anchor =
-            self.remote_row().map(|(g, i)| (g, self.remote[g].lists[i].list.collection.clone()));
+        let anchor = self.remote_anchor();
         let group = self.remote.iter_mut().find(|g| g.id == id)?;
         let owns = |status: &Load| matches!(status,Load::Pending(n) if *n==seq);
         if owns(&group.status) {
@@ -153,15 +167,7 @@ impl PlaylistsPage {
                         })
                         .collect();
                     group.status = Load::Ready;
-                    if let Some((g, key)) = anchor
-                        && let Some(i) =
-                            self.remote[g].lists.iter().position(|s| s.list.collection == key)
-                        && let Some(at) =
-                            self.rows().iter().position(|row| *row == Row::Remote(g, i))
-                    {
-                        self.list.select(at);
-                    }
-                    self.settle_list();
+                    self.settle_list(anchor);
                 }
                 Err(err) => return fail(&mut group.status, err),
                 _ => unreachable!(),

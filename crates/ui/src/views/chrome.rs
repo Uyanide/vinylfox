@@ -126,6 +126,13 @@ pub struct Footer {
     pub counts: Option<String>,
 }
 
+pub fn retry_guide(keys: &Keymap, enabled: bool) -> Vec<Phrase> {
+    if enabled && let Some(&key) = keys.keys(Action::Confirm).first() {
+        return vec![Phrase::Key(key), Phrase::Word(format!(" {}", strings::RETRY))];
+    }
+    Vec::new()
+}
+
 /// A page or pane with nothing to list: `message` centered in `area`, and a row below it
 /// `guide`, what to do about it, when it fits whole; its keys that act here take clicks.
 pub fn empty(

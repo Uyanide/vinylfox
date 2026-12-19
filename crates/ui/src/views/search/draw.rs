@@ -12,7 +12,6 @@ use crate::rows::TrackRow;
 use crate::views::chrome::Hint;
 use crate::views::keys::Keymap;
 use crate::views::mouse::{Pane, Target, Targets};
-use crate::views::strings::Phrase;
 use crate::views::theme::{CONTENT_INSET, GAP, LABEL_INSET, LABEL_PADDING, Theme};
 use crate::views::{NO_ROWS, View, chrome, table};
 
@@ -244,13 +243,7 @@ impl Search {
         let rest = Rect { y, height: area.bottom() - y, ..area };
         match b.sub.as_ref().map_or(&b.root, |sub| &sub.status) {
             Status::Failed(message) => {
-                let mut guide = Vec::new();
-                if ctx.focused
-                    && let Some(retry) = hint(keys, Action::Confirm, strings::RETRY)
-                {
-                    let key = retry.keys[0];
-                    guide.extend([Phrase::Key(key), Phrase::Word(format!(" {}", retry.label))]);
-                }
+                let guide = chrome::retry_guide(keys, ctx.focused);
                 chrome::empty(frame, rest, message, &guide, theme, targets);
                 return;
             }

@@ -1036,6 +1036,11 @@ fn account_changes_clear_personal_content_and_reject_late_replies() {
     f.key(End);
     f.key(Up);
     f.finish();
+    let screen = f.draw(150, 30);
+    assert!(
+        screen.lines().any(|line| line.contains("Song42") && line.contains("Cloud")),
+        "{screen}"
+    );
     let refs = f
         .store
         .handle()
@@ -1068,6 +1073,8 @@ fn account_changes_clear_personal_content_and_reject_late_replies() {
     f.key(Esc);
     let screen = f.draw(120, 30);
     assert!(!screen.contains("Liked") && !screen.contains("Song42"), "{screen}");
+    let narrow = f.draw(60, 24);
+    assert!(narrow.contains("Ab Mix"), "{narrow}");
 }
 
 #[test]
@@ -1094,4 +1101,41 @@ fn station_card_shows_the_preference_while_the_queue_stays_sequential() {
     session.set_shuffle(true);
     assert!(!session.player().queue().shuffle());
     assert!(crate::views::Now::of(Some(&session), None, None).shuffle);
+}
+
+#[test]
+fn failed_refresh_keeps_uncached_saved_lists_loadable() {
+    use crate::search::Destination;
+    let mut f = Fixture::with_mock(Some(Mock {
+        account: std::sync::Mutex::new(Some(provider::Account::SignedIn("Listener".into()))),
+        ..Default::default()
+    }));
+    f.key(Char('4'));
+    f.finish();
+    f.key(Char('u'));
+    let fail = |f: &mut Fixture| {
+        let requests = f.ui.search_requests(f.now);
+        let [Request::Remote { seq, .. }] = requests.as_slice() else { panic!() };
+        f.ui.searched(
+            Reply::Remote {
+                provider: "mock",
+                destination: Destination::Library,
+                epoch: 0,
+                seq: *seq,
+                result: Err(Error::Other("offline".into())),
+            },
+            f.now,
+        );
+    };
+    fail(&mut f);
+    f.key(End);
+    f.key(Up);
+    f.key(Enter);
+    assert!(f.ui.playlists.counts().is_none());
+    fail(&mut f);
+    assert!(f.ui.playlists.counts().is_none());
+    assert!(f.draw(120, 30).contains(strings::RETRY));
+    f.key(Enter);
+    f.finish();
+    assert!(f.draw(120, 30).contains("Song42"));
 }

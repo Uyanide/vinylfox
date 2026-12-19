@@ -82,6 +82,7 @@ struct Shown {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Row {
     Group(&'static str),
+    Status(&'static str),
     Blank,
     /// Index in the summaries.
     Playlist(usize),
@@ -141,7 +142,8 @@ impl PlaylistsPage {
     /// The counts at the bottom: the shown playlist's tracks and length.
     pub fn counts(&self) -> Option<String> {
         if let Some(s) = self.saved() {
-            return Some(strings::list_counts(s.tracks.len(), None));
+            return matches!(s.status, remote::Load::Ready)
+                .then(|| strings::list_counts(s.tracks.len(), None));
         }
         let shown = self.current_entries()?;
         Some(strings::list_counts(shown.entries.len(), Some(shown.total)))
@@ -271,7 +273,7 @@ impl PlaylistsPage {
         for (g, group) in self.remote.iter().enumerate() {
             rows.extend([Row::Blank, Row::Group(group.name)]);
             if group.lists.is_empty() {
-                rows.push(Row::Group(group.status.message()));
+                rows.push(Row::Status(group.status.message()));
             }
             rows.extend((0..group.lists.len()).map(|i| Row::Remote(g, i)));
         }
