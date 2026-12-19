@@ -31,7 +31,7 @@ const RETRY_DELAY: Duration = Duration::from_secs(1);
 type Observation = (&'static str, Value, Value);
 
 #[cfg(test)]
-type Capture = (&'static str, fn(&Value));
+type Capture = fn(&str, &Value, &Value);
 
 #[derive(Clone)]
 pub struct Ncm {
@@ -344,11 +344,11 @@ impl Ncm {
         }
         #[cfg(test)]
         if !endpoint.action && !endpoint.account {
-            if let Some((name, capture)) = self.capture
-                && name == endpoint.name
+            if let Some(capture) = self.capture
+                && identity.profile.is_none()
                 && meta.code == Some(200)
             {
-                capture(&body);
+                capture(endpoint.name, params, &body);
             }
             self.observed.lock().unwrap().push((endpoint.name, params.clone(), body.clone()));
         }

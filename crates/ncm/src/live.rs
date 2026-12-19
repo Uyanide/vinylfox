@@ -40,11 +40,17 @@ fn capture<T: DeserializeOwned + PartialEq>(name: &str, body: &Value, schema: Va
     fs::File::create_new(dir.join(name)).unwrap().write_all(&bytes).unwrap();
 }
 
-// Only public catalogue names and numbers are eligible. Reject unexpected types.
+// Only allowlisted public fields and synthetic lyric text can reach disk.
 fn project(input: &Value, schema: &Value) -> Value {
     match (input, schema) {
-        (Value::Null, _) | (Value::Number(_), Value::Number(_)) => input.clone(),
-        (Value::String(s), Value::String(_)) if !s.contains([':', '/', '?', '=', '&', ';']) => {
+        (Value::Null, _)
+        | (Value::Number(_), Value::Number(_))
+        | (Value::Bool(_), Value::Bool(_)) => input.clone(),
+        (Value::String(s), Value::String(_))
+            if !s.contains("//")
+                && !s.contains(['?', '=', ';', '\\'])
+                && !s.contains(char::is_control) =>
+        {
             input.clone()
         }
         (Value::Object(fields), Value::Object(keys)) => Value::Object(
@@ -91,7 +97,10 @@ mod anonymous {
     #[ignore]
     async fn song_detail() {
         let mut api = Ncm::new().unwrap();
-        api.capture = Some(("song_detail", |body| {
+        api.capture = Some(|name, _, body| {
+            if name != "song_detail" {
+                return;
+            }
             capture::<Details>(
                 "song_detail.json",
                 body,
@@ -100,7 +109,7 @@ mod anonymous {
                     "privileges":[{"id":0,"st":0,"pl":0,"plLevel":""}]
                 }),
             );
-        }));
+        });
         let ids = [347230, 186016];
         let tracks = api.song_details(&ids).await.unwrap();
         verify_batches(&api, &ids, &tracks);
@@ -113,13 +122,16 @@ mod anonymous {
     #[ignore]
     async fn playlist() {
         let mut api = Ncm::new().unwrap();
-        api.capture = Some(("playlist_detail", |body| {
+        api.capture = Some(|name, _, body| {
+            if name != "playlist_detail" {
+                return;
+            }
             capture::<PlaylistReply>(
                 "playlist.json",
                 body,
                 json!({"code":0,"playlist":{"id":0,"trackIds":[{"id":0}]}}),
             );
-        }));
+        });
         let tracks = api.playlist(3778678).await.unwrap();
         let ids: Vec<_> = {
             let observed = api.observed.lock().unwrap();
@@ -223,28 +235,39 @@ async fn login() {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .expect("UNVERIFIED: set an unused test credential path");
+    let stdout = std::io::stdout();
+    if !std::env::args_os().any(|a| a == "--nocapture" || a == "--no-capture")
+        || !stdout.is_terminal()
+        || !std::io::stdin().is_terminal()
+    {
+        panic!("UNVERIFIED: interactive terminal with --nocapture required");
+    }
     let file = TestFile::reserve(path.clone()).unwrap_or_else(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             panic!("UNVERIFIED: test credential path already exists, choose a new path");
         }
         panic!("cannot create test credential file");
     });
-    let stdout = std::io::stdout();
-    if !stdout.is_terminal() || !std::io::stdin().is_terminal() {
-        panic!("UNVERIFIED: interactive terminal required");
-    }
     let api = Ncm::new().unwrap();
     api.restore(Box::new(file)).unwrap();
     let mut login = api.act(AuthAction::Start);
     let mut shown = false;
+    let mut notified = false;
     loop {
         tokio::select! {
             result = &mut login => {
                 result.unwrap();
                 break;
             }
-            _ = tokio::time::sleep(std::time::Duration::from_millis(100)), if !shown => {
-                if let Account::SigningIn(Prompt::Qr { modules, .. }) = api.account() {
+            _ = tokio::time::sleep(std::time::Duration::from_millis(100)), if !notified => {
+                if let Account::SigningIn(Prompt::Qr { modules, scanned, .. }) = api.account() {
+                    if scanned {
+                        writeln!(stdout.lock(), "Scanned. Confirm in the mobile app.").unwrap();
+                        notified = true;
+                    }
+                    if shown {
+                        continue;
+                    }
                     let mut out = stdout.lock();
                     for pair in modules.chunks(2) {
                         let line: String = (0..modules.len()).map(|x| {
@@ -309,14 +332,14 @@ mod playback {
     const TOLERANCE_DB: f32 = 0.5;
     const MEDIA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
-    fn audio(play: Playback) -> (HttpInput, Option<provider::Gain>) {
+    pub(super) fn audio(play: Playback) -> (HttpInput, Option<provider::Gain>) {
         let Playback::Engine(Source { input: Input::Http(input), gain, .. }) = play else {
             panic!("expected audio")
         };
         (input, gain.track)
     }
 
-    async fn read(input: &HttpInput, full: bool) -> Vec<u8> {
+    pub(super) async fn read(input: &HttpInput, full: bool) -> Vec<u8> {
         let client = reqwest::Client::builder()
             .https_only(true)
             .referer(false)
@@ -338,6 +361,8 @@ mod playback {
             bytes.starts_with(b"ID3")
                 || bytes.starts_with(b"fLaC")
                 || bytes.starts_with(b"OggS")
+                || (bytes.starts_with(b"RIFF") && bytes[8..12] == *b"WAVE")
+                || (bytes.starts_with(b"FORM") && matches!(&bytes[8..12], b"AIFF" | b"AIFC"))
                 || bytes[4..8] == *b"ftyp"
                 || (bytes[0] == 0xff && bytes[1] & 0xe0 == 0xe0),
             "expected audio header"
@@ -393,7 +418,7 @@ mod playback {
             .unwrap()
             .iter()
             .filter(|(ep, _, _)| *ep == "song_detail")
-            .flat_map(|(_, _, body)| body["privileges"].as_array().unwrap())
+            .flat_map(|(_, _, body)| body["privileges"].as_array().into_iter().flatten())
             .filter_map(|p| {
                 Some((p["id"].as_u64()?, crate::catalog::quality(p["plLevel"].as_str()?)?))
             })
@@ -413,7 +438,9 @@ mod playback {
         let api = Ncm::new().unwrap();
         let mut regional = api.clone();
         regional.region = Some(crate::wire::region_ip());
-        let id = SONGS[0];
+        let id = std::env::var(variable("REGIONAL_SONG"))
+            .map(|s| s.parse::<u64>().expect("expected a numeric regional song ID"))
+            .unwrap_or(SONGS[0]);
         let tier = NcmQuality::Standard;
         let baseline = api.stream(api.epoch(), id, tier).await;
         let restricted = match baseline {
@@ -466,7 +493,10 @@ mod playback {
             }
             let (input, gain) = audio(api.resolve(&id.to_string()).await.unwrap());
             let bytes = read(&input, true).await;
-            let mut ff = Command::new("ffmpeg")
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(&bytes).unwrap();
+            std::io::Seek::rewind(&mut file).unwrap();
+            let out = Command::new("ffmpeg")
                 .args([
                     "-hide_banner",
                     "-nostats",
@@ -478,12 +508,9 @@ mod playback {
                     "null",
                     "-",
                 ])
-                .stdin(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
+                .stdin(Stdio::from(file))
+                .output()
                 .expect("ffmpeg required");
-            ff.stdin.take().unwrap().write_all(&bytes).unwrap();
-            let out = ff.wait_with_output().unwrap();
             assert!(out.status.success());
             let log = String::from_utf8_lossy(&out.stderr);
             let integrated: f32 = log
@@ -506,8 +533,33 @@ async fn translations(api: &Ncm) {
     use provider::{LyricAnswer, Lyrics};
     use std::io::Write;
     let mut samples = 0;
+    let mut word_timed = false;
+    let desktop = api.listener().is_ok();
     for id in ["16435049", "16435051", "36841427", "35847388"] {
         let LyricAnswer::Documents(docs) = Lyrics::get(api, id).await.unwrap() else { continue };
+        if desktop {
+            let observed = api.observed.lock().unwrap();
+            let (_, _, body) = observed
+                .iter()
+                .find(|(name, params, body)| {
+                    *name == "desktop_lyrics"
+                        && params["id"] == id.parse::<u64>().unwrap()
+                        && body["code"] == 200
+                })
+                .expect("desktop lyrics request failed");
+            if let Some(yrc) = body["yrc"]["lyric"].as_str().filter(|s| !s.trim().is_empty()) {
+                let flat = crate::media::flatten(yrc).expect("invalid word timing");
+                let doc = docs.iter().find(|d| d.original == flat).expect("word timing unused");
+                let timeline = lyrics::timeline(doc).unwrap();
+                if let Some(translation) =
+                    body["ytlrc"]["lyric"].as_str().filter(|s| lyrics::parse(s, None).is_some())
+                {
+                    assert!(doc.translation.as_deref() == Some(translation));
+                    assert!(timeline.groups().iter().any(|g| !g.translation.is_empty()));
+                    word_timed = true;
+                }
+            }
+        }
         for doc in docs {
             let Some(translated) = doc.translation.as_deref().and_then(|s| lyrics::parse(s, None))
             else {
@@ -522,6 +574,9 @@ async fn translations(api: &Ncm) {
             samples += 1;
         }
     }
+    if desktop && !word_timed {
+        panic!("UNVERIFIED: need word timing with a synchronized desktop translation");
+    }
     if samples == 0 {
         panic!("UNVERIFIED: translated sample required")
     }
@@ -531,11 +586,85 @@ mod content {
     use super::*;
     use provider::{Browse, Collection, Content, Search, SearchItems};
 
+    fn search_sample(name: &str, params: &Value, body: &Value) {
+        use crate::content::{Results, Songs};
+        match name {
+            "search" if params["type"] == 1 && params["offset"] == 0 => {
+                capture::<Results<crate::catalog::Song>>(
+                    "search.json",
+                    body,
+                    json!({
+                        "code":0, "result":{"songCount":0, "songs":[
+                            {"id":0,"name":"","ar":[{"name":""}],"al":{"name":""},"dt":0}
+                        ]}
+                    }),
+                );
+            }
+            "album" | "artist" => capture::<Songs>(
+                &format!("{name}.json"),
+                body,
+                json!({"code":0,"songs":[{"id":0}]}),
+            ),
+            _ => {}
+        }
+    }
+
+    fn browse_sample(name: &str, params: &Value, body: &Value) {
+        use crate::content::{NewAlbums, Recommendations, Songs};
+        let file = format!("{name}.json");
+        match name {
+            "new_songs" => capture::<Songs>(&file, body, json!({"code":0,"data":[{"id":0}]})),
+            "new_albums" if params["offset"] == 0 => capture::<NewAlbums>(
+                &file,
+                body,
+                json!({
+                    "code":0,"total":0,"albums":[{"id":0,"name":"","size":0,
+                        "artist":{"name":""},"artists":[{"name":""}]}]
+                }),
+            ),
+            "recommended" | "charts" => {
+                let key = if name == "charts" { "list" } else { "result" };
+                let mut public = body.clone();
+                if let Some(lists) = public[key].as_array_mut() {
+                    for list in lists {
+                        if let Some(fields) = list.as_object_mut() {
+                            fields.remove("creator");
+                        }
+                    }
+                }
+                capture::<Recommendations>(
+                    &file,
+                    &public,
+                    json!({"code":0,key:[
+                        {"id":0,"name":"","trackCount":0,"trackcount":0,"specialType":0}
+                    ]}),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn lyric_sample(name: &str, params: &Value, body: &Value) {
+        if name != "lyrics" || params["id"] != 16435049 {
+            return;
+        }
+        let mut sample = body.clone();
+        let mut schema = json!({"code":0,"nolyric":false});
+        for key in ["lrc", "yrc", "ytlrc", "tlyric"] {
+            schema[key] = json!({"lyric":""});
+            if sample[key]["lyric"].is_string() {
+                sample[key]["lyric"] = json!("[00:01]sample");
+            }
+        }
+        capture::<crate::media::Reply>("lyrics.json", &sample, schema);
+    }
+
     #[tokio::test]
     #[ignore]
     async fn lyrics() {
         use provider::{LyricAnswer, LyricsSearch, TrackInfo};
-        let api = Ncm::new().unwrap();
+        let mut api = Ncm::new().unwrap();
+        api.capture = Some(lyric_sample);
         translations(&api).await;
         let info = TrackInfo {
             title: Some("Hello".into()),
@@ -576,7 +705,8 @@ mod content {
     #[tokio::test]
     #[ignore]
     async fn search() {
-        let api = Ncm::new().unwrap();
+        let mut api = Ncm::new().unwrap();
+        api.capture = Some(search_sample);
         for &kind in api.kinds() {
             let page = api.page("Adele", kind, 0, 30).await.unwrap();
             let missing = "UNVERIFIED: sample search returned no matches";
@@ -605,7 +735,8 @@ mod content {
     #[tokio::test]
     #[ignore]
     async fn browse() {
-        let api = Ncm::new().unwrap();
+        let mut api = Ncm::new().unwrap();
+        api.capture = Some(browse_sample);
         for id in ["recommended", "charts", "songs", "albums"] {
             let page = api.section(id).await.unwrap();
             let missing = "UNVERIFIED: public collection required";
@@ -662,11 +793,12 @@ mod authenticated {
         let (epoch, uid) = api.listener().unwrap();
         let id = crate::content::song_id(&song.track.id).unwrap();
         let embedded = api.embedded(epoch, uid, id).await.unwrap();
-        api.resolve(&song.track.id).await.unwrap();
+        let (input, _) = playback::audio(api.resolve(&song.track.id).await.unwrap());
+        playback::read(&input, false).await;
         let embedded = embedded.expect("UNVERIFIED: first upload needs embedded lyrics");
         let answer = Lyrics::get(&api, &song.track.id).await.unwrap();
         assert!(matches!(answer, provider::LyricAnswer::Documents(v)
-            if v.iter().any(|doc| doc.original == embedded)));
+            if v.iter().any(|doc| doc.original == embedded && lyrics::timeline(doc).is_some())));
     }
 
     #[tokio::test]
@@ -692,13 +824,6 @@ mod authenticated {
     async fn lyrics() {
         let api = signed_in().await;
         translations(&api).await;
-        assert!(
-            api.observed
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(name, _, body)| *name == "desktop_lyrics" && body["code"] == 200)
-        );
     }
 }
 
