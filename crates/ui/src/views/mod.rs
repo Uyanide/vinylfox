@@ -1,6 +1,7 @@
 //! Terminal UI: pages, the card beside them, notices.
 
 mod chrome;
+mod field;
 mod filter;
 mod help;
 mod input;
@@ -38,6 +39,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
 
 use crate::action::{Command, Feedback, Playback};
+use crate::colors::ColorDepth;
 use crate::rows::Rows;
 use crate::views::help::Help;
 use crate::views::key::Key;
@@ -151,6 +153,11 @@ pub struct Ui {
     source_width: u16,
     /// The terminal background is dark; the `auto` accent follows it.
     dark_background: bool,
+    /// The terminal's background color and how many colors it shows, for the visualizer.
+    background: [u8; 3],
+    colors: ColorDepth,
+    /// The Play page's visualizer while `ui.spectrum` is on and the terminal can show it.
+    field: Option<field::Field>,
 }
 
 impl Ui {
@@ -214,10 +221,16 @@ impl Ui {
             wanted: Vec::new(),
             source_width: u16::try_from(source_width).unwrap_or(u16::MAX),
             dark_background: true,
+            background: [0; 3],
+            colors: ColorDepth::Truecolor,
+            field: None,
         }
     }
 
-    pub fn set_dark_background(&mut self, dark: bool) {
+    /// The terminal's background, `dark` or light, and how many colors it shows.
+    pub fn set_terminal(&mut self, background: [u8; 3], dark: bool, colors: ColorDepth) {
         self.dark_background = dark;
+        self.background = background;
+        self.colors = colors;
     }
 }

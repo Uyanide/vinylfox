@@ -107,7 +107,8 @@ pub fn run(
                 .map(|_| crate::consts::LOG_ENV_VAR),
             &providers,
         );
-        ui.set_dark_background(crate::cover::dark(capabilities.background));
+        let background = capabilities.background;
+        ui.set_terminal(background, crate::cover::dark(background), capabilities.colors);
 
         let (lookup, worker) =
             Lookup::spawn(store::open_reader(db)?, names, runtime.handle().clone(), tx.clone())?;
@@ -245,6 +246,7 @@ fn event_loop(
     ),
 ) -> Result<QuitReason> {
     let mut dirty = true;
+    let mut next_frame = Instant::now();
     let mut model = crate::model::Model::default();
     let mut repaint = false;
     if let Some((chain, runtime)) = lyrics {
@@ -275,7 +277,12 @@ fn event_loop(
         }
         let second = model.position.map(|at| at.as_secs());
         dirty |= second != shown_second;
+        let animating = {
+            let view = model.view(&config, config_file, session, &cover);
+            ui.animating(&view)
+        };
         let now = Instant::now();
+        dirty |= animating && now >= next_frame;
         if dirty {
             for request in ui.search_requests(now) {
                 lookup.search(request);
@@ -305,11 +312,17 @@ fn event_loop(
             }
             dirty = false;
             shown_second = second;
+            next_frame = now + Duration::from_secs(1) / u32::from(config.ui.frame_rate);
         }
         if let Some(media) = media.as_deref() {
             media.pump();
         }
-        let event = rx.recv_timeout(LOOP_TICK);
+        let wait = if animating {
+            next_frame.saturating_duration_since(Instant::now())
+        } else {
+            LOOP_TICK
+        };
+        let event = rx.recv_timeout(wait.min(LOOP_TICK));
         let now = Instant::now();
         session.tick(now);
         dirty |= ui.tick(now);

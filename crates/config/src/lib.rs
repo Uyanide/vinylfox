@@ -58,6 +58,9 @@ pub struct UiConfig {
     pub accent: Option<u8>,
     /// Spectrum on the Play page; off spares slow terminals and remote links its redraws.
     pub spectrum: bool,
+    /// Frames a second while the page animates, one of `FRAME_RATES`.
+    #[serde(deserialize_with = "frame_rate")]
+    pub frame_rate: u16,
     /// Cover art on the Play page and the now-playing card, in the terminal's best graphics.
     pub cover: bool,
     /// The cover's dominant color replaces `accent` while a cover has one.
@@ -70,6 +73,19 @@ impl UiConfig {
     pub fn accent(&self, dark: bool) -> u8 {
         self.accent.unwrap_or(if dark { DARK_ACCENT } else { LIGHT_ACCENT })
     }
+}
+
+/// Accepted `ui.frame_rate` values. Below 30 the motion visibly loses smoothness; the cost
+/// in CPU and terminal output grows about linearly with the rate.
+pub const FRAME_RATES: &[u16] = &[15, 20, 24, 30, 60];
+const DEFAULT_FRAME_RATE: u16 = 30;
+
+fn frame_rate<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u16, D::Error> {
+    let rate = u16::deserialize(deserializer)?;
+    if !FRAME_RATES.contains(&rate) {
+        return Err(de::Error::custom(format!("{rate} fps is not one of {FRAME_RATES:?}")));
+    }
+    Ok(rate)
 }
 
 /// The spelling of `ui.accent` that picks by the background.
@@ -105,6 +121,7 @@ impl Default for UiConfig {
         Self {
             accent: None,
             spectrum: true,
+            frame_rate: DEFAULT_FRAME_RATE,
             cover: true,
             cover_accent: true,
             lyrics_translation: true,

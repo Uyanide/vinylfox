@@ -44,6 +44,7 @@ objc2-media-player = { version = "0.3.2", default-features = false, features = [
     "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent",
 ] }
 # Plain readings with every heteronym; tone styles are not needed.
+realfft = "3.5.1"
 pinyin = { version = "0.11.0", default-features = false, features = ["plain", "heteronym"] }
 ratatui = "0.30.2"
 ratatui-image = { version = "12.0.0", default-features = false, features = ["crossterm"] }

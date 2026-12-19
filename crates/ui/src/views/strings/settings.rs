@@ -43,7 +43,10 @@ pub fn info(key: Setting) -> (&'static str, &'static str) {
         Online => ("在线歌词", "开启后会向歌词服务发送曲目标签和时长。关闭后仍可使用缓存。"),
         CoverAccent => ("封面配色", "强调色跟随专辑封面。隐藏封面时仍生效，16 色终端除外。"),
         Cover => ("封面", "在播放页和侧栏显示专辑封面。"),
-        Spectrum => ("频谱", "在播放页显示实时频谱。关闭可减少终端重绘。"),
+        Spectrum => ("频谱", "在播放页显示实时频谱，仅限真彩色。关闭可减少终端重绘。"),
+        FrameRate => {
+            ("帧率", "播放页动画每秒的帧数。降低可减少 CPU 占用和终端重绘，动作会不够流畅。")
+        }
         Graphics => ("图像协议", "选择终端显示封面的方式。auto 在启动时探测。"),
         Background => ("背景色", "auto 读取终端背景色。dark 按黑色处理，light 按白色处理。"),
         Colors => ("色深", "选择终端支持的颜色数量。auto 根据环境变量判断。"),
@@ -72,6 +75,7 @@ pub fn value(key: Setting, v: &Value) -> String {
         Value::Gain(db) => format!("{db} dB"),
         Value::Index(None) => config::AUTO_ACCENT.into(),
         Value::Index(Some(n)) => n.to_string(),
+        Value::Rate(fps) => format!("{fps} fps"),
         Value::Toggle(true) => "开启".into(),
         Value::Toggle(false) => "关闭".into(),
         Value::AllSources => unreachable!("settings expands registered sources before display"),

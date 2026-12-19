@@ -51,6 +51,7 @@ settings! {
     Separators: library.artist_separators,
     Accent: ui.accent,
     Spectrum: ui.spectrum,
+    FrameRate: ui.frame_rate,
     Cover: ui.cover,
     CoverAccent: ui.cover_accent,
     LyricsEnabled: lyrics.enabled,
@@ -73,6 +74,8 @@ pub enum Value {
     /// A terminal palette index; `None` picks by the background.
     Index(Option<u8>),
     Toggle(bool),
+    /// Frames a second, one of `FRAME_RATES`.
+    Rate(u16),
     Level(LogLevel),
     Graphics(Graphics),
     Background(Background),
@@ -104,6 +107,7 @@ impl Setting {
             Self::Background => Background::ALL.iter().copied().map(Value::Background).collect(),
             Self::Colors => Colors::ALL.iter().copied().map(Value::Colors).collect(),
             Self::Level => LogLevel::ALL.iter().copied().map(Value::Level).collect(),
+            Self::FrameRate => crate::FRAME_RATES.iter().copied().map(Value::Rate).collect(),
             _ => Vec::new(),
         }
     }
@@ -129,6 +133,7 @@ impl Setting {
             Self::Cover => Value::Toggle(config.ui.cover),
             Self::CoverAccent => Value::Toggle(config.ui.cover_accent),
             Self::Spectrum => Value::Toggle(config.ui.spectrum),
+            Self::FrameRate => Value::Rate(config.ui.frame_rate),
             Self::Graphics => Value::Graphics(config.terminal.graphics),
             Self::Background => Value::Background(config.terminal.background),
             Self::Colors => Value::Colors(config.terminal.colors),
@@ -193,6 +198,7 @@ impl Setting {
             Value::Level(level) => level.as_str().into(),
             Value::Gain(v) => v.to_string().parse::<f64>()?.into(),
             Value::Index(Some(v)) => i64::from(v).into(),
+            Value::Rate(v) => i64::from(v).into(),
             Value::Index(None) => crate::AUTO_ACCENT.into(),
             Value::Toggle(v) => v.into(),
             Value::List(items) => {

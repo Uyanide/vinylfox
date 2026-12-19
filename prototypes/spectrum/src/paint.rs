@@ -32,19 +32,24 @@ struct Sample {
 }
 pub struct Canvas {
     fft: Spectrum,
+    heard: Vec<[f32; 2]>,
     pcm: Vec<f32>,
     history: VecDeque<Sample>,
 }
 impl Canvas {
     pub fn new(rate: u32) -> Self {
         let fft = Spectrum::new(rate);
-        Self { pcm: vec![0.; fft.window_len()], fft, history: VecDeque::new() }
+        let len = fft.window_len();
+        Self { heard: vec![[0.; 2]; len], pcm: vec![0.; len], fft, history: VecDeque::new() }
     }
     pub fn advance(&mut self, engine: &engine::Engine, now: Instant, v: &View) {
         if v.paused {
             self.pcm.fill(0.)
         } else {
-            engine.heard(&mut self.pcm)
+            engine.heard(&mut self.heard);
+            for (sample, [left, right]) in self.pcm.iter_mut().zip(&self.heard) {
+                *sample = (left + right) * 0.5;
+            }
         }
         self.fft.update(Some(&self.pcm), BANDS, now);
         debug_assert_eq!(engine.output_rate(), self.fft.rate());

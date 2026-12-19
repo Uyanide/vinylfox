@@ -1,6 +1,9 @@
 //! Drawing the frame: the page, the card beside it, the overlay and the notices.
 
 use super::*;
+use crate::views::field::Field;
+use playback::player::Phase;
+use ratatui::buffer::Buffer;
 
 impl Ui {
     /// Where this frame places the cover, and the windows drawn over the page.
@@ -8,9 +11,22 @@ impl Ui {
         (self.cover, self.targets.windows())
     }
 
+    /// Whether the page moves on its own and needs frames at `ui.frame_rate`: the visualizer,
+    /// while some of it shows, while something is heard and until it comes to rest.
+    pub fn animating(&self, view: &View) -> bool {
+        self.page == Page::Play
+            && self
+                .field
+                .as_ref()
+                .is_some_and(|field| field.shown && (audible(view).is_some() || !field.is_still()))
+    }
+
     pub fn draw(&mut self, frame: &mut Frame, view: &View) {
         let theme = Theme::for_frame(&view.config.ui, view.cover.accent, self.dark_background);
         self.cover = CoverPlace::default();
+        if let Some(field) = &mut self.field {
+            field.shown = false;
+        }
         self.targets.clear(self.overlay.is_some());
         let area = frame.area();
         if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
@@ -173,7 +189,33 @@ impl Ui {
             None => {}
         }
         self.notices.draw(frame, page_area, theme, &mut self.targets);
+        if self.page == Page::Play {
+            self.draw_field(frame.buffer_mut(), page_area, view, theme);
+        }
     }
+
+    /// Draws the visualizer last, so it knows every cell the page, the overlay and the
+    /// notices drew, and stays out of them.
+    fn draw_field(&mut self, buf: &mut Buffer, area: Rect, view: &View, theme: Theme) {
+        if !view.config.ui.spectrum || self.colors != ColorDepth::Truecolor {
+            self.field = None;
+            return;
+        }
+        let field = self.field.get_or_insert_with(Field::default);
+        if field.glow.as_ref().is_none_or(|glow| !glow.suits(theme)) {
+            field.glow = Some(theme.glow(self.background, self.dark_background));
+        }
+        field.advance(audible(view), Instant::now());
+        let mut keep = self.targets.windows().to_vec();
+        keep.extend(self.cover.at);
+        field.draw(buf, area, &keep);
+    }
+}
+
+/// The engine while it plays something; paused or stopped, nothing more is heard.
+fn audible<'a>(view: &View<'a>) -> Option<&'a engine::Engine> {
+    let player = view.session?.player();
+    (player.phase() == Phase::Loaded && player.is_running()).then(|| player.engine()).flatten()
 }
 
 /// Fills the cover square and the lyrics area, which the layout reserves whatever the track has.

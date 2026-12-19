@@ -4,6 +4,8 @@
 
 use ratatui::style::{Color, Modifier, Style};
 
+use crate::colors::{self, PALETTE_START};
+
 /// Cells between a box's border and its content.
 pub const CONTENT_INSET: u16 = 2;
 /// Cells between a box corner and the labels in its border (tabs, hints, counts).
@@ -30,6 +32,20 @@ const STRUCTURE: Color = Color::DarkGray;
 /// Yellow rather than red: nothing it marks stops the app. Never for text, which yellow
 /// makes hard to read on light themes.
 const ATTENTION: Color = Color::Yellow;
+
+/// Light levels the visualizer's glow tells apart.
+const GLOW_LEVELS: usize = 256;
+/// The glow's hue while the accent has no known RGB (one of the 16 entries the user's theme
+/// defines).
+const GLOW_FALLBACK_HUE: [u8; 3] = [95, 232, 206];
+/// The hue arrives as light to this power, and only partly below `1 / GLOW_TOE`: the detail
+/// lies in the dark range.
+const GLOW_HUE_POWER: f32 = 0.75;
+const GLOW_TOE: f32 = 16.0;
+/// At full light the glow goes this share of the way from the hue toward white on a dark
+/// background, black on a light one; it gets there as light to `GLOW_LIFT_POWER`.
+const GLOW_LIFT: f32 = 0.6;
+const GLOW_LIFT_POWER: i32 = 4;
 
 /// One style per identity of what is drawn; every element takes one, so none inherits the
 /// cell under it.
@@ -176,5 +192,63 @@ impl Theme {
     /// The cell under a text input's cursor; the terminal's own cursor stays hidden.
     pub fn cursor(self) -> Style {
         Style::new().fg(TEXT).add_modifier(Modifier::REVERSED)
+    }
+
+    /// The visualizer's light as truecolor on `background`, from none (the background) to full.
+    pub fn glow(self, background: [u8; 3], dark: bool) -> Glow {
+        let hue = match self.accent {
+            Color::Rgb(r, g, b) => [r, g, b],
+            Color::Indexed(index) if index >= PALETTE_START => colors::palette(index),
+            _ => GLOW_FALLBACK_HUE,
+        };
+        let end = if dark { 1.0 } else { 0.0 };
+        let levels = (0..GLOW_LEVELS)
+            .map(|level| {
+                let light = level as f32 / (GLOW_LEVELS - 1) as f32;
+                let toward = (light * GLOW_TOE).min(1.0) * light.powf(GLOW_HUE_POWER);
+                let lift = GLOW_LIFT * light.powi(GLOW_LIFT_POWER);
+                std::array::from_fn(|i| {
+                    let (bg, hue) = (f32::from(background[i]) / 255.0, f32::from(hue[i]) / 255.0);
+                    let lit = bg + (hue - bg) * toward;
+                    ((lit + (end - lit) * lift) * 255.0).round() as u8
+                })
+            })
+            .collect();
+        Glow { levels, accent: self.accent }
+    }
+}
+
+/// The visualizer's light, from none (the terminal background) to full, as colors.
+pub struct Glow {
+    levels: Vec<[u8; 3]>,
+    /// The accent the levels were made for.
+    accent: Color,
+}
+
+impl Glow {
+    /// The color of `light` in `0.0..=1.0`, shown with `opacity` in `0.0..=1.0` over the
+    /// background.
+    ///
+    /// Opacity blends the shown color: scaling the light instead sends the faint haze through the
+    /// levels' toe, so it vanishes long before the rim and a fading crest narrows to a point.
+    pub fn color(&self, light: f32, opacity: f32) -> Color {
+        let top = self.levels.len() - 1;
+        let lit = self.levels[((light.clamp(0.0, 1.0) * top as f32).round() as usize).min(top)];
+        let opacity = opacity.clamp(0.0, 1.0);
+        let [r, g, b] = std::array::from_fn(|i| {
+            let (base, lit) = (f32::from(self.levels[0][i]), f32::from(lit[i]));
+            (base + (lit - base) * opacity).round() as u8
+        });
+        Color::Rgb(r, g, b)
+    }
+
+    /// The color of no light, which a cell leaves to the terminal.
+    pub fn none(&self) -> Color {
+        self.color(0.0, 1.0)
+    }
+
+    /// Whether these colors were made for `theme`'s accent.
+    pub fn suits(&self, theme: Theme) -> bool {
+        self.accent == theme.accent
     }
 }

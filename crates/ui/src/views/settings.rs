@@ -24,7 +24,7 @@ use config::{self, Config, REPLAYGAIN_DB_RANGE, Setting, Value};
 const GROUPS: &[&[Setting]] = &[
     &[Device, Mode, Preamp, Untagged, MediaControls],
     &[Roots, Separators],
-    &[Accent, Spectrum, Translation, Cover, CoverAccent],
+    &[Accent, Spectrum, FrameRate, Translation, Cover, CoverAccent],
     &[Level],
     &[LyricsEnabled, Online, Sources],
     &[Graphics, Background, Colors],
@@ -279,6 +279,7 @@ impl Settings {
                 number(Number::Index, &index.map_or(config::AUTO_ACCENT.into(), |n| n.to_string()))
             }
             current @ (Value::Mode(_)
+            | Value::Rate(_)
             | Value::Level(_)
             | Value::Graphics(_)
             | Value::Background(_)
@@ -640,6 +641,7 @@ fn stepped(setting: Setting, value: Value, up: bool) -> Option<Value> {
                 .clamp(*REPLAYGAIN_DB_RANGE.start(), *REPLAYGAIN_DB_RANGE.end()),
         ),
         Value::Mode(_)
+        | Value::Rate(_)
         | Value::Level(_)
         | Value::Graphics(_)
         | Value::Background(_)

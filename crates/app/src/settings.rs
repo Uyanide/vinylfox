@@ -47,7 +47,7 @@ pub fn save(
                 engine.set_replaygain(replaygain(&config.playback.replaygain));
             }
         }
-        Roots | Separators | Accent | Cover | CoverAccent | Spectrum | Translation
+        Roots | Separators | Accent | Cover | CoverAccent | Spectrum | FrameRate | Translation
         | LyricsEnabled | Sources | Online | MediaControls | Device | Level | Graphics
         | Background | Colors => {}
     }

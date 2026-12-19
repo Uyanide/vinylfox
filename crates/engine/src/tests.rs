@@ -733,20 +733,32 @@ fn older_tag_blocks_fill_gaps() {
 #[test]
 fn heard_returns_what_the_output_took() {
     let (mut engine, mut output, _events) = engine();
-    let mut heard = vec![1.0; 2400];
+    let mut heard = vec![[1.0; 2]; 2400];
     engine.heard(&mut heard);
-    assert!(heard.iter().all(|&sample| sample == 0.0), "nothing played yet");
+    assert!(heard.iter().all(|&frame| frame == [0.0; 2]), "nothing played yet");
 
     engine.load(source("ramp-48000.flac"));
-    let first = left(&output.render(4800));
+    let first = output.render(4800);
     engine.heard(&mut heard);
-    assert_eq!(heard, first[2400..], "the last frames heard, not those decoded ahead");
+    assert_eq!(
+        heard.as_flattened(),
+        &first[4800..],
+        "the last frames heard, not those decoded ahead"
+    );
 
     // A seek flushes the ring and numbers the frames after it again.
     engine.seek(ms(300));
-    let after = left(&output.render(4800));
+    let after = output.render(4800);
     engine.heard(&mut heard);
-    assert_eq!(heard, after[2400..]);
+    assert_eq!(heard.as_flattened(), &after[4800..]);
+
+    // Channels stay apart: a downmix gives this fixture's sides different levels.
+    let (mut engine, mut output, _events) = self::engine();
+    engine.load(source("surround51.flac"));
+    let rendered = output.render(4800);
+    engine.heard(&mut heard);
+    assert_eq!(heard.as_flattened(), &rendered[4800..]);
+    assert!(heard[0][0] != heard[0][1], "left and right differ: {:?}", heard[0]);
 }
 
 #[test]

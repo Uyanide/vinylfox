@@ -4432,6 +4432,7 @@ dependencies = [
  "crossterm",
  "fastrand",
  "ratatui",
+ "realfft",
  "tempfile",
  "tokio",
  "toml",

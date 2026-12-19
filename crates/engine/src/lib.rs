@@ -260,11 +260,11 @@ impl Engine {
         self.shared.position()
     }
 
-    /// Fills `into` with the mono mix of the output frames heard last, before volume; at most
+    /// Fills `into` with the output frames heard last, left and right, before volume; at most
     /// `HEARD_MAX` of them, silence before that or before anything played.
     ///
     /// While paused nothing more is heard, so the same frames come back.
-    pub fn heard(&self, into: &mut [f32]) {
+    pub fn heard(&self, into: &mut [[f32; 2]]) {
         let end = self.shared.consumed.load(Ordering::Acquire);
         self.shared.tap().read(end, into);
     }

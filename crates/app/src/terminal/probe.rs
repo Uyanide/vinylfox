@@ -14,15 +14,7 @@ const QUERY_BACKGROUND: &[u8] = b"\x1b]11;?\x07";
 const BLACK: [u8; 3] = [0; 3];
 const WHITE: [u8; 3] = [255; 3];
 
-/// How many colors the terminal shows, as resolved from the environment and the config.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ColorDepth {
-    Truecolor,
-    /// The 256-color palette.
-    Indexed,
-    /// The 16 entries the user's theme defines.
-    Ansi,
-}
+pub use ui::colors::ColorDepth;
 
 pub struct Capabilities {
     pub picker: Picker,
