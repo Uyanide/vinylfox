@@ -1,0 +1,273 @@
+//! NetEase Cloud Music metadata client.
+
+mod catalog;
+mod session;
+mod wire;
+
+#[cfg(test)]
+mod live;
+#[cfg(test)]
+mod tests;
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use provider::{BoxFuture, Credentials, Error, Playback, Provider};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use session::Session;
+use wire::Transport;
+
+pub const ID: &str = "ncm";
+const TIMEOUT: Duration = Duration::from_secs(12);
+const RETRY_DELAY: Duration = Duration::from_secs(1);
+
+#[cfg(test)]
+type Capture = (&'static str, fn(&Value));
+
+pub struct Ncm {
+    #[cfg(test)]
+    capture: Option<Capture>,
+    http: reqwest::Client,
+    session: Mutex<Session>,
+    #[cfg(test)]
+    observed: Mutex<Vec<(Endpoint, Value, Value)>>,
+    #[cfg(test)]
+    server: Option<reqwest::Url>,
+}
+
+impl Provider for Ncm {
+    fn id(&self) -> &'static str {
+        ID
+    }
+    fn name(&self) -> &'static str {
+        "网易云音乐"
+    }
+    fn account_epoch(&self) -> u64 {
+        self.epoch()
+    }
+    fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {
+        Box::pin(async { Err(Error::Unplayable("audio resolution unavailable".into())) })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Endpoint {
+    name: &'static str,
+    path: &'static str,
+    transport: Transport,
+    account: bool,
+    action: bool,
+}
+
+#[derive(Default)]
+struct Response {
+    status: Option<u16>,
+    code: Option<i64>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Failure {
+    Transport,
+    Timeout,
+    Http,
+    Decode(String),
+    Service,
+    SignIn,
+    Denied,
+    Stale,
+    Storage,
+}
+
+impl Response {
+    fn error(&self, failure: Failure) -> Error {
+        match failure {
+            Failure::SignIn => Error::SignInRequired,
+            Failure::Denied => Error::Unplayable("content unavailable".into()),
+            Failure::Transport | Failure::Timeout => {
+                Error::Transient("network request failed".into())
+            }
+            Failure::Service | Failure::Http
+                if matches!(self.code, Some(-460 | 460 | 405 | 429 | 500..=599))
+                    || matches!(self.status, Some(405 | 408 | 429 | 500..=599)) =>
+            {
+                Error::Transient("service temporarily unavailable".into())
+            }
+            Failure::Storage => Error::Other("credential update failed".into()),
+            Failure::Stale => Error::Other("account changed".into()),
+            _ => Error::Other("unexpected service response".into()),
+        }
+    }
+
+    fn log(&self, endpoint: Endpoint, attempt: u8, start: Instant, failure: Option<&Failure>) {
+        let transport = match endpoint.transport {
+            Transport::Api => "api",
+            Transport::Eapi => "eapi",
+        };
+        let category = failure.map(|f| match f {
+            Failure::Transport => "transport",
+            Failure::Timeout => "timeout",
+            Failure::Http => "http",
+            Failure::Decode(_) => "decode",
+            Failure::Service => "service",
+            Failure::SignIn => "sign_in",
+            Failure::Denied => "denied",
+            Failure::Stale => "stale",
+            Failure::Storage => "storage",
+        });
+        let field = match failure {
+            Some(Failure::Decode(path)) => Some(path.as_str()),
+            _ => None,
+        };
+        macro_rules! record {
+            ($level:ident) => {
+                tracing::$level!(
+                    endpoint = endpoint.name,
+                    transport,
+                    attempt,
+                    elapsed_ms = start.elapsed().as_millis() as u64,
+                    status = self.status,
+                    code = self.code,
+                    failure = category,
+                    field,
+                    "NCM request"
+                )
+            };
+        }
+        match failure {
+            None | Some(Failure::SignIn | Failure::Denied | Failure::Stale) => record!(debug),
+            _ => record!(warn),
+        }
+    }
+}
+
+fn network(err: reqwest::Error) -> Failure {
+    if err.is_timeout() { Failure::Timeout } else { Failure::Transport }
+}
+
+fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, Failure> {
+    // Only fixed-field structs and arrays are decoded. The serde error itself can quote input.
+    serde_path_to_error::deserialize(value).map_err(|e| Failure::Decode(e.path().to_string()))
+}
+
+impl Ncm {
+    pub fn new(file: Option<Box<dyn Credentials>>) -> std::io::Result<Self> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let http = reqwest::Client::builder()
+            .https_only(true)
+            .timeout(TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .build()
+            .map_err(|_| std::io::Error::other("cannot build metadata client"))?;
+        Ok(Self {
+            http,
+            session: Mutex::new(Session::open(file)?),
+            #[cfg(test)]
+            capture: None,
+            #[cfg(test)]
+            observed: Mutex::default(),
+            #[cfg(test)]
+            server: None,
+        })
+    }
+
+    fn epoch(&self) -> u64 {
+        self.session.lock().unwrap().epoch
+    }
+
+    async fn request<T: DeserializeOwned>(
+        &self,
+        epoch: u64,
+        endpoint: Endpoint,
+        params: Value,
+    ) -> Result<T, Error> {
+        let mut attempt = 1;
+        loop {
+            let start = Instant::now();
+            let mut response = Response::default();
+            let result = self.send(epoch, endpoint, &params, &mut response).await;
+            response.log(endpoint, attempt, start, result.as_ref().err());
+            match result {
+                Err(Failure::Service)
+                    if matches!(response.code, Some(-460 | 460))
+                        && !endpoint.action
+                        && attempt == 1 =>
+                {
+                    tokio::time::sleep(RETRY_DELAY).await;
+                    attempt += 1;
+                }
+                other => return other.map_err(|failure| response.error(failure)),
+            }
+        }
+    }
+
+    async fn send<T: DeserializeOwned>(
+        &self,
+        epoch: u64,
+        endpoint: Endpoint,
+        params: &Value,
+        meta: &mut Response,
+    ) -> Result<T, Failure> {
+        let identity = {
+            let session = self.session.lock().unwrap();
+            if session.epoch != epoch {
+                return Err(Failure::Stale);
+            }
+            session.identity.clone()
+        };
+        let request = wire::build(&self.http, endpoint.transport, endpoint.path, params, &identity)
+            .map_err(network)?;
+        #[cfg(test)]
+        let request = {
+            let mut req = request;
+            if let Some(server) = &self.server {
+                *req.url_mut() = server.clone();
+            }
+            req
+        };
+        let response = self.http.execute(request).await.map_err(network)?;
+        let status = response.status();
+        meta.status = Some(status.as_u16());
+        let headers = response.headers().clone();
+        let body = response.bytes().await.map_err(network).and_then(|bytes| {
+            serde_json::from_slice::<Value>(&bytes).map_err(|_| Failure::Decode(".".into()))
+        });
+        meta.code = body.as_ref().ok().and_then(|v| v.get("code")?.as_i64());
+        let expired = endpoint.account
+            && (matches!(meta.code, Some(301 | 302 | 401)) || status.as_u16() == 401);
+        {
+            let mut session = self.session.lock().unwrap();
+            if session.epoch != epoch {
+                return Err(Failure::Stale);
+            }
+            if session.accept(&headers, expired).map_err(|_| Failure::Storage)? {
+                return Err(Failure::SignIn);
+            }
+        }
+        if !status.is_success() && matches!(meta.code, Some(-460 | 460)) {
+            return Err(Failure::Service);
+        }
+        if !status.is_success() {
+            return Err(Failure::Http);
+        }
+        let body = body?;
+        #[cfg(test)]
+        {
+            if let Some((name, capture)) = self.capture
+                && name == endpoint.name
+                && meta.code == Some(200)
+            {
+                capture(&body);
+            }
+            self.observed.lock().unwrap().push((endpoint, params.clone(), body.clone()));
+        }
+        match meta.code {
+            Some(200) => decode(&body),
+            Some(301 | 302) => Err(Failure::SignIn),
+            Some(401 | 403) => Err(Failure::Denied),
+            Some(_) => Err(Failure::Service),
+            None => Err(Failure::Decode("code".into())),
+        }
+    }
+}

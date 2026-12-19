@@ -16,18 +16,22 @@ fn create_directory(dir: &Path) -> io::Result<()> {
     builder.recursive(true).create(dir)
 }
 
-pub fn restore(db: &Path, providers: &Providers) -> io::Result<()> {
+pub fn file(db: &Path, provider: &str) -> io::Result<Box<dyn Credentials>> {
     let dir = db.with_file_name(crate::consts::CREDENTIALS_DIR_NAME);
+    create_directory(&dir)?;
+    // Provider ids are opaque and can differ only by case on a case-insensitive disk.
+    use std::fmt::Write as _;
+    let mut id = String::new();
+    for byte in provider.bytes() {
+        write!(id, "{byte:02x}").unwrap();
+    }
+    Ok(Box::new(File(dir.join(id))))
+}
+
+pub fn restore(db: &Path, providers: &Providers) -> io::Result<()> {
     for p in providers.values() {
         if let Some(auth) = p.auth() {
-            create_directory(&dir)?;
-            // Provider ids are opaque and can differ only by case on a case-insensitive disk.
-            use std::fmt::Write as _;
-            let mut id = String::new();
-            for byte in p.id().bytes() {
-                write!(id, "{byte:02x}").unwrap();
-            }
-            auth.restore(Box::new(File(dir.join(id))))?;
+            auth.restore(file(db, p.id())?)?;
         }
     }
     Ok(())

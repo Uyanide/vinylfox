@@ -13,7 +13,12 @@ workspace = true
 [lib]
 name = "app"
 
+[features]
+default = ["ncm"]
+ncm = ["dep:ncm"]
+
 [dependencies]
+ncm = { workspace = true, optional = true }
 lyrics.workspace = true
 reqwest.workspace = true
 rustls.workspace = true

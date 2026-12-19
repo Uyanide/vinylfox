@@ -1,0 +1,297 @@
+use std::io;
+use std::sync::Arc;
+
+use reqwest::header::{COOKIE, USER_AGENT};
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+
+use super::*;
+
+const SONGS: &str = include_str!("../tests/fixtures/song_detail.json");
+const CHART: &str = include_str!("../tests/fixtures/playlist.json");
+const READ: Endpoint = Endpoint {
+    name: "sample",
+    transport: Transport::Api,
+    path: "/api/sample",
+    account: false,
+    action: false,
+};
+
+#[derive(Default, Clone)]
+struct Memory(Arc<Mutex<Option<Vec<u8>>>>);
+impl Credentials for Memory {
+    fn read(&self) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn write(&self, data: &[u8]) -> io::Result<()> {
+        *self.0.lock().unwrap() = Some(data.into());
+        Ok(())
+    }
+}
+
+struct Server(TcpListener);
+impl Server {
+    async fn start() -> (Ncm, Self) {
+        let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut api = Ncm::new(None).unwrap();
+        api.http =
+            reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
+        api.server = Some(format!("http://{}/", socket.local_addr().unwrap()).parse().unwrap());
+        (api, Self(socket))
+    }
+
+    async fn receive(&self) -> (TcpStream, String) {
+        let (stream, _) =
+            tokio::time::timeout(Duration::from_secs(4), self.0.accept()).await.unwrap().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert!(reader.read_line(&mut headers).await.unwrap() > 0);
+        }
+        let len = headers
+            .lines()
+            .find_map(|s| s.strip_prefix("content-length: "))
+            .map_or(0, |v| v.parse().unwrap());
+        reader.read_exact(&mut vec![0; len]).await.unwrap();
+        (reader.into_inner(), headers)
+    }
+
+    async fn reply(&self, headers: &str, body: &str) -> String {
+        let (mut stream, request) = self.receive().await;
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(reply.as_bytes()).await.unwrap();
+        request
+    }
+}
+
+#[test]
+fn desktop_and_web_requests() {
+    let api = Ncm::new(None).unwrap();
+    let mut identity = api.session.lock().unwrap().identity.clone();
+    identity.cookies.insert("MUSIC_U".into(), "sentinel=".into());
+    let path = "/api/sample";
+    let params = json!({"id":42});
+    let web = wire::build(&api.http, Transport::Api, path, &params, &identity).unwrap();
+    assert!(
+        web.method() == "GET" && web.url().as_str() == "https://music.163.com/api/sample?id=42"
+    );
+    assert!(web.headers()[COOKIE] == "MUSIC_U=sentinel=");
+    let post = wire::build(&api.http, Transport::Eapi, path, &params, &identity).unwrap();
+    assert!(
+        post.method() == "POST"
+            && post.url().as_str() == "https://interfacepc.music.163.com/eapi/sample"
+    );
+    let cookies = post.headers()[COOKIE].to_str().unwrap();
+    assert!(
+        cookies.contains("os=pc")
+            && cookies.contains("MUSIC_U=sentinel%3D")
+            && cookies.contains(&identity.device)
+    );
+    assert!(
+        post.headers()[USER_AGENT].to_str().unwrap().contains("NeteaseMusicDesktop/3.1.17.204416")
+    );
+    let bytes = post.body().unwrap().as_bytes().unwrap().strip_prefix(b"params=").unwrap();
+    assert!(bytes.len().is_multiple_of(32) && bytes.iter().all(u8::is_ascii_hexdigit));
+}
+
+#[tokio::test]
+async fn catalogue_keeps_missing_and_repeated_positions() {
+    let (api, server) = Server::start().await;
+    let (result, _) =
+        tokio::join!(api.song_details(&[186016, 1, 347230, 186016]), server.reply("", SONGS));
+    let tracks = result.unwrap();
+    assert_eq!(tracks.len(), 4);
+    assert!(tracks[0].info.as_ref().unwrap().title.as_deref() == Some("晴天"));
+    assert!(tracks[1].track.id == "1" && tracks[1].info.is_none() && !tracks[1].playable);
+    assert!(tracks[2].info.as_ref().unwrap().artists == ["Beyond"] && !tracks[2].playable);
+    assert!(tracks[0] == tracks[3]);
+    let (result, _) = tokio::join!(api.playlist(3778678), async {
+        server.reply("", CHART).await;
+        server.reply("", r#"{"code":200,"songs":[]}"#).await;
+    });
+    let tracks = result.unwrap();
+    assert_eq!(tracks.len(), 200);
+    assert!(tracks[0].track.id == "2163210456" && tracks[199].track.id == "3347295437");
+}
+
+#[tokio::test]
+async fn full_playlist_is_batched_without_a_cap() {
+    let (api, server) = Server::start().await;
+    let ids: Vec<_> = (1..=1001).map(|id| json!({"id":id})).collect();
+    let (tracks, _) = tokio::join!(api.playlist(7), async {
+        server.reply("", &json!({"code":200,"playlist":{"id":7,"trackIds":ids}}).to_string()).await;
+        for _ in 0..3 {
+            server.reply("", r#"{"code":200,"songs":[]}"#).await;
+        }
+    });
+    let tracks = tracks.unwrap();
+    live::verify_batches(&api, &(1..=1001).collect::<Vec<_>>(), &tracks);
+}
+
+#[tokio::test]
+async fn refusal_renews_identity_before_one_retry() {
+    let (api, server) = Server::start().await;
+    let file = Memory::default();
+    *api.session.lock().unwrap() = Session::open(Some(Box::new(file.clone()))).unwrap();
+    let device = api.session.lock().unwrap().identity.device.clone();
+    let start = Instant::now();
+    let (result, _) = tokio::join!(api.song_details(&[347230]), async {
+        let first = server
+            .reply(
+                "Set-Cookie: NMTID=renewed; Path=/\r\nSet-Cookie: __csrf=token\r\n",
+                r#"{"code":-460}"#,
+            )
+            .await;
+        let second = server.reply("", SONGS).await;
+        assert!(
+            first.contains(&device)
+                && second.contains(&device)
+                && second.contains("NMTID=renewed")
+                && second.contains("__csrf=token")
+        );
+    });
+    assert!(result.is_ok() && start.elapsed() >= RETRY_DELAY);
+    let restored = Session::open(Some(Box::new(file))).unwrap().identity;
+    assert!(
+        restored.device.len() == 52
+            && restored.device == device
+            && restored.cookies["NMTID"] == "renewed"
+    );
+}
+
+#[tokio::test]
+async fn refusals_stop_and_actions_never_retry() {
+    let (api, server) = Server::start().await;
+    for action in [false, true] {
+        let mut attempts = 0;
+        let request =
+            api.request::<Value>(0, Endpoint { account: true, action, ..READ }, json!({}));
+        tokio::pin!(request);
+        let result = loop {
+            tokio::select! {
+                result = &mut request => break result,
+                _ = server.reply("", r#"{"code":-460}"#) => {
+                    attempts += 1;
+                    assert!(attempts <= 2);
+                }
+            }
+        };
+        assert!(matches!(result, Err(Error::Transient(_))));
+        assert_eq!(attempts, if action { 1 } else { 2 });
+    }
+}
+
+#[tokio::test]
+async fn account_expiry_and_content_denial() {
+    let (api, server) = Server::start().await;
+    for (account, code, headers, expires) in [
+        (false, 401, "", false),
+        (true, 301, "", true),
+        (true, 302, "", true),
+        (true, 401, "", true),
+        (false, 200, "Set-Cookie: MUSIC_U=gone; Max-Age=0\r\n", true),
+        (false, 200, "Set-Cookie: MUSIC_U=gone; Expires=Thu, 01 Jan 1970 00:00:00 GMT\r\n", true),
+    ] {
+        api.session.lock().unwrap().identity.cookies.insert("MUSIC_U".into(), "sentinel".into());
+        let epoch = api.epoch();
+        let body = json!({"code":code}).to_string();
+        let (result, _) = tokio::join!(
+            api.request::<Value>(epoch, Endpoint { account, ..READ }, json!({})),
+            server.reply(headers, &body)
+        );
+        if expires {
+            assert!(matches!(result, Err(Error::SignInRequired)))
+        } else {
+            assert!(matches!(result, Err(Error::Unplayable(_))))
+        }
+        assert_eq!(api.epoch() != epoch, expires);
+        assert_eq!(api.session.lock().unwrap().identity.cookies.is_empty(), expires);
+    }
+}
+
+#[tokio::test]
+async fn logout_rejects_late_cookie_and_body() {
+    let (api, server) = Server::start().await;
+    let (result, _) = tokio::join!(api.song_details(&[347230]), async {
+        let (mut stream, _) = server.receive().await;
+        api.session.lock().unwrap().sign_out().unwrap();
+        let reply = format!(
+            "HTTP/1.1 200 OK\r\nSet-Cookie: MUSIC_U=late\r\nContent-Length: {}\r\n\r\n{SONGS}",
+            SONGS.len()
+        );
+        stream.write_all(reply.as_bytes()).await.unwrap();
+    });
+    assert!(matches!(result, Err(Error::Other(_))));
+    assert!(api.session.lock().unwrap().identity.cookies.is_empty());
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+impl io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn diagnostics_include_safe_context_only() {
+    use std::error::Error as _;
+    let (mut api, server) = Server::start().await;
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(move || writer.clone())
+        .finish();
+    // With only one dispatcher, a parallel test can register our callsite on a
+    // thread with no subscriber and cache it as disabled for the whole process.
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    api.session.lock().unwrap().identity.cookies.insert("MUSIC_U".into(), "COOKIE_SENTINEL".into());
+    let mut errors = String::new();
+    for body in [
+        r#"{"code":200,"playlist":{"id":1,"trackIds":[{"id":"https://host.invalid/file?signature=SIGNED_SENTINEL"}]}}"#,
+        r#"{"code":405,"message":"BODY_SENTINEL"}"#,
+        "BODY_SENTINEL",
+    ] {
+        let (result, _) = tokio::join!(
+            api.playlist(1),
+            server.reply("Set-Cookie: NMTID=HEADER_SENTINEL\r\n", body)
+        );
+        let err = result.unwrap_err();
+        assert_eq!(matches!(err, Error::Transient(_)), body.contains("405"));
+        errors.push_str(&format!("{err:?} {err} {:?}", err.source()));
+    }
+    api.http =
+        reqwest::Client::builder().no_proxy().timeout(Duration::from_millis(100)).build().unwrap();
+    api.server.as_mut().unwrap().set_query(Some("secret=URL_SENTINEL"));
+    let err = api.request::<Value>(0, READ, json!({"key":"REQUEST_SENTINEL"})).await.unwrap_err();
+    assert!(matches!(err, Error::Transient(_)));
+    errors.push_str(&format!("{err:?} {err} {:?}", err.source()));
+    let output = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    for field in [
+        "WARN",
+        "endpoint=\"playlist_detail\"",
+        "transport=\"api\"",
+        "attempt=1",
+        "elapsed_ms=",
+        "status=200",
+        "code=405",
+        "failure=\"service\"",
+        "failure=\"timeout\"",
+        "failure=\"decode\"",
+        "field=\"playlist.trackIds[0].id\"",
+    ] {
+        assert!(output.contains(field), "missing diagnostic {field}");
+    }
+    assert!(!output.contains("SENTINEL") && !errors.contains("SENTINEL"));
+}

@@ -82,6 +82,14 @@ pub fn run(
     let result = (|| {
         let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
         let providers = Providers::from([(local.id(), local.clone())]);
+        #[cfg(feature = "ncm")]
+        let providers = {
+            let mut providers = providers;
+            let file = crate::credentials::file(db, ncm::ID)?;
+            let remote = ncm::Ncm::new(Some(file))?;
+            providers.insert(remote.id(), Arc::new(remote));
+            providers
+        };
         crate::credentials::restore(db, &providers)?;
         let names = player::provider_names(&providers);
         let cache = crate::http::streaming()

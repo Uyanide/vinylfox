@@ -22,6 +22,12 @@ playback = { package = "vinylfox-playback", path = "crates/playback" }
 ui = { package = "vinylfox-ui", path = "crates/ui" }
 engine = { package = "vinylfox-engine", path = "crates/engine" }
 provider = { package = "vinylfox-provider", path = "crates/provider" }
+ncm = { package = "vinylfox-ncm", path = "crates/ncm" }
+aes = "0.9.4"
+cookie = "0.18.4"
+ecb = { version = "0.2.1", features = ["alloc"] }
+hex = "0.4.3"
+md-5 = "0.10.6"
 anyhow = "1.0.105"
 block2 = "0.6.2"
 crossterm = "0.29.0"
