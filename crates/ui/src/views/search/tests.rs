@@ -668,6 +668,35 @@ fn search_actions_keep_the_snapshot() {
 }
 
 #[test]
+fn only_the_topmost_input_reports_its_cursor_cell() {
+    use crate::views::{Overlay, help::Help, theme::Theme};
+
+    let mut f = Fixture::new(false);
+    let mut term = Terminal::new(TestBackend::new(60, 16)).unwrap();
+    let mut draw = |f: &mut Fixture| {
+        let mut caret = None;
+        term.draw(|frame| {
+            caret = f.ui.draw(frame, &empty(&f.config), |_, _, _| ());
+        })
+        .unwrap();
+        caret.map(|at| term.backend().buffer()[at].clone())
+    };
+
+    f.key(Char('/'));
+    f.key(Char('界'));
+    f.key(Char('a'));
+    f.key(Left);
+    let cell = draw(&mut f).unwrap();
+    assert_eq!(cell.symbol(), "a");
+    let theme = Theme::new(f.config.ui.accent(true));
+    assert!(cell.modifier.contains(theme.cursor().add_modifier));
+
+    f.ui.overlay = Some(Overlay::Help(Help::new(Path::new(""), false, false)));
+    assert!(draw(&mut f).is_none());
+    f.store.close();
+}
+
+#[test]
 fn input_border_tracks_focus() {
     let mut f = Fixture::new(false);
     let corner_fg = |f: &mut Fixture| {

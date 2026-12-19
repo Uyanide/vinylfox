@@ -29,10 +29,12 @@ pub static ACTIVE: AtomicBool = AtomicBool::new(false);
 ///
 /// Errors are ignored: after a hangup the terminal may already be gone.
 pub fn restore() {
+    let mut stdout = io::stdout().lock();
     if ACTIVE.swap(false, Ordering::SeqCst) {
         let _ = disable_raw_mode();
         let _ = execute!(
-            io::stdout(),
+            stdout,
+            EndSynchronizedUpdate,
             DisableMouseCapture,
             DisableBracketedPaste,
             LeaveAlternateScreen,
@@ -70,6 +72,9 @@ pub fn draw(
     repaint: bool,
     render: impl FnOnce(&mut Frame) -> Option<Position>,
 ) -> Result<()> {
+    // Hold stdout from the ownership check through the last write so a panic on another
+    // thread cannot restore the terminal mid-frame. The backend takes the same lock reentrantly.
+    let mut stdout = io::stdout().lock();
     if !ACTIVE.load(Ordering::SeqCst) {
         return Ok(());
     }
@@ -87,14 +92,15 @@ pub fn draw(
             rewrite_orphans(last, frame.buffer_mut());
         }
         if caret.is_some() {
-            queue!(io::stdout(), BeginSynchronizedUpdate)?;
+            queue!(stdout, BeginSynchronizedUpdate)?;
         }
         Ok(())
     })?;
-    *last = Some(completed.buffer.clone());
     if let Some(Position { x, y }) = caret {
-        execute!(io::stdout(), MoveTo(x, y), EndSynchronizedUpdate)?;
+        execute!(stdout, MoveTo(x, y), EndSynchronizedUpdate)?;
     }
+    drop(stdout);
+    *last = Some(completed.buffer.clone());
     Ok(())
 }
 

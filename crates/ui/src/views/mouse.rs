@@ -140,7 +140,7 @@ pub struct Targets {
     pointer: Option<Position>,
     /// The bar a press grabbed, until the release; it follows the pointer wherever it goes.
     grab: Option<Target>,
-    /// What is drawn shows no pointer: it lies under an overlay, drawn later.
+    /// While drawing beneath an overlay, suppress pointer feedback and caret reporting.
     inert: bool,
     /// The cell under the cursor of the input that takes typed text.
     caret: Option<Position>,

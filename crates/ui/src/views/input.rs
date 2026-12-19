@@ -88,7 +88,7 @@ impl Input {
         let (line, caret) = self.line(prompt, focused, row.width, theme);
         frame.render_widget(line, row);
         let at = Position::new(row.x.saturating_add(caret), row.y);
-        if focused && row.contains(at) {
+        if focused && row.intersection(frame.area()).contains(at) {
             targets.set_caret(at);
         }
     }
