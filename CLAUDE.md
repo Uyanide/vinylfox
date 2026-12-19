@@ -8,6 +8,7 @@
 ## Rules
 
 - VCS is jj (colocated with git); git commands are fine. A detached HEAD in git is the normal state under jj: expected, not something to report or fix.
+- Commit each completed unit of work without waiting for a separate request. Leave a fresh jj working-copy change for the next task. Commits without bookmarks may be rewritten when organizing related changes.
 - The main repository's files and commit messages never reference milestones (e.g. `M1.4`) or anything that exists only in `docs/` (file names, section names, terms defined there).
 - Commit messages are written in English; UI text they quote (e.g. a pane's name) stays as the UI shows it. The body explains what changed and why; it never reports routine verification (tests, fmt, clippy, CI passing).
 - Half-width punctuation in every file, everywhere, except in UI text literals, which may use full-width punctuation (e.g. 「」 quotes), and in quotes of them. Characters that are data themselves (e.g. separator literals) stay as they are.
