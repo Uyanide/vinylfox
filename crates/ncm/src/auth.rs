@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::session::{Identity, LOGIN, Profile, Session, valid_value};
-use crate::{Endpoint, Ncm, Transport};
+use crate::{Endpoint, Ncm, Operation, Transport};
 
 const INTERVAL: Duration = Duration::from_millis(1500);
 const LIFETIME: Duration = Duration::from_secs(180);
@@ -19,17 +19,15 @@ const KEY: Endpoint = Endpoint {
     path: "/api/login/qrcode/unikey",
     transport: Transport::Eapi,
     account: false,
-    action: true,
+    operation: Operation::Action,
 };
-pub(super) const POLL: Endpoint =
-    Endpoint { name: "qr_login", path: "/api/login/qrcode/client/login", ..KEY };
-const PROFILE: Endpoint = Endpoint {
-    name: "account",
-    path: "/api/nuser/account/get",
-    transport: Transport::Api,
-    account: true,
-    action: false,
+const POLL: Endpoint = Endpoint {
+    name: "qr_login",
+    path: "/api/login/qrcode/client/login",
+    operation: Operation::LoginPoll,
+    ..KEY
 };
+const PROFILE: Endpoint = Endpoint::personal("account", "/api/nuser/account/get");
 
 #[derive(Deserialize)]
 struct Key {

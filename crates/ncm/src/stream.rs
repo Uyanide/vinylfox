@@ -7,11 +7,8 @@ use url::Url;
 use crate::{Endpoint, Ncm, Transport, wire};
 
 const PLAYER: Endpoint = Endpoint {
-    name: "player_url",
-    path: "/api/song/enhance/player/url/v1",
     transport: Transport::Eapi,
-    account: false,
-    action: false,
+    ..Endpoint::web("player_url", "/api/song/enhance/player/url/v1")
 };
 const UNRATED: &str = "unrated";
 pub(super) const CACHE_LEVELS: &[&str] = &[

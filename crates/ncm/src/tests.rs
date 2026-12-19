@@ -11,13 +11,7 @@ use super::*;
 
 const SONGS: &str = include_str!("../tests/fixtures/song_detail.json");
 const CHART: &str = include_str!("../tests/fixtures/playlist.json");
-const READ: Endpoint = Endpoint {
-    name: "sample",
-    transport: Transport::Api,
-    path: "/api/sample",
-    account: false,
-    action: false,
-};
+const READ: Endpoint = Endpoint::web("sample", "/api/sample");
 
 #[derive(Default, Clone)]
 struct Memory(Arc<Mutex<Option<Vec<u8>>>>);
@@ -167,10 +161,10 @@ async fn refusal_renews_identity_before_one_retry() {
 #[tokio::test(start_paused = true)]
 async fn refusals_stop_and_actions_never_retry() {
     let (api, server) = Server::start().await;
-    for action in [false, true] {
+    for operation in [Operation::Read, Operation::Action, Operation::LoginPoll] {
         let mut attempts = 0;
         let request =
-            api.request::<Value>(0, Endpoint { account: true, action, ..READ }, json!({}));
+            api.request::<Value>(0, Endpoint { account: true, operation, ..READ }, json!({}));
         tokio::pin!(request);
         let result = loop {
             tokio::select! {
@@ -182,7 +176,7 @@ async fn refusals_stop_and_actions_never_retry() {
             }
         };
         assert!(matches!(result, Err(Error::Transient(_))));
-        assert_eq!(attempts, if action { 1 } else { 2 });
+        assert_eq!(attempts, if operation == Operation::Read { 2 } else { 1 });
     }
 }
 
@@ -838,4 +832,49 @@ async fn cancellation_during_credential_write_restores_the_original_file() {
     login.unwrap();
     assert!(api.account() == Account::SignedOut && api.epoch() == 0);
     assert!(file.read().unwrap() == original);
+}
+
+#[tokio::test]
+async fn response_limit_checks_declared_and_streamed_sizes() {
+    let (api, server) = Server::start().await;
+    for declared in [true, false] {
+        let mut meta = Response::default();
+        let params = json!({});
+        let (result, _) = tokio::join!(api.send::<Value>(0, READ, &params, &mut meta), async {
+            let (mut stream, _) = server.receive().await;
+            if declared {
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                    MAX_RESPONSE_BYTES + 1
+                );
+                stream.write_all(headers.as_bytes()).await.unwrap();
+            } else {
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{MAX_RESPONSE_BYTES:x}\r\n"
+                );
+                stream.write_all(headers.as_bytes()).await.unwrap();
+                stream.write_all(&vec![b' '; MAX_RESPONSE_BYTES]).await.unwrap();
+                stream.write_all(b"\r\n1\r\n0\r\n0\r\n\r\n").await.unwrap();
+            }
+        });
+        assert_eq!(result, Err(Failure::TooLarge));
+    }
+}
+
+#[tokio::test]
+async fn only_a_successful_poll_can_install_a_login_cookie() {
+    let (api, server) = Server::start().await;
+    let poll = Endpoint { operation: Operation::LoginPoll, ..READ };
+    for (endpoint, code, accepted) in [(READ, 803, false), (poll, 802, false), (poll, 803, true)] {
+        let body = json!({"code":code}).to_string();
+        let (result, _) = tokio::join!(
+            api.request::<Value>(0, endpoint, json!({})),
+            server.reply("Set-Cookie: MUSIC_U=synthetic\r\n", &body)
+        );
+        assert_eq!(result.is_ok(), endpoint.operation == Operation::LoginPoll);
+        assert_eq!(
+            api.session.lock().unwrap().identity.cookies.contains_key(session::LOGIN),
+            accepted
+        );
+    }
 }

@@ -24,6 +24,7 @@ use session::{Session, Update};
 use wire::Transport;
 
 pub const ID: &str = "ncm";
+const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(12);
 const RETRY_DELAY: Duration = Duration::from_secs(1);
 
@@ -92,18 +93,45 @@ impl Provider for Ncm {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Operation {
+    Read,
+    Action,
+    LoginPoll,
+}
+
+enum Success {
+    Reply,
+    SignedIn,
+}
+
+impl Operation {
+    fn classify(self, code: Option<i64>) -> Result<Success, Failure> {
+        match (self, code) {
+            (Self::LoginPoll, Some(803)) => Ok(Success::SignedIn),
+            (Self::LoginPoll, Some(800..=802)) => Ok(Success::Reply),
+            (Self::LoginPoll, _) => Err(Failure::Service),
+            (_, Some(200)) => Ok(Success::Reply),
+            (_, Some(301 | 302)) => Err(Failure::SignIn),
+            (_, Some(401 | 403)) => Err(Failure::Denied),
+            (_, Some(_)) => Err(Failure::Service),
+            (_, None) => Err(Failure::Decode("code".into())),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Endpoint<'a> {
     name: &'static str,
     path: &'a str,
     transport: Transport,
     account: bool,
-    action: bool,
+    operation: Operation,
 }
 
 impl<'a> Endpoint<'a> {
     const fn web(name: &'static str, path: &'a str) -> Self {
-        Self { name, path, transport: Transport::Api, account: false, action: false }
+        Self { name, path, transport: Transport::Api, account: false, operation: Operation::Read }
     }
     const fn personal(name: &'static str, path: &'a str) -> Self {
         Self { account: true, ..Self::web(name, path) }
@@ -121,6 +149,7 @@ enum Failure {
     Transport,
     Timeout,
     Http,
+    TooLarge,
     Decode(String),
     Service,
     SignIn,
@@ -158,6 +187,7 @@ impl Response {
             Failure::Transport => "transport",
             Failure::Timeout => "timeout",
             Failure::Http => "http",
+            Failure::TooLarge => "response_too_large",
             Failure::Decode(_) => "decode",
             Failure::Service => "service",
             Failure::SignIn => "sign_in",
@@ -193,6 +223,20 @@ impl Response {
 
 fn network(err: reqwest::Error) -> Failure {
     if err.is_timeout() { Failure::Timeout } else { Failure::Transport }
+}
+
+async fn response_body(mut response: reqwest::Response) -> Result<Value, Failure> {
+    if response.content_length().is_some_and(|len| len > MAX_RESPONSE_BYTES as u64) {
+        return Err(Failure::TooLarge);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(network)? {
+        if chunk.len() > MAX_RESPONSE_BYTES - bytes.len() {
+            return Err(Failure::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| Failure::Decode(".".into()))
 }
 
 fn nullable_list<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
@@ -256,7 +300,7 @@ impl Ncm {
             match result {
                 Err(Failure::Service)
                     if matches!(response.code, Some(-460 | 460))
-                        && !endpoint.action
+                        && endpoint.operation == Operation::Read
                         && attempt == 1 =>
                 {
                     tokio::time::sleep(RETRY_DELAY).await;
@@ -302,10 +346,9 @@ impl Ncm {
         let status = response.status();
         meta.status = Some(status.as_u16());
         let headers = response.headers().clone();
-        let body = response.bytes().await.map_err(network).and_then(|bytes| {
-            serde_json::from_slice::<Value>(&bytes).map_err(|_| Failure::Decode(".".into()))
-        });
+        let body = response_body(response).await;
         meta.code = body.as_ref().ok().and_then(|v| v.get("code")?.as_i64());
+        let outcome = endpoint.operation.classify(meta.code);
         let expired = matches!(meta.code, Some(301 | 302))
             && identity.cookies.contains_key(session::LOGIN)
             || endpoint.account && (meta.code == Some(401) || status.as_u16() == 401);
@@ -317,7 +360,7 @@ impl Ncm {
             session.accept(
                 &headers,
                 expired,
-                endpoint.path == auth::POLL.path && meta.code == Some(803) && status.is_success(),
+                matches!(outcome, Ok(Success::SignedIn)) && status.is_success(),
             )
         };
         if update != Update::Unchanged {
@@ -336,14 +379,8 @@ impl Ncm {
             return Err(Failure::Http);
         }
         let body = body?;
-        if endpoint.path == auth::POLL.path {
-            return match meta.code {
-                Some(800..=803) => decode(&body),
-                _ => Err(Failure::Service),
-            };
-        }
         #[cfg(test)]
-        if !endpoint.action && !endpoint.account {
+        if endpoint.operation == Operation::Read && !endpoint.account {
             if let Some(capture) = self.capture
                 && identity.profile.is_none()
                 && meta.code == Some(200)
@@ -352,12 +389,7 @@ impl Ncm {
             }
             self.observed.lock().unwrap().push((endpoint.name, params.clone(), body.clone()));
         }
-        match meta.code {
-            Some(200) => decode(&body),
-            Some(301 | 302) => Err(Failure::SignIn),
-            Some(401 | 403) => Err(Failure::Denied),
-            Some(_) => Err(Failure::Service),
-            None => Err(Failure::Decode("code".into())),
-        }
+        outcome?;
+        decode(&body)
     }
 }

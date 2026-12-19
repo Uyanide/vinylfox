@@ -9,20 +9,9 @@ use crate::{Endpoint, ID, Ncm, Transport};
 
 pub(super) const PRIVATE_RADAR: u64 = 3136952023;
 const BATCH: usize = 400;
-pub(super) const DETAIL: Endpoint = Endpoint {
-    name: "song_detail",
-    path: "/api/v3/song/detail",
-    transport: Transport::Eapi,
-    account: false,
-    action: false,
-};
-const PLAYLIST: Endpoint = Endpoint {
-    name: "playlist_detail",
-    path: "/api/v6/playlist/detail",
-    transport: Transport::Api,
-    account: false,
-    action: false,
-};
+pub(super) const DETAIL: Endpoint =
+    Endpoint { transport: Transport::Eapi, ..Endpoint::web("song_detail", "/api/v3/song/detail") };
+const PLAYLIST: Endpoint = Endpoint::web("playlist_detail", "/api/v6/playlist/detail");
 
 #[derive(Deserialize, PartialEq)]
 pub(super) struct PlaylistReply {
