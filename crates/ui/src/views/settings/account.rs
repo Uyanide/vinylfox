@@ -2,15 +2,11 @@ use super::*;
 use provider::Prompt;
 
 impl Settings {
-    pub(super) fn categories(&self) -> usize {
-        GROUPS.len() + usize::from(!self.accounts.is_empty())
-    }
-
     pub(super) fn account(&self) -> Option<Account> {
-        if self.category.selected() != GROUPS.len() {
+        if self.row.selected() != 0 {
             return None;
         }
-        Some(self.accounts.get(self.row.selected())?.auth()?.account())
+        Some(self.current().provider?.auth()?.account())
     }
 
     pub(in crate::views) fn account_changed(&mut self) -> bool {
@@ -23,53 +19,8 @@ impl Settings {
     }
 
     pub(super) fn auth(&mut self, action: AuthAction) {
-        let provider = &self.accounts[self.row.selected()];
+        let provider = self.current().provider.expect("account row");
         self.request = Some((provider.id(), action));
-    }
-
-    pub(super) fn draw_accounts(
-        &mut self,
-        frame: &mut Frame,
-        area: Rect,
-        theme: Theme,
-        pointer: &mut Targets,
-    ) {
-        pointer.add(area, Target::Pane(Pane::SettingRows));
-        let label = self
-            .accounts
-            .iter()
-            .map(|p| text::width(p.name()))
-            .max()
-            .unwrap_or_default()
-            .min(usize::from(area.width.saturating_sub(GAP) / 2)) as u16;
-        let window = self.row.window(self.accounts.len(), area.height.into());
-        for (y, i) in (area.y..).zip(window) {
-            let provider = &self.accounts[i];
-            let state = match provider.auth().unwrap().account() {
-                Account::SignedOut => s::SIGNED_OUT.to_owned(),
-                Account::SigningIn(_) => s::SIGNING_IN.to_owned(),
-                Account::SignedIn(name) => name,
-            };
-            let selected = matches!(self.focus, Focus::Rows) && i == self.row.selected();
-            let style = if selected { theme.selected() } else { theme.text() };
-            let line = Rect { y, height: 1, ..area };
-            pointer.add(line, Target::Row(Pane::SettingRows, i));
-            frame.buffer_mut().set_style(line, style);
-            let name = text::fit(provider.name(), label);
-            let padding = usize::from(label + GAP) - text::width(&name);
-            let width = line.width.saturating_sub(label + GAP);
-            frame.render_widget(
-                Line::from(vec![
-                    Span::raw(name),
-                    Span::raw(" ".repeat(padding)),
-                    Span::styled(
-                        text::fit(&state, width),
-                        if selected { style } else { theme.detail() },
-                    ),
-                ]),
-                line,
-            );
-        }
     }
 }
 

@@ -1,15 +1,8 @@
 use config::{REPLAYGAIN_DB_RANGE, ReplayGainMode, Setting, Value};
 
-pub const CATEGORIES: &[&str] = &[
-    "播放",
-    "曲库",
-    "界面",
-    "日志",
-    "歌词",
-    "终端",
-    #[cfg(feature = "ncm")]
-    "网易云",
-];
+pub const CATEGORIES: &[&str] = &["播放", "曲库", "界面", "日志", "歌词", "终端"];
+#[cfg(feature = "ncm")]
+pub const NETEASE: &str = "网易云";
 pub const PENDING: &str = "重启后生效";
 pub const LIVE: &str = "即时生效";
 pub const ENABLE: &str = "启用";
@@ -133,7 +126,7 @@ pub fn device(name: &str, id: &str) -> String {
     format!("{name}  {id}")
 }
 
-pub const ACCOUNTS: &str = "账号";
+pub const ACCOUNT: &str = "账号";
 pub const SIGN_IN: &str = "登录";
 pub const SIGN_OUT: &str = "退出登录";
 pub const SIGNED_OUT: &str = "未登录";

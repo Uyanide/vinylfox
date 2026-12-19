@@ -30,9 +30,24 @@ const GROUPS: &[&[Setting]] = &[
     &[Level],
     &[LyricsEnabled, Online, Sources],
     &[Graphics, Background, Colors],
-    #[cfg(feature = "ncm")]
-    &[Quality, RegionUnblock, RealIp],
 ];
+
+struct Category<'a> {
+    name: &'static str,
+    keys: &'static [Setting],
+    provider: Option<&'a dyn provider::Provider>,
+}
+
+impl Category<'_> {
+    fn len(&self) -> usize {
+        self.keys.len() + usize::from(self.provider.is_some())
+    }
+
+    fn setting(&self, row: usize) -> Option<Setting> {
+        let index = row.checked_sub(usize::from(self.provider.is_some()))?;
+        self.keys.get(index).copied()
+    }
+}
 
 /// What one press of an adjust key adds to or takes from a gain, in dB.
 const GAIN_STEP: f32 = 0.5;
@@ -125,8 +140,32 @@ impl Settings {
         }
     }
 
+    fn categories(&self) -> usize {
+        GROUPS.len() + self.accounts.len()
+    }
+
+    fn group(&self, index: usize) -> Category<'_> {
+        if let Some(keys) = GROUPS.get(index) {
+            return Category { name: s::CATEGORIES[index], keys, provider: None };
+        }
+        let provider = self.accounts[index - GROUPS.len()].as_ref();
+        #[cfg(feature = "ncm")]
+        if provider.id() == config::NcmConfig::PROVIDER_ID {
+            return Category {
+                name: s::NETEASE,
+                keys: &[Quality, RegionUnblock, RealIp],
+                provider: Some(provider),
+            };
+        }
+        Category { name: provider.name(), keys: &[], provider: Some(provider) }
+    }
+
+    fn current(&self) -> Category<'_> {
+        self.group(self.category.selected())
+    }
+
     fn selected(&self) -> Option<Setting> {
-        GROUPS.get(self.category.selected())?.get(self.row.selected()).copied()
+        self.current().setting(self.row.selected())
     }
 
     /// Opens the device picker; `devices` is `None` when they could not be listed. A pinned
@@ -288,11 +327,7 @@ impl Settings {
                 };
             }
             _ => {
-                if !self.row.act(
-                    action,
-                    GROUPS.get(self.category.selected()).map_or(self.accounts.len(), |g| g.len()),
-                    |_| true,
-                ) {
+                if !self.row.act(action, self.current().len(), |_| true) {
                     return Outcome::Ignored;
                 }
             }
@@ -351,8 +386,9 @@ impl Settings {
         let mut height = self.categories();
         let mut details = Vec::new();
         let selected = self.selected();
-        for group in GROUPS {
-            for &key in *group {
+        for i in 0..self.categories() {
+            let group = self.group(i);
+            for &key in group.keys {
                 let range = s::range(key, self.log_override);
                 let default = s::default_value(key, &self.displayed(key, &defaults));
                 let lines = [
@@ -399,7 +435,7 @@ impl Settings {
             account::draw_prompt(
                 frame,
                 area,
-                self.accounts[self.row.selected()].name(),
+                self.current().provider.expect("account prompt").name(),
                 prompt,
                 theme,
                 pointer,
@@ -453,8 +489,11 @@ impl Settings {
         }
         let close = if matches!(self.focus, Focus::Edit(_)) { s::CANCEL } else { strings::CLOSE };
         let title = strings::action(Action::Settings);
-        let left =
-            s::CATEGORIES.iter().map(|s| text::width(s)).max().unwrap_or_default() as u16 + 2 * GAP;
+        let left = (0..self.categories())
+            .map(|i| text::width(self.group(i).name))
+            .max()
+            .unwrap_or_default() as u16
+            + 2 * GAP;
         let sidebar = left + overlay::PANE_GAP;
         let room = usize::from(overlay::body_limit(area).saturating_sub(sidebar));
         let (width, height, details) = self.descriptions(room, theme);
@@ -489,51 +528,60 @@ impl Settings {
                 pointer.add(area, Target::Row(Pane::Categories, i));
             }
             frame.render_widget(
-                Line::styled(
-                    format!(
-                        "{padding}{}{padding}",
-                        s::CATEGORIES.get(i).copied().unwrap_or(s::ACCOUNTS)
-                    ),
-                    style,
-                ),
+                Line::styled(format!("{padding}{}{padding}", self.group(i).name), style),
                 area,
             );
         }
         if right.is_empty() {
             return;
         }
-        let Some(selected) = selected else {
-            self.draw_accounts(frame, right, theme, pointer);
-            return;
-        };
-        let group = GROUPS[self.category.selected()];
         if let Focus::Edit(editor) = &mut self.focus {
-            editor.draw(frame, right, selected, theme, &self.devices, pointer);
+            editor.draw(
+                frame,
+                right,
+                selected.expect("editor setting"),
+                theme,
+                &self.devices,
+                pointer,
+            );
             return;
         }
         pointer.add(right, Target::Pane(Pane::SettingRows));
-        let label = group.iter().map(|&key| text::width(s::info(key).0)).max().unwrap_or_default()
-            as u16
-            + GAP;
-        let rows = group.len().min(usize::from(right.height));
-        for (row, i) in self.row.window(group.len(), rows).enumerate() {
-            let key = group[i];
-            let v = self.displayed(key, config);
-            let pending = startup.iter().any(|(k, old)| *k == key && *old != v);
-            let on_cursor = key == selected && in_rows;
+        let count = self.current().len();
+        let rows = count.min(usize::from(right.height));
+        let window = self.row.window(count, rows);
+        let group = self.current();
+        let label_for = |i| group.setting(i).map_or(s::ACCOUNT, |key| s::info(key).0);
+        let label =
+            (0..count).map(|i| text::width(label_for(i))).max().unwrap_or_default() as u16 + GAP;
+        for (row, i) in window.enumerate() {
+            let key = group.setting(i);
+            let name = label_for(i);
+            let (shown, pending) = if let Some(key) = key {
+                let v = self.displayed(key, config);
+                let pending = startup.iter().any(|(k, old)| *k == key && *old != v);
+                let shown = match &v {
+                    Value::Device(Some(id)) => self
+                        .devices
+                        .iter()
+                        .find(|device| device.id == *id && !device.name.is_empty())
+                        .map_or_else(|| s::value(key, &v), |device| device.name.clone()),
+                    _ => s::value(key, &v),
+                };
+                (shown, pending)
+            } else {
+                let state = match group.provider.unwrap().auth().unwrap().account() {
+                    Account::SignedOut => s::SIGNED_OUT.to_owned(),
+                    Account::SigningIn(_) => s::SIGNING_IN.to_owned(),
+                    Account::SignedIn(name) => name,
+                };
+                (state, false)
+            };
+            let on_cursor = i == self.row.selected() && in_rows;
             let style = if on_cursor { theme.selected() } else { theme.text() };
             let y = right.y + row as u16;
             let mark = if pending { text::width(s::PENDING) as u16 + GAP } else { 0 };
             let width = right.width.saturating_sub(label + mark);
-            let name = s::info(key).0;
-            let shown = match &v {
-                Value::Device(Some(id)) => self
-                    .devices
-                    .iter()
-                    .find(|device| device.id == *id && !device.name.is_empty())
-                    .map_or_else(|| s::value(key, &v), |device| device.name.clone()),
-                _ => s::value(key, &v),
-            };
             let mut spans = vec![
                 Span::raw(name),
                 Span::raw(" ".repeat(usize::from(label) - text::width(name))),
@@ -555,7 +603,7 @@ impl Settings {
             frame.render_widget(Line::from(spans).style(style), area);
         }
         let y = right.y + rows as u16;
-        if y >= right.bottom() {
+        if y >= right.bottom() || details.is_empty() {
             return;
         }
         frame.render_widget(

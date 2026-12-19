@@ -32,9 +32,9 @@ cargo run -p vinylfox -- --config "$trial/config.toml" --data-dir "$trial/data"
 
 ## Account
 
-1. Open 设置 with `,` and select 账号. Start sign-in, cancel and check that
-   the prompt disappears. Repeat and complete sign-in. Check the progress
-   feedback and account name. Keep the screen private throughout login.
+1. Open 设置 with `,` and select 网易云 then 账号. Start sign-in, cancel
+   and check that the prompt disappears. Repeat and complete sign-in. Check
+   the progress feedback and account name. Keep the screen private throughout login.
 2. Quit with `q` and restart. Check the same name before making any request.
    Sign out, restart and check 未登录. Sign back in for personal content.
 3. Expire the test session from the official client. Refresh a personal

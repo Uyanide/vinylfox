@@ -23,7 +23,7 @@ use serde_json::Value;
 use session::{Session, Update};
 use wire::Transport;
 
-pub const ID: &str = "ncm";
+pub const ID: &str = config::NcmConfig::PROVIDER_ID;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(12);
 const RETRY_DELAY: Duration = Duration::from_secs(1);

@@ -247,6 +247,10 @@ pub struct NcmConfig {
     pub real_ip: Option<std::net::Ipv4Addr>,
 }
 
+impl NcmConfig {
+    pub const PROVIDER_ID: &str = "ncm";
+}
+
 named! {
     #[derive(Default, PartialOrd, Ord)]
     pub enum NcmQuality {
