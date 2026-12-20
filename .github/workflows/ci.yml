@@ -75,6 +75,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Check vendored patches
+        shell: bash
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/check-patches
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked
 

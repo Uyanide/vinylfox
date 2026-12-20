@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Verify that declared [patch] entries enter the active workspace dependency graph."""
+
+import json
+import subprocess
+import tomllib
+from pathlib import Path
+
+
+def output(*args):
+    return subprocess.check_output(args, encoding="utf-8")
+
+
+def declared_patches(root):
+    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    patches = {}
+    for table, entries in manifest.get("patch", {}).items():
+        if not isinstance(entries, dict):
+            continue
+        for key, spec in entries.items():
+            if not isinstance(spec, dict) or "path" not in spec:
+                raise SystemExit(
+                    f"Unsupported patch entry [patch.{table}].{key}: expected a path patch"
+                )
+            patch_manifest = (root / spec["path"] / "Cargo.toml").resolve()
+            if not patch_manifest.is_file():
+                raise SystemExit(
+                    f"Patch [patch.{table}].{key} points to missing manifest: {spec['path']}"
+                )
+            name = tomllib.loads(patch_manifest.read_text(encoding="utf-8"))["package"][
+                "name"
+            ]
+            patches.setdefault(name, []).append((spec["path"], patch_manifest))
+    return patches
+
+
+def vendored_manifests(root):
+    vendor = root / "vendor"
+    if not vendor.is_dir():
+        return []
+    return sorted(
+        path.resolve() for path in vendor.glob("*/Cargo.toml") if path.is_file()
+    )
+
+
+def active_packages():
+    metadata = json.loads(
+        output("cargo", "metadata", "--locked", "--format-version", "1")
+    )
+    # Metadata keeps disabled optional dependencies; cargo tree resolves the
+    # active dependency graph across every target platform.
+    tree = output(
+        "cargo",
+        "tree",
+        "--locked",
+        "--color",
+        "never",
+        "--workspace",
+        "--target",
+        "all",
+        "--prefix",
+        "none",
+    )
+    by_key = {}
+    for package in metadata["packages"]:
+        key = (package["name"], "v" + package["version"])
+        by_key.setdefault(key, []).append(package)
+
+    active = {}
+    for line in tree.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        for package in by_key[(parts[0], parts[1])]:
+            active[package["id"]] = package
+    return Path(metadata["workspace_root"]).resolve(), list(active.values())
+
+
+def main():
+    root, packages = active_packages()
+    patches = declared_patches(root)
+    errors = []
+
+    declared_manifests = [
+        manifest for entries in patches.values() for _, manifest in entries
+    ]
+    for vendored in vendored_manifests(root):
+        if not any(vendored.samefile(declared) for declared in declared_manifests):
+            rel = vendored.parent.relative_to(root).as_posix()
+            errors.append(f"{rel}: vendored crate is not declared in [patch]")
+
+    by_name = {}
+    for package in packages:
+        by_name.setdefault(package["name"], []).append(package)
+
+    for name, entries in sorted(patches.items()):
+        resolved = by_name.get(name, [])
+        for rel_path, expected_manifest in entries:
+            if not any(
+                package["source"] is None
+                and Path(package["manifest_path"]).samefile(expected_manifest)
+                for package in resolved
+            ):
+                errors.append(
+                    f"{name}: declared patch {rel_path} is not in the dependency graph"
+                )
+        for package in resolved:
+            manifest = Path(package["manifest_path"])
+            if package["source"] is not None or not any(
+                manifest.samefile(expected_manifest) for _, expected_manifest in entries
+            ):
+                source = package["source"] or manifest
+                errors.append(
+                    f"{name}: unpatched version {package['version']} ({source}) in the dependency graph"
+                )
+
+    if errors:
+        raise SystemExit("\n".join(errors))
+
+
+if __name__ == "__main__":
+    main()
