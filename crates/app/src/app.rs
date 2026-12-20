@@ -895,7 +895,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "timing bars hold in release builds only"]
+    #[ignore = "release measurements via scripts/performance"]
     #[allow(clippy::print_stdout, reason = "reports shutdown times")]
     fn quit_during_bound_move() -> Result<()> {
         for size in [5000, 50000] {

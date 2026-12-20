@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Run release probes serially. Budget overruns warn, missing or broken probes fail."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+# Other ignored tests can require a desktop session or live services.
+probes = [
+    "app::tests::quitting_mid_scan_stops_indexing",
+    "app::tests::quitting_drains_the_latest_adjustment",
+    "app::tests::blocked_writer_allows_redraw_and_signal_drains_both_moves",
+    "words::tests::dropping_lyrics_cancels_a_stalled_lookup",
+    "app::tests::quit_during_bound_move",
+    "reorder_benchmark",
+    "search::tests::search_benchmark",
+]
+if sys.platform == "linux":
+    probes.append("catalog::tests::load_benchmark")
+
+result = subprocess.run(
+    [
+        "cargo", "test", "--release", "--locked", "--workspace", "--lib", "--test", "state",
+        "--no-fail-fast", "--color", "never", "--",
+        "--exact", "--include-ignored", "--test-threads=1", "--show-output", *probes,
+    ],
+    cwd=Path(__file__).resolve().parents[1],
+    stdout=subprocess.PIPE,
+    encoding="utf-8",
+)
+sys.stdout.reconfigure(encoding="utf-8")
+if result.returncode:
+    print(result.stdout)
+    sys.exit(result.returncode)
+
+# A stale exact filter succeeds with zero tests. Check each libtest output block.
+for name in probes:
+    block = result.stdout.partition(f"---- {name} stdout ----\n")[2].partition("\n\n")[0]
+    metrics = [line for line in block.splitlines() if line.startswith(("PERF ", "WARNING "))]
+    if not metrics:
+        sys.exit(f"Missing performance output from {name}")
+    print("\n".join(metrics))

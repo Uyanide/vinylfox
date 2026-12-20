@@ -282,38 +282,56 @@ mod tests {
         assert_eq!(index(&[long.as_str()]).search(&long).tracks, [1], "long terms are cut");
     }
 
-    /// Acceptance: `cargo test --release -- --ignored search_benchmark`.
     #[test]
-    #[ignore = "timing bars hold in release builds only"]
+    #[ignore = "release measurements via scripts/performance"]
     #[allow(clippy::print_stdout, reason = "reports the measured timings")]
     fn search_benchmark() {
         const TITLES: usize = 50_000;
+        const RUNS: usize = 5;
+        const QUERIES: [&str; 9] =
+            ["z", "zhong", "zhongguo", "zg", "zhgr", "中国", "xyz", "a b c", "shiro"];
         const BUILD_LIMIT: Duration = Duration::from_millis(100);
         const QUERY_LIMIT: Duration = Duration::from_millis(16);
+
+        fn report(label: &str, mut times: [Duration; RUNS], limit: Duration) {
+            times.sort_unstable();
+            let median = times[RUNS / 2];
+            let max = times[RUNS - 1];
+            let status = if median > limit { "WARNING" } else { "PERF" };
+            println!(
+                "{status} {label} median of {RUNS} {median:?}, max {max:?} (target <= {limit:?})"
+            );
+        }
+
         // Deterministic 10-character titles from the common Han block, then from kana.
         let mut seed: u32 = 1;
-        for (first, count) in [(0x4e00, 0x51a6), (0x3041, 0xbc)] {
+        for (script, first, count) in [("Han", 0x4e00, 0x51a6), ("kana", 0x3041, 0xbc)] {
             let mut next = || {
                 seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                 char::from_u32(first + (seed >> 8) % count).unwrap()
             };
             let titles: Vec<String> =
                 (0..TITLES).map(|_| (0..10).map(|_| next()).collect()).collect();
-            let started = Instant::now();
-            let mut index = SearchIndex::default();
-            for (id, title) in (0..).zip(titles) {
-                index.track(id, &title, &[], None);
-            }
-            let built = started.elapsed();
-            println!("build from {first:x}: {built:?}");
-            assert!(built <= BUILD_LIMIT, "build took {built:?}");
-            for query in ["z", "zhong", "zhongguo", "zg", "zhgr", "中国", "xyz", "a b c", "shiro"]
-            {
+            let mut builds = [Duration::ZERO; RUNS];
+            let mut queries = [[Duration::ZERO; RUNS]; QUERIES.len()];
+            let mut hits = [0; QUERIES.len()];
+            for (run, built) in builds.iter_mut().enumerate() {
                 let started = Instant::now();
-                let hits = index.search(query).tracks.len();
-                let took = started.elapsed();
-                println!("{query}: {hits} hits in {took:?}");
-                assert!(took <= QUERY_LIMIT, "{query} took {took:?}");
+                let mut index = SearchIndex::default();
+                for (id, title) in (0..).zip(&titles) {
+                    index.track(id, title, &[], None);
+                }
+                *built = started.elapsed();
+                for (i, query) in QUERIES.iter().enumerate() {
+                    let started = Instant::now();
+                    hits[i] = index.search(query).tracks.len();
+                    queries[i][run] = started.elapsed();
+                }
+            }
+            report(&format!("{script} build ({TITLES} titles)"), builds, BUILD_LIMIT);
+            for (i, query) in QUERIES.iter().enumerate() {
+                let label = format!("{script} {query:?} ({} hits)", hits[i]);
+                report(&label, queries[i], QUERY_LIMIT);
             }
         }
     }

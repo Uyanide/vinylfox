@@ -103,11 +103,9 @@ fn counts_follow_the_other_dimensions() {
     assert_eq!(counts(&gone, Dimension::Artist).last(), Some(&("gone".into(), 0)));
 }
 
-/// Acceptance: `cargo test --release -- --ignored load_benchmark`.
-///
 /// Peak is the resident set's rise while loading, from a reset high-water mark.
 #[test]
-#[ignore = "timing and memory hold in release builds only"]
+#[ignore = "release measurements via scripts/performance"]
 #[cfg(target_os = "linux")]
 #[allow(clippy::print_stdout, reason = "reports the measurements")]
 fn load_benchmark() {
@@ -190,5 +188,8 @@ fn load_benchmark() {
         drop(loaded);
     }
     took.sort();
-    println!("load: {:?} (median of {RUNS}), peak +{peak} KiB", took[RUNS / 2]);
+    println!(
+        "PERF catalog load ({TRACKS} tracks) median of {RUNS} {:?}, peak +{peak} KiB",
+        took[RUNS / 2]
+    );
 }
