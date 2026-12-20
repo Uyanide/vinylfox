@@ -1,6 +1,7 @@
 //! What surrounds the pages: page box with tabs, card frame, Play's tab and hint lines.
 
 use ratatui::Frame;
+use ratatui::buffer::CellWidth;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
@@ -115,6 +116,22 @@ impl Fitted {
                 frame.render_widget(Line::styled(text.clone(), theme.hover()), area);
             }
             targets.add(area, Target::Hint(pane, *key));
+        }
+    }
+}
+
+/// Clears `area` for a window drawn over the page, and records it as one.
+pub fn clear_window(frame: &mut Frame, area: Rect, targets: &mut Targets) {
+    targets.window(area);
+    frame.render_widget(Clear, area);
+    let Some(x) = area.x.checked_sub(1) else { return };
+    // A wide character reaching under the window's left edge: ratatui's diff skips the cell
+    // after a wide character, so the edge would never be written.
+    for y in area.y..area.bottom() {
+        if let Some(cell) = frame.buffer_mut().cell_mut((x, y))
+            && cell.cell_width() > 1
+        {
+            cell.set_symbol(" ");
         }
     }
 }
@@ -555,6 +572,9 @@ impl Title {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
     use super::*;
 
     #[test]
@@ -583,5 +603,22 @@ mod tests {
         let fitted = fitting(hints.into_iter(), 20, Theme::new(4), true);
         let taken: Vec<_> = fitted.keys.iter().map(|(x, w, key, _)| (*x, *w, *key)).collect();
         assert_eq!(taken, [(0, 10, key("enter")), (12, 1, key("J")), (14, 1, key("K"))]);
+    }
+
+    #[test]
+    fn a_window_edge_shows_over_half_a_wide_character() {
+        let mut terminal = Terminal::new(TestBackend::new(4, 1)).unwrap();
+        for open in [false, true] {
+            let drawn = terminal.draw(|frame| {
+                frame.render_widget("a世b", frame.area());
+                if open {
+                    let window = Rect::new(2, 0, 2, 1);
+                    clear_window(frame, window, &mut Targets::default());
+                    frame.render_widget("││", window);
+                }
+            });
+            drawn.unwrap();
+        }
+        terminal.backend().assert_buffer_lines(["a ││"]);
     }
 }

@@ -9,7 +9,7 @@ use crate::views::theme::{CONTENT_INSET, GAP, LABEL_INSET, LABEL_PADDING, SPACIN
 use ratatui::Frame;
 use ratatui::layout::{Margin, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear};
+use ratatui::widgets::Block;
 
 /// Cells between a window and the page area's edges.
 pub const OVERLAY_MARGIN: Margin = Margin { horizontal: 2, vertical: 1 };
@@ -133,8 +133,7 @@ pub fn window(
     let block = Block::bordered().border_style(theme.popup_border());
     let Window { rect: window, padding } = window;
     let inner = block.inner(window).inner(Margin::new(CONTENT_INSET, padding));
-    pointer.window(window);
-    frame.render_widget(Clear, window);
+    chrome::clear_window(frame, window, pointer);
     frame.render_widget(block, window);
     let title = chrome::padded(vec![Span::raw(title.to_owned())]).style(theme.heading());
     let right = window.right().saturating_sub(LABEL_INSET);

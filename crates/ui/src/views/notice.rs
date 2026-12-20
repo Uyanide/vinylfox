@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 use ratatui::Frame;
 use ratatui::layout::{Margin, Rect};
 use ratatui::text::Line;
-use ratatui::widgets::{Block, Clear, Padding, Paragraph};
+use ratatui::widgets::{Block, Padding, Paragraph};
 
+use crate::views::chrome;
 use crate::views::mouse::Targets;
 use crate::views::theme::{POPUP_PADDING, Theme};
 use playback::player::Notice;
@@ -101,8 +102,7 @@ impl Notices {
             };
             let block =
                 Block::bordered().border_style(border).padding(Padding::horizontal(POPUP_PADDING));
-            frame.render_widget(Clear, rect);
-            targets.window(rect);
+            chrome::clear_window(frame, rect, targets);
             frame.render_widget(Paragraph::new(line).block(block), rect);
             y += HEIGHT;
         }
