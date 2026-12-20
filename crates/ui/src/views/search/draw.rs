@@ -13,6 +13,7 @@ use super::*;
 use crate::rows::TrackRow;
 use crate::views::chrome::Hint;
 use crate::views::keys::Keymap;
+use crate::views::layout::Column;
 use crate::views::mouse::{Pane, Target, Targets};
 use crate::views::theme::{CONTENT_INSET, GAP, LABEL_INSET, LABEL_PADDING, Theme};
 use crate::views::{NO_ROWS, View, chrome, table};

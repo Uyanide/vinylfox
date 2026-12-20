@@ -383,7 +383,7 @@ impl Fixture {
         f.key(Char('/'));
         f.ui.paste("ab");
         f.finish();
-        assert!(f.draw(120, 30).contains("音质"));
+        assert!(f.draw(120, 30).contains("时长"));
         f.switch_source();
         f.key(Enter);
         assert!(f.draw(120, 30).contains("加载中"));
@@ -538,10 +538,7 @@ fn remote_switch_submit_retry_and_page() {
     let mut f = Fixture::remote();
     let screen = f.draw(120, 30);
     assert!(
-        screen.contains("Cloud")
-            && screen.contains("Song0")
-            && screen.contains("99999")
-            && !screen.contains("音质"),
+        screen.contains("Cloud") && screen.contains("Song0") && screen.contains("99999"),
         "{screen}"
     );
     f.key(Char('v'));
@@ -564,7 +561,7 @@ fn remote_switch_submit_retry_and_page() {
     f.key(Down);
     assert!(f.draw(120, 30).contains("31 / 32"));
     f.switch_source();
-    assert!(f.draw(120, 30).contains("音质"));
+    assert!(!f.draw(120, 30).contains("Song"));
     f.key(Char('/'));
     f.key(Char('3'));
     f.finish();

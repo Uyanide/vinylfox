@@ -17,7 +17,6 @@ use super::Done;
 use super::input::{self, Input};
 use super::key::Key;
 use super::keys::Action;
-use super::layout::{Column, SINGLE_SOURCE_TABLE};
 use super::mouse;
 use super::{Outcome, strings};
 use crate::rows::Rows;
@@ -29,9 +28,6 @@ use store::playlists::{self, Playlist};
 
 /// How long typing rests before a local search runs, coalescing rapid edits and held keys.
 const LOCAL_DEBOUNCE: Duration = Duration::from_millis(80);
-
-pub(super) const BROWSE_COLUMNS: &[Column] =
-    &[Column::Title, Column::Artist, Column::Album, Column::Duration];
 
 pub struct Search {
     input: Input,
@@ -78,10 +74,6 @@ impl Search {
                 b.reset();
             }
         }
-    }
-
-    pub fn columns(&self) -> &'static [Column] {
-        if self.active == 0 { &SINGLE_SOURCE_TABLE } else { BROWSE_COLUMNS }
     }
 
     pub fn show(&mut self) {

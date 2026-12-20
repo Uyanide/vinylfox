@@ -67,9 +67,7 @@ impl Ui {
                 || (self.page == Page::Discover && self.discover.available());
             let tabs = chrome::tabs_width(&view.config.keymap);
             let columns: &[Column] = match self.page {
-                Page::Local => &SINGLE_SOURCE_TABLE,
-                Page::Search => self.search.columns(),
-                Page::Discover => search::BROWSE_COLUMNS,
+                Page::Local | Page::Search | Page::Discover => &SINGLE_SOURCE_TABLE,
                 _ => &TRACK_TABLE,
             };
             let plan = layout::plan(area.width, columns, self.source_width, list_pane, tabs);

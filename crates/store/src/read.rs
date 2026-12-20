@@ -1,13 +1,13 @@
 use crate::{
     LOCAL_PROVIDER,
-    index::{self, Mark},
+    index::Mark,
     lost,
     path::blob_path,
     playlists::{self, PlaylistId},
     refs::{self, TrackInfo},
 };
 use anyhow::Result;
-use provider::{AudioQuality, Gain, ReplayGain, Segment, TrackRef};
+use provider::{Gain, ReplayGain, Segment, TrackRef};
 use rusqlite::{Connection, OptionalExtension};
 use std::time::Duration;
 
@@ -18,8 +18,6 @@ pub struct TrackRow {
     pub info: TrackInfo,
     /// Its provider's name; `None` for a provider this build does not have.
     pub source: Option<&'static str>,
-    /// Known for library tracks only.
-    pub quality: Option<AudioQuality>,
     pub mark: Option<Mark>,
 }
 
@@ -30,33 +28,14 @@ pub fn track_row(conn: &Connection, track: &TrackRef) -> Result<TrackRow> {
     let Some(id) =
         (track.provider == LOCAL_PROVIDER).then(|| track.id.parse::<i64>().ok()).flatten()
     else {
-        return Ok(TrackRow { info, source, quality: None, mark: None });
+        return Ok(TrackRow { info, source, mark: None });
     };
-    let row = conn
-        .prepare_cached(
-            "SELECT codec, lossless, bitrate_kbps, bits, sample_rate, status, lost \
-             FROM tracks WHERE id = ?1",
-        )?
-        .query_row([id], |row| {
-            let codec: Option<String> = row.get(0)?;
-            let lossless: Option<bool> = row.get(1)?;
-            let (bitrate, bits, rate): (Option<u32>, Option<u8>, Option<u32>) =
-                (row.get(2)?, row.get(3)?, row.get(4)?);
-            let codec = codec.as_deref().and_then(index::codec_by_name);
-            let quality = match (codec, lossless, rate) {
-                (Some(codec), Some(true), Some(sample_rate)) => {
-                    Some(AudioQuality::Lossless { codec, bits, sample_rate })
-                }
-                (Some(codec), Some(false), _) => {
-                    Some(AudioQuality::Lossy { codec, bitrate_kbps: bitrate })
-                }
-                _ => None,
-            };
-            Ok((quality, Mark::of(row.get(6)?, row.get(5)?)))
-        })
-        .optional()?;
-    let (quality, mark) = row.unwrap_or_default();
-    Ok(TrackRow { info, source, quality, mark })
+    let mark = conn
+        .prepare_cached("SELECT lost, status FROM tracks WHERE id = ?1")?
+        .query_row([id], |row| Ok(Mark::of(row.get(0)?, row.get(1)?)))
+        .optional()?
+        .flatten();
+    Ok(TrackRow { info, source, mark })
 }
 
 /// The stored side of a track: its tags or snapshot, and whether it is a favorite.

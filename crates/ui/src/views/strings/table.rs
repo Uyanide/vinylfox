@@ -18,7 +18,6 @@ pub fn column(column: Column) -> &'static str {
         Column::Album => "专辑",
         Column::Duration => "时长",
         Column::Source => "来源",
-        Column::Quality => "音质",
     }
 }
 

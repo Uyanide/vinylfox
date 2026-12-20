@@ -105,7 +105,7 @@ pub fn row(
     let backing = on_bar(theme.detail());
     let column_style = |column| match column {
         Column::Title | Column::Artist | Column::Album => style,
-        Column::Duration | Column::Source | Column::Quality => backing,
+        Column::Duration | Column::Source => backing,
     };
     let divider = on_bar(theme.divider());
     draw(frame, area, y, track_cells(columns, cells, column_style), divider);
@@ -119,7 +119,6 @@ fn cell(row: &TrackRow, column: Column) -> String {
         Column::Album => info.album.clone().unwrap_or_default(),
         Column::Duration => info.duration.map(strings::clock).unwrap_or_default(),
         Column::Source => strings::provider(row.source).to_owned(),
-        Column::Quality => row.quality.as_ref().map(strings::quality).unwrap_or_default(),
     }
 }
 

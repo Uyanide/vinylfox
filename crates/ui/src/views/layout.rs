@@ -28,12 +28,10 @@ const COLUMNS: &[ColumnSpec] = &[
     ColumnSpec { column: Column::Album, min: 10, flex: 2 },
     ColumnSpec { column: Column::Duration, min: 5, flex: 0 },
     ColumnSpec { column: Column::Source, min: 0, flex: 0 },
-    ColumnSpec { column: Column::Quality, min: 12, flex: 0 },
 ];
 /// Hidden first to last until a page fits; the title always stays.
 /// One order over card, list pane and columns keeps a wider terminal from ever showing less.
 const HIDE_ORDER: &[Part] = &[
-    Part::Column(Column::Quality),
     Part::Column(Column::Album),
     Part::Column(Column::Source),
     Part::ListPane,
@@ -50,7 +48,6 @@ pub enum Column {
     Album,
     Duration,
     Source,
-    Quality,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -81,17 +78,11 @@ pub struct Plan {
 
 /// The columns of a list that may hold tracks of any provider: each row names its source,
 /// whatever the rows on screen happen to share.
-pub const TRACK_TABLE: [Column; 6] = [
-    Column::Title,
-    Column::Artist,
-    Column::Album,
-    Column::Duration,
-    Column::Source,
-    Column::Quality,
-];
+pub const TRACK_TABLE: [Column; 5] =
+    [Column::Title, Column::Artist, Column::Album, Column::Duration, Column::Source];
 /// The columns of a list that holds tracks of one source named elsewhere.
-pub const SINGLE_SOURCE_TABLE: [Column; 5] =
-    [Column::Title, Column::Artist, Column::Album, Column::Duration, Column::Quality];
+pub const SINGLE_SOURCE_TABLE: [Column; 4] =
+    [Column::Title, Column::Artist, Column::Album, Column::Duration];
 
 /// Share the pane's inset with the playback mark so the table aligns with
 /// the pane title and with lists that have no playback marks.
@@ -169,7 +160,7 @@ fn spread(room: u16, shown: &[ColumnSpec]) -> Vec<(Column, u16)> {
 mod tests {
     use super::*;
 
-    const ALL: [Column; 6] = TRACK_TABLE;
+    const ALL: [Column; 5] = TRACK_TABLE;
     fn tabs() -> u16 {
         crate::views::chrome::tabs_width(&config::Config::default().keymap)
     }
@@ -227,9 +218,12 @@ mod tests {
             shown(CARD_WIDTH + tabs(), false),
             (true, false, vec![Title, Artist, Duration, Source])
         );
-        let all = vec![Title, Artist, Album, Duration, Source, Quality];
-        assert_eq!(shown(120, false), (true, false, all));
-        assert_eq!(shown(120, true), (true, true, vec![Title, Artist, Album, Duration, Source]));
+        let all = vec![Title, Artist, Album, Duration, Source];
+        assert_eq!(shown(120, false), (true, false, all.clone()));
+        assert_eq!(shown(120, true), (true, true, all));
+        // Beside a list pane the album goes first, then the source, then the pane.
+        assert_eq!(shown(110, true), (true, true, vec![Title, Artist, Duration, Source]));
+        assert_eq!(shown(100, true), (true, true, vec![Title, Artist, Duration]));
         assert_eq!(shown(CARD_WIDTH + tabs(), true), (true, false, vec![Title, Artist, Duration]));
         assert_eq!(shown(MIN_TERMINAL_WIDTH, true), (false, false, vec![Title, Artist, Duration]));
     }
