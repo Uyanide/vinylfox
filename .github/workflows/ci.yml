@@ -70,12 +70,19 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked
 
+      # Keep debug assertions and overflow checks on Linux. Elsewhere the tests
+      # can share compiled dependencies with the release build.
       - name: Test (debug)
+        if: runner.os == 'Linux'
         run: cargo test --workspace --locked
+
+      - name: Test (release)
+        if: runner.os != 'Linux'
+        run: cargo test --workspace --release --locked
 
       - name: Test MPRIS on an isolated bus
         if: runner.os == 'Linux'
-        run: dbus-run-session -- cargo test --locked --lib mpris_round_trip -- --ignored
+        run: dbus-run-session -- cargo test --workspace --locked --lib mpris_round_trip -- --ignored
 
       - name: Build (release)
         run: cargo build --workspace --release --locked
