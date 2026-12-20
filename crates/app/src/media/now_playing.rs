@@ -58,12 +58,18 @@ impl Commands {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PublishedItem {
+    id: ItemId,
+    duration: Option<Duration>,
+}
+
 pub struct NowPlaying {
     center: Retained<MPNowPlayingInfoCenter>,
     commands: Commands,
-    /// The item a position change applies to. Handlers hold it too: MediaPlayer does not
-    /// promise the thread it calls them on.
-    item: Arc<Mutex<Option<ItemId>>>,
+    /// Keep the slider's range and item together across track changes. MediaPlayer does
+    /// not promise the thread it calls handlers on.
+    item: Arc<Mutex<Option<PublishedItem>>>,
     /// The artwork of the last published cover file, reused while the cover stays.
     artwork: Option<(PathBuf, Retained<MPMediaItemArtwork>)>,
     _main: MainThreadMarker,
@@ -95,18 +101,15 @@ impl NowPlaying {
                     else {
                         return MPRemoteCommandHandlerStatus::CommandFailed;
                     };
+                    let current = *item.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(PublishedItem { id, duration }) = current else {
+                        return MPRemoteCommandHandlerStatus::NoActionableNowPlayingItem;
+                    };
                     // SAFETY: a plain getter.
                     let secs = unsafe { event.positionTime() };
-                    // Clamped at the start; NaN stays an error.
-                    let to = if secs < 0.0 {
-                        Ok(Duration::ZERO)
-                    } else {
-                        Duration::try_from_secs_f64(secs)
-                    };
-                    match (*item.lock().unwrap_or_else(|e| e.into_inner()), to) {
-                        (Some(current), Ok(to)) => send(&tx, Request::SeekTo(current, to)),
-                        (None, _) => MPRemoteCommandHandlerStatus::NoActionableNowPlayingItem,
-                        (_, Err(_)) => MPRemoteCommandHandlerStatus::CommandFailed,
+                    match seek_position(secs, duration) {
+                        Some(to) => send(&tx, Request::SeekTo(id, to)),
+                        None => MPRemoteCommandHandlerStatus::CommandFailed,
                     }
                 });
                 // SAFETY: a getter of the shared object; the handler returns a status value.
@@ -132,7 +135,10 @@ impl NowPlaying {
 
     pub fn publish(&mut self, snapshot: &Snapshot) {
         let state = &snapshot.state;
-        *self.item.lock().unwrap_or_else(|e| e.into_inner()) = snapshot.item();
+        *self.item.lock().unwrap_or_else(|e| e.into_inner()) = state
+            .track
+            .as_ref()
+            .map(|track| PublishedItem { id: track.item, duration: track.info.duration });
         let artwork = match state.track.as_ref().and_then(|track| track.cover.as_ref()) {
             Some(Location::File(path)) => self.artwork(path),
             _ => {
@@ -220,6 +226,15 @@ impl Drop for NowPlaying {
     }
 }
 
+fn seek_position(secs: f64, duration: Option<Duration>) -> Option<Duration> {
+    if secs < 0.0 {
+        return Some(Duration::ZERO);
+    }
+    let to = Duration::try_from_secs_f64(secs).ok()?;
+    // Even a nanosecond past the slider's end would make the app discard the seek.
+    Some(to.min(duration.unwrap_or(Duration::MAX)))
+}
+
 fn info(
     snapshot: &Snapshot,
     Track { info, .. }: &Track,
@@ -268,5 +283,20 @@ fn send(tx: &Sender<AppEvent>, request: Request) -> MPRemoteCommandHandlerStatus
     match tx.send(AppEvent::Media(request)) {
         Ok(()) => MPRemoteCommandHandlerStatus::Success,
         Err(_) => MPRemoteCommandHandlerStatus::CommandFailed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slider_seeks_stay_within_the_published_range() {
+        let end = Duration::from_millis(123_456);
+        assert_eq!(seek_position(123.456_000_001, Some(end)), Some(end));
+        assert_eq!(seek_position(7.5, Some(end)), Some(Duration::from_millis(7500)));
+        assert_eq!(seek_position(-0.1, Some(end)), Some(Duration::ZERO));
+        assert_eq!(seek_position(7.5, None), Some(Duration::from_millis(7500)));
+        assert_eq!(seek_position(f64::NAN, Some(end)), None);
     }
 }
