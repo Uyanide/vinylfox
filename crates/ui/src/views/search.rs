@@ -81,11 +81,7 @@ impl Search {
     }
 
     pub fn columns(&self) -> &'static [Column] {
-        if self.sources.get(self.active).is_some_and(|b| b.provider.id() == LOCAL_PROVIDER) {
-            &SINGLE_SOURCE_TABLE
-        } else {
-            BROWSE_COLUMNS
-        }
+        if self.active == 0 { &SINGLE_SOURCE_TABLE } else { BROWSE_COLUMNS }
     }
 
     pub fn show(&mut self) {
@@ -117,9 +113,6 @@ impl Search {
     }
 
     pub fn fixed(&mut self, key: Key, now: Instant) -> Option<Outcome> {
-        if self.sources.is_empty() {
-            return None;
-        }
         if !self.focused {
             return (key.code() == KeyCode::Esc).then(|| self.sources[self.active].escape());
         }
@@ -173,15 +166,10 @@ impl Search {
                 self.flush_local();
             }
         }
-        if let Some(b) = self.sources.get_mut(self.active) {
-            b.point(pane, at);
-        }
+        self.sources[self.active].point(pane, at);
     }
 
     pub fn key(&mut self, action: Action, rows: &Rows) -> Done {
-        if self.sources.is_empty() {
-            return Done::Page(Outcome::Ignored);
-        }
         match action {
             Action::Search => {
                 self.focused = true;

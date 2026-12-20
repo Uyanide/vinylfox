@@ -46,14 +46,6 @@ impl RowsKind {
         let Self::Catalog(kind) = self else { unreachable!("search group") };
         kind
     }
-    pub(super) fn headers(self, remote: bool) -> &'static [&'static str] {
-        match self {
-            Self::Catalog(kind) => strings::search_columns(kind, remote),
-            Self::Stations => &[strings::STATION],
-            Self::Links => &[strings::LINK],
-            Self::Pending => &[],
-        }
-    }
 }
 
 pub(super) struct Group {
@@ -140,14 +132,11 @@ impl Group {
     }
 
     pub(super) fn cap(&self) -> usize {
-        match self.kind {
-            RowsKind::Catalog(Kind::Tracks) => TRACK_CAP,
-            RowsKind::Catalog(Kind::Albums) => ALBUM_CAP,
-            RowsKind::Catalog(Kind::Artists) => ARTIST_CAP,
-            RowsKind::Catalog(Kind::Playlists) | RowsKind::Stations | RowsKind::Links => {
-                PLAYLIST_CAP
-            }
-            RowsKind::Pending => 1,
+        match self.kind.search() {
+            Kind::Tracks => TRACK_CAP,
+            Kind::Albums => ALBUM_CAP,
+            Kind::Artists => ARTIST_CAP,
+            Kind::Playlists => PLAYLIST_CAP,
         }
     }
 

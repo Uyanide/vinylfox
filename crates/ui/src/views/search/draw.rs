@@ -102,12 +102,7 @@ impl Search {
     }
 
     pub fn prepare(&mut self, height: u16, keys: &Keymap) -> Vec<Hint> {
-        let Some(b) = self.sources.get_mut(self.active) else {
-            return chrome::GLOBAL_HINTS
-                .into_iter()
-                .filter_map(|a| hint(keys, a, strings::action(a)))
-                .collect();
-        };
+        let b = &mut self.sources[self.active];
         if b.sub.is_none() {
             b.layout(usize::from(height) - INPUT_HEIGHT);
         }
@@ -126,10 +121,6 @@ impl Search {
         wanted: &mut Vec<TrackRef>,
         targets: &mut Targets,
     ) {
-        if self.sources.is_empty() {
-            chrome::empty(frame, area, strings::NO_BROWSE, &[], theme, targets);
-            return;
-        }
         let input = Rect { height: INPUT_HEIGHT as u16, ..area };
         {
             targets.add(input, Target::Action(Action::Search));
@@ -143,9 +134,7 @@ impl Search {
         let b = &mut self.sources[self.active];
         if multiple {
             let label = strings::action(Action::SwitchSource);
-            let hint = if !multiple {
-                None
-            } else if self.focused {
+            let hint = if self.focused {
                 Some(fixed(config::keys::SOURCE_KEY, label))
             } else {
                 hint(keys, Action::SwitchSource, label)
@@ -293,7 +282,8 @@ impl Search {
             if g.height == 0 {
                 continue;
             }
-            let headers = g.kind.headers(b.provider.id() != LOCAL_PROVIDER);
+            let headers =
+                strings::search_columns(g.kind.search(), b.provider.id() != LOCAL_PROVIDER);
             if g.kind == RowsKind::Catalog(Kind::Tracks) {
                 table::header(frame, area, y, columns, theme);
             } else {

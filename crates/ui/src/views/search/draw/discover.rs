@@ -111,9 +111,12 @@ impl Context<'_> {
         targets.add(area, mouse::Target::Pane(pane));
         let body = Rect { y: area.y + 2, height: area.height - 2, ..area };
         let at = g.list.selected();
-        let header = !left && matches!(g.kind, RowsKind::Catalog(_));
+        let header = match g.kind {
+            RowsKind::Catalog(kind) if !left => Some(kind),
+            _ => None,
+        };
         let capacity = usize::from(body.height)
-            - usize::from(header)
+            - usize::from(header.is_some())
             - usize::from(!matches!(g.status, Status::Ready));
         let mut hints = Vec::new();
         if !left && len > 0 {
@@ -179,20 +182,19 @@ impl Context<'_> {
             body.height -= 1;
             self.page_status(frame, body.bottom(), g, pane, self.focused, targets);
         }
-        let show_detail = matches!(&g.rows, Items::Named(items) if header && items.iter().any(|i| !i.detail.is_empty()));
-        let count = matches!(g.kind, RowsKind::Catalog(Kind::Playlists));
-        if header {
+        let show_detail = matches!(&g.rows, Items::Named(items) if header.is_some() && items.iter().any(|i| !i.detail.is_empty()));
+        if let Some(kind) = header {
             if matches!(g.rows, Items::Tracks(_)) {
                 self.area = pane_table(area);
                 table::header(frame, self.area, body.y, self.columns, theme);
             } else {
-                let headers = g.kind.headers(true);
+                let headers = strings::search_columns(kind, true);
                 self.named(
                     frame,
                     body.y,
                     headers[0],
                     show_detail.then(|| headers[1]),
-                    count.then(|| headers[2]),
+                    (kind == Kind::Playlists).then(|| headers[2]),
                     table::Band::Header,
                 );
             }
