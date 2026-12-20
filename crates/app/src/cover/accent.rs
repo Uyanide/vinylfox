@@ -13,8 +13,8 @@ const HUE_BINS: usize = 24;
 const MIN_ALPHA: u8 = 128;
 const MIN_CHROMA: f64 = 0.04;
 const LIGHTNESS: std::ops::RangeInclusive<f64> = 0.2..=0.92;
-// A patch at chroma 0.1 needs 5% of the thumbnail to carry a gray cover.
-const MIN_MEAN_WEIGHT: f64 = 0.0005;
+// A patch at chroma 0.1 needs 0.5% of the thumbnail to carry a gray cover.
+const MIN_MEAN_WEIGHT: f64 = 0.00005;
 const ACCENT_CHROMA: (f64, f64) = (0.10, 0.18);
 const ACCENT_CONTRAST: f64 = 4.5;
 const SEARCH_STEPS: usize = 12;
@@ -117,6 +117,18 @@ mod tests {
         assert!(dominant(&DynamicImage::ImageRgba8(pixels.clone())).is_none());
         pixels.put_pixel(0, 0, Rgba([255, 0, 0, 255]));
         assert!(dominant(&DynamicImage::ImageRgba8(pixels)).is_none());
+    }
+
+    #[test]
+    fn small_muted_patch_carries_a_gray_cover() {
+        let pixels = RgbaImage::from_fn(EDGE, EDGE, |x, y| {
+            if x < EDGE / 8 && y < EDGE / 8 {
+                Rgba([110, 140, 175, 255])
+            } else {
+                Rgba([128, 128, 128, 255])
+            }
+        });
+        assert!(dominant(&DynamicImage::ImageRgba8(pixels)).is_some());
     }
 
     #[test]
