@@ -25,6 +25,7 @@ impl Credentials for Memory {
     }
 }
 
+// Socket readiness follows real time; a paused clock can expire HTTP deadlines before I/O runs.
 struct Server(TcpListener);
 impl Server {
     async fn start() -> (Ncm, Self) {
@@ -127,7 +128,7 @@ async fn full_playlist_is_batched_without_a_cap() {
     live::verify_batches(&api, &(1..=1001).collect::<Vec<_>>(), &tracks);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn refusal_renews_identity_before_one_retry() {
     let (api, server) = Server::start().await;
     let file = Memory::default();
@@ -158,7 +159,7 @@ async fn refusal_renews_identity_before_one_retry() {
     );
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn refusals_stop_and_actions_never_retry() {
     let (api, server) = Server::start().await;
     for operation in [Operation::Read, Operation::Action, Operation::LoginPoll] {
@@ -296,7 +297,7 @@ async fn diagnostics_include_safe_context_only() {
 const PROFILE: &str = r#"{"code":200,"profile":{"userId":42,"nickname":"Listener"}}"#;
 const KEY: &str = r#"{"code":200,"unikey":"synthetic"}"#;
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn scan_verifies_profile_before_publishing_session() {
     use provider::{Account, Auth, AuthAction, Prompt};
     let (api, server) = Server::start().await;
@@ -365,7 +366,7 @@ async fn paste_supersedes_pending_profile_and_cancel_discards_it() {
     assert_eq!(api.epoch(), 1);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn failed_login_never_installs_a_cookie() {
     use provider::{Account, Auth, AuthAction::*, Prompt};
     let (api, server) = Server::start().await;

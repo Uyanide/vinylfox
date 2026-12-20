@@ -36,4 +36,4 @@ url.workspace = true
 image.workspace = true
 tempfile.workspace = true
 tracing-subscriber.workspace = true
-tokio = { workspace = true, features = ["net", "io-util", "test-util"] }
+tokio = { workspace = true, features = ["net", "io-util"] }
