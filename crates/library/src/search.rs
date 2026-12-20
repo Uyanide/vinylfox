@@ -1,6 +1,6 @@
 //! In-memory search over track titles, artists and albums.
 //!
-//! Matching is [`text::contains`]: folded text, pinyin included.
+//! Matching is [`text::contains`]: folded text, pinyin and romaji included.
 
 use super::filter::Value;
 use text::MAX_TERM;
@@ -215,6 +215,30 @@ mod tests {
             ("か", "が", false),
             ("中", "终", false),
             ("x", "晴天", false),
+            ("shiro", "しろ", true),
+            ("siro", "シロ", true),
+            ("sh", "しろ", true),
+            ("kmn", "きみの", false),
+            ("a", "か", false),
+            ("tokyo", "とうきょう", true),
+            ("toukyou", "とうきょう", true),
+            ("toukyou", "トーキョー", true),
+            ("osaka", "おおさか", true),
+            ("ramen", "ラーメン", true),
+            ("ra-men", "ラーメン", true),
+            ("koohii", "コーヒー", true),
+            ("matcha", "まっちゃ", true),
+            ("maccha", "マッチャ", true),
+            ("mattya", "まっちゃ", true),
+            ("makcha", "まっちゃ", false),
+            ("shimbun", "しんぶん", true),
+            ("onna", "おんな", true),
+            ("konnichiwa", "こんにちは", true),
+            ("fantaji", "ファンタジー", true),
+            ("vaiorin", "ヴァイオリン", true),
+            ("junno", "君の名は", true),
+            ("か", "カ", true),
+            ("とき", "とうき", false),
         ];
         for (query, title, expected) in cases {
             let found = !index(&[title]).search(query).tracks.is_empty();
@@ -240,6 +264,9 @@ mod tests {
         assert_eq!(hits.artists[0].id, 10);
         assert_eq!(hits.tracks, [1, 2]);
         assert_eq!(index.search("zjl yhm").albums[0].id, 20);
+        index.track(5, "ラーメンの歌", &[], None);
+        index.track(6, "ラーメン", &[], None);
+        assert_eq!(index.search("ramen").tracks, [6, 5], "exact, prefix in romaji");
         assert_eq!(index.search(" ~ ").tracks, [] as [i64; 0], "nothing left to match");
     }
 
@@ -263,27 +290,31 @@ mod tests {
         const TITLES: usize = 50_000;
         const BUILD_LIMIT: Duration = Duration::from_millis(100);
         const QUERY_LIMIT: Duration = Duration::from_millis(16);
-        // Deterministic 10-character titles from the common Han block.
+        // Deterministic 10-character titles from the common Han block, then from kana.
         let mut seed: u32 = 1;
-        let mut next = || {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            char::from_u32(0x4e00 + (seed >> 8) % 0x51a6).unwrap()
-        };
-        let titles: Vec<String> = (0..TITLES).map(|_| (0..10).map(|_| next()).collect()).collect();
-        let started = Instant::now();
-        let mut index = SearchIndex::default();
-        for (id, title) in (0..).zip(titles) {
-            index.track(id, &title, &[], None);
-        }
-        let built = started.elapsed();
-        println!("build: {built:?}");
-        assert!(built <= BUILD_LIMIT, "build took {built:?}");
-        for query in ["z", "zhong", "zhongguo", "zg", "zhgr", "中国", "xyz", "a b c"] {
+        for (first, count) in [(0x4e00, 0x51a6), (0x3041, 0xbc)] {
+            let mut next = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                char::from_u32(first + (seed >> 8) % count).unwrap()
+            };
+            let titles: Vec<String> =
+                (0..TITLES).map(|_| (0..10).map(|_| next()).collect()).collect();
             let started = Instant::now();
-            let hits = index.search(query).tracks.len();
-            let took = started.elapsed();
-            println!("{query}: {hits} hits in {took:?}");
-            assert!(took <= QUERY_LIMIT, "{query} took {took:?}");
+            let mut index = SearchIndex::default();
+            for (id, title) in (0..).zip(titles) {
+                index.track(id, &title, &[], None);
+            }
+            let built = started.elapsed();
+            println!("build from {first:x}: {built:?}");
+            assert!(built <= BUILD_LIMIT, "build took {built:?}");
+            for query in ["z", "zhong", "zhongguo", "zg", "zhgr", "中国", "xyz", "a b c", "shiro"]
+            {
+                let started = Instant::now();
+                let hits = index.search(query).tracks.len();
+                let took = started.elapsed();
+                println!("{query}: {hits} hits in {took:?}");
+                assert!(took <= QUERY_LIMIT, "{query} took {took:?}");
+            }
         }
     }
 }

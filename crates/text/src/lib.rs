@@ -5,6 +5,10 @@
 //!
 //! A Han character also matches any non-empty prefix of any of its readings, which covers
 //! full pinyin, initials, mixes and polyphones.
+//!
+//! Kana also match their romaji, and hiragana and katakana match each other.
+
+mod kana;
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -84,16 +88,24 @@ pub fn matches(text: &[char], term: &[char], anchored: bool, to_end: bool) -> bo
     let len = term.len();
     let done = 1u128 << len;
     let mut reached = 1u128;
-    for &c in text {
+    // Positions past the next character, reached by two kana read as one syllable.
+    let mut ahead = 0u128;
+    for (at, &c) in text.iter().enumerate() {
         if !anchored {
             reached |= 1;
         }
         if reached & done != 0 && !to_end {
             return true;
         }
-        let mut next = 0u128;
+        let mut next = std::mem::take(&mut ahead);
         let mut readings = None;
         let mut pending = reached & (done - 1);
+        if kana::is_kana(c) {
+            let (one, two) = kana::advance(text, at, term, reached);
+            next |= one;
+            ahead = two;
+            pending = 0;
+        }
         while pending != 0 {
             let j = pending.trailing_zeros() as usize;
             pending &= pending - 1;
@@ -117,7 +129,7 @@ pub fn matches(text: &[char], term: &[char], anchored: bool, to_end: bool) -> bo
             }
         }
         reached = next;
-        if anchored && reached == 0 {
+        if anchored && reached | ahead == 0 {
             return false;
         }
     }
