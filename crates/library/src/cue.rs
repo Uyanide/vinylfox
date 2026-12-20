@@ -11,7 +11,6 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::meta::{TrackMeta, parse_number};
 use super::scan::{FoundFile, SheetFile};
-use store::path::path_blob;
 
 /// CD frames per second, the unit of CUE timestamps.
 const FRAMES_PER_SECOND: u64 = 75;
@@ -277,7 +276,7 @@ pub fn claim(sheets: &[SheetFile], files: &[(Vec<u8>, FoundFile)]) -> HashMap<us
 /// The walked audio files by the names a sheet may give them.
 #[derive(Default)]
 struct Names<'a> {
-    exact: HashMap<&'a [u8], usize>,
+    exact: HashMap<&'a Path, usize>,
     /// By path in NFC.
     composed: HashMap<PathBuf, Vec<usize>>,
     by_stem: HashMap<(PathBuf, String), Vec<usize>>,
@@ -286,8 +285,8 @@ struct Names<'a> {
 impl<'a> Names<'a> {
     fn new(files: &'a [(Vec<u8>, FoundFile)]) -> Self {
         let mut names = Self::default();
-        for (index, (key, file)) in files.iter().enumerate() {
-            names.exact.insert(key, index);
+        for (index, (_, file)) in files.iter().enumerate() {
+            names.exact.insert(&file.path, index);
             let path = composed(&file.path);
             if let Some(key) = stem_key(&path) {
                 names.by_stem.entry(key).or_default().push(index);
@@ -308,7 +307,7 @@ impl<'a> Names<'a> {
         // Names such as "" or "." point at a directory, whose stem would match a sibling file.
         Path::new(&name).file_name()?;
         let path: PathBuf = sheet.parent()?.join(name).components().collect();
-        if let Some(&index) = path_blob(&path).ok().and_then(|key| self.exact.get(key.as_slice())) {
+        if let Some(&index) = self.exact.get(path.as_path()) {
             return Some(index);
         }
         let path = composed(&path);
@@ -422,7 +421,7 @@ mod tests {
     fn found(paths: &[&str]) -> Vec<(Vec<u8>, FoundFile)> {
         let file = |path: &&str| {
             let path = PathBuf::from(path);
-            let key = path_blob(&path).unwrap();
+            let key = store::path::path_blob(&path).unwrap();
             let (mtime, class) = (std::time::UNIX_EPOCH, crate::scan::FileClass::Decodable);
             (key, FoundFile { root: 0, path, size: 0, mtime, class })
         };
@@ -454,6 +453,13 @@ mod tests {
         let both = [decomposed.as_str(), composed.as_str()];
         assert_eq!(resolve(&both, &name(nfc, "flac")), Some(1), "the exact spelling wins");
         assert_eq!(resolve(&both, &name(nfd, "flac")), Some(0), "the exact spelling wins");
+        assert_eq!(resolve(&both, &name(nfc, "flac").replace('/', "\\")), Some(1));
+        let alternate = format!("/music/{nfc}//{nfc}.flac");
+        assert_eq!(
+            resolve(&[&decomposed, &alternate], &name(nfc, "flac")),
+            Some(1),
+            "equivalent separators preserve the exact match"
+        );
     }
 
     #[test]

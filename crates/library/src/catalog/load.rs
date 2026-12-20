@@ -191,5 +191,7 @@ fn folder_name(dir: &Path) -> String {
 fn roots_of_one_name_are_told_apart() {
     let roots: Vec<PathBuf> =
         ["/mnt/a/Music", "/mnt/b/Music", "/data/Other"].map(PathBuf::from).into();
-    assert_eq!(root_labels(&roots), ["a/Music", "b/Music", "Other"]);
+    let expected = [Path::new("a").join("Music"), Path::new("b").join("Music"), "Other".into()]
+        .map(|path| path.display().to_string());
+    assert_eq!(root_labels(&roots), expected);
 }

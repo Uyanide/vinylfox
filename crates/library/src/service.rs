@@ -76,8 +76,13 @@ impl Library {
         let watcher_tx = tx.clone();
         let library = Self { tx, stop: stop.clone() };
         Ok((library, move |store| {
+            let watch = || {
+                new_watcher(watcher_tx.clone())
+                    .inspect_err(|err| tracing::warn!("library changes are not watched: {err}"))
+                    .ok()
+            };
             LibraryThread { store, db, events: Box::new(events), roots, separators, stop, deleted }
-                .run(&rx, watcher_tx)
+                .run(&rx, watch)
         }))
     }
 
@@ -108,13 +113,8 @@ struct LibraryThread {
 }
 
 impl LibraryThread {
-    fn run(mut self, rx: &Receiver<Request>, watcher_tx: Sender<Request>) {
+    fn run(mut self, rx: &Receiver<Request>, watch: impl Fn() -> Option<RecommendedWatcher>) {
         // Changes during a sync queue up and trigger the next one, so watch before syncing.
-        let watch = || {
-            new_watcher(watcher_tx.clone())
-                .inspect_err(|err| tracing::warn!("library changes are not watched: {err}"))
-                .ok()
-        };
         let mut watcher = watch();
         let mut pending: Option<Settings> = None;
         let mut first = true;
@@ -434,6 +434,14 @@ mod tests {
         assert!(rx.try_recv().is_err(), "one sync covers every queued request");
         tx.send(Request::Deleted).unwrap();
         assert_eq!(wait(&rx, &mut None), Some(Due::Index));
+        let mut pending = None;
+        tx.send(Request::Configure(config(Path::new("music")))).unwrap();
+        assert_eq!(wait(&rx, &mut pending), Some(Due::Configure));
+        assert_eq!(pending.take().unwrap().roots, [PathBuf::from("music")]);
+        tx.send(Request::Changed).unwrap();
+        tx.send(Request::Configure(config(Path::new("music")))).unwrap();
+        assert_eq!(wait(&rx, &mut pending), Some(Due::Sync { manual: false }));
+        assert_eq!(pending.take().unwrap().roots, [PathBuf::from("music")]);
         tx.send(Request::Rescan).unwrap();
         tx.send(Request::Stop).unwrap();
         assert_eq!(wait(&rx, &mut None), None);
@@ -488,7 +496,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = scenario_root(dir.path());
         let store = open_store(dir.path());
-        let (library, thread, events) = spawn(&store, dir.path(), &root);
+        let (tx, rx) = mpsc::channel();
+        let (events_tx, events) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let library = Library { tx, stop: stop.clone() };
+        let worker = LibraryThread {
+            store: store.handle(),
+            db: dir.path().join("store.db"),
+            events: Box::new(move |event| events_tx.send(event).is_ok()),
+            roots: vec![root.clone()],
+            separators: separators(),
+            stop,
+            deleted: Arc::default(),
+        };
+        // A watcher event may coalesce with Configure and legitimately request a scan.
+        // Isolate configuration here; the watcher tests exercise filesystem events.
+        let thread = std::thread::spawn(move || worker.run(&rx, || None));
         let next = || events.recv_timeout(STARTUP).unwrap();
         while !matches!(next(), LibraryEvent::Synced(_)) {}
         let mut settings = config(&root);
@@ -496,7 +519,8 @@ mod tests {
         library.configure(&settings);
         assert!(matches!(next(), LibraryEvent::Changed { .. }));
         let regrouped = SyncReport { manual: true, roots: 1, regrouped: true, outcome: Ok(None) };
-        assert!(matches!(next(), LibraryEvent::Synced(report) if report == regrouped));
+        let LibraryEvent::Synced(report) = next() else { panic!("expected sync report") };
+        assert_eq!(report, regrouped);
         settings.roots.clear();
         library.configure(&settings);
         let LibraryEvent::Changed { index, .. } = next() else { panic!("expected empty index") };
