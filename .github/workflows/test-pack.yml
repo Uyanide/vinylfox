@@ -56,6 +56,12 @@ jobs:
       - name: Build player and app
         run: cargo build --release --locked --workspace --bins --example play
 
+      - name: Collect third-party notices
+        shell: bash
+        run: |
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/notices \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
+
       - uses: actions/download-artifact@v8
         with:
           name: audio
@@ -69,6 +75,7 @@ jobs:
           app=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[].targets[] | select(.kind == ["bin"]) | .name')
           cp "target/release/examples/play$exe" "target/release/$app$exe" pack/
+          cp LICENSE target/THIRD-PARTY-NOTICES.txt pack/
           cp crates/engine/tests/MANUAL.md pack/MANUAL.md
           cp crates/engine/tests/PACK.md pack/README.md
           mkdir pack/app

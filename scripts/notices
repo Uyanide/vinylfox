@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Write target/THIRD-PARTY-NOTICES.txt for the release binary from the workspace root."""
+
+import argparse
+import html
+import json
+import re
+import subprocess
+from pathlib import Path
+
+# These archives omit their upstream MIT terms. Each copy comes from the
+# repository revision in .cargo_vcs_info.json (objc2 links to the MIT terms).
+SUPPLEMENTS = {
+    "base64-simd 0.8.0": "simd.txt",
+    "vsimd 0.8.0": "simd.txt",
+    "cookie-factory 0.3.3": "cookie-factory.txt",
+    "block2 0.6.2": "objc2.txt",
+    "objc2 0.6.5": "objc2.txt",
+    "objc2-encode 4.1.0": "objc2.txt",
+    "objc2-foundation 0.3.2": "objc2.txt",
+}
+NOTICE = re.compile(
+    r"(?:(?:un)?licen[cs]e|copying|copyright|notice|third[._-]party)(?:[._-]|$)",
+    re.IGNORECASE,
+)
+
+
+def output(*args):
+    return subprocess.check_output(args, encoding="utf-8").strip()
+
+
+def packages(target):
+    # Metadata includes optional features of dev dependencies. Use the normal
+    # dependency tree for selection and metadata for the exact source directories.
+    tree = output(
+        "cargo",
+        "tree",
+        "--locked",
+        "--color",
+        "never",
+        "--workspace",
+        "--target",
+        target,
+        "--edges",
+        "normal,no-proc-macro",
+        "--prefix",
+        "none",
+    )
+    metadata = json.loads(
+        output(
+            "cargo",
+            "metadata",
+            "--locked",
+            "--format-version",
+            "1",
+            "--filter-platform",
+            target,
+        )
+    )
+    by_name = {}
+    for package in metadata["packages"]:
+        key = (package["name"], "v" + package["version"])
+        if key in by_name:
+            raise SystemExit(f"Ambiguous package source: {key}")
+        by_name[key] = package
+    for key in sorted({tuple(line.split()[:2]) for line in tree.splitlines() if line}):
+        package = by_name[key]
+        if package["id"] not in metadata["workspace_members"]:
+            yield package
+
+
+def read(path):
+    text = path.read_text(encoding="utf-8").strip()
+    if not text:
+        raise SystemExit(f"Empty notice: {path}")
+    return text
+
+
+def notices(root, label, terms):
+    # Nested copies cover bundled code and data, including ring's third_party
+    # licenses and regex-syntax's Unicode tables. objc2 has a module copying.rs.
+    files = sorted(
+        path
+        for path in root.rglob("*")
+        if NOTICE.match(path.name) and path.suffix != ".rs" and path.is_file()
+    )
+    if not any(
+        path.parent == root and path.name.lower().startswith(("licen", "copying"))
+        for path in files
+    ):
+        if label in SUPPLEMENTS and terms == "MIT":
+            files.append(Path(__file__).parent / "licenses" / SUPPLEMENTS[label])
+        elif terms in ("MIT OR Apache-2.0", "Zlib OR Apache-2.0 OR MIT"):
+            files.append(Path("LICENSE"))
+        else:
+            raise SystemExit(f"Missing license text for {label} ({terms})")
+    return [read(path) for path in files]
+
+
+def bundled(name, root):
+    if name == "opusic-sys":
+        version = read(root / "opus/package_version").split('"')[1]
+        yield (
+            f"libopus {version} (BSD-3-Clause, https://opus-codec.org/)",
+            root / "opus/COPYING",
+        )
+    if name == "libsqlite3-sys":
+        header = read(root / "sqlite3/sqlite3.h")
+        version = re.search(r'#define SQLITE_VERSION\s+"([^"]+)"', header)[1]
+        yield (
+            f"SQLite {version} (public domain, https://sqlite.org/copyright.html)",
+            None,
+        )
+    if name == "pinyin":
+        version = (
+            read(root / "pinyin-data/pinyin.txt")
+            .splitlines()[0]
+            .removeprefix("# version: ")
+        )
+        yield (
+            f"pinyin-data {version} (MIT, https://github.com/mozillazg/pinyin-data/tree/v{version})",
+            root / "LICENSE",
+        )
+
+
+def rust_notices():
+    docs = Path(output("rustc", "--print", "sysroot")) / "share/doc/rust"
+    # rustc ships the library's own inventory, including dependencies outside Cargo.lock.
+    page = read(docs / "COPYRIGHT-library.html")
+    text = html.unescape(re.sub(r"<[^>]+>", "", page))
+    return re.sub(r"\n[ \t\n]+\n", "\n\n", text).strip()
+
+
+def generate(target, source):
+    sections = [
+        f"Third-party software for {target}",
+        (
+            "Source code for each MPL-2.0 component, including any local changes, is\n"
+            "available under MPL-2.0 at the URL listed with that component.\n"
+            "Numbers refer to the license texts and notices below. Where the only\n"
+            "text supplied for a choice of licenses is Apache-2.0, we use that license."
+        ),
+    ]
+    texts = {}
+
+    def add(label, contents):
+        refs = [texts.setdefault(text, len(texts) + 1) for text in contents]
+        numbers = ", ".join(map(str, sorted(set(refs))))
+        sections.append(f"{label} [{numbers}]" if numbers else label)
+
+    add(
+        "OpenCC TSCharacters.txt (Apache-2.0, https://github.com/BYVoid/OpenCC/tree/ver.1.2.0)",
+        [read(Path("LICENSE"))],
+    )
+    for package in packages(target):
+        name, version = package["name"], package["version"]
+        label = f"{name} {version}"
+        terms = package["license"]
+        if not terms:
+            raise SystemExit(f"Review license for {label}")
+        root = Path(package["manifest_path"]).parent
+        if package["source"] is None:
+            url = f"{source}/{root.relative_to(Path.cwd()).as_posix()}"
+        elif (
+            package["source"] == "registry+https://github.com/rust-lang/crates.io-index"
+        ):
+            url = f"https://crates.io/api/v1/crates/{name}/{version}/download"
+        else:
+            raise SystemExit(f"Review source and license for {label}")
+        add(f"{label} ({terms})\n{url}", notices(root, label, terms))
+        for component, path in bundled(name, root):
+            add(component, [read(path)] if path else [])
+
+    sections.extend(f"--- [{number}] ---\n\n{text}" for text, number in texts.items())
+    sections.extend([output("rustc", "--version"), rust_notices()])
+    return "\n\n".join(sections) + "\n"
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", help="URL of this commit's source tree")
+    parser.add_argument("--target", default=output("rustc", "--print", "host-tuple"))
+    args = parser.parse_args()
+    destination = Path("target/THIRD-PARTY-NOTICES.txt")
+    destination.parent.mkdir(exist_ok=True)
+    destination.write_text(generate(args.target, args.source), encoding="utf-8")

@@ -95,6 +95,12 @@ jobs:
       - name: Build (release)
         run: cargo build --workspace --release --locked
 
+      - name: Collect third-party notices
+        shell: bash
+        run: |
+          ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/notices \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
+
       - name: Package release binary
         if: inputs.release-app
         shell: bash
@@ -113,11 +119,12 @@ jobs:
           target=$(rustc --print host-tuple)
           archive="$APP-$GITHUB_REF_NAME-$target"
           mkdir dist
+          cp target/THIRD-PARTY-NOTICES.txt .
           if [[ $RUNNER_OS == Windows ]]; then
             cp "$binary" .
-            7z a "dist/$archive.zip" "$APP$exe" LICENSE
+            7z a "dist/$archive.zip" "$APP$exe" LICENSE THIRD-PARTY-NOTICES.txt
           else
-            tar -czf "dist/$archive.tar.gz" LICENSE -C target/release "$APP"
+            tar -czf "dist/$archive.tar.gz" LICENSE THIRD-PARTY-NOTICES.txt -C target/release "$APP"
           fi
 
       - uses: actions/upload-artifact@v7
