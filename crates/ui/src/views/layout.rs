@@ -97,6 +97,7 @@ pub const SINGLE_SOURCE_TABLE: [Column; 5] =
 /// the pane title and with lists that have no playback marks.
 pub fn pane_table(area: Rect) -> Rect {
     const { assert!(GUTTER <= CONTENT_INSET) }
+    debug_assert!(area.x >= GUTTER);
     Rect { x: area.x - GUTTER, width: area.width + GUTTER, ..area }
 }
 

@@ -200,7 +200,7 @@ impl Context<'_> {
                     headers[0],
                     show_detail.then(|| headers[1]),
                     count.then(|| headers[2]),
-                    theme.table_header(),
+                    table::Band::Header,
                 );
             }
             body.y += 1;
@@ -213,13 +213,18 @@ impl Context<'_> {
                 Items::Tracks(tracks) => self.track(frame, y, &tracks[i], selected),
                 Items::Named(items) => {
                     let item = &items[i];
-                    let style = if selected {
-                        theme.selected()
-                    } else if left && i == at {
-                        theme.heading()
-                    } else {
-                        theme.text()
-                    };
+                    if left {
+                        chrome::directory_row(
+                            frame,
+                            Rect { y, height: 1, ..area },
+                            &item.name,
+                            item.count,
+                            at == i,
+                            self.focused,
+                            theme,
+                        );
+                        continue;
+                    }
                     let number = item.count.map(|n| n.to_string());
                     self.named(
                         frame,
@@ -227,7 +232,7 @@ impl Context<'_> {
                         &item.name,
                         show_detail.then_some(item.detail.as_str()),
                         number.as_deref(),
-                        style,
+                        table::Band::Item { selected },
                     );
                 }
             }
@@ -241,16 +246,17 @@ impl Context<'_> {
         name: &str,
         detail: Option<&str>,
         count: Option<&str>,
-        style: ratatui::style::Style,
+        band: table::Band,
     ) {
         let area = Rect { y, height: 1, ..self.area };
+        let (style, number, _) = band.styles(self.theme);
         frame.buffer_mut().set_style(area, style);
         let count_width = if count.is_some() {
             self.columns.iter().find(|(col, _)| *col == Column::Duration).map_or(0, |(_, w)| *w)
         } else {
             0
         };
-        let width = area.width.saturating_sub(count_width + if count.is_some() { GAP } else { 0 });
+        let width = area.width.saturating_sub(count_width + if count_width > 0 { GAP } else { 0 });
         let title_width = if detail.is_some() { width / 2 } else { width };
         frame.render_widget(
             Line::styled(text::fit(name, title_width), style),
@@ -263,9 +269,9 @@ impl Context<'_> {
                 Rect { x: area.x + title_width + GAP, width: w, ..area },
             );
         }
-        if let Some(count) = count {
+        if let Some(count) = count.filter(|_| count_width > 0) {
             frame.render_widget(
-                Line::styled(text::fit(count, count_width), style).right_aligned(),
+                Line::styled(text::fit(count, count_width), number).right_aligned(),
                 Rect { x: area.right() - count_width, width: count_width, ..area },
             );
         }

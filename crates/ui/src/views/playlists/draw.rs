@@ -201,26 +201,19 @@ impl PlaylistsPage {
                         }
                         _ => unreachable!(),
                     };
-                    let style = match (at == selected, self.focus) {
-                        (true, Pane::List) => theme.selected(),
-                        // As the filter dialog's dimension the values belong to.
-                        (true, Pane::Entries) => theme.heading(),
-                        (false, _) => theme.text(),
-                    };
-                    frame.buffer_mut().set_style(line, style);
-                    let count = count.map(|n| n.to_string()).unwrap_or_default();
-                    let count_width = u16::try_from(count.len()).unwrap_or(u16::MAX);
-                    // One cell in from the group label, and one off the right edge, so the
-                    // cursor bar reaches past the text on both sides.
+                    // Inset playlist names from their group heading.
                     let inner = Rect { x: line.x + 1, width: line.width.saturating_sub(2), ..line };
-                    let room = inner.width.saturating_sub(count_width + GAP / 2);
-                    let name = Line::from(text::fit(label, room));
-                    frame.render_widget(name, Rect { width: room, ..inner });
-                    let count_style = if at == selected { style } else { theme.detail() };
-                    let x = inner.right().saturating_sub(count_width);
-                    frame.render_widget(
-                        Line::styled(count, count_style),
-                        Rect { x, width: count_width, ..inner },
+                    if at == selected && self.focus == Pane::List {
+                        frame.buffer_mut().set_style(line, theme.selected());
+                    }
+                    chrome::directory_row(
+                        frame,
+                        inner,
+                        label,
+                        count,
+                        at == selected,
+                        self.focus == Pane::List,
+                        theme,
                     );
                 }
             }

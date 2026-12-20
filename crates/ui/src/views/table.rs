@@ -148,6 +148,16 @@ pub enum Band {
     Item { selected: bool },
 }
 
+impl Band {
+    pub fn styles(self, theme: Theme) -> (Style, Style, Style) {
+        match self {
+            Band::Header => (theme.table_header(), theme.table_header(), theme.header_divider()),
+            Band::Item { selected: true } => (theme.selected(), theme.selected(), theme.selected()),
+            Band::Item { selected: false } => (theme.text(), theme.detail(), theme.divider()),
+        }
+    }
+}
+
 /// The middle cell absorbs the album slot and its divider when the slot is visible.
 pub fn group(
     frame: &mut Frame,
@@ -171,11 +181,7 @@ pub fn group(
             _ => {}
         }
     }
-    let (style, number, divider) = match band {
-        Band::Header => (theme.table_header(), theme.table_header(), theme.header_divider()),
-        Band::Item { selected: true } => (theme.selected(), theme.selected(), theme.selected()),
-        Band::Item { selected: false } => (theme.text(), theme.detail(), theme.divider()),
-    };
+    let (style, number, divider) = band.styles(theme);
     let width = widths[..values.len()].iter().sum::<u16>() + DIVIDER * (values.len() as u16 - 1);
     frame.buffer_mut().set_style(Rect::new(area.x + GUTTER, y, width, 1), style);
     let cells = values.iter().zip(widths).enumerate().map(|(i, (value, width))| Cell {

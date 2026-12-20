@@ -237,6 +237,35 @@ pub fn split(frame: &mut Frame, content: Rect, y: u16, theme: Theme) -> Rect {
     row
 }
 
+pub fn directory_row(
+    frame: &mut Frame,
+    line: Rect,
+    label: &str,
+    count: Option<usize>,
+    selected: bool,
+    focused: bool,
+    theme: Theme,
+) {
+    let style = match (selected, focused) {
+        (true, true) => theme.selected(),
+        (true, false) => theme.heading(),
+        (false, _) => theme.text(),
+    };
+    frame.buffer_mut().set_style(line, style);
+    let mut room = line.width;
+    if let Some(count) = count {
+        let count = count.to_string();
+        let width = (count.len() as u16).min(room);
+        room = room.saturating_sub(width + GAP / 2);
+        let number = if selected { style } else { theme.detail() };
+        frame.render_widget(
+            Line::styled(count, number),
+            Rect { x: line.right() - width, width, ..line },
+        );
+    }
+    frame.render_widget(Line::from(text::fit(label, room)), Rect { width: room, ..line });
+}
+
 /// At narrow widths the focused pane takes the entire page.
 pub fn panes(
     frame: &mut Frame,
