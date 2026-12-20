@@ -126,6 +126,7 @@ table! {
         add_to_playlist: SearchAddTo ["A"],
     }
     discover: Discover, DiscoverOverrides {
+        refresh: DiscoverRefresh ["u"],
         switch_pane: DiscoverSwitch ["tab"],
         switch_source: DiscoverSource [SOURCE_KEY],
         add_next: DiscoverNext ["a"],

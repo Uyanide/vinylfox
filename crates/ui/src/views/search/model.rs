@@ -81,6 +81,7 @@ pub(super) struct Item {
     pub(super) target: Target,
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) enum Target {
     Filter(i64, Value),
     Playlist(PlaylistId),

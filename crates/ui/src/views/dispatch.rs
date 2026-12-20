@@ -248,6 +248,7 @@ impl Ui {
             }
             // The pages take their own keys before they get here.
             Action::Search
+            | Action::DiscoverRefresh
             | Action::DiscoverSource
             | Action::DiscoverSwitch
             | Action::DiscoverNext

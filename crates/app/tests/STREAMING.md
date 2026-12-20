@@ -66,6 +66,11 @@ ls -ld "$trial/data/credentials" "$trial/data/credentials/"*
    listen through the insertion and return to the source. Use `tab` to
    move between panes and `esc` to return one level at a time. At 60
    columns only the focused pane should be visible.
+3. Press `u` on a category and then inside a playlist. Check that the
+   preview shows 加载中 in place of its rows, the hint stays u 刷新,
+   and the cursor follows the same item
+   after a reorder. Disconnect and retry. The old list and playing queue
+   should survive the error.
 
 ## NetEase content
 

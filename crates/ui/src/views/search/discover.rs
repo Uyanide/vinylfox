@@ -28,7 +28,8 @@ enum Focus {
 }
 
 pub(super) struct Tree {
-    pub(super) nodes: Vec<Node>,
+    pub(super) nodes: HashMap<usize, Node>,
+    next_id: usize,
     pub(super) left: usize,
     focus: Focus,
     provider: Arc<dyn Provider>,
@@ -42,17 +43,47 @@ pub(super) struct Node {
     pub(super) parent: Option<usize>,
     pub(super) group: Group,
     children: HashMap<usize, usize>,
+    refresh: Option<Box<Refresh>>,
     job: Job,
+}
+
+// Keep the visible group empty until every replacement page is ready.
+struct Refresh {
+    previous: Group,
+    fresh: Group,
 }
 
 impl Node {
     fn new(name: String, parent: Option<usize>, job: Job) -> Self {
-        let group = Group {
+        Self { name, parent, group: Self::empty(), children: HashMap::new(), job, refresh: None }
+    }
+
+    fn empty() -> Group {
+        Group {
             kind: RowsKind::Pending,
             status: Status::Pending,
             ..Group::new(SearchKind::Tracks, Items::Tracks(Vec::new()))
-        };
-        Self { name, parent, group, children: HashMap::new(), job }
+        }
+    }
+
+    fn loading(&self) -> &Group {
+        self.refresh.as_ref().map_or(&self.group, |r| &r.fresh)
+    }
+
+    fn refresh(&mut self) {
+        // A refresh supersedes a continuation but shares an in-flight first page.
+        if self.refresh.is_some()
+            || (self.group.len() == 0 && matches!(self.group.status, Status::Loading(_)))
+        {
+            return;
+        }
+        if self.group.len() == 0 && !matches!(self.group.status, Status::Ready) {
+            self.group.status = Status::Pending;
+        } else {
+            self.group.status = Status::Ready;
+            let previous = std::mem::replace(&mut self.group, Self::empty());
+            self.refresh = Some(Box::new(Refresh { previous, fresh: Self::empty() }));
+        }
     }
 
     fn item(&self) -> Option<&Item> {
@@ -74,11 +105,12 @@ impl Node {
     }
 
     fn received(&mut self, response: Response) -> Result<(), provider::Error> {
-        let g = &mut self.group;
+        let initial = self.refresh.is_none();
+        let g = self.refresh.as_mut().map_or(&mut self.group, |r| &mut r.fresh);
         g.status = Status::Ready;
         match response {
             Response::Sections(mut sections) => {
-                if sections.len() == 1 && self.parent.is_some() {
+                if initial && sections.len() == 1 && self.parent.is_some() {
                     let section = sections.pop().unwrap();
                     self.name = section.title;
                     self.job = Job::Section(section.page);
@@ -108,6 +140,12 @@ impl Node {
             }
             _ => unreachable!("browse response"),
         }
+        if let Some(Refresh { previous, fresh }) = self.refresh.as_deref_mut()
+            && fresh.more
+            && fresh.len() < previous.len()
+        {
+            fresh.status = Status::Pending;
+        }
         Ok(())
     }
 
@@ -123,7 +161,8 @@ impl Tree {
     fn new(provider: Arc<dyn Provider>) -> Self {
         let root = Node::new(provider.name().into(), None, Job::Sections(None));
         Self {
-            nodes: vec![root],
+            nodes: HashMap::from([(0, root)]),
+            next_id: 1,
             left: 0,
             focus: Focus::Directory,
             provider,
@@ -134,7 +173,7 @@ impl Tree {
     }
 
     pub(super) fn child(&self) -> Option<usize> {
-        let left = &self.nodes[self.left];
+        let left = &self.nodes[&self.left];
         left.children.get(&left.group.list.selected()).copied()
     }
 
@@ -142,11 +181,12 @@ impl Tree {
         if let Some(id) = self.child() {
             return Some(id);
         }
-        let node = self.nodes[self.left].child(self.left)?;
-        let id = self.nodes.len();
-        let left = &mut self.nodes[self.left];
+        let node = self.nodes[&self.left].child(self.left)?;
+        let id = self.next_id;
+        self.next_id += 1;
+        let left = self.nodes.get_mut(&self.left).unwrap();
         left.children.insert(left.group.list.selected(), id);
-        self.nodes.push(node);
+        self.nodes.insert(id, node);
         Some(id)
     }
 
@@ -161,7 +201,7 @@ impl Tree {
     fn back(&mut self) -> bool {
         if self.right() {
             self.focus = Focus::Directory;
-        } else if let Some(parent) = self.nodes[self.left].parent {
+        } else if let Some(parent) = self.nodes[&self.left].parent {
             self.left = parent;
         } else {
             return false;
@@ -173,7 +213,7 @@ impl Tree {
     // list on the right, the same key simply moves focus into the list.
     fn enter(&mut self) {
         let Some(id) = self.ensure_child() else { return };
-        let node = &mut self.nodes[id];
+        let node = self.nodes.get_mut(&id).unwrap();
         if node.group.len() == 0 && matches!(node.group.status, Status::Failed(_)) {
             node.group.status = Status::Pending;
         }
@@ -192,6 +232,11 @@ impl Tree {
     fn key(&mut self, action: Action, rows: &Rows) -> Done {
         let redraw = Done::Page(Outcome::Redraw);
         let ignored = Done::Page(Outcome::Ignored);
+        if action == Action::DiscoverRefresh {
+            let id = self.ensure_child().unwrap_or(self.left);
+            self.nodes.get_mut(&id).unwrap().refresh();
+            return redraw;
+        }
         if action == Action::DiscoverSwitch {
             if self.ensure_child().is_none() {
                 return ignored;
@@ -200,7 +245,7 @@ impl Tree {
             return redraw;
         }
         let id = self.focused_node();
-        let node = &mut self.nodes[id];
+        let node = self.nodes.get_mut(&id).unwrap();
         let g = &mut node.group;
         if g.list.act(action, g.len(), |_| true) {
             node.more();
@@ -241,18 +286,73 @@ impl Tree {
         redraw
     }
 
+    fn publish(&mut self, id: usize) {
+        let mut node = self.nodes.remove(&id).unwrap();
+        let Refresh { previous, mut fresh } = *node.refresh.take().unwrap();
+        let mut cursor = previous.list;
+        let selected = cursor.selected();
+        let locate = |at: usize| match (&previous.rows, &fresh.rows) {
+            (Items::Tracks(old), Items::Tracks(new)) => {
+                let track = &old.get(at)?.track;
+                new.iter().position(|row| row.track == *track)
+            }
+            (Items::Named(old), Items::Named(new)) => {
+                let target = &old.get(at)?.target;
+                new.iter().position(|row| row.target == *target)
+            }
+            _ => None,
+        };
+        cursor.select(locate(selected).unwrap_or(selected).min(fresh.len().saturating_sub(1)));
+        fresh.list = cursor;
+        let mut removed = Vec::new();
+        for (row, child) in std::mem::take(&mut node.children) {
+            if let Some(at) = locate(row)
+                && let Items::Named(items) = &fresh.rows
+                && let std::collections::hash_map::Entry::Vacant(slot) = node.children.entry(at)
+            {
+                slot.insert(child);
+                self.nodes.get_mut(&child).unwrap().name.clone_from(&items[at].name);
+            } else {
+                removed.push(child);
+            }
+        }
+        node.group = fresh;
+        self.nodes.insert(id, node);
+        if self.left == id && self.child().is_none() {
+            self.focus = Focus::Directory;
+        }
+
+        while let Some(child) = removed.pop() {
+            let detached = self.nodes.remove(&child).unwrap();
+            removed.extend(detached.children.into_values());
+            self.collections.retain(|&at| at != child);
+            if self.left == child {
+                self.left = id;
+                self.focus = Focus::Directory;
+            }
+        }
+        if self.left == id && self.nodes[&id].item().is_none() {
+            if let Some(parent) = self.nodes[&id].parent {
+                self.left = parent;
+                self.focus = Focus::Preview;
+            } else {
+                self.focus = Focus::Directory;
+            }
+        }
+    }
+
     fn send(&mut self, id: usize, out: &mut Vec<Request>) {
-        let node = &mut self.nodes[id];
-        if !matches!(node.group.status, Status::Pending) {
+        let node = self.nodes.get_mut(&id).unwrap();
+        let loading = node.refresh.as_mut().map_or(&mut node.group, |r| &mut r.fresh);
+        if !matches!(loading.status, Status::Pending) {
             return;
         }
-        let job = node
-            .group
+        let job = loading
             .next
             .as_ref()
             .map_or_else(|| node.job.clone(), |page| Job::Section(page.clone()));
         self.seq += 1;
-        node.group.status = Status::Loading(self.seq);
+        loading.status = Status::Loading(self.seq);
         out.push(Request::Remote { provider: self.provider.clone(), seq: self.seq, job });
     }
 
@@ -260,8 +360,11 @@ impl Tree {
         self.send(self.left, out);
         let delay = self.preview.take();
         let Some(id) = self.ensure_child() else { return };
-        if matches!(self.nodes[id].job, Job::BrowseTracks(_)) {
-            if !self.right() && matches!(self.nodes[id].group.status, Status::Pending) {
+        if matches!(self.nodes[&id].job, Job::BrowseTracks(_)) {
+            if !self.right()
+                && self.nodes[&id].refresh.is_none()
+                && matches!(self.nodes[&id].group.status, Status::Pending)
+            {
                 let due =
                     delay.filter(|(at, _)| *at == id).map_or(now + PREVIEW_DELAY, |(_, due)| due);
                 if now < due {
@@ -274,7 +377,11 @@ impl Tree {
             self.collections.push_back(id);
             if self.collections.len() > KEPT_COLLECTIONS {
                 let old = self.collections.pop_front().unwrap();
-                let g = &mut self.nodes[old].group;
+                let evicted = self.nodes.get_mut(&old).unwrap();
+                if let Some(refresh) = evicted.refresh.take() {
+                    evicted.group = refresh.previous;
+                }
+                let g = &mut evicted.group;
                 g.rows = Items::Tracks(Vec::new());
                 g.status = Status::Pending;
             }
@@ -319,20 +426,32 @@ impl Discover {
     pub fn received(&mut self, reply: Reply) -> Option<&'static str> {
         let Reply::Remote { provider, seq, result, .. } = reply else { return None };
         let tree = self.sources.iter_mut().find(|t| t.provider.id() == provider)?;
-        let id = tree
-            .nodes
-            .iter()
-            .position(|node| matches!(node.group.status, Status::Loading(n) if n == seq))?;
-        let node = &mut tree.nodes[id];
+        let id = tree.nodes.iter().find_map(|(&id, node)| {
+            matches!(node.loading().status, Status::Loading(n) if n == seq).then_some(id)
+        })?;
+        let node = tree.nodes.get_mut(&id).unwrap();
         if let Err(err) = result.and_then(|r| node.received(r)) {
-            node.group.status = Status::Failed(strings::content_failure(&err));
+            let failure = strings::content_failure(&err);
+            let notice = if let Some(refresh) = node.refresh.take() {
+                node.group = refresh.previous;
+                Some(failure)
+            } else {
+                node.group.status = Status::Failed(failure);
+                None
+            };
             if tree.child() == Some(id) && tree.focus == Focus::Entering {
                 tree.focus = Focus::Preview;
             }
-        } else if tree.focus == Focus::Entering && tree.child() == Some(id) {
-            tree.enter();
+            notice
+        } else {
+            if node.refresh.is_some() && matches!(node.loading().status, Status::Ready) {
+                tree.publish(id);
+            }
+            if tree.focus == Focus::Entering && tree.child() == Some(id) {
+                tree.enter();
+            }
+            None
         }
-        None
     }
 
     pub fn back(&mut self) -> bool {
@@ -359,7 +478,7 @@ impl Discover {
         };
         let id = tree.focused_node();
         if let Some(at) = at {
-            let node = &mut tree.nodes[id];
+            let node = tree.nodes.get_mut(&id).unwrap();
             if at < node.group.len() {
                 node.group.list.select(at);
                 node.more();

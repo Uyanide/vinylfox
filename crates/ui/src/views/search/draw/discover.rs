@@ -7,7 +7,7 @@ impl Discover {
     pub fn hints(&self, keys: &Keymap) -> Vec<Hint> {
         let mut hints = Vec::new();
         if let Some(tree) = self.sources.get(self.active) {
-            if tree.right() || tree.nodes[tree.left].parent.is_some() {
+            if tree.right() || tree.nodes[&tree.left].parent.is_some() {
                 hints.push(fixed(input::LEAVE_KEY, strings::BACK));
             }
             if tree.child().is_some() {
@@ -17,6 +17,8 @@ impl Discover {
                     strings::action(Action::DiscoverSwitch),
                 ));
             }
+            let refresh = Action::DiscoverRefresh;
+            hints.extend(Hint::of(keys, refresh, strings::action(refresh)));
             if self.multiple_sources() {
                 hints.extend(Hint::of(
                     keys,
@@ -60,24 +62,30 @@ impl Discover {
         if let Some(area) = left {
             ctx.area = area;
             let name = tree.path(tree.left);
-            ctx.browse(frame, &mut tree.nodes[tree.left], &name, Pane::Directory, targets);
+            ctx.browse(
+                frame,
+                tree.nodes.get_mut(&tree.left).unwrap(),
+                &name,
+                Pane::Directory,
+                targets,
+            );
         }
         if let Some(area) = right
             && let Some(id) = tree.child()
         {
             ctx.area = area;
             ctx.focused = tree.right();
-            let name = if plan.list_pane { tree.nodes[id].name.clone() } else { tree.path(id) };
-            ctx.browse(frame, &mut tree.nodes[id], &name, Pane::Preview, targets);
+            let name = if plan.list_pane { tree.nodes[&id].name.clone() } else { tree.path(id) };
+            ctx.browse(frame, tree.nodes.get_mut(&id).unwrap(), &name, Pane::Preview, targets);
         }
     }
 }
 
 impl Tree {
     fn path(&self, mut id: usize) -> String {
-        let mut path = vec![self.nodes[id].name.as_str()];
-        while let Some(parent) = self.nodes[id].parent {
-            path.push(&self.nodes[parent].name);
+        let mut path = vec![self.nodes[&id].name.as_str()];
+        while let Some(parent) = self.nodes[&id].parent {
+            path.push(&self.nodes[&parent].name);
             id = parent;
         }
         path.reverse();

@@ -2,7 +2,7 @@ use super::browser::{GROUP_ORDER, track_action};
 use super::model::{Group, Status};
 use super::*;
 use crate::action::Command;
-use crate::search::Job;
+use crate::search::{Job, Response};
 use playback::state::Source;
 use provider::{Collection, Provider, SearchItems, SearchKind as Kind, SearchPage, SearchTrack};
 use std::path::Path;
@@ -253,6 +253,26 @@ impl Fixture {
 
     fn switch_source(&mut self) -> Outcome {
         self.ui.key(KeyEvent::new(Char('t'), KeyModifiers::CONTROL), &empty(&self.config), self.now)
+    }
+
+    fn browse_request(&mut self) -> (u64, Job) {
+        let mut requests = self.ui.search_requests(self.now);
+        assert_eq!(requests.len(), 1);
+        let Request::Remote { seq, job, .. } = requests.pop().unwrap() else { panic!() };
+        (seq, job)
+    }
+
+    fn browse_reply(&mut self, seq: u64, result: Result<Response, Error>) {
+        self.ui.searched(
+            Reply::Remote {
+                provider: "mock",
+                destination: crate::search::Destination::Browse,
+                epoch: 0,
+                seq,
+                result,
+            },
+            self.now,
+        );
     }
 
     fn finish(&mut self) {
@@ -1270,6 +1290,133 @@ fn discovery_previews_only_the_selected_branch_and_restores_each_cursor() {
 }
 
 #[test]
+fn discovery_refresh_follows_ids_across_track_and_directory_changes() {
+    let mut f = Fixture::new(true);
+    f.key(Char('6'));
+    f.finish();
+    f.key(End);
+    f.key(Up);
+    f.finish();
+    f.key(Enter);
+    f.key(Enter);
+    f.finish();
+    f.key(Down);
+    assert!(f.draw(126, 24).contains("u 刷新"));
+    f.key(Char('u'));
+    let (seq, job) = f.browse_request();
+    assert!(matches!(job, Job::BrowseTracks(Collection::Playlist(id)) if id == "Top"));
+    f.key(Char('u'));
+    assert!(f.ui.search_requests(f.now).is_empty());
+    let screen = f.draw(126, 24);
+    assert!(
+        !screen.contains("Song10") && screen.contains("加载中") && screen.contains("u 刷新"),
+        "{screen}"
+    );
+    assert!(matches!(f.key(Enter), Outcome::Ignored));
+    f.browse_reply(seq, Ok(Response::Tracks(vec![track(11), track(12)])));
+    assert!(matches!(f.key(Enter), Outcome::Run(Command::PlaySearch { start: 0, .. })));
+    f.key(Esc);
+    f.key(Esc);
+    f.key(Char('u'));
+    let (seq, job) = f.browse_request();
+    assert!(matches!(job, Job::Section(page) if page == "Charts"));
+    let items = provider::Content::Playlists(
+        ["New", "Top"]
+            .into_iter()
+            .map(|id| provider::Playlist {
+                id: id.into(),
+                name: format!("{id} chart"),
+                creator: String::new(),
+                track_count: 2,
+            })
+            .collect(),
+    );
+    f.browse_reply(
+        seq,
+        Ok(Response::Section(provider::SectionPage { items, next: None, total: None })),
+    );
+    f.key(Enter);
+    assert!(f.ui.search_requests(f.now).is_empty());
+    let screen = f.draw(126, 24);
+    assert!(screen.contains("Song12") && !screen.contains("Song10"), "{screen}");
+    f.key(Enter);
+    assert!(
+        matches!(f.key(Enter), Outcome::Run(Command::PlaySearch { source: Source::RemotePlaylist { name }, .. }) if name == "Top chart")
+    );
+}
+
+#[test]
+fn discovery_refresh_drops_removed_branches_and_their_late_replies() {
+    let mut f = Fixture::new(true);
+    f.key(Char('6'));
+    f.finish();
+    f.key(End);
+    f.finish();
+    f.key(Enter);
+    f.key(Enter);
+    let (album, _) = f.browse_request();
+    f.key(Esc);
+    f.key(Esc);
+    f.key(Char('u'));
+    let (parent, _) = f.browse_request();
+    f.key(Enter);
+    f.browse_reply(
+        parent,
+        Ok(Response::Section(provider::SectionPage {
+            items: provider::Content::Albums(vec![]),
+            next: None,
+            total: Some(0),
+        })),
+    );
+    f.browse_reply(album, Ok(Response::Tracks(vec![track(40)])));
+    assert!(f.ui.search_requests(f.now).is_empty());
+    let screen = f.draw(126, 24);
+    assert!(screen.contains(strings::NO_CONTENT) && !screen.contains("Song40"), "{screen}");
+    f.key(Esc);
+    assert!(f.draw(60, 16).contains("Stations"));
+}
+
+#[test]
+fn discovery_refresh_rebuilds_loaded_pages_before_replacing_the_list() {
+    let mut f = Fixture::new(true);
+    f.key(Char('6'));
+    f.finish();
+    f.finish();
+    f.key(Enter);
+    f.finish();
+    f.finish();
+    f.key(Enter);
+    f.key(Down);
+    f.finish();
+    f.key(Down);
+    f.key(Char('u'));
+    let (seq, job) = f.browse_request();
+    assert!(matches!(job, Job::Section(page) if page == "Picks"));
+    f.browse_reply(
+        seq,
+        Ok(Response::Section(provider::SectionPage {
+            items: provider::Content::Tracks(vec![track(9)]),
+            next: Some("fresh".into()),
+            total: Some(2),
+        })),
+    );
+    let (seq, job) = f.browse_request();
+    assert!(matches!(job, Job::Section(page) if page == "fresh"));
+    let screen = f.draw(126, 24);
+    assert!(
+        screen.contains("加载中") && !screen.contains("Song8") && !screen.contains("Song9"),
+        "{screen}"
+    );
+    f.browse_reply(seq, Err(Error::Transient("offline".into())));
+    let screen = f.draw(126, 24);
+    assert!(
+        screen.contains("Song8") && !screen.contains("Song9") && screen.contains("服务暂时不可用"),
+        "{screen}"
+    );
+    assert!(matches!(f.key(Enter), Outcome::Run(Command::PlaySearch { start: 1, .. })));
+}
+
+#[test]
 fn leaving_a_loading_directory_cancels_the_pending_navigation() {
     let mut f = Fixture::new(true);
     f.key(Char('6'));
@@ -1311,19 +1458,10 @@ fn discovery_retries_a_single_section_without_guessing_its_columns() {
     f.finish();
     f.key(Enter);
     f.finish();
-    let requests = f.ui.search_requests(f.now);
-    let [Request::Remote { seq, job: Job::Section(_), .. }] = requests.as_slice() else { panic!() };
+    let (seq, job) = f.browse_request();
+    assert!(matches!(job, Job::Section(_)));
     assert!(!f.draw(100, 20).contains("艺术家"));
-    f.ui.searched(
-        Reply::Remote {
-            provider: "mock",
-            destination: crate::search::Destination::Browse,
-            epoch: 0,
-            seq: *seq,
-            result: Err(Error::SignInRequired),
-        },
-        f.now,
-    );
+    f.browse_reply(seq, Err(Error::SignInRequired));
     let screen = f.draw(100, 20);
     assert!(
         screen.contains(strings::SIGN_IN_REQUIRED)

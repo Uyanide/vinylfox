@@ -15,6 +15,7 @@ pub fn action(action: Action) -> &'static str {
         Action::PagePlaylists => "歌单页",
         Action::PageDiscover => "发现页",
         Action::LeaveStation => "离开电台",
+        Action::DiscoverRefresh => "刷新",
         Action::RefreshLibrary => "刷新收藏",
         Action::PageLocal => "本地页",
         Action::Quit => QUIT,
