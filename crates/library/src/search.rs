@@ -272,9 +272,16 @@ mod tests {
 
     #[test]
     fn polyphone_runs_do_not_backtrack() {
-        // Readings with equal plain forms must not branch per character: 20 of them took ~55 ms.
-        let title = "子".repeat(60);
-        let hits = index(&[title.as_str()]).search(&format!("{}x", "zi".repeat(59)));
+        const STALL: std::time::Duration = std::time::Duration::from_secs(5);
+        // Branching per reading can take longer than the entire test run. A scoped
+        // thread would still wait for the search on timeout.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let title = "子".repeat(60);
+            let hits = index(&[title.as_str()]).search(&format!("{}x", "zi".repeat(59)));
+            let _ = tx.send(hits);
+        });
+        let hits = rx.recv_timeout(STALL).expect("polyphone search did not finish");
         assert!(hits.tracks.is_empty());
         let long = "a".repeat(300);
         assert_eq!(index(&[long.as_str()]).search(&long).tracks, [1], "long terms are cut");
