@@ -59,7 +59,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           # A tag can move while the runners are building.
-          commit=$(gh api "repos/$GH_REPO/commits/tags/$GITHUB_REF_NAME" --jq .sha)
+          commit=$(gh api "repos/$GH_REPO/commits/refs/tags/$GITHUB_REF_NAME" --jq .sha)
           if [[ $commit != "$GITHUB_SHA" ]]; then
             echo "Tag $GITHUB_REF_NAME moved from $GITHUB_SHA to $commit" >&2
             exit 1
