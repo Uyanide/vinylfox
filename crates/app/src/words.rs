@@ -1,4 +1,5 @@
-//! Follow the committed pick and cancel work that cannot update it.
+//! Follow the committed pick and cancel work that cannot update it. The track expected next
+//! is looked up once the current one has its answer.
 
 use crate::{action::Commands, event::AppEvent};
 use lyrics::{
@@ -14,7 +15,9 @@ pub struct Lyrics {
     /// Absent where no lookup can run, as in tests of the event loop.
     services: Option<(Chain, Handle)>,
     track: Option<TrackRef>,
+    /// The lookup whose replies count.
     seq: u64,
+    last_seq: u64,
     task: Option<JoinHandle<()>>,
     cancel: Cancellation,
     pending: bool,
@@ -25,6 +28,17 @@ pub struct Lyrics {
     result: ResultSet,
     current: Option<usize>,
     offset: i64,
+    ahead: Option<Ahead>,
+}
+
+/// The lookup for the track expected next, taken over when that track becomes current.
+struct Ahead {
+    track: TrackRef,
+    seq: u64,
+    task: JoinHandle<()>,
+    cancel: Cancellation,
+    prepared: Option<Prepared>,
+    result: Option<ResultSet>,
 }
 
 #[derive(Debug)]
@@ -43,6 +57,7 @@ enum Update {
 impl Drop for Lyrics {
     fn drop(&mut self) {
         self.stop();
+        self.forget_next();
     }
 }
 
@@ -56,7 +71,20 @@ impl Lyrics {
         if let Some(task) = self.task.take() {
             task.abort();
         }
-        self.seq += 1;
+        self.seq = self.new_seq();
+    }
+
+    fn new_seq(&mut self) -> u64 {
+        self.last_seq += 1;
+        self.last_seq
+    }
+
+    /// Drops what was looked up for the next track: its tags, choice or sources may differ now.
+    pub fn forget_next(&mut self) {
+        if let Some(ahead) = self.ahead.take() {
+            ahead.cancel.cancel();
+            ahead.task.abort();
+        }
     }
 
     /// Looks up again; the shown timeline stays until the new result replaces it.
@@ -69,6 +97,7 @@ impl Lyrics {
     pub fn configure(&mut self, config: &config::LyricsConfig) {
         if self.config != *config {
             self.config.clone_from(config);
+            self.forget_next();
             if config.enabled {
                 self.request();
             } else {
@@ -92,22 +121,82 @@ impl Lyrics {
             self.current = None;
             self.reload = false;
             self.request();
+            if let Some(ahead) = self.ahead.take_if(|ahead| Some(&ahead.track) == current) {
+                self.adopt(ahead);
+            }
         }
     }
 
-    pub fn refresh(&mut self, current: Option<&TrackRef>, tx: &Sender<AppEvent>) {
-        self.follow(current);
-        if !std::mem::take(&mut self.pending) {
+    fn adopt(&mut self, ahead: Ahead) {
+        self.prepared = ahead.prepared;
+        // A service may answer by now.
+        if ahead
+            .result
+            .as_ref()
+            .is_some_and(|r| matches!(r.status, Status::Failed | Status::Offline))
+        {
             return;
         }
-        let Some(track) = self.track.clone() else { return };
-        let Some((chain, runtime)) = &self.services else { return };
+        self.pending = false;
+        self.seq = ahead.seq;
+        self.task = Some(ahead.task);
+        self.cancel = ahead.cancel;
+        match ahead.result {
+            Some(result) => self.result = result,
+            None if self.prepared.is_some() => self.result.status = Status::Loading,
+            None => {}
+        }
+    }
+
+    pub fn refresh(
+        &mut self,
+        current: Option<&TrackRef>,
+        next: Option<&TrackRef>,
+        tx: &Sender<AppEvent>,
+    ) {
+        self.follow(current);
+        if std::mem::take(&mut self.pending)
+            && let Some(track) = self.track.clone()
+        {
+            let reload = std::mem::take(&mut self.reload);
+            if let Some((task, cancel)) = self.look_up(track, self.seq, reload, tx) {
+                self.task = Some(task);
+                self.cancel = cancel;
+            }
+        }
+        let next = next.filter(|next| self.config.enabled && Some(*next) != current);
+        if self.ahead.as_ref().map(|ahead| &ahead.track) == next {
+            return;
+        }
+        self.forget_next();
+        if let Some(track) = next
+            && !matches!(self.result.status, Status::Preparing | Status::Loading)
+        {
+            let (track, seq) = (track.clone(), self.new_seq());
+            self.ahead = self.look_up(track.clone(), seq, false, tx).map(|(task, cancel)| Ahead {
+                track,
+                seq,
+                task,
+                cancel,
+                prepared: None,
+                result: None,
+            });
+        }
+    }
+
+    fn look_up(
+        &self,
+        track: TrackRef,
+        seq: u64,
+        reload: bool,
+        tx: &Sender<AppEvent>,
+    ) -> Option<(JoinHandle<()>, Cancellation)> {
+        let (chain, runtime) = self.services.as_ref()?;
         let chain = chain.configured(self.config.sources.as_deref());
-        let (seq, tx, online) = (self.seq, tx.clone(), self.config.online);
-        let reload = std::mem::take(&mut self.reload);
-        self.cancel = Cancellation::default();
-        let cancel = self.cancel.clone();
-        self.task = Some(runtime.spawn(async move {
+        let (tx, online) = (tx.clone(), self.config.online);
+        let cancel = Cancellation::default();
+        let watched = cancel.clone();
+        let task = runtime.spawn(async move {
             let send = |update| {
                 let _ = tx.send(AppEvent::Lyrics(Box::new(Reply {
                     seq,
@@ -116,15 +205,23 @@ impl Lyrics {
                 })));
             };
             let result = chain
-                .run(&track, online, reload, cancel, |prepared| {
+                .run(&track, online, reload, watched, |prepared| {
                     send(Update::Prepared(prepared.clone()));
                 })
                 .await;
             send(Update::Done(result));
-        }));
+        });
+        Some((task, cancel))
     }
 
     pub fn receive(&mut self, reply: Reply) -> bool {
+        if let Some(ahead) = self.ahead.as_mut().filter(|ahead| ahead.seq == reply.seq) {
+            match reply.update {
+                Update::Prepared(prepared) => ahead.prepared = Some(prepared),
+                Update::Done(result) => ahead.result = Some(result),
+            }
+            return false;
+        }
         if reply.seq != self.seq || Some(&reply.track) != self.track.as_ref() {
             return false;
         }
@@ -144,6 +241,9 @@ impl Lyrics {
     }
 
     pub fn saved(&mut self, track: TrackRef, settings: store::lyrics::Override) {
+        if self.ahead.as_ref().is_some_and(|ahead| ahead.track == track) {
+            self.forget_next();
+        }
         if self.track.as_ref() != Some(&track) {
             return;
         }
@@ -155,6 +255,17 @@ impl Lyrics {
         let chosen = prepared.settings.pin != settings.pin;
         prepared.settings = settings;
         if chosen {
+            self.request();
+        }
+    }
+
+    /// `track` took over another's stored choice; what was read of its own may be replaced.
+    pub fn relinked(&mut self, track: &TrackRef) {
+        if self.ahead.as_ref().is_some_and(|ahead| ahead.track == *track) {
+            self.forget_next();
+        }
+        if self.track.as_ref() == Some(track) {
+            self.prepared = None;
             self.request();
         }
     }
@@ -263,5 +374,42 @@ mod tests {
         assert!(tick(&mut state, 0));
         state.follow(Some(&b));
         assert!(state.view().is_none());
+    }
+
+    #[test]
+    fn the_next_lookup_is_taken_over_unless_it_failed() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let (a, b) = (store::refs::local(1), store::refs::local(2));
+        let ahead = |state: &mut Lyrics, status: Option<Status>| {
+            state.follow(Some(&a));
+            let seq = state.new_seq();
+            state.ahead = Some(Ahead {
+                track: b.clone(),
+                seq,
+                task: runtime.spawn(std::future::pending()),
+                cancel: Cancellation::default(),
+                prepared: None,
+                result: None,
+            });
+            let done = |status| Reply {
+                seq,
+                track: b.clone(),
+                update: Update::Done(ResultSet { status, ..Default::default() }),
+            };
+            if let Some(status) = status {
+                assert!(!state.receive(done(status)), "nothing shown changes");
+            }
+            state.follow(Some(&b));
+            done(Status::Found)
+        };
+        let mut state = Lyrics::default();
+        ahead(&mut state, Some(Status::Missing));
+        assert!(!state.pending && state.result.status == Status::Missing);
+        // Still running: its answer arrives for the track now current.
+        let late = ahead(&mut state, None);
+        assert!(!state.pending);
+        assert!(state.receive(late) && state.result.status == Status::Found);
+        ahead(&mut state, Some(Status::Offline));
+        assert!(state.pending && state.result.status == Status::Preparing);
     }
 }

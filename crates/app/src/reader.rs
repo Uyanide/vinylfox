@@ -20,6 +20,7 @@ pub use ui::EntriesRead;
 #[derive(Default)]
 struct Latest {
     details: AtomicU64,
+    next_details: AtomicU64,
     entries: AtomicU64,
     lists: AtomicU64,
     rows: AtomicU64,
@@ -28,6 +29,7 @@ struct Latest {
 
 enum Read {
     Details(u64, TrackRef),
+    NextDetails(u64, TrackRef),
     Rows(u64, Vec<TrackRef>),
     Candidates(i64),
     Playlists(u64),
@@ -84,6 +86,15 @@ impl Lookup {
         }
     }
 
+    /// Reads the details of the track expected next, apart from the current one's requests.
+    pub fn next_details(&self, seq: u64, track: TrackRef) -> impl FnOnce() + Send + 'static {
+        self.latest.next_details.store(seq, Ordering::Relaxed);
+        let jobs = self.jobs.clone();
+        move || {
+            let _ = jobs.send(Read::NextDetails(seq, track));
+        }
+    }
+
     pub fn rows(&self, generation: u64, tracks: Vec<TrackRef>) -> impl FnOnce() + Send + 'static {
         self.latest.rows.store(generation, Ordering::Relaxed);
         let jobs = self.jobs.clone();
@@ -132,14 +143,22 @@ impl Lookup {
     }
 }
 
+fn read_details(conn: &Connection, track: &TrackRef) -> Option<Details> {
+    details(conn, track)
+        .inspect_err(|err| tracing::warn!("cannot read details of {track:?}: {err:#}"))
+        .ok()
+}
+
 impl Read {
     fn run(self, conn: &Connection, names: &ProviderNames, latest: &Latest) -> Option<AppEvent> {
         Some(match self {
             Self::Details(seq, track) if latest.details.load(Ordering::Relaxed) == seq => {
-                let details = details(conn, &track)
-                    .inspect_err(|err| tracing::warn!("cannot read details of {track:?}: {err:#}"))
-                    .ok();
+                let details = read_details(conn, &track);
                 AppEvent::Details { seq, track, details }
+            }
+            Self::NextDetails(seq, track) if latest.next_details.load(Ordering::Relaxed) == seq => {
+                let details = read_details(conn, &track);
+                AppEvent::NextDetails { seq, track, details }
             }
             Self::Rows(generation, tracks) if latest.rows.load(Ordering::Relaxed) == generation => {
                 let mut failed = Vec::new();

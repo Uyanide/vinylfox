@@ -28,6 +28,7 @@ pub enum Command {
     Load(Token, Box<Prepared>),
     SetNext(Token, Box<Prepared>),
     ClearNext,
+    SkipTo(Token),
     Seek(Duration),
     SetReplayGain(ReplayGainSettings),
     Stop,
@@ -36,7 +37,7 @@ pub enum Command {
 
 impl Command {
     pub fn interrupts(&self) -> bool {
-        matches!(self, Self::Load(..) | Self::Seek(_) | Self::Stop | Self::Quit)
+        matches!(self, Self::Load(..) | Self::SkipTo(_) | Self::Seek(_) | Self::Stop | Self::Quit)
     }
 }
 
@@ -139,6 +140,7 @@ impl Decoder {
             Command::Load(token, source) => self.load(token, *source),
             Command::SetNext(token, source) => self.set_next(token, *source),
             Command::ClearNext => self.replace_next(None),
+            Command::SkipTo(token) => self.skip_to(token),
             Command::Seek(to) => self.seek_heard(to),
             Command::SetReplayGain(settings) => self.set_replaygain(settings),
             Command::Stop => {
@@ -268,6 +270,45 @@ impl Decoder {
         }
     }
 
+    /// Drops the heard track and all output, and decodes the lined-up track `token` from its
+    /// start.
+    fn skip_to(&mut self, token: Token) {
+        let shared = Arc::clone(&self.shared);
+        let consumer = shared.consumer.lock().unwrap_or_else(PoisonError::into_inner);
+        let heard = shared.consumed.load(Ordering::Acquire);
+        // The output got there by itself.
+        if shared.position_at(heard).is_some_and(|position| position.token == token) {
+            return;
+        }
+        self.flush_locked(consumer);
+        let tails = std::mem::take(&mut self.tails).into_iter().filter(|tail| tail.end > heard);
+        let mut decoded = tails.map(|tail| tail.loaded).chain(self.current.take());
+        let decoded = decoded.find(|loaded| loaded.token == token);
+        let next = self.next.take().filter(|next| next.token == token);
+        let track = match decoded {
+            Some(loaded) => Some(self.reopen(loaded)),
+            None => next.map(Ok),
+        };
+        match track {
+            Some(Ok(loaded)) => self.begin(loaded, self.written()),
+            Some(Err(error)) => self.mark(self.written(), Mark::Rejected { token, error }),
+            // It could not be opened, which was reported, or its end was heard already.
+            None => self.mark(self.written(), Mark::Idle),
+        }
+    }
+
+    /// Readies a track decoding already entered to be decoded from its start again.
+    fn reopen(&self, mut loaded: Loaded) -> Result<Loaded, Error> {
+        if !loaded.preopened {
+            return self.open(loaded.token, loaded.source.into());
+        }
+        // An evicted cache entry still has a live handle. Defer repositioning until decoding
+        // resumes so queued seeks can supersede each other.
+        loaded.level.settle();
+        loaded.restart = true;
+        Ok(loaded)
+    }
+
     /// The track being decoded ramps to its new factor; it reaches the ear after the ring.
     fn set_replaygain(&mut self, settings: ReplayGainSettings) {
         self.replaygain = settings;
@@ -328,15 +369,14 @@ impl Decoder {
             Some(next) => self.next = next,
             // Decoding already moved past it: open it again from its start.
             None => {
-                if let Some(mut following) = later.into_iter().next() {
-                    self.next = if following.preopened {
-                        // An evicted cache entry still has a live handle. Defer repositioning
-                        // until decoding resumes so queued seeks can supersede each other.
-                        following.level.settle();
-                        following.restart = true;
-                        Some(following)
-                    } else {
-                        self.open_next(following.token, following.source.into())
+                if let Some(following) = later.into_iter().next() {
+                    let token = following.token;
+                    self.next = match self.reopen(following) {
+                        Ok(loaded) => Some(loaded),
+                        Err(error) => {
+                            self.shared.queue(Event::Failed { token, error });
+                            None
+                        }
                     };
                 }
             }

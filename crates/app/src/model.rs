@@ -18,6 +18,10 @@ pub struct Model {
     details_seq: u64,
     details: Option<(TrackRef, Details)>,
     details_retry: Option<Instant>,
+    asked_next: Option<TrackRef>,
+    next_seq: u64,
+    /// Shown as soon as the track is current, until the read made then replaces them.
+    next_details: Option<(TrackRef, Details)>,
     asked_total: Option<u64>,
     total: Option<(u64, Total)>,
     total_retry: Option<Instant>,
@@ -34,10 +38,13 @@ impl Model {
 
     pub fn invalidate_details(&mut self) {
         self.asked = None;
+        self.asked_next = None;
+        self.next_details = None;
     }
 
     pub fn library_changed(&mut self) {
         self.invalidate_details();
+        self.lyrics.forget_next();
         self.asked_total = None;
         self.rows.clear();
     }
@@ -83,8 +90,9 @@ impl Model {
         }
         let current = session.player().queue().current();
         let current = current.map(|pick| &pick.track);
-        self.lyrics.refresh(current, tx);
-        cover.refresh(current);
+        let next = session.player().lined_up().filter(|next| Some(*next) != current);
+        self.lyrics.refresh(current, next, tx);
+        cover.refresh(current, next);
         let snapshot = current.is_some_and(|track| track.provider != store::LOCAL_PROVIDER);
         if current != self.asked.as_ref() && !(snapshot && session.relinking()) {
             self.details_retry = None;
@@ -113,6 +121,26 @@ impl Model {
         // Kept for a track no longer current, they would show again, stale, when it returns.
         if self.details.as_ref().is_some_and(|(track, _)| Some(track) != current) {
             self.details = None;
+        }
+        if self.details.is_none() {
+            self.details = self.next_details.take_if(|(track, _)| Some(&*track) == current);
+        }
+        if self.asked_next.as_ref() != next && !session.relinking() {
+            self.asked_next = next.cloned();
+            self.next_details = None;
+            self.next_seq += 1;
+            if let Some(track) = next
+                && let Err(err) =
+                    session.after_writes(lookup.next_details(self.next_seq, track.clone()))
+            {
+                tracing::warn!(%err, "cannot schedule the next track's details");
+            }
+        }
+    }
+
+    pub fn next_details_read(&mut self, seq: u64, track: TrackRef, found: Option<Details>) {
+        if seq == self.next_seq && self.asked_next.as_ref() == Some(&track) {
+            self.next_details = found.map(|found| (track, found));
         }
     }
 
@@ -190,6 +218,22 @@ mod tests {
         time::Duration,
     };
     use store::Store;
+
+    #[test]
+    fn a_change_drops_the_next_details_read_before_it() {
+        let track = store::refs::local(1);
+        let found = || Some(Details { revision: None, info: None, favorite: false });
+        let mut model = Model { asked_next: Some(track.clone()), next_seq: 1, ..Model::default() };
+        model.next_details_read(1, track.clone(), found());
+        assert!(model.next_details.is_some());
+        model.invalidate_details();
+        assert!(model.next_details.is_none());
+        // Asked again while the old answer is under way.
+        model.asked_next = Some(track.clone());
+        model.next_seq = 2;
+        model.next_details_read(1, track, found());
+        assert!(model.next_details.is_none());
+    }
 
     #[test]
     fn first_snapshot_precedes_details_and_rows_even_across_relink() -> anyhow::Result<()> {

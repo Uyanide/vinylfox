@@ -258,6 +258,14 @@ impl Engine {
         self.send(Command::ClearNext);
     }
 
+    /// Plays the next track `token` at once, as it was opened by `set_next`; no `Ended` follows
+    /// for the track it cuts off. The paused state is kept.
+    ///
+    /// A `token` that failed to open leaves nothing playing; one already heard plays on.
+    pub fn skip_to(&self, token: Token) {
+        self.send(Command::SkipTo(token));
+    }
+
     pub fn play(&self) {
         self.shared.paused.store(false, Ordering::Relaxed);
     }

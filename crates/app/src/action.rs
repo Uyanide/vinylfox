@@ -27,23 +27,19 @@ pub(crate) struct Effects {
     pub lyrics: Option<(TrackRef, store::lyrics::Override)>,
     pub playlists_changed: bool,
     pub details_changed: bool,
+    /// The track that took over another's references, its stored lyric choice included.
+    pub relinked: Option<TrackRef>,
 }
 
 impl Effects {
     fn playlists(feedback: Feedback) -> Self {
-        Self {
-            feedback: Some(feedback),
-            playlists_changed: true,
-            details_changed: false,
-            lyrics: None,
-        }
+        Self { feedback: Some(feedback), playlists_changed: true, ..Self::default() }
     }
     fn membership(changed: bool, favorites: bool) -> Self {
         Self {
             playlists_changed: changed,
             details_changed: changed && favorites,
-            feedback: None,
-            lyrics: None,
+            ..Self::default()
         }
     }
 }
@@ -392,7 +388,11 @@ impl Commands {
                 session.finish_relink(moved);
                 let feedback =
                     if moved.is_some() { Feedback::Relinked } else { Feedback::RelinkRefused };
-                Effects { feedback: Some(feedback), ..Effects::membership(moved.is_some(), true) }
+                Effects {
+                    feedback: Some(feedback),
+                    relinked: moved.map(|(_, to)| refs::local(to)),
+                    ..Effects::membership(moved.is_some(), true)
+                }
             }
         })
     }

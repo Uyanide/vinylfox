@@ -411,6 +411,14 @@ impl Player {
         }
     }
 
+    /// The track being prepared to follow the one heard; `None` while a choice loads.
+    pub fn lined_up(&self) -> Option<&TrackRef> {
+        match &self.current {
+            Current::Running(running) => running.lined.as_ref().map(|lined| &lined.pick.track),
+            _ => None,
+        }
+    }
+
     pub fn take_changes(&mut self) -> Changes {
         self.queue.take_changes()
     }
@@ -600,6 +608,7 @@ impl Player {
         start_at: Option<Duration>,
         start: Start,
     ) {
+        let lined = matches!(start, Start::Play).then(|| self.take_lined(&pick.track)).flatten();
         self.cancel_pending();
         if self.failures == 0 {
             self.unreachable = false;
@@ -610,13 +619,35 @@ impl Player {
             self.current = Current::Stopped;
             return;
         };
-        engine.stop();
+        match &lined {
+            Some(Lined { token: Some(token), .. }) => {
+                engine.skip_to(*token);
+                if let Some(at) = start_at {
+                    engine.seek(at);
+                }
+            }
+            _ => engine.stop(),
+        }
         if !matches!(start, Start::Paused) {
             engine.play();
         }
-        let (request, resolution) = self.resolve(&pick, matches!(start, Start::Reload));
-        let stage = Stage::Resolving(request);
+        let (stage, resolution) = match lined {
+            Some(Lined { token: Some(token), resolution, .. }) => {
+                (Stage::Opening(token), resolution)
+            }
+            Some(Lined { request, resolution, .. }) => (Stage::Resolving(request), resolution),
+            None => {
+                let (request, resolution) = self.resolve(&pick, matches!(start, Start::Reload));
+                (Stage::Resolving(request), resolution)
+            }
+        };
         self.current = Current::Loading(Loading { resolution, pick, direction, stage, start_at });
+    }
+
+    /// Takes over the lined-up track when it is `track`, with the download it runs.
+    fn take_lined(&mut self, track: &TrackRef) -> Option<Lined> {
+        let Current::Running(running) = &mut self.current else { return None };
+        running.lined.take_if(|lined| lined.pick.track == *track)
     }
 
     fn resolve(&mut self, pick: &Pick, reload: bool) -> (RequestId, Arc<Resolution>) {

@@ -39,6 +39,7 @@ pub enum AppEvent {
     /// Size is read at draw time.
     Resize,
     Cover(crate::cover::Reply),
+    NextCover(crate::cover::Ready),
     Quit(QuitReason),
     /// The library changed; carries what searching and browsing read of it.
     LibraryChanged {
@@ -52,6 +53,12 @@ pub enum AppEvent {
     Searched(ui::search::Reply),
     /// What the store holds about `track`, looked up for the UI.
     Details {
+        track: TrackRef,
+        seq: u64,
+        details: Option<Details>,
+    },
+    /// What the store holds about the track expected next.
+    NextDetails {
         track: TrackRef,
         seq: u64,
         details: Option<Details>,

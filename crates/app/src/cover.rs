@@ -1,5 +1,8 @@
 //! Current artwork. A worker reads, decodes and encodes it; the main thread draws the encoded
 //! cells into the slot the UI lays out.
+//!
+//! The next track's artwork is made ready the same way ahead of time, so a track
+//! change shows it in the same frame.
 
 mod accent;
 mod color;
@@ -11,7 +14,8 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        mpsc::{self, Sender},
+        atomic::{AtomicU64, Ordering},
+        mpsc::Sender,
     },
 };
 
@@ -24,7 +28,7 @@ use ratatui::{
     widgets::Widget,
 };
 use ratatui_image::{Image, Resize, picker::ProtocolType, picker::cap_parser::Parser};
-use tokio::runtime::Handle;
+use tokio::{runtime::Handle, sync::watch, task::JoinSet};
 use ui::{Accent, CoverArt, CoverPlace};
 
 use crate::{
@@ -43,7 +47,18 @@ struct Request {
     seq: u64,
     track_seq: u64,
     track: Option<TrackRef>,
+    /// The track to have ready next; never the current one.
+    next: Option<TrackRef>,
     size: Option<Size>,
+}
+
+/// The artwork of the track expected next, encoded for the slots in use.
+#[derive(Debug)]
+pub struct Ready {
+    track: TrackRef,
+    source: u64,
+    images: Vec<Arc<Encoded>>,
+    accent: Option<Accent>,
 }
 
 #[derive(Debug)]
@@ -81,10 +96,11 @@ struct Shown {
 #[derive(Default)]
 pub struct Cover {
     location: Option<Location>,
-    jobs: Option<Sender<Request>>,
-    /// Dropping the sender also wakes a worker awaiting a remote response.
-    _stop: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Holds the latest request only. Dropping it also wakes a worker awaiting a remote
+    /// response.
+    jobs: Option<watch::Sender<Request>>,
     wanted: Request,
+    next: Option<Ready>,
     /// The artwork generation `images` and `accent` belong to.
     source: u64,
     /// Encodings of the current artwork, most recent first.
@@ -101,13 +117,38 @@ fn cover_bounds(caps: &Capabilities) -> (u32, u32) {
     (rows * 2 * u32::from(cell.width), rows * u32::from(cell.height))
 }
 
+/// Reads artwork bytes off the worker, so what it waits for can change meanwhile.
+struct Fetcher {
+    providers: Providers,
+    disk: Option<playback::cache::Cache>,
+    pixels: u32,
+    runtime: Handle,
+}
+
+/// One running fetch, aborted on drop.
+type Fetch = JoinSet<Option<Vec<u8>>>;
+
+impl Fetcher {
+    fn fetch(&self, track: &TrackRef) -> Fetch {
+        let (providers, disk) = (self.providers.clone(), self.disk.clone());
+        let (pixels, track) = (self.pixels, track.clone());
+        let mut fetch = JoinSet::new();
+        let load = async move { artwork(&providers, disk.as_ref(), &track, pixels).await };
+        fetch.spawn_on(load, &self.runtime);
+        fetch
+    }
+}
+
+async fn fetched(fetch: &mut Fetch) -> Option<Vec<u8>> {
+    fetch.join_next().await.and_then(Result::ok).flatten()
+}
+
 async fn artwork(
-    caps: &Capabilities,
     providers: &Providers,
     disk: Option<&playback::cache::Cache>,
-    track: Option<&TrackRef>,
+    track: &TrackRef,
+    pixels: u32,
 ) -> Option<Vec<u8>> {
-    let track = track?;
     if let Some(cache) = disk.filter(|_| track.provider != store::LOCAL_PROVIDER) {
         let cache = cache.clone();
         let id = track.clone();
@@ -116,8 +157,7 @@ async fn artwork(
         }
     }
     let p = providers.get(track.provider.as_str())?;
-    let (width, height) = cover_bounds(caps);
-    match provider::for_account(p.as_ref(), p.artwork()?.get(&track.id, width.max(height))).await {
+    match provider::for_account(p.as_ref(), p.artwork()?.get(&track.id, pixels)).await {
         Ok(Some(ArtworkSource::Bytes(bytes))) => Some(bytes),
         Ok(Some(ArtworkSource::Url(url))) => disk?.fetch_artwork(track, &url).await,
         Ok(None) => None,
@@ -125,6 +165,164 @@ async fn artwork(
             tracing::warn!(?track, %err, "cannot read artwork");
             None
         }
+    }
+}
+
+/// The next track's artwork on its way.
+struct Ahead {
+    track: TrackRef,
+    stage: Stage,
+}
+
+enum Stage {
+    Fetching(Fetch),
+    Loaded(Cache),
+    /// Nothing came; asked again once the track is current.
+    Missing,
+}
+
+impl Ahead {
+    /// Never ends while there is nothing to wait for.
+    async fn fetched(ahead: &mut Option<Self>) -> Option<Vec<u8>> {
+        match ahead {
+            Some(Self { stage: Stage::Fetching(fetch), .. }) => fetched(fetch).await,
+            _ => std::future::pending().await,
+        }
+    }
+}
+
+struct Artist {
+    requests: watch::Receiver<Request>,
+    fetcher: Fetcher,
+    caps: Capabilities,
+    export: Option<Export>,
+    tx: Sender<AppEvent>,
+    current: Cache,
+    ahead: Option<Ahead>,
+    /// Slots asked for, most recent first, at most `KEPT_SLOTS`.
+    slots: Vec<Size>,
+}
+
+impl Artist {
+    /// Returns once the main thread is gone.
+    fn run(mut self) {
+        let runtime = self.fetcher.runtime.clone();
+        let (mut seq, mut track_seq) = (0, 0);
+        let mut location = None;
+        loop {
+            let request = runtime.block_on(async {
+                tokio::select! {
+                    biased;
+                    request = self.requests.wait_for(|r| r.seq != seq) => {
+                        Ok(request.map(|r| r.clone()))
+                    }
+                    bytes = Ahead::fetched(&mut self.ahead) => Err(bytes),
+                }
+            });
+            let request = match request {
+                Ok(Ok(request)) => request,
+                Ok(Err(_)) => return,
+                Err(bytes) => {
+                    if let Some(ahead) = &mut self.ahead {
+                        ahead.stage = match bytes {
+                            Some(bytes) => Stage::Loaded(self.current.of(bytes, &self.caps)),
+                            None => Stage::Missing,
+                        };
+                    }
+                    if !self.prepare(seq) {
+                        return;
+                    }
+                    continue;
+                }
+            };
+            seq = request.seq;
+            if track_seq != request.track_seq {
+                if let Some(export) = &mut self.export {
+                    export.clear();
+                }
+                let ahead = self.ahead.take_if(|a| Some(&a.track) == request.track.as_ref());
+                let fetch = match ahead.map(|ahead| ahead.stage) {
+                    Some(Stage::Loaded(cache)) => {
+                        self.current = cache;
+                        None
+                    }
+                    Some(Stage::Fetching(fetch)) => Some(fetch),
+                    Some(Stage::Missing) | None => Some(
+                        request
+                            .track
+                            .as_ref()
+                            .map_or_else(Fetch::new, |track| self.fetcher.fetch(track)),
+                    ),
+                };
+                if let Some(mut fetch) = fetch {
+                    let bytes = runtime.block_on(async {
+                        tokio::select! {
+                            biased;
+                            newer = self.requests.wait_for(|r| r.track_seq != request.track_seq) => {
+                                Err(newer.is_ok())
+                            }
+                            bytes = fetched(&mut fetch) => Ok(bytes),
+                        }
+                    });
+                    match bytes {
+                        Ok(bytes) => self.current.replace(bytes, &self.caps),
+                        Err(true) => continue,
+                        Err(false) => return,
+                    }
+                }
+                track_seq = request.track_seq;
+                let bytes = self.current.bytes.as_deref();
+                location = bytes.and_then(|bytes| self.export.as_mut()?.write(bytes));
+            }
+            if let Some(size) = request.size {
+                self.slots.retain(|slot| *slot != size);
+                self.slots.insert(0, size);
+                self.slots.truncate(KEPT_SLOTS);
+            }
+            let reply = Reply {
+                location: location.clone(),
+                seq,
+                source: self.current.generation,
+                image: request.size.and_then(|size| self.current.encode(size, &self.caps)),
+                accent: self.current.accent,
+            };
+            if self.tx.send(AppEvent::Cover(reply)).is_err() {
+                return;
+            }
+            if self.ahead.as_ref().map(|ahead| &ahead.track) != request.next.as_ref() {
+                self.ahead = request.next.map(|track| {
+                    let stage = Stage::Fetching(self.fetcher.fetch(&track));
+                    Ahead { track, stage }
+                });
+            }
+            if !self.prepare(seq) {
+                return;
+            }
+        }
+    }
+
+    /// Encodes the next track's loaded artwork for the slots in use and hands it over, giving
+    /// way to a request newer than `seq`. `false` once the main thread is gone.
+    fn prepare(&mut self, seq: u64) -> bool {
+        let Some(Ahead { track, stage: Stage::Loaded(cache) }) = &mut self.ahead else {
+            return true;
+        };
+        if cache.generation == self.current.generation {
+            *cache = self.current.clone();
+        }
+        for slot in self.slots.iter().rev() {
+            if self.requests.borrow().seq != seq {
+                return true;
+            }
+            cache.encode(*slot, &self.caps);
+        }
+        let ready = Ready {
+            track: track.clone(),
+            source: cache.generation,
+            images: cache.encoded.clone(),
+            accent: cache.accent,
+        };
+        self.tx.send(AppEvent::NextCover(ready)).is_ok()
     }
 }
 
@@ -139,64 +337,69 @@ impl Cover {
         runtime: Handle,
         tx: Sender<AppEvent>,
     ) -> std::io::Result<(Self, Worker)> {
-        let (jobs, rx) = mpsc::channel::<Request>();
-        let (stop, mut stopped) = tokio::sync::oneshot::channel::<()>();
+        let (jobs, requests) = watch::channel(Request::default());
+        let (width, height) = cover_bounds(&caps);
+        let pixels = width.max(height);
         let export = export.map(Path::to_owned);
         let worker = Worker::spawn("cover", move || {
-            let mut export = export.as_deref().map(Export::new);
-            let mut location = None;
-            let mut cache = Cache::default();
-            let mut track_seq = 0;
-            while let Ok(first) = rx.recv() {
-                let request = rx.try_iter().last().unwrap_or(first);
-                if track_seq != request.track_seq {
-                    track_seq = request.track_seq;
-                    if let Some(export) = &mut export {
-                        export.clear();
-                    }
-                    let load = artwork(&caps, &providers, disk.as_ref(), request.track.as_ref());
-                    let result = runtime.block_on(async {
-                        tokio::select! {
-                            biased;
-                            _ = &mut stopped => Err(()),
-                            bytes = load => Ok(bytes),
-                        }
-                    });
-                    let Ok(bytes) = result else { break };
-                    location = bytes.as_deref().and_then(|bytes| export.as_mut()?.write(bytes));
-                    cache.replace(bytes, &caps);
-                }
-                let image = request.size.and_then(|size| cache.encode(size, &caps));
-                let reply = Reply {
-                    location: location.clone(),
-                    seq: request.seq,
-                    source: cache.generation,
-                    image,
-                    accent: cache.accent,
-                };
-                if tx.send(AppEvent::Cover(reply)).is_err() {
-                    break;
-                }
+            Artist {
+                requests,
+                fetcher: Fetcher { providers, disk, pixels, runtime },
+                caps,
+                export: export.as_deref().map(Export::new),
+                tx,
+                current: Cache::default(),
+                ahead: None,
+                slots: Vec::new(),
             }
+            .run();
         })?;
-        Ok((Self { jobs: Some(jobs), _stop: Some(stop), ..Self::default() }, worker))
+        Ok((Self { jobs: Some(jobs), ..Self::default() }, worker))
     }
 
-    pub fn refresh(&mut self, current: Option<&TrackRef>) {
-        if self.wanted.track.as_ref() != current {
+    /// Follows the current track, and the one expected after it, which is made ready.
+    pub fn refresh(&mut self, current: Option<&TrackRef>, next: Option<&TrackRef>) {
+        let changed = self.wanted.track.as_ref() != current;
+        if changed {
             self.location = None;
             self.wanted.track_seq += 1;
             self.wanted.track = current.cloned();
-            self.drop_images(0);
-            self.accent = None;
+            let ready = self.next.take().filter(|ready| Some(&ready.track) == current);
+            self.accent = ready.as_ref().and_then(|ready| ready.accent);
+            match ready {
+                // The same artwork stays on screen as it is.
+                Some(ready) if ready.source == self.source && !self.images.is_empty() => {}
+                Some(ready) => {
+                    self.drop_images(0);
+                    self.source = ready.source;
+                    let shown = |image| Shown { image, transmitted: false };
+                    self.images = ready.images.into_iter().map(shown).collect();
+                }
+                None => self.drop_images(0),
+            }
+        }
+        let next = next.filter(|next| Some(*next) != current);
+        let ahead = self.wanted.next.as_ref() != next;
+        if ahead {
+            self.wanted.next = next.cloned();
+            self.next = None;
+        }
+        if changed || ahead {
             self.request();
+        }
+    }
+
+    /// Takes the next track's artwork, unless another track follows by now.
+    pub fn receive_next(&mut self, ready: Ready) {
+        if self.wanted.next.as_ref() == Some(&ready.track) {
+            self.next = Some(ready);
         }
     }
 
     fn request(&mut self) {
         self.wanted.seq += 1;
         if let Some(jobs) = &self.jobs {
-            let _ = jobs.send(self.wanted.clone());
+            jobs.send_replace(self.wanted.clone());
         }
     }
 
@@ -364,38 +567,51 @@ impl Export {
     }
 }
 
-#[derive(Default)]
+/// One artwork and what was made of it; clones share the pixels.
+#[derive(Clone, Default)]
 struct Cache {
-    /// Changes with the bytes; tells the main thread a new artwork from a new encoding.
+    /// Unique to the bytes; tells the main thread a new artwork from a new encoding.
     generation: u64,
-    bytes: Option<Vec<u8>>,
-    source: Option<DynamicImage>,
+    bytes: Option<Arc<[u8]>>,
+    source: Option<Arc<DynamicImage>>,
     /// Most recent first, at most `KEPT_SLOTS`.
     encoded: Vec<Arc<Encoded>>,
     accent: Option<Accent>,
 }
 
 impl Cache {
-    fn replace(&mut self, bytes: Option<Vec<u8>>, caps: &Capabilities) {
-        if bytes == self.bytes {
-            return;
-        }
-        self.generation += 1;
-        self.bytes = bytes;
-        self.encoded.clear();
-        self.accent = None;
-        self.source = self.bytes.as_ref().and_then(|bytes| {
+    fn load(bytes: Option<Vec<u8>>, caps: &Capabilities) -> Self {
+        static GENERATIONS: AtomicU64 = AtomicU64::new(1);
+        let generation = GENERATIONS.fetch_add(1, Ordering::Relaxed);
+        let mut accent = None;
+        let source = bytes.as_ref().and_then(|bytes| {
             let image = image::load_from_memory(bytes)
                 .inspect_err(|err| tracing::warn!(%err, "cannot decode artwork"))
                 .ok()?;
-            self.accent = accent::extract(&image, caps.canvas.rgb(), caps.canvas.depth());
+            accent = accent::extract(&image, caps.canvas.rgb(), caps.canvas.depth());
             let (width, height) = cover_bounds(caps);
-            Some(if image.width() > width || image.height() > height {
+            Some(Arc::new(if image.width() > width || image.height() > height {
                 image.thumbnail(width, height)
             } else {
                 image
-            })
+            }))
         });
+        Self { generation, bytes: bytes.map(Into::into), source, encoded: Vec::new(), accent }
+    }
+
+    /// The artwork `bytes` hold: this one when they are the same.
+    fn of(&self, bytes: Vec<u8>, caps: &Capabilities) -> Self {
+        if self.bytes.as_deref() == Some(&bytes[..]) {
+            self.clone()
+        } else {
+            Self::load(Some(bytes), caps)
+        }
+    }
+
+    fn replace(&mut self, bytes: Option<Vec<u8>>, caps: &Capabilities) {
+        if bytes.as_deref() != self.bytes.as_deref() {
+            *self = Self::load(bytes, caps);
+        }
     }
 
     fn encode(&mut self, slot: Size, caps: &Capabilities) -> Option<Arc<Encoded>> {
@@ -412,7 +628,7 @@ impl Cache {
         let proto = caps
             .picker
             .new_protocol(
-                source.clone(),
+                DynamicImage::clone(source),
                 slot,
                 Resize::Scale(Some(image::imageops::FilterType::Triangle)),
             )
@@ -471,6 +687,7 @@ fn quantize(color: ratatui::style::Color) -> ratatui::style::Color {
 mod tests {
     use super::*;
     use ratatui_image::picker::Picker;
+    use std::sync::mpsc;
 
     const RED: &[u8] = include_bytes!("../tests/fixtures/artwork/red.png");
     const BLUE: &[u8] = include_bytes!("../tests/fixtures/artwork/blue.png");
@@ -515,7 +732,7 @@ mod tests {
             runtime.handle().clone(),
             tx,
         )?;
-        cover.refresh(Some(&TrackRef { provider: "remote".into(), id: "1".into() }));
+        cover.refresh(Some(&TrackRef { provider: "remote".into(), id: "1".into() }), None);
         write!(
             server.accept()?,
             "HTTP/1.1 302 Found\r\nLocation: /image\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -528,18 +745,89 @@ mod tests {
     }
 
     #[test]
+    fn the_next_artwork_is_fetched_once_beside_the_current_and_shown_at_once() -> anyhow::Result<()>
+    {
+        use std::time::{Duration, Instant};
+        let wait = Duration::from_secs(3);
+        let (server, provider) = crate::http::fixture::Server::start()?;
+        let runtime =
+            tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+        let (tx, rx) = mpsc::channel();
+        let dir = tempfile::tempdir()?;
+        let disk =
+            playback::cache::Cache::new(dir.path().into(), 0, crate::http::fixture::client()?);
+        let (mut cover, worker) = Cover::spawn(
+            None,
+            Some(disk),
+            capabilities(ProtocolType::Halfblocks, ColorDepth::Truecolor),
+            Providers::from([(provider.id(), provider)]),
+            runtime.handle().clone(),
+            tx,
+        )?;
+        let track = |id: &str| TrackRef { provider: "remote".into(), id: id.into() };
+        let answer = |mut socket: std::net::TcpStream, bytes: &[u8]| {
+            let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length:";
+            write!(socket, "{head} {}\r\n\r\n", bytes.len())?;
+            socket.write_all(bytes)
+        };
+        // Handles one event; whether it was the next track's artwork.
+        let turn = |cover: &mut Cover| match rx.recv_timeout(wait)? {
+            AppEvent::Cover(reply) => {
+                cover.receive(reply);
+                anyhow::Ok(false)
+            }
+            AppEvent::NextCover(ready) => {
+                cover.receive_next(ready);
+                Ok(true)
+            }
+            _ => unreachable!(),
+        };
+        let mut buf = Buffer::empty(SLOT);
+
+        cover.draw(&mut buf, place(SLOT), &[]);
+        cover.refresh(Some(&track("a")), Some(&track("b")));
+        answer(server.accept()?, RED)?;
+        assert!(!turn(&mut cover)?);
+        // The next one's server stalls; the current one still follows its slot.
+        let stalled = server.accept()?;
+        cover.draw(&mut buf, place(CARD), &[]);
+        assert!(!turn(&mut cover)?);
+        assert_eq!(cover.images.len(), 2);
+
+        // Current before it arrived: the same request answers.
+        cover.refresh(Some(&track("b")), Some(&track("c")));
+        assert!(!cover.art().shown);
+        answer(stalled, BLUE)?;
+        assert!(!turn(&mut cover)?);
+        assert!(cover.art().shown);
+
+        answer(server.accept()?, RED)?;
+        assert!(turn(&mut cover)?);
+        let blue = cover.art().accent;
+        cover.refresh(Some(&track("c")), None);
+        assert!(cover.art().shown && cover.art().accent != blue, "without waiting for a reply");
+        assert_eq!(cover.images.len(), 2, "both slots");
+        assert!(!turn(&mut cover)?);
+        assert_eq!(cover.images.len(), 2);
+
+        drop(cover);
+        worker.finish(Instant::now() + wait);
+        Ok(())
+    }
+
+    #[test]
     fn only_the_current_reply_can_replace_or_clear_the_cover() {
         let mut cover = Cover::default();
         let track = |id: &str| TrackRef { provider: "test".into(), id: id.into() };
         let mut cache = Cache::default();
         let caps = capabilities(ProtocolType::Halfblocks, ColorDepth::Truecolor);
         cache.replace(Some(RED.to_vec()), &caps);
-        cover.refresh(Some(&track("a")));
+        cover.refresh(Some(&track("a")), None);
         assert!(cover.receive(reply(1, &mut cache, SLOT, &caps)));
-        cover.refresh(Some(&track("b")));
+        cover.refresh(Some(&track("b")), None);
         assert!(!cover.art().shown);
         assert!(cover.art().accent.is_none());
-        cover.refresh(Some(&track("a")));
+        cover.refresh(Some(&track("a")), None);
         assert!(!cover.receive(Reply {
             location: None,
             seq: 2,
@@ -552,7 +840,7 @@ mod tests {
         assert!(cover.receive(reply(3, &mut cache, SLOT, &caps)));
         assert!(cover.art().shown);
         assert!(cover.art().accent.is_some());
-        cover.refresh(None);
+        cover.refresh(None, None);
         assert!(cover.art().accent.is_none());
         cache.replace(None, &caps);
         assert!(!cover.receive(reply(4, &mut cache, SLOT, &caps)));
@@ -570,7 +858,7 @@ mod tests {
     fn halfblocks_follow_the_color_depth() {
         // This gradient sample maps to brown (94) in sRGB and red (88) in Oklab.
         let source = image::RgbImage::from_pixel(1, 1, image::Rgb([128, 62, 43]));
-        let mut cache = Cache { source: Some(source.into()), ..Default::default() };
+        let mut cache = Cache { source: Some(Arc::new(source.into())), ..Default::default() };
         let caps = capabilities(ProtocolType::Halfblocks, ColorDepth::Indexed);
         let image = cache.encode(SLOT.as_size(), &caps).unwrap();
         assert_eq!(image.cells[(0, 0)].bg, ratatui::style::Color::Indexed(94));
@@ -586,7 +874,7 @@ mod tests {
         let mut cache = Cache::default();
         cache.replace(Some(RED.to_vec()), &caps);
         let mut cover = Cover::default();
-        cover.refresh(Some(&TrackRef { provider: "test".into(), id: "a".into() }));
+        cover.refresh(Some(&TrackRef { provider: "test".into(), id: "a".into() }), None);
         assert!(cover.receive(reply(cover.wanted.seq, &mut cache, SLOT, &caps)));
         let mut buf = Buffer::empty(SLOT);
         cover.draw(&mut buf, place(CARD), &[]);

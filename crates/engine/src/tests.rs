@@ -669,6 +669,65 @@ fn changes_after_decoding_moved_on_replay_the_heard_track() {
 }
 
 #[test]
+fn skipping_plays_the_next_track_whole() {
+    for decoded in [false, true] {
+        let (mut engine, mut output, events) = engine();
+        // Decoding stays in the 0.6 s track while the ring is full, and moves past the 0.5 s one.
+        let a = engine.load(source(if decoded { "ramp-48000.flac" } else { "sine.flac" }));
+        let b = engine.set_next(source("ramp-44100.flac"));
+        output.render(480);
+        let start = std::time::Instant::now();
+        while decoded && engine.shared.timeline().pending_marks() < 2 {
+            assert!(start.elapsed() < TIMEOUT, "decoding never moved on");
+            std::thread::sleep(ms(1));
+        }
+        engine.skip_to(b);
+        let frames = left(&output.render_to_end());
+        assert_eq!(frames.len(), RAMP_FRAMES, "decoded: {decoded}");
+        assert_ramp(&frames, EDGE..RAMP_FRAMES - EDGE, Duration::ZERO, "skipped to");
+        assert_eq!(kinds(&events), [('s', a), ('s', b), ('e', b)]);
+    }
+}
+
+#[test]
+fn skipping_to_the_heard_track_leaves_it_playing() {
+    let (mut engine, mut output, events) = engine();
+    let a = engine.load(source("ramp-48000.flac"));
+    let b = engine.set_next(source("ramp-44100.flac"));
+    // In two parts: one render cannot exceed the ring.
+    output.render(RAMP_FRAMES);
+    output.render(4800);
+    engine.skip_to(b);
+    assert_eq!(left(&output.render_to_end()).len(), RAMP_FRAMES - 4800);
+    assert_eq!(kinds(&events), [('s', a), ('e', a), ('s', b), ('e', b)]);
+}
+
+#[test]
+fn skipping_to_a_track_heard_to_its_end_does_not_repeat_it() {
+    let (mut engine, mut output, events) = engine();
+    let a = engine.load(source("ramp-48000.flac"));
+    let b = engine.set_next(source("ramp-44100.flac"));
+    assert_eq!(left(&output.render_to_end()).len(), 2 * RAMP_FRAMES);
+    engine.skip_to(b);
+    assert!(output.render_to_end().is_empty());
+    assert_eq!(kinds(&events), [('s', a), ('e', a), ('s', b), ('e', b)]);
+}
+
+#[test]
+fn skipping_to_an_unopenable_track_silences_the_heard_one() {
+    let (mut engine, mut output, events) = engine();
+    let a = engine.load(source("sine.flac"));
+    let missing = engine.set_next(source("missing.flac"));
+    output.render(480);
+    engine.skip_to(missing);
+    assert!(output.render_to_end().is_empty());
+    // The failure is reported at once, maybe before the start of the heard track is.
+    let mut got = kinds(&events);
+    got.sort_by_key(|(kind, _)| *kind);
+    assert_eq!(got, [('f', missing), ('s', a)]);
+}
+
+#[test]
 fn probes_containers_lofty_cannot_read() {
     let near = |got: Option<Duration>| {
         got.is_some_and(|d| d.abs_diff(Duration::from_millis(500)).as_millis() < 30)

@@ -97,12 +97,14 @@ fn a_choice_is_current_before_it_is_heard() {
         ("a", ok(engine_fixture("sine.flac"))),
         ("b", Script { slow: true, ..ok(engine_fixture("sine-a.flac")) }),
         ("c", Script { slow: true, ..ok(engine_fixture("sine-b.flac")) }),
+        ("ready", ok(engine_fixture("sine.flac"))),
     ]));
-    rig.player.play_source(scripted(&["a", "b", "c"]), None);
+    rig.player.play_source(scripted(&["a", "ready", "b", "c"]), None);
     rig.render(SEGMENT);
     let current = |rig: &Rig| rig.player.queue().current().map(|pick| pick.track.id.clone());
 
-    rig.player.next();
+    // Past the lined-up track, which would play at once.
+    rig.player.pick(EntryId(3));
     assert_eq!(current(&rig).as_deref(), Some("b"));
     assert_eq!(rig.player.phase(), Phase::Loading);
     assert_eq!(rig.player.position(), Some(Duration::ZERO));

@@ -370,6 +370,7 @@ fn event_loop(
                 dirty = true;
             }
             Ok(AppEvent::Cover(reply)) => dirty |= cover.receive(reply),
+            Ok(AppEvent::NextCover(ready)) => cover.receive_next(ready),
             Ok(AppEvent::Stored(reply)) => {
                 match commands.complete(*reply, session, Some(ui), now) {
                     Ok(effects) => {
@@ -381,6 +382,9 @@ fn event_loop(
                         }
                         if effects.playlists_changed {
                             ui.playlists_changed();
+                        }
+                        if let Some(track) = effects.relinked {
+                            model.lyrics.relinked(&track);
                         }
                         if effects.details_changed {
                             model.invalidate_details();
@@ -421,6 +425,9 @@ fn event_loop(
             }
             Ok(AppEvent::Details { seq, track, details }) => {
                 dirty |= model.details_read(seq, track, details, now)
+            }
+            Ok(AppEvent::NextDetails { seq, track, details }) => {
+                model.next_details_read(seq, track, details);
             }
             Ok(AppEvent::SourceTotal { writes, total }) => {
                 dirty |= model.total_read(writes, total, now)

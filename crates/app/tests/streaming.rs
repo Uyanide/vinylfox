@@ -183,6 +183,48 @@ fn a_stalled_next_probe_leaves_the_current_decoder_running() {
 }
 
 #[test]
+fn choosing_the_lined_up_track_keeps_its_download() {
+    let data = std::fs::read(engine_fixture("sine.flac")).unwrap();
+    // Skipped to while its probe waits for the server, and once the engine holds it.
+    for opened in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let remote = Arc::new(Remote {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            calls: AtomicUsize::new(0),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let cache = disk(&dir, 1024 * 1024);
+        let mut rig = Rig::with(remote.clone()).map(|p| p.with_cache(Some(cache)));
+        rig.player.play_source(scripted(&["local", "song"]), None);
+        rig.pump();
+        rig.render_raw(CHUNK);
+        assert_eq!(rig.player.lined_up(), Some(&script_track("song")));
+        let mut socket = accept(&listener, 0, 0);
+        drop(listener);
+        write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", data.len()).unwrap();
+        let sent = if opened { data.len() / 2 } else { 0 };
+        socket.write_all(&data[..sent]).unwrap();
+        if opened {
+            rig.pump();
+        }
+        rig.player.next();
+        rig.audio.clear();
+        socket.write_all(&data[sent..]).unwrap();
+        rig.pump();
+        rig.render(SINE);
+        assert_eq!(remote.calls.load(Ordering::Relaxed), 1);
+        // Silence until the track starts.
+        let start = rig.audio.iter().position(|s| *s != 0.0).unwrap();
+        let whole = reference();
+        let skipped = whole.iter().position(|s| *s != 0.0).unwrap();
+        let heard = &rig.audio[start..];
+        let len = heard.len().min(whole.len() - skipped);
+        assert!(len > whole.len() / 2);
+        assert_matches(&heard[..len], &whole[skipped..][..len], "skipped to");
+    }
+}
+
+#[test]
 fn artwork_is_reused_and_shares_the_disk_budget() {
     let dir = tempfile::tempdir().unwrap();
     let cache = disk(&dir, 8);
