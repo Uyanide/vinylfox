@@ -176,10 +176,12 @@ pub fn run(
         terminal::release(tui);
     }
     terminal::restore();
+    let restored = Instant::now();
     if let Some(active) = &mut session {
         drain(&mut commands, active, &store.handle(), &tx, &rx);
     }
-    let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
+    let drained = Instant::now();
+    let deadline = drained + THREAD_JOIN_TIMEOUT;
     if let Some(input) = input {
         input.finish(deadline);
     }
@@ -193,12 +195,27 @@ pub fn run(
     if let Some(media) = media {
         media.finish(deadline);
     }
+    let joined = Instant::now();
     // Dropping the player stops the engine.
     drop(session.map(Session::shutdown));
+    let stopped = Instant::now();
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
+    let settled = Instant::now();
     store.close();
-    if quitting.elapsed() > crate::consts::QUIT_BUDGET {
-        tracing::warn!(elapsed = ?quitting.elapsed(), "shutdown exceeded its budget");
+    let closed = Instant::now();
+    let elapsed = closed - quitting;
+    let phases = [
+        ("stop_and_restore", restored - quitting),
+        ("drain", drained - restored),
+        ("join", joined - drained),
+        ("session", stopped - joined),
+        ("runtime", settled - stopped),
+        ("store_close", closed - settled),
+    ];
+    if elapsed > crate::consts::QUIT_BUDGET {
+        tracing::warn!(?elapsed, ?phases, "shutdown exceeded its budget");
+    } else {
+        tracing::info!(?elapsed, ?phases, "shutdown complete");
     }
     match &result {
         Ok(reason) => tracing::info!("quit: {reason}"),
@@ -569,23 +586,6 @@ fn log_thread_count() {
 }
 
 #[cfg(test)]
-#[allow(clippy::print_stdout, reason = "reports shutdown times")]
-pub(crate) fn report_shutdown(name: &str, start: Instant, phases: &[(&str, Instant)]) {
-    use crate::consts::QUIT_BUDGET;
-    use std::fmt::Write;
-
-    let mut previous = start;
-    let mut details = String::new();
-    for &(phase, end) in phases {
-        write!(details, " {phase}={:?}", end - previous).unwrap();
-        previous = end;
-    }
-    let total = previous - start;
-    let status = if total >= QUIT_BUDGET { "WARNING" } else { "PERF" };
-    println!("{status} {name} shutdown {total:?} (target < {QUIT_BUDGET:?}){details}");
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::consts::TEST_WAIT;
@@ -681,7 +681,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::print_stdout, reason = "reports the scan cancellation time")]
     fn quitting_mid_scan_stops_indexing() -> Result<()> {
         const FILES: usize = 5000;
         let dir = tempfile::tempdir()?;
@@ -711,32 +710,13 @@ mod tests {
             assert!(startup.elapsed() < TEST_WAIT);
             std::thread::sleep(Duration::from_millis(1));
         }
-        let quitting = Instant::now();
         library.stop();
         // Only a batch already sent may still land.
         let indexed = count()?;
-        let counted = Instant::now();
         worker.join_for_test();
-        let joined = Instant::now();
         let after = count()?;
-        let queried = Instant::now();
         assert!(after <= indexed + library::SYNC_BATCH && after < FILES, "{indexed} -> {after}");
         store.close();
-        report_shutdown(
-            "mid-scan",
-            quitting,
-            &[
-                ("stop+count", counted),
-                ("join", joined),
-                ("final-count", queried),
-                ("close", Instant::now()),
-            ],
-        );
-        let elapsed = joined - quitting;
-        let status = if elapsed >= THREAD_JOIN_TIMEOUT { "WARNING" } else { "PERF" };
-        println!(
-            "{status} mid-scan stop through join {elapsed:?} (target < {THREAD_JOIN_TIMEOUT:?})"
-        );
         Ok(())
     }
 
@@ -768,20 +748,11 @@ mod tests {
             commands.dispatch(&mut session, &store.handle(), &tx, Instant::now());
             assert_eq!(commands.offset(&track), Some(ms));
         }
-        let start = Instant::now();
         library.stop();
         drain(&mut commands, &mut session, &store.handle(), &tx, &rx);
-        let drained = Instant::now();
         worker.join_for_test();
-        let joined = Instant::now();
         drop(session.shutdown());
-        let saved = Instant::now();
         store.close();
-        report_shutdown(
-            "lyric adjustment",
-            start,
-            &[("drain", drained), ("join", joined), ("session", saved), ("close", Instant::now())],
-        );
         assert_eq!(store::lyrics::load(&store::open_reader(&db)?, &track)?.offset, 400);
         Ok(())
     }
@@ -865,24 +836,15 @@ mod tests {
         assert!(commands.busy());
         assert!(draws >= 6);
         assert!(!ui.tick(Instant::now()));
-        let quitting = Instant::now();
         release.send(())?;
         library.stop();
         drop(lookup);
         drain(&mut commands, &mut session, &store.handle(), &tx, &rx);
-        let drained = Instant::now();
         thread.join_for_test();
         reader.join_for_test();
-        let joined = Instant::now();
         result?;
         drop(session.shutdown());
-        let saved = Instant::now();
         store.close();
-        report_shutdown(
-            "blocked writer",
-            quitting,
-            &[("drain", drained), ("join", joined), ("session", saved), ("close", Instant::now())],
-        );
         let db = store::open_reader(&db)?;
         let entries = playlists::entries(&db, id)?;
         assert_eq!(
@@ -891,100 +853,6 @@ mod tests {
         );
         let saved = playback::state::load(&db)?;
         assert!(saved.queue.entries.iter().map(|e| e.id).eq(entries.iter().map(|e| e.id)));
-        Ok(())
-    }
-
-    #[test]
-    #[ignore = "release measurements via scripts/performance"]
-    #[allow(clippy::print_stdout, reason = "reports shutdown times")]
-    fn quit_during_bound_move() -> Result<()> {
-        for size in [5000, 50000] {
-            let dir = tempfile::tempdir()?;
-            let db = dir.path().join(crate::consts::DB_FILE_NAME);
-            let mut conn = store::open(&db)?;
-            let id = playlists::favorites(&conn)?;
-            let tracks: Vec<_> = (0..size)
-                .map(|n| (TrackRef { provider: "remote".into(), id: n.to_string() }, None))
-                .collect();
-            playlists::add(&mut conn, id, &tracks)?;
-            let (tx, rx) = mpsc::channel();
-            let config = Config::default();
-            let (store, library, thread) = start_library(conn, &db, &config.library, tx.clone())?;
-            let runtime = tokio::runtime::Builder::new_current_thread().build()?;
-            let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(&db)?));
-            let providers = Providers::from([(local.id(), local.clone())]);
-            let mut ui = Ui::new(&config, None, &providers);
-            let mut session = Session::restore(
-                Player::new(
-                    None,
-                    providers,
-                    runtime.handle().clone(),
-                    Arc::new(|_| panic!()),
-                    fastrand::Rng::new(),
-                ),
-                store.handle(),
-            )?;
-            session.play_playlist(id, None)?;
-            store.handle().call(|_| ())?;
-            let entry = session.player().queue().entries()[size / 2].id;
-            let mut commands = Commands::default();
-            let handle = store.handle();
-            let submit = |commands: &mut Commands, session: &mut Session, ui: &mut Ui, to| {
-                commands.run(
-                    crate::action::Command::MoveEntry { id, entry, to },
-                    session,
-                    &library,
-                    ui,
-                );
-                commands.dispatch(session, &handle, &tx, Instant::now());
-            };
-            // Time applying a ready reply separately from waiting for the writer.
-            let mut apply = [Duration::ZERO; 10];
-            for (i, elapsed) in apply.iter_mut().enumerate() {
-                let to = size / 2 + (i + 1) % 2;
-                submit(&mut commands, &mut session, &mut ui, to);
-                let reply = loop {
-                    if let AppEvent::Stored(reply) = rx.recv()? {
-                        break reply;
-                    }
-                };
-                let now = Instant::now();
-                let effects = commands.complete(*reply, &mut session, Some(&mut ui), now)?;
-                *elapsed = now.elapsed();
-                assert!(effects.playlists_changed);
-                assert_eq!(session.player().queue().entries()[to].id, entry);
-            }
-            handle.call(|_| ())?;
-            submit(&mut commands, &mut session, &mut ui, size / 2 + 1);
-            let quitting = Instant::now();
-            library.stop();
-            drain(&mut commands, &mut session, &store.handle(), &tx, &rx);
-            let drained = Instant::now();
-            thread.join_for_test();
-            let joined = Instant::now();
-            drop(session.shutdown());
-            let saved = Instant::now();
-            runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
-            let stopped = Instant::now();
-            store.close();
-            let closed = Instant::now();
-            report_shutdown(
-                &format!("bound move ({size} entries)"),
-                quitting,
-                &[
-                    ("drain", drained),
-                    ("join", joined),
-                    ("session", saved),
-                    ("runtime", stopped),
-                    ("close", closed),
-                ],
-            );
-            let mean = apply.iter().sum::<Duration>() / u32::try_from(apply.len())?;
-            let max = apply.iter().max().unwrap();
-            println!("PERF bound move ({size} entries) apply mean {mean:?}, max {max:?}");
-            let saved = playback::state::load(&store::open_reader(&db)?)?;
-            assert_eq!(saved.queue.entries[size / 2 + 1].id, entry);
-        }
         Ok(())
     }
 }

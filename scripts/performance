@@ -7,11 +7,6 @@ from pathlib import Path
 
 # Other ignored tests can require a desktop session or live services.
 probes = [
-    "app::tests::quitting_mid_scan_stops_indexing",
-    "app::tests::quitting_drains_the_latest_adjustment",
-    "app::tests::blocked_writer_allows_redraw_and_signal_drains_both_moves",
-    "words::tests::dropping_lyrics_cancels_a_stalled_lookup",
-    "app::tests::quit_during_bound_move",
     "reorder_benchmark",
     "search::tests::search_benchmark",
 ]
