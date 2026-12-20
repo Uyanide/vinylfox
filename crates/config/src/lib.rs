@@ -473,6 +473,18 @@ mod tests {
         assert!(msg.contains("library.roots"), "{msg}");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_roots_require_a_drive_or_share() {
+        for path in [r"C:\", "C:/Music/./", r"\\server\share\Music", r"\\?\C:\Music"] {
+            assert!(expand_root(path).unwrap().is_absolute(), "{path}");
+        }
+        assert_eq!(expand_root("C:/Music/./").unwrap(), expand_root(r"C:\Music").unwrap());
+        for path in [r"C:Music", r"\Music", "/Music"] {
+            assert!(expand_root(path).is_err(), "{path}");
+        }
+    }
+
     #[test]
     fn replaygain_settings_parse_and_stay_in_range() {
         let src = "[playback.replaygain]\nmode = \"album\"\npreamp_db = 3.5\nuntagged_db = -6\n";

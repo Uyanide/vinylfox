@@ -10,6 +10,48 @@ pub(super) fn separators() -> Vec<String> {
     DEFAULT_ARTIST_SEPARATORS.iter().map(|s| (*s).to_owned()).collect()
 }
 
+#[test]
+fn root_spellings_preserve_nested_cue_tracks_and_directory_filters() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Music");
+    let album = root.join("专辑 space");
+    fs::create_dir_all(&album).unwrap();
+    fs::copy(fixture("flac16.flac"), album.join("image.flac")).unwrap();
+    fs::write(
+        root.join("album.cue"),
+        "FILE \"专辑 space\\image.flac\" WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n\
+         TRACK 02 AUDIO\nINDEX 01 00:00:09\n",
+    )
+    .unwrap();
+    let store = open_store(dir.path());
+    let handle = store.handle();
+    let filter = filter::FilterSet {
+        directories: vec![store::path::path_blob(&scan::spelled(&album)).unwrap()],
+        ..Default::default()
+    };
+    let selected = move |conn: &mut rusqlite::Connection| {
+        let ids = filter::query(conn, &filter).unwrap();
+        let (_, catalog) = catalog::Catalog::load(conn).unwrap();
+        assert_eq!(catalog.filter(&filter), ids);
+        ids
+    };
+    let sync_root =
+        |path| sync(&handle, &[path], &separators(), &AtomicBool::new(false)).unwrap().unwrap();
+    assert_eq!(sync_root(root.clone()).read, 2);
+    let before = handle.call(selected.clone()).unwrap();
+    assert_eq!(before.len(), 2);
+    let mut aliases = vec![root.join(".")];
+    if cfg!(windows) {
+        aliases.push(root.to_str().unwrap().replace('\\', "/").into());
+    }
+    for alias in aliases {
+        let stats = sync_root(alias);
+        assert_eq!(stats, SyncStats { unchanged: 2, ..Default::default() });
+        assert_eq!(handle.call(selected.clone()).unwrap(), before);
+    }
+    store.close();
+}
+
 pub(super) fn open_store(dir: &Path) -> Store {
     Store::spawn(store::open(&dir.join("store.db")).unwrap()).unwrap()
 }
