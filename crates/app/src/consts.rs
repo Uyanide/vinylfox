@@ -23,5 +23,8 @@ pub const INPUT_POLL: Duration = Duration::from_millis(100);
 pub const THREAD_JOIN_TIMEOUT: Duration = Duration::from_millis(150);
 /// Grace period for runtime tasks while the writer finishes the final save.
 pub const RUNTIME_SHUTDOWN: Duration = Duration::from_millis(100);
+/// Guard against stuck workers in shutdown tests, independent of the quit budget.
+#[cfg(test)]
+pub const TEST_WAIT: Duration = Duration::from_secs(5);
 
 pub const REPOSITORY: &str = "https://github.com/Uyanide/vinylfox";

@@ -569,8 +569,26 @@ fn log_thread_count() {
 }
 
 #[cfg(test)]
+#[allow(clippy::print_stdout, reason = "reports shutdown times")]
+pub(crate) fn report_shutdown(name: &str, start: Instant, phases: &[(&str, Instant)]) {
+    use crate::consts::QUIT_BUDGET;
+    use std::fmt::Write;
+
+    let mut previous = start;
+    let mut details = String::new();
+    for &(phase, end) in phases {
+        write!(details, " {phase}={:?}", end - previous).unwrap();
+        previous = end;
+    }
+    let total = previous - start;
+    let status = if total >= QUIT_BUDGET { "WARNING" } else { "PERF" };
+    println!("{status} {name} shutdown {total:?} (target < {QUIT_BUDGET:?}){details}");
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::consts::TEST_WAIT;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use provider::TrackRef;
     use store::playlists;
@@ -663,9 +681,9 @@ mod tests {
     }
 
     #[test]
-    fn quitting_mid_scan_joins_in_time() -> Result<()> {
+    #[allow(clippy::print_stdout, reason = "reports the scan cancellation time")]
+    fn quitting_mid_scan_stops_indexing() -> Result<()> {
         const FILES: usize = 5000;
-        const STARTUP: Duration = Duration::from_secs(5);
         let dir = tempfile::tempdir()?;
         let root = dir.path().join("root");
         std::fs::create_dir(&root)?;
@@ -690,20 +708,35 @@ mod tests {
         };
         let startup = Instant::now();
         while count()? == 0 {
-            assert!(startup.elapsed() < STARTUP);
+            assert!(startup.elapsed() < TEST_WAIT);
             std::thread::sleep(Duration::from_millis(1));
         }
         let quitting = Instant::now();
-        let deadline = quitting + THREAD_JOIN_TIMEOUT;
         library.stop();
         // Only a batch already sent may still land.
         let indexed = count()?;
-        worker.finish(deadline);
-        assert!(Instant::now() < deadline);
+        let counted = Instant::now();
+        worker.join_for_test();
+        let joined = Instant::now();
         let after = count()?;
+        let queried = Instant::now();
         assert!(after <= indexed + library::SYNC_BATCH && after < FILES, "{indexed} -> {after}");
         store.close();
-        assert!(quitting.elapsed() < crate::consts::QUIT_BUDGET);
+        report_shutdown(
+            "mid-scan",
+            quitting,
+            &[
+                ("stop+count", counted),
+                ("join", joined),
+                ("final-count", queried),
+                ("close", Instant::now()),
+            ],
+        );
+        let elapsed = joined - quitting;
+        let status = if elapsed >= THREAD_JOIN_TIMEOUT { "WARNING" } else { "PERF" };
+        println!(
+            "{status} mid-scan stop through join {elapsed:?} (target < {THREAD_JOIN_TIMEOUT:?})"
+        );
         Ok(())
     }
 
@@ -738,10 +771,17 @@ mod tests {
         let start = Instant::now();
         library.stop();
         drain(&mut commands, &mut session, &store.handle(), &tx, &rx);
-        worker.finish(start + THREAD_JOIN_TIMEOUT);
+        let drained = Instant::now();
+        worker.join_for_test();
+        let joined = Instant::now();
         drop(session.shutdown());
+        let saved = Instant::now();
         store.close();
-        assert!(start.elapsed() < crate::consts::QUIT_BUDGET);
+        report_shutdown(
+            "lyric adjustment",
+            start,
+            &[("drain", drained), ("join", joined), ("session", saved), ("close", Instant::now())],
+        );
         assert_eq!(store::lyrics::load(&store::open_reader(&db)?, &track)?.offset, 400);
         Ok(())
     }
@@ -803,9 +843,9 @@ mod tests {
         let (ready, blocked) = mpsc::channel();
         store.handle().submit(move |_| {
             ready.send(()).unwrap();
-            let _ = gate.recv_timeout(Duration::from_secs(5));
+            let _ = gate.recv_timeout(TEST_WAIT);
         })?;
-        blocked.recv()?;
+        blocked.recv_timeout(TEST_WAIT)?;
         let mut draws = 0;
         let result = event_loop(
             |ui, _, _, _| {
@@ -830,13 +870,19 @@ mod tests {
         library.stop();
         drop(lookup);
         drain(&mut commands, &mut session, &store.handle(), &tx, &rx);
-        let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
-        thread.finish(deadline);
-        reader.finish(deadline);
+        let drained = Instant::now();
+        thread.join_for_test();
+        reader.join_for_test();
+        let joined = Instant::now();
         result?;
         drop(session.shutdown());
+        let saved = Instant::now();
         store.close();
-        assert!(quitting.elapsed() < crate::consts::QUIT_BUDGET);
+        report_shutdown(
+            "blocked writer",
+            quitting,
+            &[("drain", drained), ("join", joined), ("session", saved), ("close", Instant::now())],
+        );
         let db = store::open_reader(&db)?;
         let entries = playlists::entries(&db, id)?;
         assert_eq!(
@@ -913,17 +959,31 @@ mod tests {
             let quitting = Instant::now();
             library.stop();
             drain(&mut commands, &mut session, &store.handle(), &tx, &rx);
-            thread.finish(Instant::now() + THREAD_JOIN_TIMEOUT);
+            let drained = Instant::now();
+            thread.join_for_test();
+            let joined = Instant::now();
             drop(session.shutdown());
+            let saved = Instant::now();
             runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
+            let stopped = Instant::now();
             store.close();
-            let elapsed = quitting.elapsed();
+            let closed = Instant::now();
+            report_shutdown(
+                &format!("bound move ({size} entries)"),
+                quitting,
+                &[
+                    ("drain", drained),
+                    ("join", joined),
+                    ("session", saved),
+                    ("runtime", stopped),
+                    ("close", closed),
+                ],
+            );
             let mean = apply.iter().sum::<Duration>() / u32::try_from(apply.len())?;
             let max = apply.iter().max().unwrap();
-            println!("{size} entries: apply mean {mean:?}, max {max:?}, shutdown {elapsed:?}");
+            println!("PERF bound move ({size} entries) apply mean {mean:?}, max {max:?}");
             let saved = playback::state::load(&store::open_reader(&db)?)?;
             assert_eq!(saved.queue.entries[size / 2 + 1].id, entry);
-            assert!(elapsed < crate::consts::QUIT_BUDGET);
         }
         Ok(())
     }

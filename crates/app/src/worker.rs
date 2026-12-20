@@ -33,4 +33,16 @@ impl Worker {
             tracing::error!("{name} thread panicked");
         }
     }
+
+    // A detached worker would let a test inspect the database before the last write.
+    #[cfg(test)]
+    pub fn join_for_test(self) {
+        use crate::consts::TEST_WAIT;
+        assert!(
+            matches!(self.done.recv_timeout(TEST_WAIT), Err(RecvTimeoutError::Disconnected)),
+            "{:?} did not stop within {TEST_WAIT:?}",
+            self.handle.thread().name()
+        );
+        self.handle.join().unwrap();
+    }
 }

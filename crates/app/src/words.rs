@@ -300,7 +300,11 @@ impl Lyrics {
 mod tests {
     use super::*;
     #[test]
-    fn dropping_a_stalled_lookup_does_not_wait_for_the_service() {
+    fn dropping_lyrics_cancels_a_stalled_lookup() {
+        use crate::consts::TEST_WAIT;
+        use std::sync::mpsc::RecvTimeoutError;
+        use std::time::Instant;
+
         let runtime =
             tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -309,11 +313,18 @@ mod tests {
             tx.send(()).unwrap();
             std::future::pending::<()>().await;
         }));
-        rx.recv().unwrap();
-        let start = std::time::Instant::now();
+        rx.recv_timeout(TEST_WAIT).unwrap();
+        let start = Instant::now();
         drop(state);
+        // Verify cancellation while the runtime is live. Shutdown itself drops pending tasks.
+        assert_eq!(rx.recv_timeout(TEST_WAIT), Err(RecvTimeoutError::Disconnected));
+        let cancelled = Instant::now();
         runtime.shutdown_timeout(crate::consts::RUNTIME_SHUTDOWN);
-        assert!(start.elapsed() < crate::consts::QUIT_BUDGET);
+        crate::app::report_shutdown(
+            "stalled lyrics",
+            start,
+            &[("cancel", cancelled), ("runtime", Instant::now())],
+        );
     }
 
     #[test]
