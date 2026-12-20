@@ -167,6 +167,57 @@ match can supply lyrics independently of the uploaded file. If the probe
 still reports an empty response, record whether the upload was matched.
 The file tag alone cannot establish what the service stored or returned.
 
+## Periodic local runner
+
+`scripts/ncm-live-check` builds the `vinylfox-ncm` test binary once and runs
+the anonymous and authenticated live checks serially in one invocation. It
+keeps the player's data directory untouched and uses a dedicated private
+session file (`--credentials` or `VINYLFOX_NCM_CREDENTIALS`).
+Relative paths start at the calling directory, even with `--workdir`.
+Use dedicated directories for the session and logs. On POSIX, the runner
+creates these directories with mode `0700` and rejects existing directories
+with group or other access when writing to them.
+
+```sh
+# Sign in once from a private terminal to create or renew the dedicated session
+scripts/ncm-live-check --login --credentials ~/.local/state/vinylfox-ncm-check/session
+
+# Run the core anonymous + authenticated suite
+scripts/ncm-live-check \
+  --credentials ~/.local/state/vinylfox-ncm-check/session \
+  --log-dir ~/.local/state/vinylfox-ncm-check/logs
+```
+
+Login can renew a cleared session. Replacing a signed-in session requires
+`--force`. An unrecognized file or a symlink is refused even with `--force`.
+The log directory holds `latest.txt`, `status.json` and the last 30 reports
+named `ncm-live-YYYYMMDD-HHMMSSZ.log`.
+
+The default `core` suite runs the anonymous catalog, content, public playback
+and regional CDN checks followed by the signed-in library, cloud, browse,
+lyrics, station and cloud-lyric checks. Add `--include-regional-api`,
+`--include-gain`, `--include-experimental` or `--all` for the optional checks.
+
+Exit codes:
+
+- `0`: all executed checks passed.
+- `1`: runner or build failure, invalid session file, missing test case or
+  at least one failed check.
+- `2`: no hard failures, but the dedicated session is missing or expired (the
+  anonymous suite still runs; remaining authenticated checks are skipped once
+  expiry is detected).
+- `3`: no hard failures or re-auth needed, only non-auth `UNVERIFIED:` checks.
+
+Pass `--mail-config <path>` (a `0600` TOML file with `host`, `port`,
+`security = "starttls" | "ssl"`, `username`, `password`, `from` and `to`) to
+send an SMTP alert for any non-zero check result, including failure to write
+the local report. Verify SMTP settings without running live checks via
+`--test-mail --mail-config <path>`.
+
+A launcher can pass `--setup-error MESSAGE` to report a failure before a
+checkout is ready. This skips Git, Cargo and live requests. Use a short
+description safe to include in logs and mail.
+
 ## Review a sample
 
 Select one check and give it a fresh absolute directory outside the workspace.

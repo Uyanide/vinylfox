@@ -1,0 +1,810 @@
+#!/usr/bin/env python3
+"""Run local NetEase live checks serially with structured status and optional SMTP alerts."""
+
+import argparse
+import datetime as dt
+import email.message
+import json
+import math
+import os
+import re
+import smtplib
+import socket
+import ssl
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from pathlib import Path
+
+EXIT_PASS = 0
+EXIT_FAIL = 1
+EXIT_REAUTH = 2
+EXIT_UNVERIFIED = 3
+
+ANONYMOUS_CORE = [
+    "live::anonymous::song_detail",
+    "live::anonymous::playlist",
+    "live::playback::public_tiers",
+    "live::playback::denied",
+    "live::playback::regional_cdn",
+    "live::content::lyrics",
+    "live::content::artwork",
+    "live::content::search",
+    "live::content::browse",
+]
+
+AUTH_CORE = [
+    "live::playback::account_tiers",
+    "live::authenticated::library",
+    "live::authenticated::cloud",
+    "live::authenticated::browse",
+    "live::authenticated::lyrics",
+    "live::stations",
+    "live::cloud_lyrics",
+]
+
+REGIONAL_API_TEST = "live::playback::regional_api"
+GAIN_TEST = "live::playback::gain"
+EXPERIMENTAL_TEST = "live::stations_heart_continuation"
+LOGIN_TEST = "live::login"
+
+REAUTH_MARKERS = (
+    "test session expired",
+    "signed-in test session required",
+    "existing test session required",
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = ROOT / "crates/ncm/Cargo.toml"
+PACKAGE = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))["package"]["name"]
+ENV_PREFIX = PACKAGE.replace("-", "_").upper()
+CREDENTIALS_ENV = f"{ENV_PREFIX}_CREDENTIALS"
+CAPTURE_ENV = f"{ENV_PREFIX}_CAPTURE"
+LOG_PATTERN = re.compile(r"ncm-live-[0-9]{8}-[0-9]{6}Z[.]log")
+DEVICE_HEX = re.compile(r"[a-fA-F0-9]{52}")
+LOG_RETENTION = 30
+MAX_DETAIL_LINES = 20
+MAX_DETAIL_CHARS = 2000
+DEFAULT_SMTP_TIMEOUT = 30
+DEFAULT_TEST_TIMEOUT = 180
+GAIN_TEST_TIMEOUT = 300
+
+
+def ensure_private_dir(path: Path) -> None:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name == "posix" and path.stat().st_mode & 0o077:
+        raise PermissionError(f"Choose a private directory (0700): {path}")
+
+
+def check_private_file(path: Path) -> None:
+    if os.name != "posix":
+        return
+    mode = stat.S_IMODE(path.stat().st_mode)
+    if mode & 0o077:
+        raise SystemExit(
+            f"Refusing to read {path}: permissions {mode:04o} are too open; run chmod 600 {path}"
+        )
+
+
+def inspect_credentials(path: Path) -> str:
+    """Return active, missing, expired, or invalid without exposing credential data."""
+    if path.is_symlink():
+        return "invalid"
+    if not path.exists():
+        return "missing"
+    if not path.is_file():
+        return "invalid"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return "invalid"
+    if not isinstance(data, dict) or set(data) != {"device", "profile", "cookies"}:
+        return "invalid"
+    device, profile, cookies = data["device"], data["profile"], data["cookies"]
+    if not isinstance(device, str) or not DEVICE_HEX.fullmatch(device):
+        return "invalid"
+    # Session::clear retains the device and removes both profile and cookies.
+    if profile is None and cookies == {}:
+        return "expired"
+    if (
+        isinstance(profile, dict)
+        and type(profile.get("userId")) is int
+        and 0 < profile["userId"] < 2**64
+        and isinstance(profile.get("nickname"), str)
+        and profile["nickname"].strip()
+        and isinstance(cookies, dict)
+        and "MUSIC_U" in cookies
+        and cookies.keys() <= {"MUSIC_U", "__csrf", "NMTID"}
+        and all(
+            isinstance(v, str) and re.fullmatch(r"[!-~]+", v) and ";" not in v
+            for v in cookies.values()
+        )
+    ):
+        return "active"
+    return "invalid"
+
+
+def load_mail_config(path: Path) -> dict:
+    if not path.is_file():
+        raise SystemExit(f"Mail config not found: {path}")
+    check_private_file(path)
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        raise SystemExit(f"Invalid mail config {path}: {exc}") from exc
+
+    host = raw.get("host")
+    port = raw.get("port")
+    security = raw.get("security", "starttls")
+    sender = raw.get("from")
+    recipients = raw.get("to")
+    username = raw.get("username", "")
+    password = raw.get("password", "")
+    timeout = raw.get("timeout", DEFAULT_SMTP_TIMEOUT)
+
+    if not isinstance(host, str) or not host.strip():
+        raise SystemExit(f"Mail config {path}: missing non-empty 'host'")
+    if not isinstance(port, int) or isinstance(port, bool) or not (1 <= port <= 65535):
+        raise SystemExit(f"Mail config {path}: 'port' must be an integer between 1 and 65535")
+    if security not in ("starttls", "ssl"):
+        raise SystemExit(f"Mail config {path}: 'security' must be 'starttls' or 'ssl'")
+    if not isinstance(sender, str) or not sender.strip():
+        raise SystemExit(f"Mail config {path}: missing non-empty 'from'")
+    if isinstance(recipients, str):
+        recipients = [recipients]
+    if (
+        not isinstance(recipients, list)
+        or not recipients
+        or not all(isinstance(r, str) and r.strip() for r in recipients)
+    ):
+        raise SystemExit(f"Mail config {path}: 'to' must be a non-empty address or list")
+    if not isinstance(username, str) or not isinstance(password, str):
+        raise SystemExit(f"Mail config {path}: 'username' and 'password' must be strings")
+    if (
+        not isinstance(timeout, (int, float))
+        or isinstance(timeout, bool)
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise SystemExit(f"Mail config {path}: 'timeout' must be positive")
+
+    return {
+        "host": host.strip(),
+        "port": port,
+        "security": security,
+        "username": username,
+        "password": password,
+        "from": sender.strip(),
+        "to": [r.strip() for r in recipients],
+        "timeout": float(timeout),
+    }
+
+
+def send_mail(config: dict, subject: str, body: str) -> None:
+    msg = email.message.EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = config["from"]
+    msg["To"] = ", ".join(config["to"])
+    msg.set_content(body)
+
+    context = ssl.create_default_context()
+    if config["security"] == "ssl":
+        smtp_ctx = smtplib.SMTP_SSL(
+            config["host"], config["port"], timeout=config["timeout"], context=context
+        )
+    else:
+        smtp_ctx = smtplib.SMTP(
+            config["host"], config["port"], timeout=config["timeout"]
+        )
+
+    with smtp_ctx as smtp:
+        smtp.ehlo()
+        if config["security"] == "starttls":
+            smtp.starttls(context=context)
+            smtp.ehlo()
+        if config["username"]:
+            smtp.login(config["username"], config["password"])
+        smtp.send_message(msg)
+
+
+def git_revision(workdir: Path) -> str:
+    result = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"],
+        check=False,
+        cwd=workdir,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        encoding="utf-8",
+    )
+    if result.returncode:
+        raise RuntimeError(f"git rev-parse exited with {result.returncode}")
+    return result.stdout.strip()
+
+
+def build_test_binary(workdir: Path) -> tuple[Path | None, str]:
+    result = subprocess.run(
+        [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            PACKAGE,
+            "--lib",
+            "--no-run",
+            "--message-format=json",
+        ],
+        check=False,
+        cwd=workdir,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        return None, trim_detail(detail or f"cargo exited with {result.returncode}")
+
+    executable = None
+    for line in result.stdout.splitlines():
+        if not line.startswith("{"):
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (
+            msg.get("reason") == "compiler-artifact"
+            and msg.get("profile", {}).get("test") is True
+            and "lib" in msg.get("target", {}).get("kind", [])
+            and msg.get("executable")
+        ):
+            executable = Path(msg["executable"])
+    if executable is None or not executable.is_file():
+        return None, "cargo did not report an NCM lib test binary"
+    return executable, ""
+
+
+def list_ignored_tests(binary: Path, workdir: Path) -> set[str]:
+    result = subprocess.run(
+        [str(binary), "--ignored", "--list", "--format", "terse"],
+        check=False,
+        cwd=workdir,
+        capture_output=True,
+        encoding="utf-8",
+    )
+    if result.returncode != 0:
+        raise RuntimeError(trim_detail(result.stderr or result.stdout))
+    names = set()
+    for line in result.stdout.splitlines():
+        if line.endswith(": test"):
+            names.add(line[: -len(": test")])
+    return names
+
+
+def trim_detail(text: str) -> str:
+    lines = [line.rstrip() for line in text.strip().splitlines() if line.strip()]
+    if len(lines) > MAX_DETAIL_LINES:
+        lines = lines[:MAX_DETAIL_LINES] + [f"... ({len(lines) - MAX_DETAIL_LINES} more lines)"]
+    joined = "\n".join(lines)
+    if len(joined) > MAX_DETAIL_CHARS:
+        joined = joined[:MAX_DETAIL_CHARS] + "\n... (truncated)"
+    return joined
+
+
+def extract_unverified(output: str) -> str | None:
+    match = re.search(r"UNVERIFIED:[^\n]*", output)
+    if not match:
+        return None
+    line = match.group(0).strip()
+    # Strip trailing quote/location added by Rust panic formatting.
+    line = re.sub(r"',\s*\S+:\d+:\d+$", "", line)
+    return line
+
+
+def extract_failure_detail(name: str, output: str) -> str:
+    marker = f"---- {name} stdout ----\n"
+    if marker in output:
+        block = output.partition(marker)[2].partition("\n\nfailures:")[0]
+        if block.strip():
+            return trim_detail(block)
+    return trim_detail(output)
+
+
+def classify_output(name: str, returncode: int, output: str) -> tuple[str, str]:
+    if returncode == 0:
+        # Direct stderr writes can split libtest's progress line. An exact filter
+        # also exits successfully when it matches nothing, so check the final count.
+        if re.search(r"^test result: ok\. 1 passed;", output, re.MULTILINE):
+            return "PASS", ""
+        return "FAIL", f"expected one passing test for {name}, could not confirm from summary"
+
+    unverified = extract_unverified(output)
+    if unverified is not None:
+        lower = unverified.lower()
+        if any(marker in lower for marker in REAUTH_MARKERS):
+            return "REAUTH", unverified
+        return "UNVERIFIED", unverified
+
+    return "FAIL", extract_failure_detail(name, output)
+
+
+def run_single_test(
+    binary: Path,
+    workdir: Path,
+    name: str,
+    credentials: Path | None,
+    timeout: int,
+) -> dict:
+    env = os.environ.copy()
+    env.pop(CAPTURE_ENV, None)
+    env["RUST_BACKTRACE"] = "0"
+    if credentials is not None:
+        env[CREDENTIALS_ENV] = str(credentials)
+    else:
+        env.pop(CREDENTIALS_ENV, None)
+
+    start = time.monotonic()
+    try:
+        proc = subprocess.run(
+            [str(binary), "--ignored", "--exact", "--test-threads=1", name],
+            check=False,
+            cwd=workdir,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            encoding="utf-8",
+            timeout=timeout,
+        )
+        duration = time.monotonic() - start
+        status, detail = classify_output(name, proc.returncode, proc.stdout)
+    except subprocess.TimeoutExpired:
+        duration = time.monotonic() - start
+        status, detail = "FAIL", f"timed out after {timeout}s"
+
+    return {
+        "name": name,
+        "status": status,
+        "duration_s": round(duration, 2),
+        "detail": detail,
+    }
+
+
+def select_tests(args: argparse.Namespace) -> tuple[list[str], list[str]]:
+    anon: list[str] = []
+    auth: list[str] = []
+
+    if args.suite in ("core", "anonymous"):
+        anon.extend(ANONYMOUS_CORE)
+        if args.all or args.include_regional_api:
+            anon.append(REGIONAL_API_TEST)
+        if args.all or args.include_gain:
+            anon.append(GAIN_TEST)
+
+    if args.suite in ("core", "auth"):
+        auth.extend(AUTH_CORE)
+        if args.all or args.include_experimental:
+            auth.append(EXPERIMENTAL_TEST)
+
+    return anon, auth
+
+
+def determine_exit_code(results: list[dict], build_error: str | None) -> tuple[int, str]:
+    if build_error:
+        return EXIT_FAIL, "FAIL"
+    statuses = {r["status"] for r in results}
+    if "FAIL" in statuses:
+        return EXIT_FAIL, "FAIL"
+    if "REAUTH" in statuses:
+        return EXIT_REAUTH, "REAUTH_REQUIRED"
+    if "UNVERIFIED" in statuses:
+        return EXIT_UNVERIFIED, "UNVERIFIED"
+    return EXIT_PASS, "PASS"
+
+
+def format_report(
+    *,
+    timestamp: str,
+    host: str,
+    revision: str,
+    overall: str,
+    results: list[dict],
+    build_error: str | None,
+    credentials: Path | None,
+    log_file: Path | None,
+) -> str:
+    counts = {}
+    for item in results:
+        counts[item["status"]] = counts.get(item["status"], 0) + 1
+
+    lines = [
+        f"NCM live check: {overall}",
+        f"Time:     {timestamp}",
+        f"Host:     {host}",
+        f"Revision: {revision}",
+        "Summary:  "
+        + ", ".join(
+            f"{k}={counts.get(k, 0)}"
+            for k in ("PASS", "FAIL", "REAUTH", "UNVERIFIED", "SKIPPED")
+            if counts.get(k, 0) or k in ("PASS", "FAIL")
+        ),
+    ]
+    if log_file is not None:
+        lines.append(f"Log:      {log_file}")
+    lines.append("")
+
+    if build_error:
+        lines.append("Build failed:")
+        lines.append(build_error)
+        lines.append("")
+
+    if results:
+        width = max(len(r["name"]) for r in results)
+        for item in results:
+            dur = f"{item['duration_s']:.1f}s" if item["duration_s"] else "-"
+            lines.append(f"  {item['status']:<10} {item['name']:<{width}}  {dur}")
+        lines.append("")
+
+    problems = [r for r in results if r["status"] in ("FAIL", "REAUTH", "UNVERIFIED")]
+    if problems:
+        lines.append("Details:")
+        for item in problems:
+            lines.append(f"- [{item['status']}] {item['name']}:")
+            if item["detail"]:
+                for dline in item["detail"].splitlines():
+                    lines.append(f"    {dline}")
+        lines.append("")
+
+    if any(r["status"] == "REAUTH" for r in results):
+        cred_hint = str(credentials) if credentials else "<session-path>"
+        lines.append("Action required (sign in again from a private terminal):")
+        lines.append(f"  scripts/ncm-live-check --login --credentials {cred_hint}")
+        lines.append("")
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def mail_subject(overall: str, results: list[dict], build_error: str | None) -> str:
+    if build_error:
+        return "NCM live check: FAIL (build)"
+    fails = sum(1 for r in results if r["status"] == "FAIL")
+    reauth = any(r["status"] == "REAUTH" for r in results)
+    unverified = sum(1 for r in results if r["status"] == "UNVERIFIED")
+    if fails and reauth:
+        return f"NCM live check: FAIL ({fails} failed, reauth required)"
+    if fails:
+        return f"NCM live check: FAIL ({fails} failed)"
+    if reauth:
+        return "NCM live check: REAUTH REQUIRED"
+    if unverified:
+        return f"NCM live check: UNVERIFIED ({unverified})"
+    return f"NCM live check: {overall}"
+
+
+def write_logs(
+    log_file: Path,
+    report_text: str,
+    status_payload: dict,
+) -> None:
+    log_dir = log_file.parent
+    ensure_private_dir(log_dir)
+    with log_file.open("x", encoding="utf-8") as out:
+        if os.name == "posix":
+            os.fchmod(out.fileno(), 0o600)
+        out.write(report_text)
+
+    with tempfile.TemporaryDirectory(dir=log_dir) as tmp:
+        for name, content in (
+            ("latest.txt", report_text),
+            ("status.json", json.dumps(status_payload, indent=2, ensure_ascii=False) + "\n"),
+        ):
+            staged = Path(tmp) / name
+            staged.write_text(content, encoding="utf-8")
+            if os.name == "posix":
+                staged.chmod(0o600)
+            staged.replace(log_dir / name)
+
+    old_logs = sorted(
+        p for p in log_dir.iterdir()
+        if LOG_PATTERN.fullmatch(p.name) and not p.is_symlink() and p.is_file()
+    )
+    for stale in old_logs[:-LOG_RETENTION]:
+        stale.unlink(missing_ok=True)
+
+
+def run_login(workdir: Path, credentials: Path, force: bool) -> int:
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise SystemExit("Interactive terminal required for --login")
+
+    state = inspect_credentials(credentials)
+    if state == "invalid":
+        raise SystemExit(f"Refusing to replace unrecognized session file: {credentials}")
+    if state == "active" and not force:
+        raise SystemExit(
+            f"Session {credentials} still holds an active account; pass --force to replace it"
+        )
+
+    original = credentials.lstat() if state != "missing" else None
+    ensure_private_dir(credentials.parent)
+    binary, build_error = build_test_binary(workdir)
+    if build_error or binary is None:
+        raise SystemExit(f"Build failed:\n{build_error}")
+
+    with tempfile.TemporaryDirectory(dir=credentials.parent) as tmp:
+        staged = Path(tmp) / "session"
+        env = os.environ.copy()
+        env[CREDENTIALS_ENV] = str(staged)
+        env.pop(CAPTURE_ENV, None)
+        proc = subprocess.run(
+            [str(binary), "--ignored", "--exact", "--nocapture", LOGIN_TEST],
+            check=False,
+            cwd=workdir,
+            env=env,
+        )
+        if proc.returncode != 0:
+            return proc.returncode
+        if inspect_credentials(staged) != "active":
+            raise SystemExit("Login finished without writing an active session")
+        if os.name == "posix":
+            staged.chmod(0o600)
+        if original is None:
+            # Publish atomically only if the destination is still unused.
+            os.link(staged, credentials)
+        elif credentials.lstat() == original and inspect_credentials(credentials) == state:
+            staged.replace(credentials)
+        else:
+            raise SystemExit("Session changed during login, refusing to replace it")
+    print(f"Saved signed-in session to {credentials}")
+    return EXIT_PASS
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog=(
+            "Exit codes: 0=PASS, 1=FAIL, 2=REAUTH_REQUIRED, 3=UNVERIFIED. "
+            "Priority: FAIL > REAUTH_REQUIRED > UNVERIFIED > PASS."
+        ),
+    )
+    parser.add_argument(
+        "--workdir",
+        type=Path,
+        default=ROOT,
+        help="repository checkout to build and test (default: this script's repo)",
+    )
+    parser.add_argument(
+        "--suite",
+        choices=("core", "anonymous", "auth"),
+        default="core",
+        help="check group to run (default: core = anonymous + auth)",
+    )
+    parser.add_argument(
+        "--credentials",
+        type=Path,
+        help=f"dedicated NCM session file (defaults to ${CREDENTIALS_ENV})",
+    )
+    parser.add_argument(
+        "--include-regional-api",
+        action="store_true",
+        help="include live::playback::regional_api (requires a region-restricted network)",
+    )
+    parser.add_argument(
+        "--include-gain",
+        action="store_true",
+        help="include live::playback::gain (downloads 3 full tracks and runs ffmpeg)",
+    )
+    parser.add_argument(
+        "--include-experimental",
+        action="store_true",
+        help="include candidate probes outside shipping features",
+    )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="include regional_api, gain, and experimental checks",
+    )
+    parser.add_argument(
+        "--delay",
+        type=float,
+        default=1.0,
+        help="seconds to pause between live checks (default: 1.0)",
+    )
+    parser.add_argument(
+        "--log-dir",
+        type=Path,
+        help="directory for timestamped logs, latest.txt, and status.json",
+    )
+    parser.add_argument(
+        "--mail-config",
+        type=Path,
+        help="private (0600) TOML file with SMTP settings; sends mail on non-zero status",
+    )
+    parser.add_argument(
+        "--setup-error",
+        metavar="MESSAGE",
+        help="report a launcher failure without building or running any checks",
+    )
+    parser.add_argument(
+        "--mail-always",
+        action="store_true",
+        help="send mail even when all checks pass",
+    )
+    parser.add_argument(
+        "--test-mail",
+        action="store_true",
+        help="send a test message using --mail-config and exit",
+    )
+    parser.add_argument(
+        "--login",
+        action="store_true",
+        help="run interactive QR login and save the session to --credentials",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="allow --login to replace an active session file",
+    )
+    args = parser.parse_args(argv)
+    if args.setup_error is not None:
+        if not args.setup_error.strip():
+            parser.error("--setup-error requires a non-empty message")
+        if args.login or args.test_mail:
+            parser.error("--setup-error cannot be used with --login or --test-mail")
+    if args.credentials is None and os.environ.get(CREDENTIALS_ENV):
+        args.credentials = Path(os.environ[CREDENTIALS_ENV])
+    for key in ("workdir", "credentials", "log_dir", "mail_config"):
+        path = getattr(args, key)
+        if path is not None:
+            setattr(args, key, path.expanduser().absolute())
+    if not math.isfinite(args.delay) or args.delay < 0:
+        parser.error("--delay must be finite and non-negative")
+    return args
+
+
+def record(results, name, status, detail):
+    results.append({"name": name, "status": status, "duration_s": 0.0, "detail": detail})
+
+
+def run_checks(args, binary, results):
+    anonymous, authenticated = select_tests(args)
+    available = list_ignored_tests(binary, args.workdir)
+    missing = [name for name in anonymous + authenticated if name not in available]
+    if missing:
+        for name in missing:
+            record(results, name, "FAIL", "test not found in compiled binary")
+        return
+
+    def run(name, credentials=None):
+        if results and args.delay:
+            time.sleep(args.delay)
+        timeout = GAIN_TEST_TIMEOUT if name == GAIN_TEST else DEFAULT_TEST_TIMEOUT
+        outcome = run_single_test(binary, args.workdir, name, credentials, timeout)
+        results.append(outcome)
+        return outcome
+
+    for name in anonymous:
+        run(name)
+    if not authenticated:
+        return
+
+    credentials = args.credentials
+    state = inspect_credentials(credentials) if credentials else "missing"
+    if state != "active":
+        reason = {
+            "missing": "no dedicated test session file found",
+            "expired": "saved test session is cleared/expired",
+            "invalid": "saved test session file is unreadable or malformed",
+        }[state]
+        record(results, "auth::session", "FAIL" if state == "invalid" else "REAUTH", reason)
+
+    for name in authenticated:
+        if state != "active":
+            record(results, name, "SKIPPED", "no active test session")
+            continue
+        outcome = run(name, credentials)
+        # A request after the profile check can invalidate the saved session.
+        if outcome["status"] != "PASS" and inspect_credentials(credentials) == "expired":
+            outcome.update(status="REAUTH", detail="session cleared during check")
+        if outcome["status"] == "REAUTH":
+            state = "expired"
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    sys.stdout.reconfigure(encoding="utf-8")
+
+    credentials = args.credentials
+
+    if args.test_mail:
+        if args.mail_config is None:
+            raise SystemExit("--test-mail requires --mail-config")
+        config = load_mail_config(args.mail_config)
+        now = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        body = (
+            f"NCM live check test email.\n"
+            f"Time: {now}\n"
+            f"Host: {socket.gethostname()}\n"
+        )
+        send_mail(config, "NCM live check: test email", body)
+        print(f"Sent test email to {', '.join(config['to'])}")
+        return EXIT_PASS
+
+    if args.login:
+        if credentials is None:
+            raise SystemExit(f"--login requires --credentials or ${CREDENTIALS_ENV}")
+        return run_login(args.workdir, credentials, args.force)
+
+    mail_cfg = load_mail_config(args.mail_config) if args.mail_config else None
+    now_utc = dt.datetime.now(dt.UTC)
+    timestamp = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    stamp_slug = now_utc.strftime("%Y%m%d-%H%M%SZ")
+    host = socket.gethostname()
+    results = []
+    revision = "unknown"
+    build_error = None
+    if args.setup_error:
+        record(results, "runner::setup", "FAIL", trim_detail(args.setup_error))
+    else:
+        try:
+            revision = git_revision(args.workdir)
+        except (OSError, RuntimeError) as exc:
+            record(results, "runner::revision", "FAIL", str(exc))
+
+        try:
+            binary, build_error = build_test_binary(args.workdir)
+            if binary is not None:
+                run_checks(args, binary, results)
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as exc:
+            record(results, "runner::execution", "FAIL", str(exc))
+
+    def report(log_file=None):
+        code, overall = determine_exit_code(results, build_error)
+        text = format_report(
+            timestamp=timestamp,
+            host=host,
+            revision=revision,
+            overall=overall,
+            results=results,
+            build_error=build_error,
+            credentials=credentials,
+            log_file=log_file,
+        )
+        return code, overall, text
+
+    log_dir = args.log_dir
+    expected_log = log_dir / f"ncm-live-{stamp_slug}.log" if log_dir else None
+    exit_code, overall, report_text = report(expected_log)
+    if expected_log:
+        status_payload = {
+            "timestamp": timestamp,
+            "host": host,
+            "revision": revision,
+            "overall": overall,
+            "exit_code": exit_code,
+            "build_error": build_error,
+            "results": results,
+        }
+        try:
+            write_logs(expected_log, report_text, status_payload)
+        except OSError as exc:
+            record(results, "runner::logs", "FAIL", str(exc))
+            exit_code, overall, report_text = report()
+
+    if mail_cfg is not None and (exit_code != EXIT_PASS or args.mail_always):
+        subject = mail_subject(overall, results, build_error)
+        try:
+            send_mail(mail_cfg, subject, report_text)
+        except (OSError, smtplib.SMTPException) as exc:
+            print(
+                f"Failed to send alert email ({type(exc).__name__}): {exc}",
+                file=sys.stderr,
+            )
+            if exit_code == EXIT_PASS:
+                exit_code = EXIT_FAIL
+
+    print(report_text, end="")
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
