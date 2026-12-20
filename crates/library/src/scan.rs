@@ -6,7 +6,11 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
-use walkdir::{DirEntry, WalkDir};
+use walkdir::{DirEntry, Metadata, WalkDir};
+
+// Following links costs two descriptors per open directory. Keep ten levels open
+// so deep trees leave descriptors for playback and the database.
+const WALK_MAX_OPEN: usize = 2 * 10;
 
 /// Extensions the decoder stack plays; lowercase.
 /// `.mkv` is left out: it is mostly video, whose audio would list as tracks.
@@ -66,7 +70,9 @@ pub fn walk(roots: &[PathBuf], stop: &AtomicBool) -> Result<Walk, Stopped> {
             continue;
         }
         // `walkdir` detects symlink loops against the ancestors and reports them as errors.
-        for entry in WalkDir::new(root).follow_links(true).sort_by_file_name() {
+        let entries =
+            WalkDir::new(root).follow_links(true).max_open(WALK_MAX_OPEN).sort_by_file_name();
+        for entry in entries {
             if stop.load(Ordering::Relaxed) {
                 return Err(Stopped);
             }
@@ -179,8 +185,8 @@ type FileId = (u64, u64);
 
 /// Device + inode come with the metadata already read, so dedup costs no extra syscall.
 #[cfg(unix)]
-fn file_id(_path: &Path, metadata: &std::fs::Metadata) -> std::io::Result<FileId> {
-    use std::os::unix::fs::MetadataExt;
+fn file_id(_path: &Path, metadata: &Metadata) -> std::io::Result<FileId> {
+    use walkdir::os::unix::MetadataExt;
     Ok((metadata.dev(), metadata.ino()))
 }
 
@@ -192,7 +198,7 @@ fn file_id(_path: &Path, metadata: &std::fs::Metadata) -> std::io::Result<FileId
 type FileId = (u64, [u8; 16]);
 
 #[cfg(windows)]
-fn file_id(path: &Path, _metadata: &std::fs::Metadata) -> std::io::Result<FileId> {
+fn file_id(path: &Path, _metadata: &Metadata) -> std::io::Result<FileId> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows::Win32::{
         Foundation::HANDLE,
@@ -233,7 +239,7 @@ fn file_id(path: &Path, _metadata: &std::fs::Metadata) -> std::io::Result<FileId
 type FileId = PathBuf;
 
 #[cfg(not(any(unix, windows)))]
-fn file_id(path: &Path, _metadata: &std::fs::Metadata) -> std::io::Result<FileId> {
+fn file_id(path: &Path, _metadata: &Metadata) -> std::io::Result<FileId> {
     std::fs::canonicalize(path)
 }
 
