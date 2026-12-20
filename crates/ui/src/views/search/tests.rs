@@ -1290,6 +1290,19 @@ fn discovery_previews_only_the_selected_branch_and_restores_each_cursor() {
 }
 
 #[test]
+fn discovery_refresh_skips_the_preview_delay() {
+    let mut f = Fixture::new(true);
+    f.key(Char('6'));
+    f.finish();
+    f.key(End);
+    f.finish();
+    f.key(Enter);
+    assert!(f.ui.search_requests(f.now).is_empty());
+    f.key(Char('u'));
+    assert!(matches!(f.browse_request().1, Job::BrowseTracks(Collection::Album(_))));
+}
+
+#[test]
 fn discovery_refresh_follows_ids_across_track_and_directory_changes() {
     let mut f = Fixture::new(true);
     f.key(Char('6'));
@@ -1472,6 +1485,14 @@ fn discovery_retries_a_single_section_without_guessing_its_columns() {
     f.key(Enter);
     f.finish();
     assert!(f.draw(100, 20).contains("Song7"));
+    f.key(Down);
+    let (seq, _) = f.browse_request();
+    f.browse_reply(seq, Err(Error::Transient("offline".into())));
+    let screen = f.draw(100, 20);
+    assert!(screen.contains("Song7") && screen.contains(strings::RETRY), "{screen}");
+    f.key(Down);
+    f.finish();
+    assert!(f.draw(100, 20).contains("Song8"));
 }
 
 #[test]

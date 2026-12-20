@@ -129,7 +129,7 @@ impl Ui {
         } else if self.page == Page::Search && matches!(scope, Scope::List | Scope::Search) {
             self.search.key(action, rows)
         } else if self.page == Page::Discover && matches!(scope, Scope::List | Scope::Discover) {
-            self.discover.key(action, rows)
+            self.discover.key(action, rows, now)
         } else if self.page == Page::Playlists && matches!(scope, Scope::List | Scope::Playlists) {
             self.playlists.key(action, rows, now)
         } else if self.page == Page::Local

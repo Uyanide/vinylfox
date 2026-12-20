@@ -177,14 +177,7 @@ impl Context<'_> {
         let mut body = body;
         if !matches!(g.status, Status::Ready) {
             body.height -= 1;
-            let msg = match g.status {
-                Status::Failed(m) => m,
-                _ => strings::LOADING,
-            };
-            frame.render_widget(
-                Line::styled(msg, theme.detail()).centered(),
-                Rect { y: body.bottom(), height: 1, ..body },
-            );
+            self.page_status(frame, body.bottom(), g, pane, self.focused, targets);
         }
         let show_detail = matches!(&g.rows, Items::Named(items) if header && items.iter().any(|i| !i.detail.is_empty()));
         let count = matches!(g.kind, RowsKind::Catalog(Kind::Playlists));

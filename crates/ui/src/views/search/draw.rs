@@ -301,28 +301,8 @@ impl Search {
             }
             y += 1;
             // The page being fetched, or the one that failed, takes the group's last row.
-            let tail = match &g.status {
-                Status::Pending | Status::Loading(_) => {
-                    Some((Line::styled(strings::LOADING, theme.detail()), None))
-                }
-                Status::Failed(message) => {
-                    let action = if g.len() == 0 { Action::Confirm } else { Action::Down };
-                    let retry = hint(keys, action, strings::RETRY).filter(|_| {
-                        title.focused && (g.len() == 0 || g.list.selected() + 1 == g.len())
-                    });
-                    let retry = chrome::fitting(retry.into_iter(), area.width, theme, true);
-                    let mut line = Line::styled(*message, theme.detail());
-                    let at = (!retry.is_empty()).then(|| chrome::width(&line) + GAP);
-                    if at.is_some() {
-                        line.push_span(Span::raw(" ".repeat(GAP.into())));
-                        line.spans.extend(retry.line().spans);
-                    }
-                    Some((line, at.map(|at| (retry, at))))
-                }
-                _ => None,
-            }
-            .filter(|_| full || g.len() == 0);
-            let range = g.list.window(g.len(), g.height - usize::from(tail.is_some()));
+            let tail = (full || g.len() == 0) && !matches!(g.status, Status::Ready);
+            let range = g.list.window(g.len(), g.height - usize::from(tail));
             for (y, at) in (y..).zip(range) {
                 targets.add(Rect { y, height: 1, ..area }, Target::Row(Pane::SearchGroup(i), at));
                 let selected = title.focused && g.list.selected() == at;
@@ -345,15 +325,8 @@ impl Search {
                 }
             }
             y += g.height as u16;
-            if let Some((tail, retry)) = tail {
-                let row = Rect { y: y - 1, height: 1, ..area };
-                // Where ratatui puts a centered line.
-                let x = row.x + row.width.saturating_sub(chrome::width(&tail)) / 2;
-                frame.render_widget(tail.centered(), row);
-                if let Some((retry, at)) = retry {
-                    let pane = Some(Pane::SearchGroup(i));
-                    retry.take_pointer(frame, (x + at, row.y), pane, theme, targets);
-                }
+            if tail {
+                ctx.page_status(frame, y - 1, g, title.pane, title.focused, targets);
             }
         }
     }
@@ -371,6 +344,46 @@ struct Context<'a> {
 }
 
 impl Context<'_> {
+    fn page_status(
+        &self,
+        frame: &mut Frame,
+        y: u16,
+        g: &model::Group,
+        pane: Pane,
+        focused: bool,
+        targets: &mut Targets,
+    ) {
+        let row = Rect { y, height: 1, ..self.area };
+        let mut line = Line::styled(
+            match g.status {
+                Status::Failed(message) => message,
+                _ => strings::LOADING,
+            },
+            self.theme.detail(),
+        );
+        let retry = match g.status {
+            Status::Failed(_) if focused && g.len() == 0 => Some(Action::Confirm),
+            Status::Failed(_) if focused && g.list.selected() + 1 == g.len() => Some(Action::Down),
+            _ => None,
+        };
+        let at = chrome::width(&line) + GAP;
+        let retry = chrome::fitting(
+            retry.and_then(|action| hint(self.keys, action, strings::RETRY)).into_iter(),
+            row.width.saturating_sub(at),
+            self.theme,
+            true,
+        );
+        if !retry.is_empty() {
+            line.push_span(Span::raw(" ".repeat(GAP.into())));
+            line.spans.extend(retry.line().spans);
+        }
+        let x = row.x + row.width.saturating_sub(chrome::width(&line)) / 2;
+        frame.render_widget(line.centered(), row);
+        if !retry.is_empty() {
+            retry.take_pointer(frame, (x + at, y), Some(pane), self.theme, targets);
+        }
+    }
+
     fn row_hints(&self, kind: RowsKind, selected: bool, item: Option<&SearchTrack>) -> Vec<Hint> {
         if !self.focused || !selected {
             return Vec::new();

@@ -229,11 +229,12 @@ impl Tree {
         }
     }
 
-    fn key(&mut self, action: Action, rows: &Rows) -> Done {
+    fn key(&mut self, action: Action, rows: &Rows, now: Instant) -> Done {
         let redraw = Done::Page(Outcome::Redraw);
         let ignored = Done::Page(Outcome::Ignored);
         if action == Action::DiscoverRefresh {
             let id = self.ensure_child().unwrap_or(self.left);
+            self.preview = Some((id, now));
             self.nodes.get_mut(&id).unwrap().refresh();
             return redraw;
         }
@@ -361,10 +362,7 @@ impl Tree {
         let delay = self.preview.take();
         let Some(id) = self.ensure_child() else { return };
         if matches!(self.nodes[&id].job, Job::BrowseTracks(_)) {
-            if !self.right()
-                && self.nodes[&id].refresh.is_none()
-                && matches!(self.nodes[&id].group.status, Status::Pending)
-            {
+            if !self.right() && matches!(self.nodes[&id].group.status, Status::Pending) {
                 let due =
                     delay.filter(|(at, _)| *at == id).map_or(now + PREVIEW_DELAY, |(_, due)| due);
                 if now < due {
@@ -458,7 +456,7 @@ impl Discover {
         self.sources.get_mut(self.active).is_some_and(Tree::back)
     }
 
-    pub fn key(&mut self, action: Action, rows: &Rows) -> Done {
+    pub fn key(&mut self, action: Action, rows: &Rows, now: Instant) -> Done {
         if action == Action::DiscoverSource && self.multiple_sources() {
             self.active = (self.active + 1) % self.sources.len();
             return Done::Page(Outcome::Redraw);
@@ -466,7 +464,7 @@ impl Discover {
         let Some(tree) = self.sources.get_mut(self.active) else {
             return Done::Page(Outcome::Ignored);
         };
-        tree.key(action, rows)
+        tree.key(action, rows, now)
     }
 
     pub fn point(&mut self, pane: Pane, at: Option<usize>) {
