@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=VinylFox
+GenericName=音乐播放器
+Comment=现代化的 TUI 本地曲库和第三方流媒体播放器
+Icon=vinylfox
+TryExec=vinylfox
+Exec=vinylfox
+Terminal=true
+Categories=AudioVideo;Audio;Music;Player;ConsoleOnly;
+Keywords=音乐;音频;播放器;终端;music;audio;player;tui;
+StartupNotify=false
