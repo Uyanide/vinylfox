@@ -60,8 +60,8 @@ const PATH_STEPS: u8 = 32;
 /// Light levels the visualizer's glow tells apart.
 const GLOW_LEVELS: usize = 256;
 /// The glow's hue while the accent has no known RGB (one of the 16 entries the user's theme
-/// defines).
-const GLOW_FALLBACK_HUE: [u8; 3] = [95, 232, 206];
+/// defines): near the usual blue of entries 4 and 12, which the default accent takes.
+const GLOW_FALLBACK_HUE: [u8; 3] = [93, 163, 233];
 /// The hue arrives as light to this power, and only partly below `1 / GLOW_TOE`: the detail
 /// lies in the dark range.
 const GLOW_HUE_POWER: f32 = 0.75;
