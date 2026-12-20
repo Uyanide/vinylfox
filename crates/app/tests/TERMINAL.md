@@ -39,6 +39,10 @@ These use a simulated outer terminal on a Linux PTY. It answers the kitty query,
 | --- | --- | --- |
 | PTY with kitty and sixel replies | Kitty / 11x22 / 18,52,86 | Kitty / 11x22 / 18,52,86 |
 
+Start the player as the first command of a detached tmux session. Attach from the simulated terminal after 150 ms. Expect `retried=true` and the same result as in an attached session. Delay each outer probe reply by 600 ms in an attached session. The duplicate reply must leave Play in view and the next `q` must quit.
+
+With the pane colors inherited, answer tmux's own color queries after 60 ms and the player's passthrough queries after 80 ms. Expect both colors and `retried=false`. Withhold the passthrough replies entirely and expect Halfblocks with the pane colors after about one second.
+
 Send only OSC 11 and DSR with a PTY of 150x42 cells and 1350x840 pixels. Expect Halfblocks / 9x20 / 18,52,86 and `fallback=true`.
 
 Withhold all replies for a second. Expect Halfblocks and the same background fallback as above, then check that the first normal quit key works. Repeat with replies delayed by 1.03 seconds. Characters inside the kitty and background replies must not trigger actions.

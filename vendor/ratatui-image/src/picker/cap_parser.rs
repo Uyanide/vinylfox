@@ -205,18 +205,26 @@ impl Parser {
         }
     }
 
+    pub(super) fn query_colors(foreground: bool, background: bool) -> String {
+        let mut buf = String::new();
+        if foreground {
+            buf.push_str("\x1b]10;?\x07");
+        }
+        if background {
+            buf.push_str("\x1b]11;?\x07");
+        }
+        buf
+    }
+
     pub fn query(is_tmux: bool, options: QueryStdioOptions) -> String {
         let (start, escape, end) = Parser::tmux_start_escape_end(is_tmux);
 
-        let mut buf = String::with_capacity(100);
         // tmux consumes outer color replies. Query the pane before passthrough
         // so both colors arrive before the status report ends the read.
-        if options.terminal_foreground_color_osc {
-            buf.push_str("\x1b]10;?\x07");
-        }
-        if options.terminal_background_color_osc {
-            buf.push_str("\x1b]11;?\x07");
-        }
+        let mut buf = Self::query_colors(
+            options.terminal_foreground_color_osc,
+            options.terminal_background_color_osc,
+        );
         buf.push_str(start);
 
         if !options.blacklist_protocols.contains(&ProtocolType::Kitty) {

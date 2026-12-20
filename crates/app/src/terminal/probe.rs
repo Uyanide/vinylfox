@@ -62,8 +62,8 @@ pub fn run(config: &TerminalConfig) -> Capabilities {
     let result = resolve(config, picker, reported, colors);
     let cell = result.picker.font_size();
     tracing::info!(
-        ?elapsed, tmux = result.picker.tmux_detected(), fallback,
-        ?detected, graphics = ?result.picker.protocol_type(),
+        ?elapsed, tmux = result.picker.tmux_detected(), retried = result.picker.tmux_retried(),
+        fallback, ?detected, graphics = ?result.picker.protocol_type(),
         cell = %format_args!("{}x{}", cell.width, cell.height),
         osc10 = ?reported.foreground, osc11 = ?reported.background,
         background = ?result.canvas.rgb(), colors = ?result.canvas.depth(),
@@ -141,13 +141,17 @@ pub struct LateReplies {
 }
 
 impl LateReplies {
-    pub fn new(caps: &[Capability]) -> Self {
+    pub fn new(picker: &Picker) -> Self {
+        Self::from_probe(picker.capabilities(), picker.tmux_retried())
+    }
+
+    fn from_probe(caps: &[Capability], retried: bool) -> Self {
         let colors = terminal_colors(caps);
         let missing = colors.foreground.is_none() || colors.background.is_none();
         Self {
-            until: missing.then(|| Instant::now() + LATE_REPLY_WINDOW),
+            until: (retried || missing).then(|| Instant::now() + LATE_REPLY_WINDOW),
             inside: false,
-            filter_kitty: caps.is_empty(),
+            filter_kitty: retried || caps.is_empty(),
         }
     }
 
@@ -215,7 +219,7 @@ mod tests {
 
     #[test]
     fn late_strings_end_before_the_next_real_key() {
-        let mut replies = LateReplies::new(&[]);
+        let mut replies = LateReplies::from_probe(&[], false);
         let key = |c, modifiers| KeyEvent::new(KeyCode::Char(c), modifiers);
         let quit = key('q', KeyModifiers::NONE);
         for (start, end) in
@@ -234,13 +238,18 @@ mod tests {
         let bg = Capability::Background(4, 5, 6);
         let alt = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
         for cap in [&fg, &bg] {
-            let mut replies = LateReplies::new(std::slice::from_ref(cap));
+            let mut replies = LateReplies::from_probe(std::slice::from_ref(cap), false);
             assert!(!replies.consumes(alt('_')));
             assert!(replies.consumes(alt(']')));
             assert!(replies.consumes(alt('\\')));
             assert!(!replies.consumes(alt('a')));
         }
-        assert!(!LateReplies::new(&[fg, bg]).consumes(alt(']')));
+        let pair = [fg, bg];
+        assert!(!LateReplies::from_probe(&pair, false).consumes(alt(']')));
+        let mut retried = LateReplies::from_probe(&pair, true);
+        assert!(retried.consumes(alt(']')));
+        assert!(retried.consumes(alt('\\')));
+        assert!(retried.consumes(alt('_')));
     }
 
     #[test]

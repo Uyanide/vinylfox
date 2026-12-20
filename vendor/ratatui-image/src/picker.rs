@@ -66,6 +66,7 @@ pub struct Picker {
     protocol_type: ProtocolType,
     background_color: Option<Rgba<u8>>,
     pub(crate) is_tmux: bool,
+    retried: bool,
     capabilities: Vec<Capability>,
 }
 
@@ -142,7 +143,8 @@ impl Picker {
         }
 
         // Write and read to stdin to query protocol capabilities and font-size.
-        match query_with_timeout(is_tmux, options) {
+        let replies = query_with_timeout(is_tmux, options)?;
+        match interpret_parser_responses(replies.responses) {
             Ok((capability_proto, Some(font_size), caps)) => {
                 let iterm2_proto = iterm2_from_env();
 
@@ -158,13 +160,15 @@ impl Picker {
                     background_color: None,
                     protocol_type,
                     is_tmux,
+                    retried: replies.retried,
                     capabilities: caps,
                 })
             }
             // Without a cell size (e.g. on Alacritty) only halfblocks are safe.
-            reply @ (Ok((_, None, _)) | Err(Errors::NoCap | Errors::NoStdinResponse)) => {
+            reply @ (Ok((_, None, _)) | Err(Errors::NoCap)) => {
                 let mut picker = DEFAULT_PICKER.clone();
                 picker.is_tmux = is_tmux;
+                picker.retried = replies.retried;
                 // A missing cell size still leaves independent replies such as OSC 11 usable.
                 if let Ok((_, _, caps)) = reply {
                     picker.capabilities = caps;
@@ -198,6 +202,7 @@ impl Picker {
             background_color: None,
             protocol_type: ProtocolType::Halfblocks,
             is_tmux,
+            retried: false,
             capabilities: Vec::new(),
         }
     }
@@ -223,6 +228,7 @@ impl Picker {
             background_color: None,
             protocol_type,
             is_tmux,
+            retried: false,
             capabilities: Vec::new(),
         }
     }
@@ -249,6 +255,11 @@ impl Picker {
     /// itself unambiguously in every configuration.
     pub fn tmux_detected(&self) -> bool {
         self.is_tmux
+    }
+
+    /// A second passthrough query can leave a duplicate reply on stdin.
+    pub fn tmux_retried(&self) -> bool {
+        self.retried
     }
 
     /// Change the default background color (transparent black).
@@ -332,6 +343,7 @@ static DEFAULT_PICKER: Picker = Picker {
     background_color: None,
     protocol_type: ProtocolType::Halfblocks,
     is_tmux: false,
+    retried: false,
     capabilities: Vec::new(),
 };
 
@@ -549,19 +561,14 @@ fn interpret_parser_responses(
     Ok((proto, font_size, capabilities))
 }
 
-fn query_with_timeout(
-    is_tmux: bool,
-    options: QueryStdioOptions,
-) -> Result<(Option<ProtocolType>, Option<FontSize>, Vec<Capability>)> {
-    // Send several control sequences at once:
-    // `_Gi=...`: Kitty graphics support.
-    // `[c`: Capabilities including sixels.
-    // `[16t`: Cell-size (perhaps we should also do `[14t`).
-    // `[1337n`: iTerm2 (some terminals implement the protocol but sadly not this custom CSI)
-    // `[5n`: Device Status Report, implemented by all terminals, ensure that there is some
-    // response and we don't hang reading forever.
-    let timeout_ms = options.timeout_ms;
+#[derive(Default)]
+struct Replies {
+    parser: Parser,
+    responses: Vec<Response>,
+    retried: bool,
+}
 
+fn query_with_timeout(is_tmux: bool, options: QueryStdioOptions) -> Result<Replies> {
     #[cfg(not(windows))]
     {
         let mut options = options;
@@ -573,30 +580,76 @@ fn query_with_timeout(
 
         let disable_raw_mode = enable_raw_mode(stdin)?;
 
-        let query = Parser::query(is_tmux, options);
-
-        rustix::io::write(stdout, query.as_bytes())?;
-
-        let responses = poll_and_parse(stdin, timeout_ms)?;
-
+        let responses = query_replies(is_tmux, options, |query, deadline, replies| {
+            rustix::io::write(stdout, query.as_bytes())?;
+            poll_and_parse(stdin, deadline, replies)
+        });
         disable_raw_mode()?;
-        interpret_parser_responses(responses)
+        responses
     }
     #[cfg(windows)]
     {
         use std::io::Write as _;
         let disable_raw_mode = enable_raw_mode()?;
 
-        let query = Parser::query(is_tmux, options);
-
-        io::stdout().write_all(query.as_bytes())?;
-        io::stdout().flush()?;
-
-        let responses = poll_and_parse(timeout_ms)?;
-
+        let responses = query_replies(is_tmux, options, |query, deadline, replies| {
+            io::stdout().write_all(query.as_bytes())?;
+            io::stdout().flush()?;
+            poll_and_parse(deadline, replies)
+        });
         disable_raw_mode()?;
-        interpret_parser_responses(responses)
+        responses
     }
+}
+
+fn query_replies(
+    is_tmux: bool,
+    options: QueryStdioOptions,
+    mut exchange: impl FnMut(&str, Instant, &mut Replies) -> Result<()>,
+) -> Result<Replies> {
+    let timeout = Duration::from_millis(options.timeout_ms as u64);
+    let mut foreground = options.terminal_foreground_color_osc;
+    let mut background = options.terminal_background_color_osc;
+    let query = Parser::query(is_tmux, options);
+    let mut replies = Replies::default();
+    let start = Instant::now();
+    let deadline = start + timeout;
+    // tmux can drop passthrough during the client's first redraw. Keep the
+    // parser across the retry in case a slow reply straddles the halfway mark.
+    let first = if is_tmux {
+        start + timeout / 2
+    } else {
+        deadline
+    };
+    match exchange(&query, first, &mut replies) {
+        Err(Errors::NoStdinResponse) if is_tmux => {
+            replies.retried = true;
+            match exchange(&query, deadline, &mut replies) {
+                // The pane can supply colors even without an outer terminal.
+                Err(Errors::NoStdinResponse) => return Ok(replies),
+                result => result?,
+            }
+        }
+        Err(Errors::NoStdinResponse) => return Ok(Replies::default()),
+        Ok(()) if !is_tmux => return Ok(replies),
+        result => result?,
+    }
+
+    // The pane can receive our OSC queries before tmux learns the client's
+    // colors. After the outer round trip, ask the pane alone for missing colors.
+    for response in &replies.responses {
+        match response {
+            Response::Foreground(..) => foreground = false,
+            Response::Background(..) => background = false,
+            _ => {}
+        }
+    }
+    if (foreground || background) && Instant::now() < deadline {
+        let mut colors = Parser::query_colors(foreground, background);
+        colors.push_str("\x1b[5n");
+        let _ = exchange(&colors, deadline, &mut replies);
+    }
+    Ok(replies)
 }
 
 // The important thing is that stdin reading must work with any size.
@@ -604,11 +657,9 @@ const STDIN_READ_SIZE: usize = 64;
 
 fn poll_and_parse(
     #[cfg(not(windows))] stdin: BorrowedFd,
-    timeout_ms: i32,
-) -> Result<Vec<Response>> {
-    let mut parser = Parser::new();
-    let mut responses = vec![];
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
+    deadline: Instant,
+    replies: &mut Replies,
+) -> Result<()> {
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -623,10 +674,10 @@ fn poll_and_parse(
         #[cfg(windows)]
         let read_count = poll_stdin(timeout_ms, &mut charbuf)?;
         for ch in charbuf.iter().take(read_count) {
-            let mut more_caps = parser.push(char::from(*ch));
+            let mut more_caps = replies.parser.push(char::from(*ch));
             match more_caps[..] {
-                [Response::Status] => return Ok(responses),
-                _ => responses.append(&mut more_caps),
+                [Response::Status] => return Ok(()),
+                _ => replies.responses.append(&mut more_caps),
             }
         }
     }
@@ -735,6 +786,36 @@ mod tests {
 
     use super::{cap_parser::Response, interpret_parser_responses};
 
+    #[test]
+    fn tmux_retries_lost_passthrough_then_asks_the_pane_for_missing_colors() {
+        let options = QueryStdioOptions {
+            terminal_foreground_color_osc: true,
+            terminal_background_color_osc: true,
+            ..Default::default()
+        };
+        let mut queries = Vec::new();
+        let replies = super::query_replies(true, options, |query, deadline, replies| {
+            queries.push((query.to_owned(), deadline));
+            match queries.len() {
+                1 => {
+                    replies.responses.push(Response::Foreground(1, 2, 3));
+                    return Err(crate::errors::Errors::NoStdinResponse);
+                }
+                2 => replies.responses.push(Response::Kitty),
+                3 => replies.responses.push(Response::Background(4, 5, 6)),
+                _ => panic!("unexpected query"),
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(replies.retried);
+        assert_eq!(queries[0].0, queries[1].0);
+        assert!(queries[0].1 < queries[1].1);
+        assert_eq!(queries[2].0, "\x1b]11;?\x07\x1b[5n");
+        assert_eq!(queries[2].1, queries[1].1);
+        assert_eq!(replies.responses.len(), 3);
+    }
+
     /// Exercises the probe end to end: `Parser::query` writes a real object and
     /// names it in the escape, and `KittySmoProbeGuard` — which `Picker` uses to
     /// wrap the probe while waiting for replies — must clean it up on drop. The
@@ -807,6 +888,7 @@ mod tests {
             protocol_type: ProtocolType::Kitty,
             background_color: None,
             is_tmux: true,
+            retried: false,
             capabilities: Vec::new(),
         };
         assert!(picker.tmux_detected());
