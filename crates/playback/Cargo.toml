@@ -18,6 +18,7 @@ test-support = []
 
 [dependencies]
 engine.workspace = true
+hex.workspace = true
 provider.workspace = true
 reqwest.workspace = true
 tempfile.workspace = true

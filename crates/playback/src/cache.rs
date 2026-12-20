@@ -106,15 +106,11 @@ impl Metadata {
 }
 
 fn encode(s: &str) -> String {
-    use std::fmt::Write;
     if s.len() > INLINE_KEY_BYTES {
-        return format!("h{:x}", Sha256::digest(s.as_bytes()));
+        format!("h{}", hex::encode(Sha256::digest(s.as_bytes())))
+    } else {
+        hex::encode(s)
     }
-    let mut out = String::new();
-    for byte in s.bytes() {
-        write!(out, "{byte:02x}").unwrap();
-    }
-    out
 }
 
 fn key(track: &TrackRef) -> String {

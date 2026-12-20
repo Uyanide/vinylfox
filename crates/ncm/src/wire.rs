@@ -24,8 +24,8 @@ pub(super) enum Transport {
 }
 
 fn encrypt(path: &str, text: &str) -> String {
-    let digest = Md5::digest(format!("nobody{path}use{text}md5forencrypt"));
-    let plain = format!("{path}{SEPARATOR}{text}{SEPARATOR}{digest:x}");
+    let digest = hex::encode(Md5::digest(format!("nobody{path}use{text}md5forencrypt")));
+    let plain = format!("{path}{SEPARATOR}{text}{SEPARATOR}{digest}");
     let cipher = ecb::Encryptor::<aes::Aes128>::new(KEY.into());
     hex::encode_upper(cipher.encrypt_padded_vec::<Pkcs7>(plain.as_bytes()))
 }
