@@ -82,6 +82,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked
 
+      # The app is the sole default member; checking it without default features
+      # drops the optional remote provider and its feature unification.
+      - name: Clippy (no default features)
+        if: runner.os == 'Linux'
+        run: cargo clippy --no-default-features --all-targets --locked
+
       # Keep debug assertions and overflow checks on Linux. Elsewhere the tests
       # can share compiled dependencies with the release build.
       - name: Test (debug)
