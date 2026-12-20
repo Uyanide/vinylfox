@@ -5,6 +5,14 @@ on:
     branches: [master]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release-app:
+        description: Binary to package for a verified release tag
+        type: string
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -86,3 +94,36 @@ jobs:
 
       - name: Build (release)
         run: cargo build --workspace --release --locked
+
+      - name: Package release binary
+        if: inputs.release-app
+        shell: bash
+        env:
+          APP: ${{ inputs.release-app }}
+        run: |
+          exe=
+          if [[ $RUNNER_OS == Windows ]]; then exe=.exe; fi
+          binary="target/release/$APP$exe"
+          actual=$("$binary" --version)
+          if [[ $actual != "$APP ${GITHUB_REF_NAME#v}" ]]; then
+            echo "Unexpected binary version for $GITHUB_REF_NAME: $actual" >&2
+            exit 1
+          fi
+
+          target=$(rustc --print host-tuple)
+          archive="$APP-$GITHUB_REF_NAME-$target"
+          mkdir dist
+          if [[ $RUNNER_OS == Windows ]]; then
+            cp "$binary" .
+            7z a "dist/$archive.zip" "$APP$exe" LICENSE
+          else
+            tar -czf "dist/$archive.tar.gz" LICENSE -C target/release "$APP"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        if: inputs.release-app
+        with:
+          name: release-${{ runner.os }}
+          path: dist/*
+          compression-level: 0
+          if-no-files-found: error
