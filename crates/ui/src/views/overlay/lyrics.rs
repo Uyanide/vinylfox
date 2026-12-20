@@ -253,12 +253,11 @@ impl Picker {
     }
 
     pub fn key(&mut self, key: Key, keys: &Keymap) -> Outcome {
-        let action = keys.action(Scope::LyricsOverlay, key);
         if key.code() == crossterm::event::KeyCode::Esc && !self.editing {
             return Outcome::Close;
         }
         if self.editing {
-            if action == Some(Action::LyricsSource) {
+            if key == input::fixed_key(config::keys::SOURCE_KEY) {
                 return self.act(Action::LyricsSource);
             }
             match self.input.key(key) {
@@ -271,7 +270,9 @@ impl Picker {
             }
             return Outcome::Redraw;
         }
-        action.or_else(|| keys.action(Scope::List, key)).map_or(Outcome::Ignored, |a| self.act(a))
+        keys.action(Scope::LyricsOverlay, key)
+            .or_else(|| keys.action(Scope::List, key))
+            .map_or(Outcome::Ignored, |a| self.act(a))
     }
 
     pub fn point(&mut self, at: Option<usize>) {
@@ -292,8 +293,9 @@ impl Picker {
             Action::LyricsSearch if !self.online => self.note = Some(s::OFFLINE),
             Action::LyricsSearch if self.services.is_empty() => self.note = Some(s::NO_SEARCH),
             Action::LyricsSearch => self.editing = true,
-            Action::LyricsSource if self.editing && self.services.len() > 1 => {
-                self.service = (self.service + 1) % self.services.len()
+            Action::LyricsSource if self.online && self.services.len() > 1 => {
+                self.service = (self.service + 1) % self.services.len();
+                self.editing = true;
             }
             Action::LyricsReload if self.switches.is_empty() => return Outcome::Ignored,
             Action::LyricsReload if self.switches.contains(&Switch::Restore) => {
@@ -399,9 +401,8 @@ impl Picker {
         if self.editing {
             hints.push(Hint::new(input::fixed_key(input::SUBMIT_KEY), strings::SUBMIT_SEARCH));
             if self.services.len() > 1 {
-                hints.extend(Hint::of(
-                    keys,
-                    Action::LyricsSource,
+                hints.push(Hint::new(
+                    input::fixed_key(config::keys::SOURCE_KEY),
                     strings::action(Action::LyricsSource),
                 ));
             }
@@ -414,6 +415,13 @@ impl Picker {
                 }
                 if self.online && !self.services.is_empty() {
                     hints.extend(Hint::of(keys, Action::LyricsSearch, strings::SUBMIT_SEARCH));
+                    if self.services.len() > 1 {
+                        hints.extend(Hint::of(
+                            keys,
+                            Action::LyricsSource,
+                            strings::action(Action::LyricsSource),
+                        ));
+                    }
                 }
                 if self.switches == [Switch::Hide] {
                     let reload =
@@ -577,22 +585,52 @@ mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
 
-    #[tokio::test]
-    async fn picker_fits_hints_and_wide_candidates_then_scrolls_inside_the_page() {
-        let store = store::Store::spawn(store::open(":memory:".as_ref()).unwrap()).unwrap();
-        let result = lookup::ResultSet { status: Status::Missing, ..Default::default() };
-        let view = View {
-            config: &config::Config::default(),
+    fn view<'a>(config: &'a config::Config, result: &'a lookup::ResultSet) -> View<'a> {
+        View {
+            config,
             config_file: "".as_ref(),
             session: None,
             details: None,
             position: None,
             lyrics: None,
-            lyric_state: Some(lookup::State { result: &result, prepared: None, offset: 0 }),
+            lyric_state: Some(lookup::State { result, prepared: None, offset: 0 }),
             rows: None,
             total: None,
             cover: Default::default(),
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn printable_source_binding_only_switches_outside_the_query() {
+        let store = store::Store::spawn(store::open(":memory:".as_ref()).unwrap()).unwrap();
+        let config = config::Config::default();
+        let result = lookup::ResultSet::default();
+        let view = view(&config, &result);
+        let track = TrackRef { provider: "local".into(), id: "1".into() };
+        let mut picker =
+            Picker::new(track, Chain::new(store.handle(), vec![]), Handle::current(), &view);
+        let source = Source::Audio(std::sync::Arc::new(library::local::LocalProvider::new(
+            store::open(":memory:".as_ref()).unwrap(),
+        )));
+        picker.services = vec![source.clone(), source];
+        let bindings = toml::from_str("[lyrics]\nswitch_source='z'").unwrap();
+        let keys = Keymap::build(&bindings).unwrap();
+        let z = input::fixed_key("z");
+        picker.key(z, &keys);
+        assert!(picker.editing && picker.service == 1);
+        picker.key(z, &keys);
+        assert_eq!(picker.input.text(), "z");
+        assert_eq!(picker.service, 1);
+        picker.key(input::fixed_key(config::keys::SOURCE_KEY), &keys);
+        assert_eq!(picker.service, 0);
+    }
+
+    #[tokio::test]
+    async fn picker_fits_hints_and_wide_candidates_then_scrolls_inside_the_page() {
+        let store = store::Store::spawn(store::open(":memory:".as_ref()).unwrap()).unwrap();
+        let result = lookup::ResultSet { status: Status::Missing, ..Default::default() };
+        let config = config::Config::default();
+        let view = view(&config, &result);
         let track = TrackRef { provider: "local".into(), id: "1".into() };
         let mut picker =
             Picker::new(track, Chain::new(store.handle(), vec![]), Handle::current(), &view);

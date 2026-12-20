@@ -258,9 +258,9 @@ fn rows(
             .collect();
         if scope == Scope::Search {
             bindings.push(fixed(input::LEAVE_KEY, strings::SEARCH_ESCAPE));
-            if multiple_sources.search {
-                bindings.push(fixed(config::keys::SOURCE_KEY, strings::INPUT_SWITCH));
-            }
+        }
+        if (scope == Scope::Search && multiple_sources.search) || scope == Scope::LyricsOverlay {
+            bindings.push(fixed(config::keys::SOURCE_KEY, strings::INPUT_SWITCH));
         }
         match scope {
             Scope::Discover => bindings.push(fixed(input::LEAVE_KEY, strings::BACK)),
