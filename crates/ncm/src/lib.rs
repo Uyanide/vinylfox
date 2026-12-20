@@ -259,6 +259,7 @@ impl Ncm {
     pub fn configured(settings: config::NcmConfig) -> std::io::Result<Self> {
         let region =
             settings.region_unblock.then(|| settings.real_ip.unwrap_or_else(wire::region_ip));
+        #[expect(deprecated, reason = "ring keeps release binaries independent of system AWS-LC")]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = reqwest::Client::builder()
             .https_only(true)

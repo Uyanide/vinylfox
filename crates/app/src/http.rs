@@ -24,6 +24,7 @@ fn media_builder() -> reqwest::ClientBuilder {
 fn builder() -> reqwest::ClientBuilder {
     // reqwest is built without a crypto provider and panics on build without a process default.
     // An error means a default is already installed, which serves as well.
+    #[expect(deprecated, reason = "ring keeps release binaries independent of system AWS-LC")]
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
         .user_agent(format!("{APP_NAME}/{} ({REPOSITORY})", env!("CARGO_PKG_VERSION")))

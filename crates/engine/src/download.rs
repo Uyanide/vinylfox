@@ -370,6 +370,7 @@ mod tests {
     use tempfile::NamedTempFile;
 
     fn setup() -> (TcpListener, Client, HttpInput, NamedTempFile) {
+        #[expect(deprecated, reason = "ring keeps release binaries independent of system AWS-LC")]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = Client::builder().no_proxy().build().unwrap();

@@ -99,6 +99,7 @@ fn accept(listener: &TcpListener, path: usize, offset: usize) -> TcpStream {
 }
 
 fn disk(dir: &tempfile::TempDir, cap: u64) -> Cache {
+    #[expect(deprecated, reason = "ring keeps release binaries independent of system AWS-LC")]
     let _ = rustls::crypto::ring::default_provider().install_default();
     Cache::new(dir.path().into(), cap, reqwest::Client::builder().no_proxy().build().unwrap())
 }

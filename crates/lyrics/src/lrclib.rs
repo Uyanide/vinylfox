@@ -159,6 +159,7 @@ mod tests {
 
     /// A client for the plain-HTTP test server; building one still needs a crypto provider.
     fn client(timeout: Option<Duration>) -> Client {
+        #[expect(deprecated, reason = "ring keeps release binaries independent of system AWS-LC")]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut builder = Client::builder().no_proxy();
         if let Some(timeout) = timeout {

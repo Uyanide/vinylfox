@@ -434,6 +434,7 @@ mod tests {
 
     #[test]
     fn failed_replacement_preserves_the_published_pair() -> io::Result<()> {
+        #[expect(deprecated, reason = "ring keeps release binaries independent of system AWS-LC")]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let dir = tempfile::tempdir()?;
         let cache = Cache::new(dir.path().into(), 1024, Client::new());
