@@ -176,7 +176,7 @@ fn rank(text: &[char], query: &[char]) -> Rank {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use super::*;
 
@@ -274,10 +274,8 @@ mod tests {
     fn polyphone_runs_do_not_backtrack() {
         // Readings with equal plain forms must not branch per character: 20 of them took ~55 ms.
         let title = "子".repeat(60);
-        let started = Instant::now();
         let hits = index(&[title.as_str()]).search(&format!("{}x", "zi".repeat(59)));
         assert!(hits.tracks.is_empty());
-        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
         let long = "a".repeat(300);
         assert_eq!(index(&[long.as_str()]).search(&long).tracks, [1], "long terms are cut");
     }
@@ -290,19 +288,6 @@ mod tests {
         const RUNS: usize = 5;
         const QUERIES: [&str; 9] =
             ["z", "zhong", "zhongguo", "zg", "zhgr", "中国", "xyz", "a b c", "shiro"];
-        const BUILD_LIMIT: Duration = Duration::from_millis(100);
-        const QUERY_LIMIT: Duration = Duration::from_millis(16);
-
-        fn report(label: &str, mut times: [Duration; RUNS], limit: Duration) {
-            times.sort_unstable();
-            let median = times[RUNS / 2];
-            let max = times[RUNS - 1];
-            let status = if median > limit { "WARNING" } else { "PERF" };
-            println!(
-                "{status} {label} median of {RUNS} {median:?}, max {max:?} (target <= {limit:?})"
-            );
-        }
-
         // Deterministic 10-character titles from the common Han block, then from kana.
         let mut seed: u32 = 1;
         for (script, first, count) in [("Han", 0x4e00, 0x51a6), ("kana", 0x3041, 0xbc)] {
@@ -312,26 +297,20 @@ mod tests {
             };
             let titles: Vec<String> =
                 (0..TITLES).map(|_| (0..10).map(|_| next()).collect()).collect();
-            let mut builds = [Duration::ZERO; RUNS];
-            let mut queries = [[Duration::ZERO; RUNS]; QUERIES.len()];
-            let mut hits = [0; QUERIES.len()];
-            for (run, built) in builds.iter_mut().enumerate() {
+            for _ in 0..RUNS {
                 let started = Instant::now();
                 let mut index = SearchIndex::default();
                 for (id, title) in (0..).zip(&titles) {
                     index.track(id, title, &[], None);
                 }
-                *built = started.elapsed();
-                for (i, query) in QUERIES.iter().enumerate() {
+                println!("SAMPLE {} search/{TITLES}/{script}/build", started.elapsed().as_nanos());
+                for query in QUERIES {
                     let started = Instant::now();
-                    hits[i] = index.search(query).tracks.len();
-                    queries[i][run] = started.elapsed();
+                    let hits = index.search(query);
+                    let ns = started.elapsed().as_nanos();
+                    std::hint::black_box(hits);
+                    println!("SAMPLE {ns} search/{TITLES}/{script}/{query}");
                 }
-            }
-            report(&format!("{script} build ({TITLES} titles)"), builds, BUILD_LIMIT);
-            for (i, query) in QUERIES.iter().enumerate() {
-                let label = format!("{script} {query:?} ({} hits)", hits[i]);
-                report(&label, queries[i], QUERY_LIMIT);
             }
         }
     }

@@ -106,9 +106,8 @@ fn counts_follow_the_other_dimensions() {
 /// Peak is the resident set's rise while loading, from a reset high-water mark.
 #[test]
 #[ignore = "release measurements via scripts/performance"]
-#[cfg(target_os = "linux")]
 #[allow(clippy::print_stdout, reason = "reports the measurements")]
-fn load_benchmark() {
+fn catalog_benchmark() {
     use provider::{AudioQuality, Codec};
     use std::time::{Duration, Instant, UNIX_EPOCH};
     use store::index::{Scanned, upsert};
@@ -118,6 +117,7 @@ fn load_benchmark() {
     const ARTISTS: usize = 2_000;
     const RUNS: usize = 3;
 
+    #[cfg(target_os = "linux")]
     fn kib(field: &str) -> u64 {
         let status = std::fs::read_to_string("/proc/self/status").unwrap();
         let line = status.lines().find(|line| line.starts_with(field)).unwrap();
@@ -173,23 +173,54 @@ fn load_benchmark() {
     }
     drop((conn, batch));
 
-    let mut took = Vec::new();
+    let filter = FilterSet {
+        formats: vec!["mp3".into(), "flac".into()],
+        states: vec![State::Normal],
+        ..Default::default()
+    };
+    // Later loads reuse allocations, so take one peak per process.
+    #[cfg(target_os = "linux")]
     let mut peak = 0;
     for _ in 0..RUNS {
         let mut reader = store::open_reader(&db).unwrap();
-        let before = kib("VmRSS:");
-        std::fs::write("/proc/self/clear_refs", "5").unwrap();
+        #[cfg(target_os = "linux")]
+        let before = {
+            let rss = kib("VmRSS:");
+            std::fs::write("/proc/self/clear_refs", "5").unwrap();
+            rss
+        };
         let started = Instant::now();
         let tx = reader.transaction().unwrap();
-        let loaded = Catalog::load(&tx).unwrap();
-        took.push(started.elapsed());
+        let (index, catalog) = Catalog::load(&tx).unwrap();
+        let ns = started.elapsed().as_nanos();
         drop(tx);
-        peak = peak.max(kib("VmHWM:") - before);
-        drop(loaded);
+        #[cfg(target_os = "linux")]
+        {
+            peak = peak.max(kib("VmHWM:").saturating_sub(before));
+        }
+        println!("SAMPLE {ns} catalog/{TRACKS}/load");
+
+        // Match across track and artist fields, including ranking and result materialization.
+        for query in ["track", "track 123 artist"] {
+            let started = Instant::now();
+            let hits = index.search(query);
+            let ns = started.elapsed().as_nanos();
+            assert!(!hits.tracks.is_empty());
+            println!("SAMPLE {ns} catalog/{TRACKS}/search/{query}");
+        }
+        let started = Instant::now();
+        let ids = catalog.filter(&filter);
+        let ns = started.elapsed().as_nanos();
+        assert!(!ids.is_empty() && ids.len() < TRACKS);
+        println!("SAMPLE {ns} catalog/{TRACKS}/filter");
+        for dimension in [Dimension::Artist, Dimension::Album, Dimension::Directory] {
+            let started = Instant::now();
+            let choices = catalog.choices(&filter, dimension);
+            let ns = started.elapsed().as_nanos();
+            assert!(!choices.is_empty());
+            println!("SAMPLE {ns} catalog/{TRACKS}/choices/{dimension:?}");
+        }
     }
-    took.sort();
-    println!(
-        "PERF catalog load ({TRACKS} tracks) median of {RUNS} {:?}, peak +{peak} KiB",
-        took[RUNS / 2]
-    );
+    #[cfg(target_os = "linux")]
+    println!("KIB {peak} catalog/{TRACKS}/peak-rss-rise");
 }

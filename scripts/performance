@@ -1,37 +1,90 @@
 #!/usr/bin/env python3
-"""Run release probes serially. Budget overruns warn, missing or broken probes fail."""
+"""Compare release workloads on the same machine. Positive deltas mean more time or memory."""
 
+import argparse
+import json
 import subprocess
 import sys
 from pathlib import Path
+from statistics import median
 
 # Other ignored tests can require a desktop session or live services.
-probes = [
+PROBES = [
     "reorder_benchmark",
     "search::tests::search_benchmark",
+    "catalog::tests::catalog_benchmark",
 ]
-if sys.platform == "linux":
-    probes.append("catalog::tests::load_benchmark")
 
-result = subprocess.run(
-    [
-        "cargo", "test", "--release", "--locked", "--workspace", "--lib", "--test", "state",
-        "--no-fail-fast", "--color", "never", "--",
-        "--exact", "--include-ignored", "--test-threads=1", "--show-output", *probes,
-    ],
-    cwd=Path(__file__).resolve().parents[1],
-    stdout=subprocess.PIPE,
-    encoding="utf-8",
+
+def measure(samples):
+    result = subprocess.run(
+        [
+            "cargo", "test", "--quiet", "--release", "--locked", "--workspace", "--lib", "--test", "state",
+            "--no-fail-fast", "--color", "never", "--",
+            "--exact", "--ignored", "--test-threads=1", "--show-output", *PROBES,
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        stdout=subprocess.PIPE,
+        encoding="utf-8",
+    )
+    if result.returncode:
+        print(result.stdout)
+        sys.exit(result.returncode)
+
+    # A stale exact filter succeeds with zero tests. Require samples from each workload.
+    for name in PROBES:
+        block = result.stdout.partition(f"---- {name} stdout ----\n")[2].partition("\n\n")[0]
+        if "SAMPLE " not in block:
+            sys.exit(f"Missing measurements from {name}")
+        for line in block.splitlines():
+            if line.startswith(("SAMPLE ", "KIB ")):
+                kind, value, label = line.split(" ", 2)
+                unit = "KiB" if kind == "KIB" else "ms"
+                sample = int(value) if unit == "KiB" else int(value) / 1_000_000
+                samples.setdefault(f"{label} ({unit})", []).append(sample)
+
+
+def report(samples, baseline):
+    header = f"{'workload':42} {'n':>4} {'median':>10} {'max':>10}"
+    if baseline:
+        header += f" {'baseline':>10} {'change':>9}"
+    print(header)
+    rows = []
+    for label, values in samples.items():
+        current = median(values)
+        row = f"{label:42} {len(values):4} {current:10.3f} {max(values):10.3f}"
+        change = float("-inf")
+        if label in baseline:
+            before = median(baseline[label])
+            if before:
+                change = current / before - 1
+            delta = f"{change:+.1%}" if before else "n/a"
+            row += f" {before:10.3f} {delta:>9}"
+        elif baseline:
+            row += "        new"
+        rows.append((change, row))
+    for _, row in sorted(rows, key=lambda item: item[0], reverse=True):
+        print(row)
+    for label in sorted(baseline.keys() - samples.keys()):
+        print(f"Only in baseline: {label}")
+    print("Reference (ms): title index 100, title query 16, reorder per write 500.")
+
+
+parser = argparse.ArgumentParser(
+    description=__doc__,
+    epilog="Run --save base.json before a change, then --compare base.json with the same --rounds.",
 )
+parser.add_argument("--rounds", type=int, default=1, help="repeat all workloads in fresh processes")
+parser.add_argument("--save", type=Path, help="save raw samples as JSON")
+parser.add_argument("--compare", type=Path, help="compare medians with a saved JSON baseline")
+args = parser.parse_args()
+if args.rounds < 1:
+    parser.error("--rounds must be positive")
 sys.stdout.reconfigure(encoding="utf-8")
-if result.returncode:
-    print(result.stdout)
-    sys.exit(result.returncode)
-
-# A stale exact filter succeeds with zero tests. Check each libtest output block.
-for name in probes:
-    block = result.stdout.partition(f"---- {name} stdout ----\n")[2].partition("\n\n")[0]
-    metrics = [line for line in block.splitlines() if line.startswith(("PERF ", "WARNING "))]
-    if not metrics:
-        sys.exit(f"Missing performance output from {name}")
-    print("\n".join(metrics))
+baseline = json.loads(args.compare.read_text(encoding="utf-8")) if args.compare else {}
+samples = {}
+for _ in range(args.rounds):
+    measure(samples)
+report(samples, baseline)
+if args.save:
+    args.save.write_text(json.dumps(samples, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

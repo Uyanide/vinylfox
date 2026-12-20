@@ -359,7 +359,7 @@ fn previous_restarts_a_track_well_under_way() {
 #[allow(clippy::print_stdout, reason = "reports the measured timings")]
 fn reorder_benchmark() {
     // Each run includes both the playlist edit and persistence of the bound queue.
-    const WRITE_LIMIT: Duration = Duration::from_millis(500);
+    const BATCHES: usize = 5;
     const RUNS: u32 = 10;
     for size in [5_000, 50_000] {
         let library = library();
@@ -378,17 +378,17 @@ fn reorder_benchmark() {
         let mut rig = session(&library);
         rig.player.play_playlist(id, None).unwrap();
         let entry = player(&rig).queue().entries()[size / 2].id;
-        let started = std::time::Instant::now();
-        for to in (size / 2 + 1..).take(RUNS as usize) {
-            let moved = move |conn: &mut _| playlists::move_entry(conn, id, entry, to);
-            rig.player.edit_playlist(id, moved).unwrap();
+        for batch in 0..BATCHES {
+            let first = size / 2 + 1 + batch * RUNS as usize;
+            let started = std::time::Instant::now();
+            for to in (first..).take(RUNS as usize) {
+                let moved = move |conn: &mut _| playlists::move_entry(conn, id, entry, to);
+                rig.player.edit_playlist(id, moved).unwrap();
+            }
+            // Include the last queued write in the batch.
+            library.store().call(|_| ()).unwrap();
+            let each = started.elapsed() / RUNS;
+            println!("SAMPLE {} reorder/{size}/per-write", each.as_nanos());
         }
-        // Each write is submitted; the next store call waits for it.
-        library.store().call(|_| ()).unwrap();
-        let each = started.elapsed() / RUNS;
-        let status = if each >= WRITE_LIMIT { "WARNING" } else { "PERF" };
-        println!(
-            "{status} reorder ({size} entries) mean of {RUNS} writes {each:?} (target < {WRITE_LIMIT:?})"
-        );
     }
 }
