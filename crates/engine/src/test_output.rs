@@ -2,15 +2,17 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::consts::OUTPUT_CHANNELS;
 use crate::output::PERIOD_FRAMES;
 use crate::shared::{Renderer, Shared};
 
 const TEST_POLL: Duration = Duration::from_millis(1);
+const PULL_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub struct TestOutput {
+    chunk_samples: usize,
     shared: Arc<Shared>,
     renderer: Renderer,
 }
@@ -18,42 +20,63 @@ pub struct TestOutput {
 impl TestOutput {
     pub(crate) fn new(shared: Arc<Shared>) -> Self {
         let renderer = Renderer::new(&shared);
-        Self { shared, renderer }
+        let consumer = shared.consumer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let chunk_samples =
+            consumer.buffer().capacity().min(PERIOD_FRAMES as usize * OUTPUT_CHANNELS);
+        drop(consumer);
+        assert!(chunk_samples > 0, "test output requires room for a frame");
+        Self { shared, renderer, chunk_samples }
     }
 
     /// Renders `frames` interleaved stereo frames, then sends the events they reached.
     ///
-    /// First waits until every command sent took effect and the engine decoded that much,
-    /// or will decode no more (silence fills the rest).
+    /// Waits for pending commands even for zero frames. Pauses and the end of playback
+    /// leave the remaining frames silent.
     pub fn render(&mut self, frames: usize) -> Vec<f32> {
-        self.render_counted(frames).0
+        let mut data = vec![0.0; frames * OUTPUT_CHANNELS];
+        let mut rest = data.as_mut_slice();
+        while rest.len() > self.chunk_samples {
+            let (chunk, tail) = rest.split_at_mut(self.chunk_samples);
+            self.pull(chunk);
+            rest = tail;
+        }
+        self.pull(rest);
+        self.shared.report();
+        data
     }
 
-    /// `render`, also returning how many frames came from the engine rather than silence.
-    fn render_counted(&mut self, frames: usize) -> (Vec<f32>, usize) {
-        let mut data = vec![0.0; frames * OUTPUT_CHANNELS];
+    /// Returns the number of frames consumed, excluding silence added by the renderer.
+    fn pull(&mut self, data: &mut [f32]) -> usize {
+        let start = Instant::now();
         loop {
-            let settled = self.shared.backlog.load(Ordering::SeqCst) == 0;
+            let backlog = self.shared.backlog.load(Ordering::SeqCst);
             let decoding = self.shared.playing.load(Ordering::SeqCst);
             let paused = self.shared.paused.load(Ordering::Relaxed);
-            if settled && (paused || !decoding || self.queued() >= data.len()) {
+            if backlog == 0 && (paused || !decoding || self.queued() >= data.len()) {
                 break;
             }
+            assert!(
+                start.elapsed() < PULL_TIMEOUT,
+                "test output stalled: requested {} frames, queued {}, backlog {backlog}, decoding {decoding}, paused {paused}",
+                data.len() / OUTPUT_CHANNELS,
+                self.queued() / OUTPUT_CHANNELS,
+            );
             std::thread::sleep(TEST_POLL);
         }
         let before = self.shared.consumed.load(Ordering::Acquire);
-        self.renderer.render(&self.shared, &mut data, true);
+        self.renderer.render(&self.shared, data, true);
         let taken = self.shared.consumed.load(Ordering::Acquire) - before;
-        self.shared.report();
-        (data, taken as usize)
+        taken as usize
     }
 
     /// Renders everything the engine will deliver; must not be paused.
     pub fn render_to_end(&mut self) -> Vec<f32> {
         assert!(!self.shared.paused.load(Ordering::Relaxed), "paused output never ends");
+        let mut data = vec![0.0; self.chunk_samples];
         let mut all = Vec::new();
         loop {
-            let (data, taken) = self.render_counted(PERIOD_FRAMES as usize);
+            let taken = self.pull(&mut data);
+            self.shared.report();
             all.extend_from_slice(&data[..taken * OUTPUT_CHANNELS]);
             if self.drained() && self.queued() == 0 {
                 return all;
