@@ -70,15 +70,24 @@ impl Node {
         self.refresh.as_ref().map_or(&self.group, |r| &r.fresh)
     }
 
+    fn pause_continuation(&mut self) {
+        let g = self.refresh.as_mut().map_or(&mut self.group, |r| &mut r.fresh);
+        if g.next.is_some() && matches!(g.status, Status::Loading(_)) {
+            g.status = Status::Pending;
+        }
+    }
+
     fn refresh(&mut self) {
         // A refresh supersedes a continuation but shares an in-flight first page.
         if self.refresh.is_some()
-            || (self.group.len() == 0 && matches!(self.group.status, Status::Loading(_)))
+            || (self.group.next.is_none()
+                && self.group.len() == 0
+                && matches!(self.group.status, Status::Loading(_)))
         {
             return;
         }
         if self.group.len() == 0 && !matches!(self.group.status, Status::Ready) {
-            self.group.status = Status::Pending;
+            self.group = Self::empty();
         } else {
             self.group.status = Status::Ready;
             let previous = std::mem::replace(&mut self.group, Self::empty());
@@ -131,7 +140,10 @@ impl Node {
                         .collect(),
                 );
             }
-            Response::Section(page) => g.append_section(page)?,
+            Response::Section(page) => {
+                let Job::Section(first) = &self.job else { unreachable!() };
+                g.append_section(first, page)?;
+            }
             Response::Tracks(tracks) => {
                 g.kind = RowsKind::Catalog(SearchKind::Tracks);
                 g.total = tracks.len();
@@ -215,10 +227,14 @@ impl Tree {
         let Some(id) = self.ensure_child() else { return };
         let node = self.nodes.get_mut(&id).unwrap();
         if node.group.len() == 0 && matches!(node.group.status, Status::Failed(_)) {
-            node.group.status = Status::Pending;
+            node.group = Node::empty();
         }
         self.focus =
-            if node.group.kind == RowsKind::Pending { Focus::Entering } else { Focus::Preview };
+            if node.group.kind == RowsKind::Pending || (node.group.len() == 0 && node.group.more) {
+                Focus::Entering
+            } else {
+                Focus::Preview
+            };
         if node
             .item()
             .is_some_and(|item| matches!(item.target, Target::Link(_) | Target::Remote(_)))
@@ -253,7 +269,7 @@ impl Tree {
             return redraw;
         }
         if action == Action::Confirm && g.len() == 0 && matches!(g.status, Status::Failed(_)) {
-            g.status = Status::Pending;
+            *g = Node::empty();
             return redraw;
         }
         if self.focus == Focus::Directory {
@@ -452,35 +468,49 @@ impl Discover {
         }
     }
 
+    fn navigate<T>(&mut self, action: impl FnOnce(&mut Tree) -> T) -> Option<T> {
+        let tree = self.sources.get_mut(self.active)?;
+        let before = [Some(tree.left), tree.child()];
+        let result = action(tree);
+        for id in before.into_iter().flatten() {
+            if tree.left != id && tree.child() != Some(id) {
+                tree.nodes.get_mut(&id).unwrap().pause_continuation();
+            }
+        }
+        Some(result)
+    }
+
     pub fn back(&mut self) -> bool {
-        self.sources.get_mut(self.active).is_some_and(Tree::back)
+        self.navigate(Tree::back).unwrap_or(false)
     }
 
     pub fn key(&mut self, action: Action, rows: &Rows, now: Instant) -> Done {
         if action == Action::DiscoverSource && self.multiple_sources() {
+            let tree = &mut self.sources[self.active];
+            for node in tree.nodes.values_mut() {
+                node.pause_continuation();
+            }
             self.active = (self.active + 1) % self.sources.len();
             return Done::Page(Outcome::Redraw);
         }
-        let Some(tree) = self.sources.get_mut(self.active) else {
-            return Done::Page(Outcome::Ignored);
-        };
-        tree.key(action, rows, now)
+        self.navigate(|tree| tree.key(action, rows, now)).unwrap_or(Done::Page(Outcome::Ignored))
     }
 
     pub fn point(&mut self, pane: Pane, at: Option<usize>) {
-        let Some(tree) = self.sources.get_mut(self.active) else { return };
-        tree.focus = if pane == Pane::Preview && tree.child().is_some() {
-            Focus::Preview
-        } else {
-            Focus::Directory
-        };
-        let id = tree.focused_node();
-        if let Some(at) = at {
-            let node = tree.nodes.get_mut(&id).unwrap();
-            if at < node.group.len() {
-                node.group.list.select(at);
-                node.more();
+        self.navigate(|tree| {
+            tree.focus = if pane == Pane::Preview && tree.child().is_some() {
+                Focus::Preview
+            } else {
+                Focus::Directory
+            };
+            let id = tree.focused_node();
+            if let Some(at) = at {
+                let node = tree.nodes.get_mut(&id).unwrap();
+                if at < node.group.len() {
+                    node.group.list.select(at);
+                    node.more();
+                }
             }
-        }
+        });
     }
 }

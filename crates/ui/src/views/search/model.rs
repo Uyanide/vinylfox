@@ -5,6 +5,7 @@ use provider::{Collection, SearchItems, SearchKind as Kind, SearchPage, SearchTr
 use store::filter::Value;
 use store::playlists::PlaylistId;
 
+pub(super) const MAX_EMPTY_HOPS: usize = 8;
 const TRACK_CAP: usize = 10;
 const ALBUM_CAP: usize = 5;
 const ARTIST_CAP: usize = 4;
@@ -49,6 +50,8 @@ impl RowsKind {
 }
 
 pub(super) struct Group {
+    pub(super) consumed: std::collections::HashSet<String>,
+    pub(super) empty_hops: usize,
     pub(super) next: Option<String>,
     pub(super) status: Status,
     pub(super) kind: RowsKind,
@@ -108,6 +111,8 @@ impl Group {
             Items::Named(n) => n.len(),
         };
         Self {
+            consumed: Default::default(),
+            empty_hops: 0,
             next: None,
             status: Status::Ready,
             kind: RowsKind::Catalog(kind),
@@ -185,6 +190,7 @@ impl Group {
 impl Group {
     pub(super) fn append_section(
         &mut self,
+        first: &str,
         page: provider::SectionPage,
     ) -> Result<(), provider::Error> {
         use provider::Content;
@@ -196,7 +202,11 @@ impl Group {
             Content::Links(_) => RowsKind::Links,
             Content::Stations(_) => RowsKind::Stations,
         };
-        if offset == 0 {
+        let token = self.next.as_deref().unwrap_or(first);
+        if page.next.as_deref().is_some_and(|next| next == token || self.consumed.contains(next)) {
+            return Err(provider::Error::Other("section continuation cycle".into()));
+        }
+        if self.kind == RowsKind::Pending {
             self.kind = kind;
             if kind != RowsKind::Catalog(Kind::Tracks) {
                 self.rows = Items::Named(Vec::new());
@@ -223,8 +233,18 @@ impl Group {
         if let Some(items) = items {
             self.append(SearchPage { items, total: 0, more: false });
         }
+        if self.len() == offset && page.next.is_some() {
+            if self.empty_hops >= MAX_EMPTY_HOPS {
+                return Err(provider::Error::Other("too many empty section pages".into()));
+            }
+            self.empty_hops += 1;
+            self.status = Status::Pending;
+        } else {
+            self.empty_hops = 0;
+        }
         self.total = page.total.unwrap_or(self.len());
-        self.next = page.next.filter(|_| self.len() > offset);
+        self.consumed.insert(self.next.take().unwrap_or_else(|| first.to_owned()));
+        self.next = page.next;
         self.more = self.next.is_some();
         Ok(())
     }

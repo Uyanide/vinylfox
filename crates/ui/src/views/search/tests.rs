@@ -1577,3 +1577,81 @@ fn provider_settings_with_and_without_account() {
         ));
     }
 }
+
+#[test]
+fn discovery_crosses_empty_pages_and_rejects_cycles() {
+    let mut f = Fixture::new(true);
+    f.key(Char('6'));
+    f.finish();
+    let page = |f: &mut Fixture, expected: &str, tracks: Vec<SearchTrack>, next: Option<&str>| {
+        let (seq, job) = f.browse_request();
+        assert!(matches!(job, Job::Section(id) if id == expected));
+        f.browse_reply(
+            seq,
+            Ok(Response::Section(provider::SectionPage {
+                items: provider::Content::Tracks(tracks),
+                next: next.map(str::to_owned),
+                total: None,
+            })),
+        );
+    };
+    page(&mut f, "Links", vec![], Some("a"));
+    page(&mut f, "a", vec![track(7)], Some("b"));
+    f.key(Enter);
+    f.key(Down);
+    page(&mut f, "b", vec![], Some("c"));
+    page(&mut f, "c", vec![track(8)], Some("a"));
+    assert!(f.draw(100, 20).contains(strings::RETRY));
+    f.key(Down);
+    page(&mut f, "c", vec![track(8)], None);
+    f.key(Down);
+    f.key(Char('u'));
+    page(&mut f, "Links", vec![track(9)], Some("a"));
+    page(&mut f, "a", vec![], Some("b"));
+    page(&mut f, "b", vec![track(7), track(8)], None);
+    assert!(matches!(f.key(Enter), Outcome::Run(Command::PlaySearch { start: 2, .. })));
+    f.key(Char('u'));
+    page(&mut f, "Links", vec![], None);
+    assert!(f.ui.search_requests(f.now).is_empty());
+    assert!(!f.draw(100, 20).contains(strings::RETRY));
+}
+
+#[test]
+fn discovery_discards_late_continuations_and_bounds_empty_hops() {
+    let mut f = Fixture::new(true);
+    f.key(Char('6'));
+    f.finish();
+    let empty = |id: usize| {
+        Ok(Response::Section(provider::SectionPage {
+            items: provider::Content::Tracks(vec![]),
+            next: Some(id.to_string()),
+            total: None,
+        }))
+    };
+    let (seq, _) = f.browse_request();
+    f.browse_reply(seq, empty(0));
+    let (late, _) = f.browse_request();
+    f.key(Down);
+    f.key(Up);
+    f.browse_reply(late, empty(1));
+    for n in 0..model::MAX_EMPTY_HOPS {
+        let (seq, job) = f.browse_request();
+        assert!(matches!(job, Job::Section(id) if id == n.to_string()));
+        f.browse_reply(seq, empty(n + 1));
+    }
+    assert!(f.ui.search_requests(f.now).is_empty());
+    assert!(f.draw(100, 20).contains(strings::RETRY));
+    f.key(Enter);
+    let (seq, _) = f.browse_request();
+    f.browse_reply(seq, empty(0));
+    let (seq, _) = f.browse_request();
+    f.browse_reply(
+        seq,
+        Ok(Response::Section(provider::SectionPage {
+            items: provider::Content::Albums(vec![]),
+            next: None,
+            total: None,
+        })),
+    );
+    assert!(f.draw(100, 20).contains(strings::RETRY));
+}
