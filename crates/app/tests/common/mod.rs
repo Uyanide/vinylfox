@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use engine::{Engine, Event, TestOutput};
 use library::{local::LocalProvider, sync};
-use playback::player::{Notice, Player, PlayerEvent, Providers};
+use playback::player::{Notice, Player, PlayerEvent};
 use playback::session::Session;
+use provider::Providers;
 use provider::{BoxFuture, Input, Playback, Provider, ReplayGain, Source, TrackRef};
 use queue::{EntryId, SourceEntry};
 use store::path::path_blob;

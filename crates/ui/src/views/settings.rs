@@ -148,7 +148,7 @@ impl Settings {
         log_override: Option<&'static str>,
         sources: Vec<String>,
         config: &Config,
-        providers: &playback::player::Providers,
+        providers: &provider::Providers,
     ) -> Self {
         let mut services = std::collections::BTreeMap::new();
         for schema in schemas(config) {

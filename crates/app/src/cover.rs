@@ -20,7 +20,7 @@ use std::{
 };
 
 use image::DynamicImage;
-use playback::player::Providers;
+use provider::Providers;
 use provider::{ArtworkSource, TrackRef};
 use ratatui::{
     buffer::Buffer,

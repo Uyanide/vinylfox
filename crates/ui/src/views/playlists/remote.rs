@@ -1,6 +1,6 @@
 use super::*;
 use crate::search::{Job, Request, Response};
-use playback::player::Providers;
+use provider::Providers;
 use provider::{Collection, SavedCollection, SearchTrack};
 
 #[derive(Debug)]

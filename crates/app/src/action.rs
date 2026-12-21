@@ -549,7 +549,7 @@ mod tests {
         let mut commands = Commands::default();
         let local: Arc<dyn provider::Provider> =
             Arc::new(library::local::LocalProvider::new(Connection::open_in_memory()?));
-        let providers = playback::player::Providers::from([(local.id(), local)]);
+        let providers = provider::Providers::from([(local.id(), local)]);
         let mut ui = ui::Ui::new(&config::Config::default(), None, &providers);
         let (tx, rx) = std::sync::mpsc::channel();
         let mut execute = |command| {

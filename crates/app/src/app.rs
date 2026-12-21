@@ -15,9 +15,10 @@ use lyrics::{
     lookup::{Chain, Source},
     lrclib,
 };
-use playback::player::{self, Player, PlayerEvent, Providers};
+use playback::player::{Player, PlayerEvent};
 use playback::session::{Restore, Session};
 use provider::Provider;
+use provider::Providers;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,6 +58,45 @@ fn start_library(
     Ok((store, library, crate::worker::Worker::spawn("library", move || task(handle))?))
 }
 
+struct OptionalProvider<'a> {
+    id: &'static str,
+    name: &'static str,
+    open: Box<dyn FnOnce() -> std::io::Result<Arc<dyn Provider>> + 'a>,
+}
+
+#[derive(Debug)]
+struct Unavailable {
+    name: &'static str,
+}
+
+fn registry<'a>(
+    db: &Path,
+    local: Arc<dyn Provider>,
+    optional: impl IntoIterator<Item = OptionalProvider<'a>>,
+) -> Result<(Providers, Vec<Unavailable>)> {
+    let mut ids = std::collections::HashSet::from([local.id()]);
+    let mut providers = Providers::from([(local.id(), local)]);
+    let mut warnings = Vec::new();
+    for OptionalProvider { id, name, open } in optional {
+        anyhow::ensure!(ids.insert(id), "duplicate provider {id}");
+        let instance = open().map_err(|e| ("initialize", e)).and_then(|p| {
+            crate::credentials::restore(db, p.as_ref()).map_err(|e| ("restore credentials", e))?;
+            Ok(p)
+        });
+        match instance {
+            Ok(p) => {
+                anyhow::ensure!(p.id() == id, "provider identity mismatch for {id}");
+                providers.insert(id, p);
+            }
+            Err((stage, error)) => {
+                tracing::warn!(id,stage,%error,"provider unavailable");
+                warnings.push(Unavailable { name });
+            }
+        }
+    }
+    Ok((providers, warnings))
+}
+
 pub fn run(
     conn: rusqlite::Connection,
     db: &Path,
@@ -81,16 +121,21 @@ pub fn run(
     let mut terminal = None;
     let result = (|| {
         let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
-        let providers = Providers::from([(local.id(), local.clone())]);
-        #[cfg(feature = "ncm")]
-        let providers = {
-            let mut providers = providers;
-            let remote = ncm::Ncm::configured(ncm::NcmConfig::from(&config.providers))?;
-            providers.insert(remote.id(), Arc::new(remote));
-            providers
-        };
-        crate::credentials::restore(db, &providers)?;
-        let names = player::provider_names(&providers);
+        let (providers, warnings) = registry(
+            db,
+            local,
+            [
+                #[cfg(feature = "ncm")]
+                OptionalProvider {
+                    id: ncm::ID,
+                    name: ncm::SCHEMA.title,
+                    open: Box::new(|| {
+                        Ok(Arc::new(ncm::Ncm::configured((&config.providers).into())?))
+                    }),
+                },
+            ],
+        )?;
+        let names = provider::provider_names(&providers);
         let cache = crate::http::streaming()
             .inspect_err(|err| tracing::warn!(%err, "HTTP unavailable"))
             .ok()
@@ -129,12 +174,19 @@ pub fn run(
                 .map(|_| crate::consts::LOG_ENV_VAR),
             &providers,
         );
+        for warning in warnings {
+            ui.notify(
+                ui::strings::provider_unavailable(warning.name),
+                Tone::Attention,
+                Instant::now(),
+            );
+        }
         let canvas = capabilities.canvas;
         ui.set_terminal(canvas, crate::cover::dark(canvas.rgb()));
 
         let (lookup, worker) =
             Lookup::spawn(store::open_reader(db)?, names, runtime.handle().clone(), tx.clone())?;
-        let lyrics = (lyric_chain(store.handle(), &providers), runtime.handle().clone());
+        let lyrics = (lyric_chain(store.handle(), &providers)?, runtime.handle().clone());
         reader = Some(worker);
         let handle = store.handle();
         media = config
@@ -258,7 +310,7 @@ fn start_playback(
 }
 
 /// Lyric sources in default priority: the track's own provider, then metadata services.
-fn lyric_chain(store: StoreHandle, providers: &Providers) -> Chain {
+fn lyric_chain(store: StoreHandle, providers: &Providers) -> Result<Chain> {
     let mut sources: Vec<_> = providers
         .values()
         .filter(|p| p.lyrics().is_some() || p.lyrics_search().is_some())
@@ -274,7 +326,14 @@ fn lyric_chain(store: StoreHandle, providers: &Providers) -> Chain {
         }),
         Err(err) => tracing::warn!(%err, "cannot initialize lyric service"),
     }
-    Chain::new(store, sources)
+    for (i, source) in sources.iter().enumerate() {
+        anyhow::ensure!(
+            !sources[..i].iter().any(|s| s.id() == source.id()),
+            "duplicate lyric source {}",
+            source.id()
+        );
+    }
+    Ok(Chain::new(store, sources))
 }
 
 fn event_loop(
@@ -779,7 +838,7 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         let (lookup, reader) = Lookup::spawn(
             store::open_reader(&db)?,
-            player::provider_names(&providers),
+            provider::provider_names(&providers),
             runtime.handle().clone(),
             tx.clone(),
         )?;
@@ -859,3 +918,48 @@ mod tests {
 
 #[cfg(all(test, target_os = "linux"))]
 mod mpris_test;
+
+#[cfg(feature = "ncm")]
+#[test]
+fn optional_failures_are_isolated() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join(crate::consts::DB_FILE_NAME);
+    store::open(&db)?;
+    let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(&db)?));
+    let (_server, healthy) = crate::http::fixture::Server::start()?;
+    let blocked = db.with_file_name(crate::consts::CREDENTIALS_DIR_NAME);
+    std::fs::write(&blocked, b"keep")?;
+    let service = || OptionalProvider {
+        id: ncm::ID,
+        name: ncm::SCHEMA.title,
+        open: Box::new(|| Ok(Arc::new(ncm::Ncm::new()?))),
+    };
+    let (providers, warnings) = registry(
+        &db,
+        local.clone(),
+        [
+            OptionalProvider {
+                id: "broken",
+                name: "Broken",
+                open: Box::new(|| Err(std::io::Error::other("offline"))),
+            },
+            service(),
+            OptionalProvider {
+                id: healthy.id(),
+                name: healthy.name(),
+                open: Box::new(|| Ok(healthy)),
+            },
+        ],
+    )?;
+    assert_eq!(warnings.iter().map(|w| w.name).collect::<Vec<_>>(), ["Broken", ncm::SCHEMA.title]);
+    assert!(
+        providers.contains_key(local.id())
+            && providers.contains_key("remote")
+            && !providers.contains_key(ncm::ID)
+    );
+    assert_eq!(std::fs::read(&blocked)?, b"keep");
+    std::fs::remove_file(blocked)?;
+    let (providers, warnings) = registry(&db, local, [service()])?;
+    assert!(warnings.is_empty() && providers.contains_key(ncm::ID));
+    Ok(())
+}

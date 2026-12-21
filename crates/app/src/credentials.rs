@@ -1,4 +1,3 @@
-use playback::player::Providers;
 use provider::Credentials;
 use std::fs;
 use std::io::{self, Write};
@@ -28,11 +27,9 @@ fn file(db: &Path, provider: &str) -> io::Result<Box<dyn Credentials>> {
     Ok(Box::new(File(dir.join(id))))
 }
 
-pub fn restore(db: &Path, providers: &Providers) -> io::Result<()> {
-    for p in providers.values() {
-        if let Some(auth) = p.auth() {
-            auth.restore(file(db, p.id())?)?;
-        }
+pub fn restore(db: &Path, p: &dyn provider::Provider) -> io::Result<()> {
+    if let Some(auth) = p.auth() {
+        auth.restore(file(db, p.id())?)?;
     }
     Ok(())
 }

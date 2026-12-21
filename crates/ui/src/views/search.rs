@@ -22,7 +22,7 @@ use super::{Outcome, strings};
 use crate::rows::Rows;
 use crate::search::{Reply, Request};
 use library::search::{Hits, SearchIndex};
-use playback::player::Providers;
+use provider::Providers;
 use store::LOCAL_PROVIDER;
 use store::playlists::{self, Playlist};
 

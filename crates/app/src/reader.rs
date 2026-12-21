@@ -4,7 +4,7 @@
 use crate::event::AppEvent;
 use crate::worker::Worker;
 use library::catalog::Catalog;
-use playback::player::ProviderNames;
+use provider::ProviderNames;
 use provider::TrackRef;
 use rusqlite::Connection;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

@@ -303,7 +303,6 @@ fn remove_entry(array: &mut Array, at: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use provider::settings::{DefaultValue, Field, Value as Stored};
     #[test]
     fn every_setting_saves_to_a_key_the_schema_reads() {
         let dir = tempfile::tempdir().unwrap();

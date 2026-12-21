@@ -144,7 +144,7 @@ fn mpris_round_trip() -> Result<()> {
     let mut ui = Ui::new(&config, None, &providers);
     let (lookup, reader) = Lookup::spawn(
         store::open_reader(&db)?,
-        player::provider_names(&providers),
+        provider::provider_names(&providers),
         handle.clone(),
         tx.clone(),
     )?;

@@ -1,12 +1,23 @@
 //! Provider interface shared by the app and out-of-tree providers.
 pub mod settings;
 
+use std::collections::HashMap;
 use std::error::Error as StdError;
 use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
+
+/// The providers available this run, by id.
+pub type Providers = HashMap<&'static str, Arc<dyn Provider>>;
+/// Their names as the UI shows them, by id.
+pub type ProviderNames = HashMap<&'static str, &'static str>;
+
+pub fn provider_names(providers: &Providers) -> ProviderNames {
+    providers.iter().map(|(&id, provider)| (id, provider.name())).collect()
+}
 
 /// Boxed so that `Provider` stays usable as a trait object.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;

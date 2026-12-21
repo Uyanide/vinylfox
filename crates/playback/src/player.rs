@@ -1,25 +1,15 @@
 //! Plays the queue on the engine: resolves picks through providers, lines up the next track
 //! and skips what cannot play.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::cache::{Cache, Resolution};
 use engine::{Engine, Event, Prepared, Token, TrackInfo};
-use provider::{Provider, TrackRef};
+use provider::{Providers, TrackRef};
 use tokio::runtime::Handle;
 
 use queue::{Changes, EntryId, Origin, Pick, Queue, Repeat, SourceEntry, StackId};
-
-/// The providers this build has, by id.
-pub type Providers = HashMap<&'static str, Arc<dyn Provider>>;
-/// Their names as the UI shows them, by id.
-pub type ProviderNames = HashMap<&'static str, &'static str>;
-
-pub fn provider_names(providers: &Providers) -> ProviderNames {
-    providers.iter().map(|(&id, provider)| (id, provider.name())).collect()
-}
 
 /// Feeds resolve results back to the loop that calls `Player::handle`.
 pub type Feed = Arc<dyn Fn(PlayerEvent) + Send + Sync>;

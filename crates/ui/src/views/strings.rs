@@ -122,3 +122,7 @@ mod tests {
         assert_eq!(clock(Duration::from_secs(3723)), "1:02:03");
     }
 }
+
+pub fn provider_unavailable(name: &str) -> String {
+    format!("{name} 初始化失败，本次运行不可用")
+}
