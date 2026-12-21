@@ -50,6 +50,7 @@ REGIONAL_API_TEST = "live::playback::regional_api"
 GAIN_TEST = "live::playback::gain"
 EXPERIMENTAL_TEST = "live::stations_heart_continuation"
 LOGIN_TEST = "live::login"
+TRANSLATION_COUNTS = re.compile(r"\b([0-9]+): ([0-9]+)/([0-9]+) translation groups displayed$")
 
 REAUTH_MARKERS = (
     "test session expired",
@@ -344,6 +345,7 @@ def run_single_test(
     else:
         env.pop(CREDENTIALS_ENV, None)
 
+    translations = []
     start = time.monotonic()
     try:
         proc = subprocess.run(
@@ -358,16 +360,27 @@ def run_single_test(
         )
         duration = time.monotonic() - start
         status, detail = classify_output(name, proc.returncode, proc.stdout)
+        if name in ("live::content::lyrics", "live::authenticated::lyrics"):
+            # The first diagnostic can share a line with libtest's progress output.
+            for line in proc.stdout.splitlines():
+                if match := TRANSLATION_COUNTS.search(line):
+                    track, aligned, total = match.groups()
+                    translations.append(
+                        {"track": track, "aligned": int(aligned), "total": int(total)}
+                    )
     except subprocess.TimeoutExpired:
         duration = time.monotonic() - start
         status, detail = "FAIL", f"timed out after {timeout}s"
 
-    return {
+    result = {
         "name": name,
         "status": status,
         "duration_s": round(duration, 2),
         "detail": detail,
     }
+    if translations:
+        result["translations"] = translations
+    return result
 
 
 def select_tests(args: argparse.Namespace) -> tuple[list[str], list[str]]:
@@ -443,6 +456,10 @@ def format_report(
         for item in results:
             dur = f"{item['duration_s']:.1f}s" if item["duration_s"] else "-"
             lines.append(f"  {item['status']:<10} {item['name']:<{width}}  {dur}")
+            for sample in item.get("translations", []):
+                aligned, total = sample["aligned"], sample["total"]
+                ratio = f"{aligned}/{total} ({aligned / total:.1%})" if total else "unavailable"
+                lines.append(f"    {sample['track']} translation groups displayed: {ratio}")
         lines.append("")
 
     problems = [r for r in results if r["status"] in ("FAIL", "REAUTH", "UNVERIFIED")]

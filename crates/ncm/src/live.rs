@@ -13,6 +13,7 @@ use crate::{
 };
 
 const BATCH: usize = 400;
+const MIN_TRANSLATION_PERCENT: usize = 50;
 const CLOUD_LYRIC_SAMPLES: usize = 5;
 const PROBE_TITLES: &[&str] = &["Cloud LRC Probe", "cloud-lrc-probe", "cloud-lrc-probe.flac"];
 
@@ -115,8 +116,15 @@ mod anonymous {
         let ids = [347230, 186016];
         let tracks = api.song_details(&ids).await.unwrap();
         verify_batches(&api, &ids, &tracks);
-        if tracks.iter().any(|t| t.info.is_none()) {
-            panic!("UNVERIFIED: sample song missing from catalogue")
+        // These catalogue samples have complete metadata even without playback rights.
+        for track in tracks {
+            let id = track.track.id;
+            let info = track.info.expect("UNVERIFIED: sample song missing from catalogue");
+            let present = |s: &str| !s.trim().is_empty();
+            assert!(info.title.as_deref().is_some_and(present), "{id}: missing title");
+            assert!(info.artists.iter().any(|a| present(a)), "{id}: missing artist");
+            assert!(info.album.as_deref().is_some_and(present), "{id}: missing album");
+            assert!(info.duration.is_some_and(|d| !d.is_zero()), "{id}: missing duration");
         }
     }
 
@@ -534,11 +542,14 @@ mod playback {
 async fn translations(api: &Ncm) {
     use provider::{LyricAnswer, Lyrics};
     use std::io::Write;
-    let mut samples = 0;
+    let mut samples = Vec::new();
     let mut word_timed = false;
     let desktop = api.listener().is_ok();
     for id in ["16435049", "16435051", "36841427", "35847388"] {
-        let LyricAnswer::Documents(docs) = Lyrics::get(api, id).await.unwrap() else { continue };
+        let docs = match Lyrics::get(api, id).await.unwrap() {
+            LyricAnswer::Documents(docs) => docs,
+            LyricAnswer::Instrumental => Vec::new(),
+        };
         if desktop {
             let observed = api.observed.lock().unwrap();
             let (_, _, body) = observed
@@ -562,31 +573,43 @@ async fn translations(api: &Ncm) {
                 }
             }
         }
+        let mut lines = 0;
+        let mut aligned = 0;
         for doc in docs {
             let Some(translated) = doc.translation.as_deref().and_then(|s| lyrics::parse(s, None))
             else {
                 continue;
             };
             let original = lyrics::timeline(&doc).unwrap();
-            let lines = translated.groups().iter().filter(|g| !g.lines.is_empty()).count();
-            let aligned = original.groups().iter().filter(|g| !g.translation.is_empty()).count();
-            writeln!(std::io::stderr(), "{id}: {aligned}/{lines} translation groups displayed")
-                .unwrap();
-            assert!(aligned > 0, "translation did not align");
-            samples += 1;
+            lines += translated.groups().iter().filter(|g| !g.lines.is_empty()).count();
+            aligned += original.groups().iter().filter(|g| !g.translation.is_empty()).count();
         }
+        writeln!(std::io::stderr(), "{id}: {aligned}/{lines} translation groups displayed")
+            .unwrap();
+        if lines > 0 {
+            samples.push((id, aligned, lines));
+        }
+    }
+    for (id, aligned, _) in &samples {
+        assert!(*aligned > 0, "{id}: translation did not align");
     }
     if desktop && !word_timed {
         panic!("UNVERIFIED: need word timing with a synchronized desktop translation");
     }
-    if samples == 0 {
+    if samples.is_empty() {
         panic!("UNVERIFIED: translated sample required")
+    }
+    if samples.iter().any(|(_, aligned, lines)| aligned * 100 < lines * MIN_TRANSLATION_PERCENT) {
+        panic!("UNVERIFIED: most translation groups missing from a sample")
     }
 }
 
 mod content {
     use super::*;
-    use provider::{Browse, Collection, Content, Search, SearchItems};
+    use provider::{Browse, Collection, Content, Search, SearchItems, SearchKind};
+
+    const QUERY: &str = "Adele";
+    const PAGE_SIZE: usize = 30;
 
     fn search_sample(name: &str, params: &Value, body: &Value) {
         use crate::content::{CollectionSongs, Results};
@@ -705,31 +728,63 @@ mod content {
         assert!(tracks.iter().any(|t| t.info.is_some()), "collection has no metadata");
     }
 
+    fn result_ids(items: &SearchItems) -> Vec<&str> {
+        match items {
+            SearchItems::Tracks(v) => v.iter().map(|t| t.track.id.as_str()).collect(),
+            SearchItems::Albums(v) => v.iter().map(|a| a.id.as_str()).collect(),
+            SearchItems::Artists(v) => v.iter().map(|a| a.id.as_str()).collect(),
+            SearchItems::Playlists(v) => v.iter().map(|p| p.id.as_str()).collect(),
+        }
+    }
+
     #[tokio::test]
     #[ignore]
     async fn search() {
         let mut api = Ncm::new().unwrap();
         api.capture = Some(search_sample);
-        for &kind in api.kinds() {
-            let page = api.page("Adele", kind, 0, 30).await.unwrap();
-            let missing = "UNVERIFIED: sample search returned no matches";
+        let artist = |name: &String| name.trim().eq_ignore_ascii_case(QUERY);
+        let query = QUERY.to_ascii_lowercase();
+        for kind in
+            [SearchKind::Tracks, SearchKind::Albums, SearchKind::Artists, SearchKind::Playlists]
+        {
+            assert!(api.kinds().contains(&kind), "missing search kind: {kind:?}");
+            let page = api.page(QUERY, kind, 0, PAGE_SIZE).await.unwrap();
+            assert_eq!(page.items.kind(), kind);
+            let ids = result_ids(&page.items);
+            assert!(!ids.is_empty(), "UNVERIFIED: no {kind:?} for {QUERY}");
+            let relevant = match &page.items {
+                SearchItems::Tracks(v) => v
+                    .iter()
+                    .filter_map(|t| t.info.as_ref())
+                    .any(|info| info.artists.iter().any(artist)),
+                SearchItems::Albums(v) => v.iter().any(|a| a.artists.iter().any(artist)),
+                SearchItems::Artists(v) => v.iter().any(|a| artist(&a.name)),
+                SearchItems::Playlists(v) => {
+                    v.iter().any(|p| p.name.to_ascii_lowercase().contains(&query))
+                }
+            };
+            assert!(relevant, "{kind:?}: no relevant result for {QUERY}");
+            assert!(page.total >= ids.len(), "{kind:?}: total smaller than first page");
+            // Probe even when a missing count makes the first page look complete.
+            let next = api.page(QUERY, kind, ids.len(), PAGE_SIZE).await.unwrap();
+            assert_eq!(next.items.kind(), kind);
+            let more = result_ids(&next.items);
+            if page.more {
+                assert!(
+                    more.iter().any(|id| !ids.contains(id)),
+                    "{kind:?}: continuation returned no new IDs"
+                );
+            } else {
+                assert!(more.is_empty(), "{kind:?}: results beyond reported total");
+            }
             let list = match page.items {
-                SearchItems::Tracks(t) => {
-                    assert!(t.first().expect(missing).info.is_some());
-                    if page.more {
-                        let next = api.page("Adele", kind, t.len(), 30).await.unwrap();
-                        assert!(matches!(next.items, SearchItems::Tracks(v)
-                                if !v.is_empty() && v[0].track != t[0].track));
-                    }
+                SearchItems::Tracks(v) => {
+                    assert!(v[0].info.is_some());
                     continue;
                 }
-                SearchItems::Albums(v) => Collection::Album(v.first().expect(missing).id.clone()),
-                SearchItems::Artists(v) => {
-                    Collection::ArtistHotTracks(v.first().expect(missing).id.clone())
-                }
-                SearchItems::Playlists(v) => {
-                    Collection::Playlist(v.first().expect(missing).id.clone())
-                }
+                SearchItems::Albums(v) => Collection::Album(v[0].id.clone()),
+                SearchItems::Artists(v) => Collection::ArtistHotTracks(v[0].id.clone()),
+                SearchItems::Playlists(v) => Collection::Playlist(v[0].id.clone()),
             };
             opens(&api, list).await;
         }

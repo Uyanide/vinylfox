@@ -8,8 +8,8 @@ They ignore `VINYLFOX_NCM_CREDENTIALS` and leave the player's data alone.
 cargo test -p vinylfox-ncm live::anonymous -- --ignored --nocapture
 ```
 
-- `song_detail` looks up two public songs. Both need catalogue entries. A
-  listing can have metadata even when the listener has no playback rights.
+- `song_detail` looks up two public songs. Both samples need a title, an
+  artist, an album and a positive duration even without playback rights.
 - `playlist` opens public chart 3778678. It compares each detail request with
   the chart's ordered IDs and checks the corresponding slots, including gaps.
   For a short chart it cycles the IDs to exercise a second batch. The chart
@@ -88,14 +88,21 @@ Allow HTTPS to the picture CDN as well as both API hosts.
 cargo test -p vinylfox-ncm live::content -- --ignored --nocapture
 ```
 
-Search checks all four groups at the player page size, continues track
-results when available and opens an album, artist and playlist. Browse
+Search checks all four groups at the player page size. The first page must
+include Adele as a track artist, album artist and artist result, and a playlist
+with Adele in its name. Each continuation must introduce a new ID if more
+results were advertised, or be empty if the first page claimed to be complete.
+Search also opens an album, artist and playlist. Browse
 opens a recommendation, a chart and a new album, checks new songs and
 follows the album continuation. Artwork must decode at the requested size.
 Lyrics fetches a candidate by title and artist. For each translated sample
 the check reports how many nonempty translation groups the player displays
 with its 500 ms window. Identical original and translated lines can reduce
-this count. No lyric text is printed.
+this count. A sample with nonempty translation groups and none displayed
+fails. Partial coverage below 50% gives `UNVERIFIED:` for manual review.
+The runner records counts for each sample in `status.json` and percentages
+in the report. An unavailable translation has no percentage. No lyric text
+is printed.
 
 ## Account content and stations
 
