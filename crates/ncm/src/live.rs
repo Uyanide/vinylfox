@@ -943,7 +943,7 @@ mod authenticated {
     #[ignore]
     async fn browse() {
         let api = signed_in().await;
-        for id in ["daily", "radar", "personal"] {
+        for id in ["daily", "personal"] {
             match api.section(id).await.unwrap().items {
                 Content::Tracks(v) if !v.is_empty() => assert!(v.iter().any(|t| t.info.is_some())),
                 Content::Playlists(v) if !v.is_empty() => {

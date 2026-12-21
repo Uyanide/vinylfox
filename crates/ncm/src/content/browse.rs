@@ -5,11 +5,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{AlbumSummary, PlaylistSummary, invalid};
-use crate::{
-    Endpoint, Ncm,
-    catalog::{Id, PRIVATE_RADAR},
-    strings,
-};
+use crate::{Endpoint, Ncm, catalog::Id, strings};
 
 const NEW_ALBUMS: usize = 30;
 const RECOMMENDATIONS: usize = 24;
@@ -79,7 +75,6 @@ impl Browse for Ncm {
                         .map(|&(id, name)| Link { name: name.into(), id: id.into() })
                         .collect(),
                 ),
-                "radar" => Content::Tracks(self.playlist(PRIVATE_RADAR).await?),
                 "daily" => {
                     let (epoch, _) = self.listener()?;
                     let daily: Daily = self.request(epoch, DAILY, json!({})).await?;

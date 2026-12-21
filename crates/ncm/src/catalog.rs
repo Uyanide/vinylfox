@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::{Endpoint, ID, Ncm, Transport};
 
-pub(super) const PRIVATE_RADAR: u64 = 3136952023;
+const PRIVATE_RADAR: u64 = 3136952023;
 const BATCH: usize = 400;
 pub(super) const DETAIL: Endpoint =
     Endpoint { transport: Transport::Eapi, ..Endpoint::web("song_detail", "/api/v3/song/detail") };

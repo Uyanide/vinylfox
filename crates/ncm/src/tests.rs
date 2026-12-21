@@ -611,10 +611,10 @@ async fn paging_rejects_stalled_continuations() {
 
 #[tokio::test]
 async fn browse_continues_albums_and_checks_the_radar_session() {
-    use provider::{Account, Auth, Browse, Content};
+    use provider::{Account, Auth, Browse, Collection, Content};
     let (api, server) = Server::start().await;
     let sections = api.sections(None).await.unwrap();
-    for page in ["daily", "personal", "radar"] {
+    for page in ["daily", "personal"] {
         assert!(sections.iter().any(|s| s.page == page));
         assert!(matches!(api.section(page).await, Err(Error::SignInRequired)));
     }
@@ -645,7 +645,8 @@ async fn browse_continues_albums_and_checks_the_radar_session() {
     assert!(
         matches!(r.unwrap().items, Content::Playlists(v) if v[0].track_count == 3 && v[1].track_count == 0)
     );
-    let (r, _) = tokio::join!(api.section("radar"), async {
+    let radar = Collection::Playlist("3136952023".into());
+    let (r, _) = tokio::join!(Browse::tracks(&api, &radar), async {
         server.reply("", PROFILE).await;
         server.reply("", r#"{"code":401}"#).await;
     });

@@ -3,7 +3,6 @@ pub const NAME: &str = "网易云音乐";
 pub const CLOUD: &str = "音乐云盘";
 pub const SECTIONS: &[(&str, &str)] = &[
     ("daily", "每日推荐"),
-    ("radar", "私人雷达"),
     ("personal", "个性化歌单"),
     ("stations", "电台"),
     ("recommended", "推荐歌单"),

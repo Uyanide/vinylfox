@@ -39,7 +39,8 @@ cargo run -p vinylfox -- --config "$trial/config.toml" --data-dir "$trial/data"
    Sign out, restart and check 未登录. Sign back in for personal content.
 3. Expire the test session from the official client. Refresh a personal
    collection. Check the sign-in notice and account state. Sign in again
-   and retry. Repeat with 私人雷达 as the first fresh request after expiry.
+   and retry. Repeat by opening or refreshing 私人雷达 from 个性化歌单 as the
+   first fresh request after expiry.
    Verify that anonymous recommendations never appear as personal results.
    A single restricted song should leave the account signed in.
 4. Sign out. In a private terminal supporting bracketed paste, open the QR
@@ -94,7 +95,7 @@ ls -ld "$trial/data/credentials" "$trial/data/credentials/"*
    Open a created playlist, a subscription, a saved album and 音乐云盘.
    Refresh with `u`. Play a private upload with embedded lyrics. Check that
    the local like key changes only local Favorites.
-5. On 发现 play from 每日推荐 and 私人雷达, then open a 个性化歌单.
+5. On 发现 play from 每日推荐, then open a 个性化歌单.
    Repeat the translated track check after clearing its lyric cache with
    `y` then `u`. Run the station checks below for 私人漫游, 熟悉的歌 and
    新发现. If personalization is disabled and the batch is empty, check
