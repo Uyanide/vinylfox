@@ -101,3 +101,39 @@ fn limits_apply_per_document_before_deduplication() {
     assert!(parse(&long, None).is_none());
     assert!(parse("[0:00]a", Some(&long)).is_some());
 }
+
+fn prefixes(t: &Timeline, ms: u64, offset: i64) -> Vec<&str> {
+    let c = t.cursor(Some(Duration::from_millis(ms)), offset).unwrap();
+    let g = &t.groups()[c.group];
+    g.lines.iter().enumerate().map(|(i, line)| &line[..g.highlighted(i, c)]).collect()
+}
+
+#[test]
+fn simultaneous_lines_advance_independently() {
+    let t = parse(
+        "[0:01]<0:01.2> 春<0:01.5>风<0:01.5>来<0:02>\n\
+         [0:01]a<0:01.4>b<live>\n[0:01]plain\n[0:01]<0:02>x<0:01>y",
+        Some("[0:01]one<0:01.4> two"),
+    )
+    .unwrap();
+    assert_eq!(prefixes(&t, 1199, 0), ["", "a", "plain", "xy"]);
+    assert_eq!(prefixes(&t, 1200, 0), ["春", "a", "plain", "xy"]);
+    assert_eq!(prefixes(&t, 1500, -1), ["春", "ab<live>", "plain", "xy"]);
+    assert_eq!(prefixes(&t, 1499, 1), ["春风来", "ab<live>", "plain", "xy"]);
+    assert_eq!(strings(&t.groups()[0].translation), ["one two"]);
+}
+
+#[test]
+fn repeated_stamps_share_rhythm_but_identical_text_can_vary() {
+    let t = timeline(&provider::LyricDocument {
+        original: "[offset:100]\n[0:03][0:01]a<0:03.5>b\n[0:05]ab\n[0:05]a<0:05.8>b".into(),
+        segment: Some(provider::Segment { start: Duration::from_millis(900), end: None }),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(prefixes(&t, 499, 0), ["a"]);
+    assert_eq!(prefixes(&t, 500, 0), ["ab"]);
+    assert_eq!(prefixes(&t, 2500, 0), ["ab"]);
+    assert_eq!(prefixes(&t, 4500, 0), ["a"]);
+    assert!(Arc::ptr_eq(&t.groups()[0].timings[0].1, &t.groups()[1].timings[0].1));
+}

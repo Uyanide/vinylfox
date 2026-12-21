@@ -1,4 +1,4 @@
-//! Line-synced lyrics. All times and offsets are in milliseconds.
+//! Synchronized lyrics. All times and offsets are in milliseconds.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -17,6 +17,36 @@ pub struct Group {
     /// An empty group marks the start of a gap.
     pub lines: Vec<Arc<str>>,
     pub translation: Vec<Arc<str>>,
+    timings: Vec<(usize, Arc<[Word]>)>,
+}
+
+#[derive(Debug)]
+struct Word {
+    start: i64,
+    end: usize,
+}
+
+type Timings = HashMap<(i64, usize), Arc<[Word]>>;
+
+/// The latest reached start across simultaneous lines identifies all their
+/// highlighted prefixes without allocating a list on every playback tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    pub group: usize,
+    through: Option<i64>,
+}
+
+impl Group {
+    /// Exclusive byte end of the sung prefix. Plain lines light up as a whole.
+    /// The cursor must refer to this group in the same timeline.
+    pub fn highlighted(&self, line: usize, cursor: Cursor) -> usize {
+        let Ok(i) = self.timings.binary_search_by_key(&line, |&(index, _)| index) else {
+            return self.lines[line].len();
+        };
+        let words = &self.timings[i].1;
+        let n = words.partition_point(|w| Some(w.start) <= cursor.through);
+        words[..n].last().map_or(0, |w| w.end)
+    }
 }
 
 #[derive(Debug)]
@@ -25,6 +55,21 @@ pub struct Timeline(Vec<Group>);
 impl Timeline {
     pub fn groups(&self) -> &[Group] {
         &self.0
+    }
+
+    pub fn cursor(&self, position: Option<Duration>, offset: i64) -> Option<Cursor> {
+        let group = self.current(position, offset)?;
+        let active = &self.0[group];
+        let elapsed = position?.as_millis() as i128 + i128::from(offset) - i128::from(active.at);
+        let through = active
+            .timings
+            .iter()
+            .filter_map(|(_, words)| {
+                let n = words.partition_point(|w| i128::from(w.start) <= elapsed);
+                words[..n].last().map(|w| w.start)
+            })
+            .max();
+        Some(Cursor { group, through })
     }
 
     /// Index of the current group, including gaps. Positive offsets advance the lyrics.
@@ -78,8 +123,10 @@ pub fn timeline(doc: &provider::LyricDocument) -> Option<Timeline> {
 /// Returns a miss for oversized documents or lyrics without timed words.
 pub fn parse(original: &str, translation: Option<&str>) -> Option<Timeline> {
     let mut texts = Texts::default();
-    let original = lrc::document(original, &mut texts)?;
-    let translation = translation.and_then(|s| lrc::document(s, &mut texts)).unwrap_or_default();
+    let mut timings = Timings::new();
+    let original = lrc::document(original, &mut texts, Some(&mut timings))?;
+    let translation =
+        translation.and_then(|s| lrc::document(s, &mut texts, None)).unwrap_or_default();
     let matches = align(&original, &translation);
     let line = |&id: &usize| texts.lines[id].clone();
     let mut groups = Vec::with_capacity(original.len());
@@ -89,7 +136,17 @@ pub fn parse(original: &str, translation: Option<&str>) -> Option<Timeline> {
             let seen: HashSet<_> = lines.iter().copied().collect();
             translated.extend(translation[time].iter().filter(|id| !seen.contains(*id)).map(line));
         }
-        groups.push(Group { at, lines: lines.iter().map(line).collect(), translation: translated });
+        let timings = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &id)| timings.remove(&(at, id)).map(|words| (i, words)))
+            .collect();
+        groups.push(Group {
+            at,
+            lines: lines.iter().map(line).collect(),
+            translation: translated,
+            timings,
+        });
     }
     Some(Timeline(groups))
 }

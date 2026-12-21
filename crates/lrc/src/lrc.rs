@@ -1,9 +1,15 @@
 use std::collections::HashSet;
 
-use super::{Document, MAX_STAMPS, Texts};
+use std::sync::Arc;
+
+use super::{Document, MAX_STAMPS, Texts, Timings, Word};
 use provider::MAX_LYRIC_DOCUMENT;
 
-pub(super) fn document(input: &str, texts: &mut Texts) -> Option<Document> {
+pub(super) fn document(
+    input: &str,
+    texts: &mut Texts,
+    mut timings: Option<&mut Timings>,
+) -> Option<Document> {
     if input.len() > MAX_LYRIC_DOCUMENT {
         return None;
     }
@@ -22,25 +28,24 @@ pub(super) fn document(input: &str, texts: &mut Texts) -> Option<Document> {
                 if count > MAX_STAMPS {
                     return None;
                 }
-                if let Some(at) = time.checked_sub(offset) {
-                    times.push(at);
-                }
+                times.push(time);
             } else if !tag.starts_with(|c: char| c.is_ascii_digit()) || !tag.contains(':') {
                 break;
             }
             rest = tail.trim_start();
         }
-        if times.is_empty() {
-            continue;
-        }
-        let text = clean(rest);
+        let Some(&base) = times.first() else { continue };
+        let (text, words) = clean(rest, timings.is_some().then_some(base));
         let id = (!text.is_empty()).then(|| texts.insert(text));
-        for &at in &times {
+        for at in times.iter().filter_map(|time| time.checked_sub(offset)) {
             let group = groups.entry(at).or_default();
-            if let Some(id) = id
-                && seen.insert((at, id))
-            {
-                group.push(id);
+            if let Some(id) = id {
+                if seen.insert((at, id)) {
+                    group.push(id);
+                }
+                if let (Some(map), Some(words)) = (&mut timings, &words) {
+                    map.entry((at, id)).or_insert_with(|| words.clone());
+                }
             }
         }
     }
@@ -77,19 +82,47 @@ fn stamp(tag: &str) -> Option<i64> {
     minutes.parse::<i64>().ok()?.checked_mul(60_000)?.checked_add(seconds * 1000 + ms)
 }
 
-fn clean(text: &str) -> String {
+fn clean(text: &str, base: Option<i64>) -> (String, Option<Arc<[Word]>>) {
     let mut parts = text.split('<');
-    let mut out = parts.next().unwrap().to_owned();
+    let mut out = String::new();
+    let mut marks = Vec::new();
+    let visible = |c: &char| !c.is_control();
+    out.extend(parts.next().unwrap().chars().filter(visible));
     for part in parts {
         if let Some((tag, tail)) = part.split_once('>')
-            && stamp(tag).is_some()
+            && let Some(at) = stamp(tag)
         {
-            out.push_str(tail);
+            if let Some(base) = base {
+                marks.push((out.len(), at - base));
+            }
+            out.extend(tail.chars().filter(visible));
         } else {
             out.push('<');
-            out.push_str(part);
+            out.extend(part.chars().filter(visible));
         }
     }
-    out.retain(|c| !c.is_control());
-    out.trim().to_owned()
+    let skip = out.len() - out.trim_start().len();
+    let text = out.trim();
+    let words = fragments(marks, skip, text.len());
+    (text.to_owned(), words)
+}
+
+fn fragments(marks: Vec<(usize, i64)>, skip: usize, len: usize) -> Option<Arc<[Word]>> {
+    if marks.is_empty() {
+        return None;
+    }
+    let mut words = Vec::new();
+    let (mut begin, mut start) = (0, 0);
+    for (byte, next) in marks.into_iter().chain([(skip + len, 0)]) {
+        let end = byte.saturating_sub(skip).min(len);
+        if end > begin {
+            if words.last().is_some_and(|w: &Word| w.start > start) {
+                return None;
+            }
+            words.push(Word { start, end });
+            begin = end;
+        }
+        start = next;
+    }
+    (!words.is_empty()).then(|| words.into())
 }
