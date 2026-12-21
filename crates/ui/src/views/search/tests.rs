@@ -1611,6 +1611,8 @@ fn discovery_crosses_empty_pages_and_rejects_cycles() {
     };
     page(&mut f, "Links", vec![], Some("a"));
     page(&mut f, "a", vec![track(7)], Some("b"));
+    let preview = f.draw(100, 20);
+    assert!(preview.contains("Links  1+"), "{preview}");
     f.key(Enter);
     f.key(Down);
     page(&mut f, "b", vec![], Some("c"));

@@ -139,14 +139,12 @@ impl Context<'_> {
         let width =
             area.width.saturating_sub(hints.width() + if hints.is_empty() { 0 } else { GAP });
         let state = if len > 0 && !left {
-            if g.more || len > capacity {
-                if self.focused {
-                    strings::search_position(at + 1, g.total)
-                } else {
-                    strings::search_shown(len.min(capacity), g.total)
-                }
+            if self.focused && (g.more || len > capacity) {
+                strings::search_position(at + 1, g.total)
+            } else if g.more && g.total <= len {
+                strings::browse_partial_count(len)
             } else {
-                len.to_string()
+                g.total.to_string()
             }
         } else {
             String::new()

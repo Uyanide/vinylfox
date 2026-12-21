@@ -84,6 +84,10 @@ pub fn search_shown(shown: usize, total: usize) -> String {
     if total > shown { format!("显示 {shown} / {total}") } else { format!("显示 {shown}+") }
 }
 
+pub fn browse_partial_count(loaded: usize) -> String {
+    format!("{loaded}+")
+}
+
 pub const NO_BROWSE: &str = "没有支持发现的来源";
 pub const NO_CONTENT: &str = "暂无内容";
 pub const AUTH_FAILED: &str = "账号操作失败";
