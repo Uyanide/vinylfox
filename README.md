@@ -50,6 +50,33 @@ Linux · macOS · Windows
 
 ## 安装
 
+### 预编译二进制
+
+可从 [Github Releases](https://github.com/Uyanide/vinylfox/releases) 界面下载发行包.
+目前提供 Linux x86_64, Windows x86_64, macOS arm64 三平台的预编译二进制.
+除此之外发行包内也包含本仓库和第三方依赖的许可证文本.
+
+特殊地, macOS arm64 的发行文件仅有 ad-hoc 签名, 且通过浏览器等方式下载的文件会被标记
+`com.apple.quarantine` 属性, 可在在校验文件完整性后通过以下命令去除:
+
+```bash
+xattr -d com.apple.quarantine /path/to/vinylfox
+```
+
+或在系统设置中选择"仍然打开".
+
+### 包管理器
+
+#### AUR
+
+可通过 [vinylfox-bin](https://aur.archlinux.org/packages/vinylfox-bin) 包安装:
+
+```bash
+git clone https://aur.archlinux.org/vinylfox-bin.git
+cd vinylfox-bin
+makepkg -si
+```
+
 ### 从源码构建
 
 需要 [Rust](https://rustup.rs) 1.91 或更高版本, C 编译器和 CMake. Linux 还需要 PipeWire, ALSA 和 libclang 的开发文件:
