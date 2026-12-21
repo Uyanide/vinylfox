@@ -2,16 +2,21 @@ use crate::{ID, strings};
 use provider::settings::{DefaultValue, Field, Schema, Value, Values};
 
 macro_rules! levels {
-    ($($level:ident=$name:literal),*)=>{
-        #[derive(Debug,Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
-        pub enum NcmQuality {$($level),*}
+    ($($level:ident = $name:literal),*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        pub enum NcmQuality { $($level),* }
+
         impl NcmQuality {
-            pub const ALL:&[Self]=&[$(Self::$level),*];
-            pub const fn as_str(self)->&'static str{match self{$(Self::$level=>$name),*}}
-            const NAMES:&[&str]=&[$($name),*];
+            pub const ALL: &[Self] = &[$(Self::$level),*];
+            const NAMES: &[&str] = &[$($name),*];
+
+            pub const fn as_str(self) -> &'static str {
+                match self { $(Self::$level => $name),* }
+            }
         }
     }
 }
+
 levels!(Standard = "standard", Exhigh = "exhigh", Lossless = "lossless", Hires = "hires");
 
 const QUALITY: Field = Field {
@@ -25,14 +30,14 @@ const QUALITY: Field = Field {
 };
 const REGION: Field = Field {
     key: "region_unblock",
-    label: strings::REGIONUNBLOCK.0,
-    explanation: strings::REGIONUNBLOCK.1,
+    label: strings::REGION_UNBLOCK.0,
+    explanation: strings::REGION_UNBLOCK.1,
     default: DefaultValue::Toggle(false),
 };
 const IP: Field = Field {
     key: "real_ip",
-    label: strings::REALIP.0,
-    explanation: strings::REALIP.1,
+    label: strings::REAL_IP.0,
+    explanation: strings::REAL_IP.1,
     default: DefaultValue::Ip(None),
 };
 pub const SCHEMA: Schema =

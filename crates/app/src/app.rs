@@ -89,12 +89,30 @@ fn registry<'a>(
                 providers.insert(id, p);
             }
             Err((stage, error)) => {
-                tracing::warn!(id,stage,%error,"provider unavailable");
+                tracing::warn!(id, stage, %error, "provider unavailable");
                 warnings.push(Unavailable { name });
             }
         }
     }
     Ok((providers, warnings))
+}
+
+fn audio_providers(db: &Path, _settings: &Config) -> Result<(Providers, Vec<Unavailable>)> {
+    let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
+    registry(
+        db,
+        local,
+        [
+            #[cfg(feature = "ncm")]
+            OptionalProvider {
+                id: ncm::ID,
+                name: ncm::SCHEMA.title,
+                open: Box::new(|| {
+                    Ok(Arc::new(ncm::Ncm::configured((&_settings.providers).into())?))
+                }),
+            },
+        ],
+    )
 }
 
 pub fn run(
@@ -120,21 +138,7 @@ pub fn run(
     let mut media = None;
     let mut terminal = None;
     let result = (|| {
-        let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(db)?));
-        let (providers, warnings) = registry(
-            db,
-            local,
-            [
-                #[cfg(feature = "ncm")]
-                OptionalProvider {
-                    id: ncm::ID,
-                    name: ncm::SCHEMA.title,
-                    open: Box::new(|| {
-                        Ok(Arc::new(ncm::Ncm::configured((&config.providers).into())?))
-                    }),
-                },
-            ],
-        )?;
+        let (providers, warnings) = audio_providers(db, &config)?;
         let names = provider::provider_names(&providers);
         let cache = crate::http::streaming()
             .inspect_err(|err| tracing::warn!(%err, "HTTP unavailable"))
@@ -961,5 +965,31 @@ fn optional_failures_are_isolated() -> Result<()> {
     std::fs::remove_file(blocked)?;
     let (providers, warnings) = registry(&db, local, [service()])?;
     assert!(warnings.is_empty() && providers.contains_key(ncm::ID));
+    Ok(())
+}
+
+#[test]
+fn provider_settings_preserve_saved_queue_references() -> Result<()> {
+    use playback::state;
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join(crate::consts::DB_FILE_NAME);
+    let mut conn = store::open(&db)?;
+    let track = provider::TrackRef { provider: "ncm".into(), id: "347230".into() };
+    let entry = queue::SourceEntry { id: queue::EntryId(1), track: track.clone() };
+    state::save(
+        &mut conn,
+        &state::Write { entries: Some(vec![(entry, None)]), ..Default::default() },
+    )?;
+    drop(conn);
+    let conn = store::open(&db)?;
+    let file = dir.path().join("config.toml");
+    std::fs::write(&file, "[ncm]\nquality='standard'\n")?;
+    let config = config::load(&file, true, crate::SECTIONS)?.config;
+    let (providers, warnings) = audio_providers(&db, &config)?;
+    assert!(warnings.is_empty());
+    let saved = state::load(&conn)?;
+    assert_eq!(saved.queue.entries[0].track, track);
+    let name = ui::strings::provider(provider::provider_name(&providers, &track.provider));
+    assert_eq!(name, if cfg!(feature = "ncm") { "网易云音乐" } else { "未知来源" });
     Ok(())
 }

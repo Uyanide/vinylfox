@@ -28,9 +28,18 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::Parser;
 
+use provider::settings::Section;
+
 use crate::cli::Cli;
 use crate::consts::{DB_FILE_NAME, LOG_DIR_NAME};
 use crate::paths::Paths;
+
+const SECTIONS: &[Section] = &[
+    #[cfg(feature = "ncm")]
+    Section::Active(&ncm::SCHEMA),
+    #[cfg(not(feature = "ncm"))]
+    Section::Reserved("ncm"),
+];
 
 #[cfg(debug_assertions)]
 const DEBUG_PANIC_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
@@ -80,14 +89,6 @@ fn spawn_debug_panic() {
         })
         .expect("spawning a thread must succeed");
 }
-
-use provider::settings::Section;
-const SECTIONS: &[Section] = &[
-    #[cfg(feature = "ncm")]
-    Section::Active(&ncm::SCHEMA),
-    #[cfg(not(feature = "ncm"))]
-    Section::Reserved("ncm"),
-];
 
 #[test]
 fn provider_settings() {

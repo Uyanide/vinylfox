@@ -15,6 +15,10 @@ pub type Providers = HashMap<&'static str, Arc<dyn Provider>>;
 /// Their names as the UI shows them, by id.
 pub type ProviderNames = HashMap<&'static str, &'static str>;
 
+pub fn provider_name(providers: &Providers, id: &str) -> Option<&'static str> {
+    providers.get(id).map(|p| p.name())
+}
+
 pub fn provider_names(providers: &Providers) -> ProviderNames {
     providers.iter().map(|(&id, provider)| (id, provider.name())).collect()
 }

@@ -20,7 +20,7 @@ impl PlaybackConfig {
 macro_rules! settings {
     ($($Setting:ident: $first:ident $(. $rest:ident)*,)*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum Setting { Provider(&'static str,&'static Field), $($Setting,)* }
+        pub enum Setting { Provider(&'static str, &'static Field), $($Setting,)* }
 
         impl Setting {
             pub const ALL: &[Self] = &[$(Self::$Setting,)*];
@@ -28,16 +28,20 @@ macro_rules! settings {
             /// Its key in the config file.
             pub fn name(self) -> String {
                 match self {
-                    Self::Provider(section,f)=>format!("{}.{}",toml_edit::Key::new(section),toml_edit::Key::new(f.key)),
- $(Self::$Setting => concat!(stringify!($first) $(, ".", stringify!($rest))*).into(),)*
+                    Self::Provider(section, field) => format!(
+                        "{}.{}", toml_edit::Key::new(section), toml_edit::Key::new(field.key)
+                    ),
+                    $(Self::$Setting => concat!(stringify!($first) $(, ".", stringify!($rest))*).into(),)*
                 }
             }
 
             /// Moves this setting's value from `from` into `config`.
             fn take(self, config: &mut Config, from: Config) {
                 match self {
-                    Self::Provider(section,f)=>config.providers.set(section,f,from.providers.get(section,f)),
- $(Self::$Setting => config.$first $(.$rest)* = from.$first $(.$rest)*,)*
+                    Self::Provider(section, field) => {
+                        config.providers.set(section, field, from.providers.get(section, field));
+                    }
+                    $(Self::$Setting => config.$first $(.$rest)* = from.$first $(.$rest)*,)*
                 }
             }
         }
@@ -175,7 +179,10 @@ impl Setting {
         let name = self.name();
         let path_parts = match self {
             Self::Provider(section, f) => {
-                anyhow::ensure!(config.sections.iter().any(|s|matches!(s,Section::Active(schema) if schema.section==section && schema.fields.contains(f))),"inactive setting {name}");
+                let active=config.sections.iter().any(|s| {
+                    matches!(s, Section::Active(schema) if schema.section == section && schema.fields.contains(f))
+                });
+                anyhow::ensure!(active, "inactive setting {name}");
                 vec![section, f.key]
             }
             _ => name.split('.').collect(),

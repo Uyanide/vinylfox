@@ -569,9 +569,8 @@ impl Player {
         &self.queue
     }
 
-    /// The name of the provider `id`; `None` for one this build does not have.
-    pub fn provider_name(&self, id: &str) -> Option<&'static str> {
-        self.providers.get(id).map(|provider| provider.name())
+    pub fn providers(&self) -> &Providers {
+        &self.providers
     }
 
     /// Whether a resolve result is still to come.

@@ -125,7 +125,10 @@ impl Now {
                     .or_else(|| stored.and_then(|info| info.duration)),
                 quality: heard.and_then(|info| info.quality),
                 bitrate: player.bitrate(),
-                provider: strings::provider(player.provider_name(&pick.track.provider)),
+                provider: strings::provider(provider::provider_name(
+                    player.providers(),
+                    &pick.track.provider,
+                )),
             }
         });
         Self {

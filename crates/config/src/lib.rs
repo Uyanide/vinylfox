@@ -358,7 +358,8 @@ fn parse_with(src: &str, file: &Path, sections: &'static [Section]) -> Result<Lo
         .map_err(|err| anyhow!("{shown}:{}: {}", line_of(&err), err.message()))?;
     let mut warnings = Vec::new();
     let mut on_ignored = |path: serde_ignored::Path| {
-        if matches!(&path,serde_ignored::Path::Map{parent:serde_ignored::Path::Root,key} if sections.iter().any(|s|s.key()==key))
+        if let serde_ignored::Path::Map { parent: serde_ignored::Path::Root, key } = &path
+            && sections.iter().any(|s| s.key() == key)
         {
             return;
         }

@@ -21,6 +21,7 @@ use super::text;
 use super::theme::{GAP, Theme};
 use Setting::*;
 use config::{self, Config, REPLAYGAIN_DB_RANGE, Setting, Value};
+use provider::settings::{Schema, Section};
 
 /// Settings by category, in `s::CATEGORIES` order.
 const GROUPS: &[&[Setting]] = &[
@@ -63,16 +64,18 @@ pub fn startup(config: &Config) -> Vec<(Setting, Value)> {
         .map(|k| (k, k.read(config)))
         .collect()
 }
-use provider::settings::{Schema, Section};
+
 fn schemas(config: &Config) -> impl Iterator<Item = &'static Schema> + '_ {
     config.sections.iter().filter_map(|s| match s {
         Section::Active(schema) if !schema.fields.is_empty() => Some(*schema),
         _ => None,
     })
 }
+
 fn fields(schema: &'static Schema) -> impl Iterator<Item = Setting> {
     schema.fields.iter().map(|f| Setting::Provider(schema.section, f))
 }
+
 struct Service {
     name: &'static str,
     keys: Vec<Setting>,
