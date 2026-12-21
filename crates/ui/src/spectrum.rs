@@ -24,10 +24,10 @@ const HIGH_HZ: f32 = 14_000.0;
 /// less energy than the ear credits them with.
 const EQ_EXPONENT: f32 = 0.70;
 /// Weighted amplitude subtracted before the power curve, so quiet bands drop to the floor
-/// despite the steep slope near zero.
-const NOISE_FLOOR: f32 = 0.015;
-/// Fixed gain and power exponent mapping weighted amplitude to a level.
-const GAIN: f32 = 1.65;
+/// despite the steep slope near zero; calibrated to the -18 LUFS ReplayGain target.
+const NOISE_FLOOR: f32 = 0.0075;
+/// Fixed gain and power exponent mapping weighted amplitude to a level at -18 LUFS.
+const GAIN: f32 = 3.3;
 const POWER: f32 = 0.55;
 
 pub struct Spectrum {

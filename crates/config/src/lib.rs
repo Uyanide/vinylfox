@@ -217,8 +217,10 @@ impl Default for PlaybackConfig {
 
 /// Accepted ReplayGain preamp and untagged gain; beyond it a typo could blast the speakers.
 pub const REPLAYGAIN_DB_RANGE: std::ops::RangeInclusive<f32> = -20.0..=20.0;
+/// Default attenuation for untagged tracks, keeping modern masters near the -18 LUFS target.
+const DEFAULT_UNTAGGED_DB: f32 = -6.0;
 
-#[derive(Debug, Default, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ReplayGainConfig {
     pub mode: ReplayGainMode,
@@ -226,6 +228,12 @@ pub struct ReplayGainConfig {
     pub preamp_db: f32,
     #[serde(deserialize_with = "gain_db")]
     pub untagged_db: f32,
+}
+
+impl Default for ReplayGainConfig {
+    fn default() -> Self {
+        Self { mode: ReplayGainMode::default(), preamp_db: 0.0, untagged_db: DEFAULT_UNTAGGED_DB }
+    }
 }
 
 /// A config enum whose variants the file spells as the given names.
@@ -481,11 +489,12 @@ mod tests {
 
     #[test]
     fn replaygain_settings_parse_and_stay_in_range() {
-        let src = "[playback.replaygain]\nmode = \"album\"\npreamp_db = 3.5\nuntagged_db = -6\n";
+        assert_eq!(ReplayGainConfig::default().untagged_db, DEFAULT_UNTAGGED_DB);
+        let src = "[playback.replaygain]\nmode = \"album\"\npreamp_db = 3.5\nuntagged_db = -3\n";
         let config = parse(src, &file()).unwrap().config;
         let settings = config.playback.replaygain;
         let expected =
-            ReplayGainConfig { mode: ReplayGainMode::Album, preamp_db: 3.5, untagged_db: -6.0 };
+            ReplayGainConfig { mode: ReplayGainMode::Album, preamp_db: 3.5, untagged_db: -3.0 };
         assert_eq!(settings, expected);
         let err = parse("[playback.replaygain]\npreamp_db = 40\n", &file()).unwrap_err();
         let msg = format!("{err:#}");
