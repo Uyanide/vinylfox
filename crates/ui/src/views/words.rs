@@ -1,34 +1,55 @@
-use super::text::wrap;
+use super::text::{wrap, wrap_with};
 use super::{
     strings::lyrics as s,
     theme::{SPACING, Theme},
 };
-use lyrics::{Group, Timeline};
+use lyrics::{Cursor, Group, Timeline};
 use ratatui::{
     Frame,
     layout::{Alignment, Rect},
-    style::Style,
-    text::Line,
+    text::{Line, Span},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 fn rows(
     group: &Group,
     width: u16,
-    style: Style,
+    cursor: Option<Cursor>,
     theme: Theme,
     translation: bool,
     align: Alignment,
 ) -> Vec<Line<'_>> {
-    let translated = if translation { group.translation.as_slice() } else { &[] };
-    [(group.lines.as_slice(), style), (translated, theme.detail())]
-        .into_iter()
-        .flat_map(|(lines, style)| lines.iter().map(move |line| (line, style)))
-        .flat_map(|(line, style)| {
-            wrap(line, usize::from(width))
-                .into_iter()
-                .map(move |row| Line::styled(row, style).alignment(align))
-        })
-        .collect()
+    let mut rows = Vec::new();
+    for (i, line) in group.lines.iter().enumerate() {
+        let end = cursor.map_or(0, |c| group.highlighted(i, c));
+        rows.extend(wrap_with(line, usize::from(width), |start, row| {
+            let sung = end.saturating_sub(start);
+            let line = if sung == 0 {
+                Line::styled(row, theme.text())
+            } else if sung < row.len()
+                && let Some((split, _)) = row.grapheme_indices(true).find(|(i, _)| *i >= sung)
+            {
+                // Keep a combining or emoji sequence with its first character.
+                Line::from(vec![
+                    Span::styled(&row[..split], theme.current()),
+                    Span::styled(&row[split..], theme.text()),
+                ])
+            } else {
+                Line::styled(row, theme.current())
+            };
+            line.alignment(align)
+        }));
+    }
+    if translation {
+        for line in &group.translation {
+            rows.extend(
+                wrap(line, usize::from(width))
+                    .into_iter()
+                    .map(|row| Line::styled(row, theme.detail()).alignment(align)),
+            );
+        }
+    }
+    rows
 }
 
 pub fn placeholder(
@@ -45,16 +66,17 @@ pub fn placeholder(
 pub fn draw(
     frame: &mut Frame,
     area: Option<Rect>,
-    lyrics: Option<(&Timeline, Option<usize>)>,
+    lyrics: Option<(&Timeline, Option<Cursor>)>,
     theme: Theme,
     translation: bool,
     align: Alignment,
 ) {
-    let (Some(area), Some((timeline, current))) = (area, lyrics) else { return };
+    let (Some(area), Some((timeline, cursor))) = (area, lyrics) else { return };
     if area.is_empty() {
         return;
     }
     let middle = area.y + (area.height - 1) / 2;
+    let current = cursor.map(|c| c.group);
     let groups = timeline.groups();
     let gap = current.is_none_or(|i| groups[i].lines.is_empty());
     if gap {
@@ -70,10 +92,9 @@ pub fn draw(
         if group.lines.is_empty() {
             continue;
         }
-        let active = Some(i) == current;
-        let style = if active { theme.current() } else { theme.text() };
-        let lines = rows(group, area.width, style, theme, translation, align);
-        if active {
+        let progress = cursor.filter(|c| c.group == i);
+        let lines = rows(group, area.width, progress, theme, translation, align);
+        if progress.is_some() {
             // Keep the first line steady until the group needs the space above it.
             let height = u16::try_from(lines.len()).unwrap_or(u16::MAX).min(area.height);
             top = middle.min(area.bottom() - height);
@@ -96,7 +117,7 @@ pub fn draw(
             break;
         }
         y -= SPACING;
-        let lines = rows(group, area.width, theme.text(), theme, translation, align);
+        let lines = rows(group, area.width, None, theme, translation, align);
         if lines.len() > usize::from(y - area.y) {
             break;
         }
@@ -110,6 +131,10 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+    fn at(t: &Timeline, index: usize) -> Option<Cursor> {
+        t.cursor(Some(Duration::from_millis(t.groups()[index].at as u64)), 0)
+    }
     use ratatui::{Terminal, backend::TestBackend};
     #[test]
     fn lyric_rows_around_the_current_phrase() {
@@ -131,7 +156,7 @@ mod tests {
                     draw(
                         f,
                         Some(f.area()),
-                        Some((timeline, Some(current))),
+                        Some((timeline, at(timeline, current))),
                         Theme::new(5),
                         show,
                         Alignment::Center,
@@ -140,6 +165,39 @@ mod tests {
                 .unwrap();
             let lines: String = frame.buffer.content.iter().map(|c| c.symbol()).collect();
             assert_eq!(lines, expected);
+        }
+    }
+
+    #[test]
+    fn cumulative_style_follows_wrapped_text_and_resets_on_the_next_group() {
+        let t = lyrics::parse("[0:00]一二  三<0:01>四\n[0:02]end", Some("[0:00]text")).unwrap();
+        let theme = Theme::new(5);
+        let mut term = Terminal::new(TestBackend::new(4, 11)).unwrap();
+        for ms in [0, 1000, 2000, 999] {
+            let cursor = t.cursor(Some(Duration::from_millis(ms)), 0);
+            let frame = term
+                .draw(|f| draw(f, Some(f.area()), Some((&t, cursor)), theme, true, Alignment::Left))
+                .unwrap();
+            let cell = |symbol: &str| {
+                frame.buffer.content.iter().find(|c| c.symbol() == symbol).unwrap().fg
+            };
+            let sung = theme.current().fg.unwrap();
+            let normal = theme.text().fg.unwrap();
+            assert_eq!(cell("三"), if ms < 2000 { sung } else { normal });
+            assert_eq!(cell("四"), if ms == 1000 { sung } else { normal });
+            assert_eq!(cell("t"), theme.detail().fg.unwrap());
+            assert_eq!(cell("n"), if ms == 2000 { sung } else { normal });
+        }
+    }
+
+    #[test]
+    fn marks_inside_graphemes_keep_the_first_character_style() {
+        for (text, cluster) in [("e<0:01>\u{301}x", "e\u{301}"), ("👩<0:01>‍🎤x", "👩‍🎤")]
+        {
+            let t = lyrics::parse(&format!("[0:00]{text}"), None).unwrap();
+            let lines = rows(&t.groups()[0], 8, at(&t, 0), Theme::new(5), false, Alignment::Left);
+            assert_eq!(lines[0].spans[0].content, cluster);
+            assert_eq!(lines[0].spans[1].content, "x");
         }
     }
 
@@ -153,7 +211,7 @@ mod tests {
                     draw(
                         f,
                         Some(f.area()),
-                        Some((&t, index)),
+                        Some((&t, index.and_then(|i| at(&t, i)))),
                         Theme::new(5),
                         true,
                         Alignment::Center,

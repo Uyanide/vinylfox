@@ -74,7 +74,7 @@ impl LyricsSearch for Service {
     }
     fn fetch<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<LyricAnswer, Error>> {
         self.calls.fetch_add(1, Ordering::Relaxed);
-        Box::pin(async { Ok(answer("correct")) })
+        Box::pin(async { Ok(answer("cor<0:01>rect")) })
     }
 }
 
@@ -116,7 +116,7 @@ fn choose_adjust_restore_offline_and_reload() {
         details: None,
         rows: None,
         total: None,
-        lyrics: Some((timeline, Some(0))),
+        lyrics: Some((timeline, timeline.cursor(Some(Duration::ZERO), 0))),
         lyric_state: Some(State { result: &result, prepared: Some(&prepared), offset: 0 }),
         position: rig.player.player().position(),
         cover: Default::default(),
@@ -183,7 +183,10 @@ fn choose_adjust_restore_offline_and_reload() {
     let offline = Chain::new(library.store(), vec![]);
     let (stored, restored) = run_on(&offline, false, false);
     assert_eq!(stored.settings.offset, 100);
-    assert_eq!(&*restored.timeline.as_ref().unwrap().groups()[0].lines[0], "correct");
+    let saved_timeline = restored.timeline.as_ref().unwrap();
+    let cursor = saved_timeline.cursor(Some(Duration::ZERO), 0).unwrap();
+    assert_eq!(&*saved_timeline.groups()[0].lines[0], "correct");
+    assert_eq!(saved_timeline.groups()[0].highlighted(0, cursor), 3);
     let restore = |ui: &mut Ui, (prepared, result): &(Prepared, lyrics::lookup::ResultSet)| {
         let offset = prepared.settings.offset;
         let state = State { result, prepared: Some(prepared), offset };

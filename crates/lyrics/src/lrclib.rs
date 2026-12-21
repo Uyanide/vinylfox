@@ -201,8 +201,9 @@ mod tests {
     #[tokio::test]
     async fn get_falls_back_to_first_artist_and_manual_query_is_encoded() {
         let record = r#"{"id":7,"trackName":"A & B","artistName":"C, D","duration":12.5,"instrumental":true}"#;
+        let synced = r#"[{"id":8,"trackName":"A","artistName":"C","instrumental":false,"syncedLyrics":"[0:00]a<0:01>b"}]"#;
         let (source, worker) =
-            serve(vec![(404, String::new()), (200, format!("[{record}]")), (200, "[]".into())]);
+            serve(vec![(404, String::new()), (200, format!("[{record}]")), (200, synced.into())]);
         let track = TrackInfo {
             title: Some("A & B".into()),
             artists: vec!["C".into(), "D".into()],
@@ -214,7 +215,10 @@ mod tests {
             crate::automatic(&track, &found).unwrap().inline,
             Some(LyricAnswer::Instrumental)
         ));
-        assert!(source.search("a+b &").await.unwrap().is_empty());
+        let manual = source.search("a+b &").await.unwrap();
+        let Some(LyricAnswer::Documents(docs)) = &manual[0].inline else { panic!() };
+        let t = crate::timeline(&docs[0]).unwrap();
+        assert_eq!(t.groups()[0].highlighted(0, t.cursor(Some(Duration::ZERO), 0).unwrap()), 1);
         let requests = worker.join().unwrap();
         assert!(
             requests[0]

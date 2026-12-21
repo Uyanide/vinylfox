@@ -135,10 +135,11 @@ mod tests {
         fs::copy(crate::fixture("flac16.flac"), &path).unwrap();
         let mut file = Probe::open(&path).unwrap().read().unwrap();
         let tag = file.primary_tag_mut().unwrap();
-        tag.insert_text(ItemKey::Lyrics, "[0:02]embedded".into());
+        tag.insert_text(ItemKey::Lyrics, "[0:02]em<0:02.5>bedded".into());
         tag.save_to_path(&path, Default::default()).unwrap();
         fs::write(path.with_extension("lrc"), "plain").unwrap();
-        fs::write(path.with_extension("LRC"), "[0:00]intro\n[0:01]first\n[offset:100]").unwrap();
+        fs::write(path.with_extension("LRC"), "[0:00]intro\n[0:01]fi<0:01.5>rst\n[offset:100]")
+            .unwrap();
         fs::write(path.with_extension("trans.LRC"), "[0:01]第一\n[offset:100]").unwrap();
         let cut = Duration::from_secs(2);
         let load = |start, end| {
@@ -155,6 +156,10 @@ mod tests {
         let second = load(cut, None).unwrap();
         assert_eq!(second.groups()[0].at, 0);
         assert_eq!(&*second.groups()[0].lines[0], "embedded");
+        for (t, ms) in [(&first, 900), (&second, 0)] {
+            let c = t.cursor(Some(Duration::from_millis(ms)), 0).unwrap();
+            assert_eq!(t.groups()[c.group].highlighted(0, c), 2);
+        }
         assert!(load(Duration::from_secs(3), None).is_none());
     }
 

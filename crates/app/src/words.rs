@@ -3,7 +3,7 @@
 
 use crate::{action::Commands, event::AppEvent};
 use lyrics::{
-    Timeline,
+    Cursor, Timeline,
     lookup::{Cancellation, Chain, Prepared, ResultSet, State, Status},
 };
 use provider::TrackRef;
@@ -26,7 +26,7 @@ pub struct Lyrics {
     /// The track's tags and stored choice; saved edits keep the choice current.
     prepared: Option<Prepared>,
     result: ResultSet,
-    current: Option<usize>,
+    current: Option<Cursor>,
     offset: i64,
     ahead: Option<Ahead>,
 }
@@ -235,7 +235,10 @@ impl Lyrics {
                     None => self.prepared = Some(prepared),
                 }
             }
-            Update::Done(result) => self.result = result,
+            Update::Done(result) => {
+                self.current = None;
+                self.result = result;
+            }
         }
         true
     }
@@ -273,7 +276,7 @@ impl Lyrics {
     pub fn tick(&mut self, position: Option<Duration>, commands: &Commands) -> bool {
         let stored = self.prepared.as_ref().map_or(0, |p| p.settings.offset);
         self.offset = self.track.as_ref().and_then(|t| commands.offset(t)).unwrap_or(stored);
-        let next = self.result.timeline.as_ref().and_then(|t| t.current(position, self.offset));
+        let next = self.result.timeline.as_ref().and_then(|t| t.cursor(position, self.offset));
         let changed = next != self.current;
         self.current = next;
         changed
@@ -291,7 +294,7 @@ impl Lyrics {
         Some(State { result: &self.result, prepared: self.prepared.as_ref(), offset: self.offset })
     }
 
-    pub fn view(&self) -> Option<(&Timeline, Option<usize>)> {
+    pub fn view(&self) -> Option<(&Timeline, Option<Cursor>)> {
         Some((self.result.timeline.as_ref()?, self.current))
     }
 }
@@ -357,7 +360,7 @@ mod tests {
             seq,
             track: a.clone(),
             update: Update::Done(ResultSet {
-                timeline: lyrics::parse("[0:00]a\n[0:00.1]b", None),
+                timeline: lyrics::parse("[0:00]a<0:00.05>b\n[0:00.1]b", None),
                 ..Default::default()
             }),
         };
@@ -370,7 +373,10 @@ mod tests {
         let tick =
             |s: &mut Lyrics, ms| s.tick(Some(Duration::from_millis(ms)), &Commands::default());
         assert!(tick(&mut state, 0));
-        assert!(!tick(&mut state, 0));
+        assert!(!tick(&mut state, 49));
+        assert!(tick(&mut state, 50));
+        assert!(!tick(&mut state, 51));
+        assert!(tick(&mut state, 49));
         assert!(tick(&mut state, 100));
         state.follow(Some(&a));
         assert!(tick(&mut state, 0));

@@ -14,6 +14,14 @@ pub fn width(text: &str) -> usize {
 /// Rows of `line` at most `width` cells wide, broken at word boundaries (each CJK
 /// ideograph is one) and within a word only when it alone is wider than a row.
 pub fn wrap(line: &str, limit: usize) -> Vec<&str> {
+    wrap_with(line, limit, |_, row| row)
+}
+
+pub fn wrap_with<'a, T>(
+    line: &'a str,
+    limit: usize,
+    mut row: impl FnMut(usize, &'a str) -> T,
+) -> Vec<T> {
     let mut rows = Vec::new();
     let (mut start, mut end, mut used) = (0, 0, 0);
     for (at, word) in line.split_word_bound_indices() {
@@ -22,7 +30,7 @@ pub fn wrap(line: &str, limit: usize) -> Vec<&str> {
             if used == 0 {
                 start = at + word.len();
             } else if used + cells > limit {
-                rows.push(&line[start..end]);
+                rows.push(row(start, &line[start..end]));
                 (start, used) = (at + word.len(), 0);
             } else {
                 used += cells;
@@ -30,7 +38,7 @@ pub fn wrap(line: &str, limit: usize) -> Vec<&str> {
             continue;
         }
         if used > 0 && used + cells > limit {
-            rows.push(line[start..end].trim_end());
+            rows.push(row(start, line[start..end].trim_end()));
             (start, used) = (at, 0);
         }
         if cells <= limit {
@@ -40,7 +48,7 @@ pub fn wrap(line: &str, limit: usize) -> Vec<&str> {
         for (i, g) in word.grapheme_indices(true) {
             let cells = width(g);
             if used > 0 && used + cells > limit {
-                rows.push(&line[start..at + i]);
+                rows.push(row(start, &line[start..at + i]));
                 (start, used) = (at + i, 0);
             }
             used += cells;
@@ -48,7 +56,7 @@ pub fn wrap(line: &str, limit: usize) -> Vec<&str> {
         end = at + word.len();
     }
     if used > 0 || rows.is_empty() {
-        rows.push(line[start..end.max(start)].trim_end());
+        rows.push(row(start, line[start..end.max(start)].trim_end()));
     }
     rows
 }
