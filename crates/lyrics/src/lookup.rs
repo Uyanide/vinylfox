@@ -14,7 +14,7 @@ use store::{
     StoreHandle,
     lyrics::{self as db, Cached, Choice, Override, Pin},
 };
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::oneshot;
 
 const MATCHER_VERSION: u32 = 1;
 
@@ -47,6 +47,20 @@ impl Source {
         }
     }
 
+    pub async fn own(&self, id: &str) -> Result<LyricAnswer, provider::Error> {
+        let Source::Audio(provider) = self else {
+            return Ok(LyricAnswer::Documents(Vec::new()));
+        };
+        match provider.lyrics() {
+            Some(api) => provider::for_account(provider.as_ref(), api.get(id)).await,
+            None => Ok(LyricAnswer::Documents(Vec::new())),
+        }
+    }
+
+    pub fn can_search(&self, online: bool) -> bool {
+        self.search().is_some_and(|api| api.access().allowed(online))
+    }
+
     pub fn search(&self) -> Option<&dyn LyricsSearch> {
         match self {
             Self::Audio(p) => p.lyrics_search(),
@@ -60,15 +74,10 @@ impl Source {
 pub struct Step<'a> {
     pub source: &'a Source,
     pub own: bool,
+    pub access: provider::LyricAccess,
 }
 
 impl Step<'_> {
-    /// Every step but the local provider's own files asks a service, so only those are
-    /// cached and only those run while online lyrics are off.
-    pub fn remote(self) -> bool {
-        !self.own || self.source.id() != store::LOCAL_PROVIDER
-    }
-
     fn key(self, track: &TrackRef, info: &TrackInfo) -> Vec<u8> {
         let source = self.source.id();
         if self.own {
@@ -153,7 +162,6 @@ pub struct Chain {
     pub sources: Vec<Source>,
     own_first: bool,
     store: StoreHandle,
-    local: Arc<Semaphore>,
 }
 
 #[derive(Clone, Default)]
@@ -221,7 +229,7 @@ enum Reply {
 
 impl Chain {
     pub fn new(store: StoreHandle, sources: Vec<Source>) -> Self {
-        Self { sources, store, own_first: true, local: Arc::new(Semaphore::new(1)) }
+        Self { sources, store, own_first: true }
     }
 
     pub fn configured(&self, ids: Option<&[String]>) -> Self {
@@ -231,7 +239,7 @@ impl Chain {
             .filter_map(|id| self.sources.iter().find(|s| s.id() == id))
             .cloned()
             .collect();
-        Self { sources, own_first: false, local: self.local.clone(), store: self.store.clone() }
+        Self { sources, own_first: false, store: self.store.clone() }
     }
 
     pub fn steps<'a>(
@@ -247,41 +255,17 @@ impl Chain {
             .into_iter()
             .chain(self.sources.iter().filter(move |s| first.is_none_or(|f| f.id() != s.id())))
             .flat_map(move |source| {
-                let own = source.id() == provider
-                    && matches!(source, Source::Audio(p) if p.lyrics().is_some());
-                let search = queryable && source.search().is_some();
+                let own = match source {
+                    Source::Audio(p) if source.id() == provider => {
+                        p.lyrics().map(|api| api.access())
+                    }
+                    _ => None,
+                };
+                let search = source.search().filter(|_| queryable).map(|api| api.access());
                 [(own, true), (search, false)]
                     .into_iter()
-                    .filter_map(move |(take, own)| take.then_some(Step { source, own }))
+                    .filter_map(move |(access, own)| Some(Step { source, own, access: access? }))
             })
-    }
-
-    /// The documents of an own step's provider for `track_id`.
-    pub async fn own(&self, source: &Source, id: String) -> Result<LyricAnswer, provider::Error> {
-        let Source::Audio(provider) = source else {
-            return Ok(LyricAnswer::Documents(Vec::new()));
-        };
-        let provider = provider.clone();
-        let local = provider.id() == store::LOCAL_PROVIDER;
-        let get = async move {
-            match provider.lyrics() {
-                Some(api) => provider::for_account(provider.as_ref(), api.get(&id)).await,
-                None => Ok(LyricAnswer::Documents(Vec::new())),
-            }
-        };
-        // Aborting a task cannot stop a blocking file read. Keep its permit
-        // inside a detached task so only the latest waiter can follow it.
-        if local {
-            let permit = self.local.clone().acquire_owned().await.unwrap();
-            tokio::spawn(async move {
-                let _permit = permit;
-                get.await
-            })
-            .await
-            .map_err(|e| provider::Error::Other(e.into()))?
-        } else {
-            get.await
-        }
     }
 
     async fn prepare(&self, track: &TrackRef) -> Prepared {
@@ -342,7 +326,7 @@ impl Chain {
     ) -> Result<Reply, provider::Error> {
         let source = step.source;
         if step.own {
-            let answer = self.own(source, track.id.clone()).await?;
+            let answer = source.own(&track.id).await?;
             return Ok(Reply::Answer(pin(source.id(), "", source.name().into(), answer)));
         }
         let Some(search) = source.search() else { return Ok(Reply::Answer(None)) };
@@ -381,18 +365,21 @@ impl Chain {
         let info = &prepared.info;
         let steps: Vec<_> = self.steps(track, info).collect();
         // Clear all matching requests before the first hit can short-circuit lookup.
-        let stale = steps.iter().filter(|s| s.remote()).map(|s| s.key(track, info)).collect();
-        if reload && !self.forget(stale).await {
-            return ResultSet::of(Status::Failed);
+        if reload {
+            let stale =
+                steps.iter().filter(|s| s.access.cache).map(|s| s.key(track, info)).collect();
+            if !self.forget(stale).await {
+                return ResultSet::of(Status::Failed);
+            }
         }
         let (mut failed, mut offline) = (false, false);
         for step in steps {
             if !cancel.active() {
                 break;
             }
-            let key = step.key(track, info);
-            if step.remote() && !reload {
-                match self.cached(&key).await {
+            let key = step.access.cache.then(|| step.key(track, info));
+            if !reload && let Some(key) = &key {
+                match self.cached(key).await {
                     Some(Cached::Miss) => continue,
                     Some(Cached::Found(pin)) => {
                         if let Some(shown) = ResultSet::shown(&pin) {
@@ -403,7 +390,7 @@ impl Chain {
                     None => {}
                 }
             }
-            if step.remote() && !online {
+            if !step.access.allowed(online) {
                 offline = true;
                 continue;
             }
@@ -420,7 +407,7 @@ impl Chain {
                 break;
             }
             let shown = pin.as_ref().and_then(ResultSet::shown);
-            if step.remote() {
+            if let Some(key) = key {
                 self.remember(key, pin, cancel.clone());
             }
             if let Some(shown) = shown {
@@ -476,6 +463,10 @@ mod tests {
     }
 
     impl Lyrics for Fake {
+        fn access(&self) -> provider::LyricAccess {
+            provider::LyricAccess { network: false, cache: false }
+        }
+
         fn get<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<LyricAnswer, Error>> {
             Box::pin(async move {
                 Ok(if self.local.load(Ordering::Relaxed) {
@@ -488,6 +479,10 @@ mod tests {
     }
 
     impl LyricsSearch for Fake {
+        fn access(&self) -> provider::LyricAccess {
+            provider::LyricAccess { network: true, cache: true }
+        }
+
         fn lookup<'a>(
             &'a self,
             info: &'a TrackInfo,

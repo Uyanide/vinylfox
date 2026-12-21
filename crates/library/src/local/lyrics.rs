@@ -12,8 +12,20 @@ use super::LocalProvider;
 use store::path::blob_path;
 
 impl Lyrics for LocalProvider {
+    fn access(&self) -> provider::LyricAccess {
+        provider::LyricAccess { network: false, cache: false }
+    }
+
     fn get<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<LyricAnswer, Error>> {
-        self.with_audio(track_id, |row| read(&blob_path(row.path), row.segment))
+        Box::pin(async move {
+            let permit = self.lyric_reads.clone().acquire_owned().await.unwrap();
+            // The blocking pool can outlive a cancelled lookup.
+            self.with_audio(track_id, move |row| {
+                let _permit = permit;
+                read(&blob_path(row.path), row.segment)
+            })
+            .await
+        })
     }
 }
 

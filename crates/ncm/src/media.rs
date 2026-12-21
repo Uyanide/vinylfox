@@ -164,6 +164,10 @@ impl Ncm {
 }
 
 impl Lyrics for Ncm {
+    fn access(&self) -> provider::LyricAccess {
+        provider::LyricAccess { network: true, cache: true }
+    }
+
     fn get<'a>(&'a self, track: &'a str) -> BoxFuture<'a, Result<LyricAnswer, Error>> {
         Box::pin(async move {
             let id = song_id(track)?;
@@ -224,6 +228,10 @@ impl Ncm {
     }
 }
 impl LyricsSearch for Ncm {
+    fn access(&self) -> provider::LyricAccess {
+        provider::LyricAccess { network: true, cache: true }
+    }
+
     fn lookup<'a>(
         &'a self,
         info: &'a TrackInfo,

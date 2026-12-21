@@ -134,7 +134,22 @@ pub enum ArtworkSource {
     Url(String),
 }
 
+#[derive(Clone, Copy)]
+pub struct LyricAccess {
+    pub network: bool,
+    /// Automatic answers, including misses, can be stored by request key.
+    pub cache: bool,
+}
+
+impl LyricAccess {
+    pub fn allowed(self, online: bool) -> bool {
+        online || !self.network
+    }
+}
+
 pub trait Lyrics: Send + Sync {
+    fn access(&self) -> LyricAccess;
+
     fn get<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<LyricAnswer, Error>>;
 }
 
@@ -160,6 +175,9 @@ pub struct LyricDocument {
 }
 
 pub trait LyricsSearch: Send + Sync {
+    /// Network access covers metadata lookup, manual search and fetching a candidate.
+    fn access(&self) -> LyricAccess;
+
     fn lookup<'a>(
         &'a self,
         info: &'a TrackInfo,
@@ -526,11 +544,19 @@ mod tests {
     struct Mock;
 
     impl Lyrics for Mock {
+        fn access(&self) -> LyricAccess {
+            LyricAccess { network: true, cache: true }
+        }
+
         fn get<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<LyricAnswer, Error>> {
             Box::pin(async { Ok(LyricAnswer::Documents(Vec::new())) })
         }
     }
     impl LyricsSearch for Mock {
+        fn access(&self) -> LyricAccess {
+            LyricAccess { network: true, cache: true }
+        }
+
         fn lookup<'a>(
             &'a self,
             _: &'a TrackInfo,

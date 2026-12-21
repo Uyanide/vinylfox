@@ -968,8 +968,9 @@ mod tests {
     #[test]
     fn source_edit_keeps_enabled_ids_in_priority_order() {
         let mut settings = at(Sources);
-        settings.sources = vec!["a".into(), "b".into(), "c".into()];
-        let config = Config::default();
+        settings.sources = vec!["a".into(), "c".into(), "new".into()];
+        let mut config = Config::default();
+        config.lyrics.sources = Some(vec!["a".into(), "b".into(), "c".into()]);
         for action in [Action::Confirm, Action::Increase, Action::Down, Action::SettingsDelete] {
             settings.act(action, &config);
         }

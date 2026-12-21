@@ -128,6 +128,10 @@ impl Lrclib {
 }
 
 impl LyricsSearch for Lrclib {
+    fn access(&self) -> provider::LyricAccess {
+        provider::LyricAccess { network: true, cache: true }
+    }
+
     fn lookup<'a>(
         &'a self,
         info: &'a TrackInfo,

@@ -176,7 +176,12 @@ pub struct Picker {
 
 impl Picker {
     pub fn new(track: TrackRef, chain: Chain, runtime: Handle, view: &View) -> Self {
-        let services = chain.sources.iter().filter(|s| s.search().is_some()).cloned().collect();
+        let services = chain
+            .sources
+            .iter()
+            .filter(|s| s.can_search(view.config.lyrics.online))
+            .cloned()
+            .collect();
         Self {
             track,
             chain,
@@ -202,14 +207,14 @@ impl Picker {
         self.list = List::default();
         self.query = None;
         for step in self.chain.steps(&self.track, info) {
-            if !self.online && step.remote() {
+            if !step.access.allowed(self.online) {
                 continue;
             }
-            let (chain, source, own) = (self.chain.clone(), step.source.clone(), step.own);
+            let (source, own) = (step.source.clone(), step.own);
             let (id, info) = (self.track.id.clone(), info.clone());
             let task = Task::new(&self.runtime, async move {
                 if own {
-                    return Ok(documents(source.name(), chain.own(&source, id).await?));
+                    return Ok(documents(source.name(), source.own(&id).await?));
                 }
                 let Some(search) = source.search() else { return Ok(Vec::new()) };
                 Ok(candidates(&source, source.for_account(search.lookup(&info)).await?))
@@ -290,10 +295,12 @@ impl Picker {
         }
         self.note = None;
         match action {
-            Action::LyricsSearch if !self.online => self.note = Some(s::OFFLINE),
+            Action::LyricsSearch if self.services.is_empty() && !self.online => {
+                self.note = Some(s::OFFLINE)
+            }
             Action::LyricsSearch if self.services.is_empty() => self.note = Some(s::NO_SEARCH),
             Action::LyricsSearch => self.editing = true,
-            Action::LyricsSource if self.online && self.services.len() > 1 => {
+            Action::LyricsSource if self.services.len() > 1 => {
                 self.service = (self.service + 1) % self.services.len();
                 self.editing = true;
             }
@@ -317,6 +324,10 @@ impl Picker {
                     }
                     Some(Entry::Candidate(source, row)) => (source, row),
                 };
+                if row.candidate.inline.is_none() && !source.can_search(self.online) {
+                    self.note = Some(s::OFFLINE);
+                    return Outcome::Redraw;
+                }
                 let (source, candidate, label) =
                     (source.clone(), row.candidate.clone(), row.label.clone());
                 self.fetching = Some(Task::new(&self.runtime, async move {
@@ -413,7 +424,7 @@ impl Picker {
                         if self.list.selected() < self.switches.len() { s::ASSIGN } else { s::PIN };
                     hints.extend(Hint::of(keys, Action::Confirm, confirm));
                 }
-                if self.online && !self.services.is_empty() {
+                if !self.services.is_empty() {
                     hints.extend(Hint::of(keys, Action::LyricsSearch, strings::SUBMIT_SEARCH));
                     if self.services.len() > 1 {
                         hints.extend(Hint::of(
@@ -564,7 +575,7 @@ impl Picker {
             && self.groups.iter().all(|g| g.note == Some(s::NO_MATCH))
             && matches!(status, Status::Missing | Status::Offline);
         if suggest {
-            let tip = if self.online && !self.services.is_empty() {
+            let tip = if !self.services.is_empty() {
                 s::TRY_SEARCH
             } else if self.groups.iter().any(|g| g.source.id() == store::LOCAL_PROVIDER) {
                 s::TRY_LOCAL

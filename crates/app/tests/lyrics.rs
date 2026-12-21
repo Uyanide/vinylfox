@@ -15,7 +15,11 @@ use std::time::{Duration, Instant};
 use ui::{Outcome, Ui, View, action::Command};
 
 #[derive(Default)]
-struct Service(AtomicUsize, AtomicUsize);
+struct Service {
+    calls: AtomicUsize,
+    stalled: AtomicUsize,
+    files: bool,
+}
 
 struct Pending<'a>(&'a AtomicUsize);
 
@@ -42,20 +46,24 @@ fn answer(word: &str) -> LyricAnswer {
 }
 
 impl LyricsSearch for Service {
+    fn access(&self) -> provider::LyricAccess {
+        provider::LyricAccess { network: !self.files, cache: !self.files }
+    }
+
     fn lookup<'a>(
         &'a self,
         info: &'a TrackInfo,
     ) -> BoxFuture<'a, Result<Vec<LyricCandidate>, Error>> {
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.calls.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move { Ok(vec![candidate(info.clone(), true)]) })
     }
     fn search<'a>(&'a self, query: &'a str) -> BoxFuture<'a, Result<Vec<LyricCandidate>, Error>> {
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.calls.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move {
             assert!(query.contains("Title"));
             if query.ends_with("stall") {
-                let _guard = Pending(&self.1);
-                self.1.store(1, Ordering::Release);
+                let _guard = Pending(&self.stalled);
+                self.stalled.store(1, Ordering::Release);
                 std::future::pending::<()>().await;
             }
             Ok(vec![candidate(
@@ -65,7 +73,7 @@ impl LyricsSearch for Service {
         })
     }
     fn fetch<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<LyricAnswer, Error>> {
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.calls.fetch_add(1, Ordering::Relaxed);
         Box::pin(async { Ok(answer("correct")) })
     }
 }
@@ -92,11 +100,15 @@ fn choose_adjust_restore_offline_and_reload() {
     let (prepared, result) = run(true, false);
     let timeline = result.timeline.as_ref().unwrap();
     assert_eq!(&*timeline.groups()[0].lines[0], "wrong");
-    let config = config::Config::default();
+    let mut config = config::Config::default();
+    config.lyrics.online = false;
+    let files = Arc::new(Service { files: true, ..Default::default() });
+    let mut picker = chain.clone();
+    picker.sources.push(Source::Service { id: "files", name: "files", search: files.clone() });
     let local: Arc<dyn provider::Provider> =
         Arc::new(library::local::LocalProvider::new(store::open_reader(&library.db()).unwrap()));
     let mut ui = Ui::new(&config, None, &[(local.id(), local)].into());
-    ui.enable_lyrics(chain.clone(), runtime.handle().clone());
+    ui.enable_lyrics(picker.clone(), runtime.handle().clone());
     let view = View {
         config: &config,
         config_file: "".as_ref(),
@@ -130,7 +142,7 @@ fn choose_adjust_restore_offline_and_reload() {
     };
     let wait_for = |state| {
         let start = Instant::now();
-        while service.1.load(Ordering::Acquire) != state {
+        while files.stalled.load(Ordering::Acquire) != state {
             assert!(start.elapsed() < Duration::from_secs(3));
             std::thread::yield_now();
         }
@@ -166,7 +178,8 @@ fn choose_adjust_restore_offline_and_reload() {
         matches!(saved.pin,Some(store::lyrics::Choice::Pinned(pin)) if pin.label.contains("correct"))
     );
     save(key(&mut ui, KeyCode::Char('(')));
-    let before = service.0.load(Ordering::Relaxed);
+    let before = service.calls.load(Ordering::Relaxed);
+    assert_eq!(before, 1, "offline picker contacted the network service");
     let offline = Chain::new(library.store(), vec![]);
     let (stored, restored) = run_on(&offline, false, false);
     assert_eq!(stored.settings.offset, 100);
@@ -181,13 +194,19 @@ fn choose_adjust_restore_offline_and_reload() {
     let cleared = restore(&mut ui, &(stored, restored));
     assert_eq!(cleared, Default::default());
     assert_eq!(run(false, false).1.status, Status::Found);
-    assert_eq!(service.0.load(Ordering::Relaxed), before);
+    assert_eq!(service.calls.load(Ordering::Relaxed), before);
+    let only_files = picker.configured(Some(&["files".into()]));
+    let reads = files.calls.load(Ordering::Relaxed);
+    for _ in 0..2 {
+        assert_eq!(run_on(&only_files, false, false).1.status, Status::Found);
+    }
+    assert_eq!(files.calls.load(Ordering::Relaxed), reads + 2);
     assert_eq!(run(true, true).1.status, Status::Found);
-    assert_eq!(service.0.load(Ordering::Relaxed), before + 1);
+    assert_eq!(service.calls.load(Ordering::Relaxed), before + 1);
     key(&mut ui, KeyCode::Char('y'));
     save(key(&mut ui, KeyCode::Enter));
     let hidden = run(true, false);
     assert_eq!(hidden.1.status, Status::Hidden);
     assert_eq!(restore(&mut ui, &hidden), Default::default());
-    assert_eq!(service.0.load(Ordering::Relaxed), before + 1);
+    assert_eq!(service.calls.load(Ordering::Relaxed), before + 1);
 }

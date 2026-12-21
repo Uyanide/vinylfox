@@ -21,11 +21,15 @@ mod lyrics;
 pub struct LocalProvider {
     /// A read-only connection, shared with lookups on the blocking pool.
     conn: Arc<Mutex<Connection>>,
+    lyric_reads: Arc<tokio::sync::Semaphore>,
 }
 
 impl LocalProvider {
     pub fn new(conn: Connection) -> Self {
-        Self { conn: Arc::new(Mutex::new(conn)) }
+        Self {
+            conn: Arc::new(Mutex::new(conn)),
+            lyric_reads: Arc::new(tokio::sync::Semaphore::new(1)),
+        }
     }
 
     fn audio(conn: &Mutex<Connection>, track_id: &str) -> Result<store::read::Audio, Error> {
