@@ -115,7 +115,7 @@ impl Session {
         }
         if expired || (self.identity.cookies.contains_key(LOGIN) && !next.contains_key(LOGIN)) {
             self.clear();
-            return Update::Expired;
+            return Update::Expired(self.epoch);
         }
         if next != self.identity.cookies {
             self.identity.cookies = next;
@@ -129,7 +129,7 @@ impl Session {
 pub(super) enum Update {
     Unchanged,
     Changed,
-    Expired,
+    Expired(u64),
 }
 
 impl super::Ncm {

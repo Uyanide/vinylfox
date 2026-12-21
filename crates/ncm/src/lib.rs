@@ -155,6 +155,7 @@ enum Failure {
     Decode(String),
     Service,
     SignIn,
+    Expired(u64),
     Denied,
     Stale,
     Storage,
@@ -163,6 +164,7 @@ enum Failure {
 impl Response {
     fn error(&self, failure: Failure) -> Error {
         match failure {
+            Failure::Expired(epoch) => Error::Expired(epoch),
             Failure::SignIn => Error::SignInRequired,
             Failure::Denied => Error::Unplayable("content unavailable".into()),
             Failure::Transport | Failure::Timeout => {
@@ -192,7 +194,7 @@ impl Response {
             Failure::TooLarge => "response_too_large",
             Failure::Decode(_) => "decode",
             Failure::Service => "service",
-            Failure::SignIn => "sign_in",
+            Failure::Expired(_) | Failure::SignIn => "sign_in",
             Failure::Denied => "denied",
             Failure::Stale => "stale",
             Failure::Storage => "storage",
@@ -217,7 +219,10 @@ impl Response {
             };
         }
         match failure {
-            None | Some(Failure::SignIn | Failure::Denied | Failure::Stale) => record!(debug),
+            None
+            | Some(Failure::Expired(_) | Failure::SignIn | Failure::Denied | Failure::Stale) => {
+                record!(debug)
+            }
             _ => record!(warn),
         }
     }
@@ -368,8 +373,8 @@ impl Ncm {
         };
         if update != Update::Unchanged {
             self.persist(None).await.map_err(|_| Failure::Storage)?;
-            if update == Update::Expired {
-                return Err(Failure::SignIn);
+            if let Update::Expired(epoch) = update {
+                return Err(Failure::Expired(epoch));
             }
             if self.epoch() != epoch {
                 return Err(Failure::Stale);

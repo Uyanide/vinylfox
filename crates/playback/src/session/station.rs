@@ -11,7 +11,7 @@ pub(super) struct Feed {
     start: Option<(RequestId, Source)>,
     pending: Option<RequestId>,
     retry: Option<(Instant, u64)>,
-    warned: bool,
+    warned: Option<u64>,
 }
 
 impl Session {
@@ -104,6 +104,7 @@ impl Session {
         let Some(Source::Station { provider, .. }) = start.as_ref().or(self.source.as_ref()) else {
             return vec![];
         };
+        let epoch = provider::response_epoch(epoch, &result);
         if self.player.epoch(provider) != epoch {
             if start.is_none() {
                 self.refill();
@@ -123,7 +124,9 @@ impl Session {
             tracing::warn!("station batch failed: {err}");
             notice = match err {
                 provider::Error::PersonalizationDisabled => Notice::PersonalizationDisabled,
-                provider::Error::SignInRequired => Notice::SignInRequired,
+                provider::Error::SignInRequired | provider::Error::Expired(_) => {
+                    Notice::SignInRequired { provider: provider.clone(), epoch }
+                }
                 provider::Error::Transient(_) => Notice::Unreachable,
                 _ => Notice::StationUnavailable,
             };
@@ -147,7 +150,7 @@ impl Session {
                     self.player.stop();
                 }
                 self.station.retry = Some((Instant::now() + RETRY, epoch));
-                if std::mem::replace(&mut self.station.warned, true) {
+                if self.station.warned.replace(epoch) == Some(epoch) {
                     return vec![];
                 }
             }
@@ -164,7 +167,7 @@ impl Session {
             self.player.play_source(batch, None);
         } else {
             self.station.retry = None;
-            self.station.warned = false;
+            self.station.warned = None;
             entries.extend(batch);
             self.player.update_source(entries);
             if waiting {

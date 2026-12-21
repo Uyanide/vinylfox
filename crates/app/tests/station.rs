@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct Radio {
+    epoch: std::sync::atomic::AtomicU64,
     locked: bool,
     seeds: Mutex<Vec<usize>>,
     gate: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
@@ -19,6 +20,9 @@ struct Radio {
 impl Provider for Radio {
     fn id(&self) -> &'static str {
         "script"
+    }
+    fn account_epoch(&self) -> u64 {
+        self.epoch.load(std::sync::atomic::Ordering::SeqCst)
     }
     fn name(&self) -> &'static str {
         "Radio"
@@ -46,6 +50,10 @@ impl Stations for Radio {
         seed: Option<&'a TrackRef>,
     ) -> BoxFuture<'a, Result<Vec<SearchTrack>, Error>> {
         Box::pin(async move {
+            if id == "expires" {
+                self.epoch.store(1, std::sync::atomic::Ordering::SeqCst);
+                return Err(Error::Expired(1));
+            }
             let last = seed.map_or(0, |t| t.id.parse().unwrap());
             self.seeds.lock().unwrap().push(last);
             if last != 0 {
@@ -164,7 +172,10 @@ fn skips_and_failed_resolves_refill_before_the_current_track_ends() {
         r.render(SINE + CHUNK);
         assert_eq!(r.player.player().heard_track(), Some(&script_track("4")));
         if locked {
-            assert_eq!(r.notices(), [&Notice::SignInRequired]);
+            assert_eq!(
+                r.notices(),
+                [&Notice::SignInRequired { provider: "script".into(), epoch: 0 }]
+            );
         }
     }
 }
@@ -191,4 +202,23 @@ fn failed_start_preserves_the_feed_and_leaving_cancels_the_wait() {
     r.player.leave_station();
     assert_eq!(r.player.player().phase(), Phase::Idle);
     assert!(!r.player.player().can_next());
+}
+
+#[test]
+fn station_start_checks_the_epoch_at_delivery() {
+    for (id, epoch, prompt) in [("expires", 1, true), ("expires", 2, false), ("mix", 1, false)] {
+        let lib = Library::new(&[], &[]);
+        let radio = Arc::new(Radio::default());
+        let mut r = rig(&lib, &radio);
+        r.player.play_station("script".into(), id.into(), "Mix".into());
+        let reply = r.events.recv_timeout(Duration::from_secs(3)).unwrap();
+        radio.epoch.store(epoch, std::sync::atomic::Ordering::SeqCst);
+        let notices = r.player.handle(reply);
+        if prompt {
+            assert_eq!(notices, [Notice::SignInRequired { provider: "script".into(), epoch }]);
+        } else {
+            assert!(notices.is_empty());
+        }
+        assert_eq!(r.player.player().queue().len(), 0);
+    }
 }

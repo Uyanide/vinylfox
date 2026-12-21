@@ -359,3 +359,60 @@ fn stopping_cancels_an_outstanding_provider_request() {
     assert!(rig.notices().is_empty());
     assert_eq!(dir.path().read_dir().unwrap().count(), 0);
 }
+
+#[derive(Default)]
+struct Expiring(AtomicUsize);
+impl Provider for Expiring {
+    fn id(&self) -> &'static str {
+        "script"
+    }
+    fn name(&self) -> &'static str {
+        "Test"
+    }
+    fn account_epoch(&self) -> u64 {
+        self.0.load(Ordering::SeqCst) as u64
+    }
+    fn resolve<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Playback, provider::Error>> {
+        Box::pin(async move {
+            if self.account_epoch() == 0 {
+                self.0.store(1, Ordering::SeqCst);
+                return Err(provider::Error::Expired(1));
+            }
+            Ok(Playback::Engine(Source {
+                input: Input::File(engine_fixture("sine.flac")),
+                segment: None,
+                gain: Default::default(),
+            }))
+        })
+    }
+}
+
+#[test]
+fn queued_expiry_prompts_only_while_current() {
+    for login in [false, true] {
+        let remote = Arc::new(Expiring::default());
+        let mut rig = Rig::with(remote.clone());
+        rig.player.play_source(scripted(&["song"]), Some(queue::EntryId(1)));
+        let event = rig.events.recv_timeout(Duration::from_secs(3)).unwrap();
+        if login {
+            remote.0.store(2, Ordering::SeqCst);
+            rig.player.engine().unwrap().pause();
+            let at = Duration::from_millis(100);
+            rig.player.seek(at);
+            assert!(rig.player.handle(event).is_empty());
+            rig.pump();
+            assert!(rig.player.engine().unwrap().is_paused());
+            assert_eq!(rig.player.position(), Some(at));
+            rig.player.engine().unwrap().play();
+            rig.render(CHUNK);
+            assert_eq!(rig.started(), 1);
+            assert!(rig.notices().is_empty());
+        } else {
+            assert_eq!(
+                rig.player.handle(event),
+                [Notice::SignInRequired { provider: "script".into(), epoch: 1 }]
+            );
+            assert!(!rig.player.resolving());
+        }
+    }
+}

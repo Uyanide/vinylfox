@@ -202,7 +202,7 @@ async fn account_expiry_and_content_denial() {
             server.reply(headers, &body)
         );
         if expires {
-            assert!(matches!(result, Err(Error::SignInRequired)))
+            assert!(matches!(result, Err(Error::Expired(e)) if e==api.epoch()))
         } else {
             assert!(matches!(result, Err(Error::Unplayable(_))))
         }
@@ -645,7 +645,7 @@ async fn browse_continues_albums_and_checks_the_radar_session() {
         server.reply("", PROFILE).await;
         server.reply("", r#"{"code":401}"#).await;
     });
-    assert!(matches!(r, Err(Error::SignInRequired)));
+    assert!(matches!(r, Err(Error::Expired(_))));
     assert!(api.account() == Account::SignedOut);
 }
 
@@ -907,4 +907,22 @@ async fn cloud_lyric_probe_skips_missing_and_untimed_uploads() {
             server.reply("", r#"{"code":200,"lrc":"[00:02]demo"}"#).await;
         }
     });
+}
+
+#[tokio::test]
+async fn guarded_resolve_distinguishes_expiry_from_content_denial() {
+    let (api, server) = Server::start().await;
+    sign_in(&api);
+    for code in [401, 301] {
+        let body = json!({"code":code}).to_string();
+        let (result, _) = tokio::join!(
+            provider::for_account(&api, api.resolve("347230")),
+            server.reply("", &body)
+        );
+        if code == 401 {
+            assert!(matches!(result, Err(Error::Unplayable(_))));
+        } else {
+            assert!(matches!(result,Err(Error::Expired(e)) if e==api.epoch()));
+        }
+    }
 }

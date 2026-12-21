@@ -171,7 +171,7 @@ impl Lyrics for Ncm {
                     Ok(Some(original)) if usable(&original) => {
                         return Ok(document(track, original, None));
                     }
-                    Err(Error::SignInRequired) => return Err(Error::SignInRequired),
+                    Err(e @ (Error::SignInRequired | Error::Expired(_))) => return Err(e),
                     _ => {}
                 }
             }
@@ -184,7 +184,7 @@ impl Lyrics for Ncm {
                             return Ok(answer);
                         }
                     }
-                    Err(Error::SignInRequired) => return Err(Error::SignInRequired),
+                    Err(e @ (Error::SignInRequired | Error::Expired(_))) => return Err(e),
                     _ => {}
                 }
             }

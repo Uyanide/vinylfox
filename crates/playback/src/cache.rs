@@ -44,15 +44,16 @@ pub struct Cache {
 #[derive(Default)]
 pub(crate) struct Resolution {
     pub stream: Monitor,
-    reload: bool,
+    pub reload: bool,
+    pub epoch: u64,
     cancelled: Notify,
     slot: OnceLock<Arc<Slot>>,
     hit: OnceLock<PathBuf>,
 }
 
 impl Resolution {
-    pub fn new(reload: bool) -> Self {
-        Self { reload, ..Self::default() }
+    pub fn new(reload: bool, epoch: u64) -> Self {
+        Self { reload, epoch, ..Self::default() }
     }
 
     pub fn cancel(&self) {
@@ -343,6 +344,9 @@ async fn prepare(
             let _ = resolution.hit.set(path);
             return Ok(source);
         }
+    }
+    if resolution.epoch != provider.account_epoch() {
+        return Err(cancelled());
     }
     let Playback::Engine(source) =
         provider::for_account(provider.as_ref(), provider.resolve(&track.id)).await?

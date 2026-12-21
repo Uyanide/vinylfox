@@ -35,7 +35,7 @@ impl Tone {
             Notice::Unplayable { .. }
             | Notice::PersonalizationDisabled
             | Notice::StationUnavailable
-            | Notice::SignInRequired
+            | Notice::SignInRequired { .. }
             | Notice::Unreachable
             | Notice::NothingPlayable
             | Notice::DeviceMissing { .. }

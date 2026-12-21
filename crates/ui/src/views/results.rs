@@ -23,9 +23,23 @@ impl Ui {
 
     pub fn searched(&mut self, reply: crate::search::Reply, now: Instant) {
         use crate::search::{Destination, Reply};
-        if let Reply::Remote { provider, epoch, .. } | Reply::Auth { provider, epoch, .. } = &reply
-            && self.providers[provider].account_epoch() != *epoch
+        let scope = match &reply {
+            Reply::Remote { provider, epoch, result, .. } => {
+                Some((provider, provider::response_epoch(*epoch, result)))
+            }
+            Reply::Auth { provider, epoch, result, .. } => {
+                Some((provider, provider::response_epoch(*epoch, result)))
+            }
+            Reply::Local { .. } => None,
+        };
+        self.accounts_changed();
+        if let Some((id, epoch)) = scope
+            && self.providers[id].account_epoch() != epoch
         {
+            return;
+        }
+        if matches!(reply, Reply::Remote { result: Err(provider::Error::Expired(_)), .. }) {
+            self.notify(strings::SIGN_IN_REQUIRED.into(), Tone::Attention, now);
             return;
         }
         let error = match reply {

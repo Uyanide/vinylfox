@@ -76,6 +76,14 @@ pub trait Provider: Send + Sync {
     fn resolve<'a>(&'a self, track_id: &'a str) -> BoxFuture<'a, Result<Playback, Error>>;
 }
 
+/// Only an invalidation committed by this request belongs to the resulting epoch.
+pub fn response_epoch<T>(requested: u64, result: &Result<T, Error>) -> u64 {
+    match result {
+        Err(Error::Expired(epoch)) => *epoch,
+        _ => requested,
+    }
+}
+
 /// A request can finish after sign-out even when the caller drops its view.
 pub async fn for_account<T>(
     provider: &dyn Provider,
@@ -83,7 +91,7 @@ pub async fn for_account<T>(
 ) -> Result<T, Error> {
     let epoch = provider.account_epoch();
     let result = request.await;
-    if epoch == provider.account_epoch() {
+    if response_epoch(epoch, &result) == provider.account_epoch() {
         result
     } else {
         Err(Error::Other("account changed".into()))
@@ -449,6 +457,8 @@ pub enum Codec {
 
 #[derive(Debug)]
 pub enum Error {
+    /// Epoch captured under the session lock when this request invalidated it.
+    Expired(u64),
     SignInRequired,
     PersonalizationDisabled,
     /// The track cannot be played at all (e.g. no rights, file gone); skip it.
@@ -462,7 +472,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::PersonalizationDisabled => f.write_str("personalization disabled"),
-            Self::SignInRequired => f.write_str("sign in required"),
+            Self::SignInRequired | Self::Expired(_) => f.write_str("sign in required"),
             Self::Unplayable(reason) => write!(f, "unplayable: {reason}"),
             Self::Transient(err) => write!(f, "transient: {err}"),
             Self::Other(err) => err.fmt(f),
@@ -473,7 +483,10 @@ impl fmt::Display for Error {
 impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         match self {
-            Self::PersonalizationDisabled | Self::SignInRequired | Self::Unplayable(_) => None,
+            Self::PersonalizationDisabled
+            | Self::SignInRequired
+            | Self::Expired(_)
+            | Self::Unplayable(_) => None,
             Self::Transient(err) | Self::Other(err) => Some(err.as_ref()),
         }
     }

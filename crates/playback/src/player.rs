@@ -39,7 +39,10 @@ pub enum PlayerEvent {
 pub enum Notice {
     StationUnavailable,
     PersonalizationDisabled,
-    SignInRequired,
+    SignInRequired {
+        provider: String,
+        epoch: u64,
+    },
     Unreachable,
     Unplayable {
         track: TrackRef,
@@ -150,7 +153,7 @@ pub struct Player {
     feed: Feed,
     cache: Option<Cache>,
     unreachable: bool,
-    sign_in_required: bool,
+    login_notices: std::collections::HashMap<String, u64>,
     next_request: u64,
     /// Resolves sent and not handled yet.
     in_flight: usize,
@@ -178,7 +181,7 @@ impl Player {
             feed,
             cache: None,
             unreachable: false,
-            sign_in_required: false,
+            login_notices: Default::default(),
             next_request: 0,
             in_flight: 0,
             refilling: false,
@@ -523,7 +526,7 @@ impl Player {
     pub fn stop(&mut self) {
         self.cancel_pending();
         self.unreachable = false;
-        self.sign_in_required = false;
+        self.login_notices.clear();
         if let Some(engine) = &self.engine {
             engine.stop();
         }
@@ -580,6 +583,9 @@ impl Player {
             PlayerEvent::Batch { .. } => {}
             PlayerEvent::Engine(event) => self.engine_event(event, &mut notices),
         }
+        notices.retain(
+            |n| !matches!(n,Notice::SignInRequired{provider,epoch} if self.epoch(provider)!=*epoch),
+        );
         notices
     }
 
@@ -602,7 +608,7 @@ impl Player {
         self.cancel_pending();
         if self.failures == 0 {
             self.unreachable = false;
-            self.sign_in_required = false;
+            self.login_notices.clear();
         }
         self.queue.advance_to(&pick);
         let Some(engine) = &self.engine else {
@@ -647,7 +653,7 @@ impl Player {
         let provider = self.providers.get(pick.track.provider.as_str()).cloned();
         let track = pick.track.clone();
         let cache = self.cache.clone();
-        let resolution = Arc::new(Resolution::new(reload));
+        let resolution = Arc::new(Resolution::new(reload, self.epoch(&track.provider)));
         let handle = resolution.clone();
         let feed = Arc::clone(&self.feed);
         self.runtime.spawn(async move {
@@ -667,27 +673,52 @@ impl Player {
         result: Result<Prepared, provider::Error>,
         notices: &mut Vec<Notice>,
     ) {
-        let Some(engine) = &mut self.engine else {
-            return;
-        };
-        match &mut self.current {
-            Current::Loading(loading) if matches!(loading.stage, Stage::Resolving(r) if r == request) => {
-                match result {
-                    Ok(source) => {
-                        let token = engine.load(source);
-                        if let Some(at) = loading.start_at {
-                            engine.seek(at);
-                        }
-                        loading.stage = Stage::Opening(token);
-                    }
-                    Err(error) => self.load_failed(error, notices),
-                }
+        let (pick, resolution) = match &self.current {
+            Current::Loading(l) if matches!(l.stage,Stage::Resolving(id) if id==request) => {
+                (&l.pick, &l.resolution)
             }
-            Current::Running(running) => {
-                let Some(lined) = running.lined.as_mut().filter(|lined| lined.request == request)
+            Current::Running(r) => {
+                let Some(l) =
+                    r.lined.as_ref().filter(|l| l.request == request && l.token.is_none())
                 else {
                     return;
                 };
+                (&l.pick, &l.resolution)
+            }
+            _ => return,
+        };
+        let epoch = provider::response_epoch(resolution.epoch, &result);
+        if self.epoch(&pick.track.provider) != epoch {
+            resolution.cancel();
+            let (request, resolution) = self.resolve(&pick.clone(), resolution.reload);
+            match &mut self.current {
+                Current::Loading(l) => {
+                    l.stage = Stage::Resolving(request);
+                    l.resolution = resolution;
+                }
+                Current::Running(r) => {
+                    let l = r.lined.as_mut().unwrap();
+                    l.request = request;
+                    l.resolution = resolution;
+                }
+                _ => unreachable!(),
+            }
+            return;
+        }
+        let Some(engine) = &mut self.engine else { return };
+        match &mut self.current {
+            Current::Loading(loading) => match result {
+                Ok(source) => {
+                    let token = engine.load(source);
+                    if let Some(at) = loading.start_at {
+                        engine.seek(at);
+                    }
+                    loading.stage = Stage::Opening(token);
+                }
+                Err(error) => self.load_failed(error, notices),
+            },
+            Current::Running(running) => {
+                let lined = running.lined.as_mut().unwrap();
                 match result {
                     Ok(source) => lined.token = Some(engine.set_next(source)),
                     Err(error) => {
@@ -696,7 +727,7 @@ impl Player {
                     }
                 }
             }
-            Current::Stopped | Current::Parked(_) | Current::Loading(_) => {}
+            _ => unreachable!(),
         }
     }
 
@@ -801,7 +832,7 @@ impl Player {
             heard.resolution.started(&self.runtime);
         }
         self.unreachable = false;
-        self.sign_in_required = false;
+        self.login_notices.clear();
         self.queue.current_plays();
         self.failures = 0;
         self.line_up();
@@ -839,10 +870,18 @@ impl Player {
     }
 
     fn failure_notice(&mut self, track: TrackRef, error: provider::Error) -> Option<Notice> {
-        if matches!(error, provider::Error::SignInRequired) {
-            tracing::warn!(?track, "sign in required");
-            return (!std::mem::replace(&mut self.sign_in_required, true))
-                .then_some(Notice::SignInRequired);
+        if matches!(error, provider::Error::SignInRequired | provider::Error::Expired(_)) {
+            let provider = track.provider;
+            let epoch = match error {
+                provider::Error::Expired(e) => e,
+                _ => self.epoch(&provider),
+            };
+            if self.epoch(&provider) != epoch
+                || self.login_notices.insert(provider.clone(), epoch) == Some(epoch)
+            {
+                return None;
+            }
+            return Some(Notice::SignInRequired { provider, epoch });
         }
         if matches!(error, provider::Error::Transient(_)) {
             tracing::warn!(?track, "provider unavailable");
@@ -872,7 +911,7 @@ impl Player {
         self.queue.pass_over(&pick);
         let more = self.count_failure();
         if !more {
-            if !self.unreachable && !self.sign_in_required {
+            if !self.unreachable && self.login_notices.is_empty() {
                 told.push(Notice::NothingPlayable);
             }
             // Otherwise a next pass whose every entry failed is left with nothing to play.
@@ -909,7 +948,7 @@ impl Player {
             return;
         }
         if !self.count_failure() {
-            if !self.unreachable && !self.sign_in_required {
+            if !self.unreachable && self.login_notices.is_empty() {
                 notices.push(Notice::NothingPlayable);
             }
             self.stop();

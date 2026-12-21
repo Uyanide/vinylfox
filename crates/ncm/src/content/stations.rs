@@ -45,7 +45,7 @@ impl Stations for Ncm {
                     Ok(p) if p.setting.personalization == Some(DISABLED) => {
                         return Err(Error::PersonalizationDisabled);
                     }
-                    Err(Error::SignInRequired) => return Err(Error::SignInRequired),
+                    Err(e @ (Error::SignInRequired | Error::Expired(_))) => return Err(e),
                     _ => {}
                 }
             }

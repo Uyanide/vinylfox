@@ -104,6 +104,7 @@ impl Auth for Ncm {
         Box::pin(async move {
             let result = match pending.login(&api, attempt, token).await {
                 Ok(identity) => api.persist(Some((attempt, identity))).await.map_err(storage),
+                Err(Error::Expired(_)) => Err(Error::SignInRequired),
                 Err(err) => Err(err),
             };
             let mut session = api.session.lock().unwrap();
@@ -135,7 +136,7 @@ impl Ncm {
     pub(super) async fn profile(&self) -> Result<Profile, Error> {
         let epoch = self.epoch();
         let reply: AccountReply = self.request(epoch, PROFILE, json!({})).await?;
-        {
+        let resulting = {
             let mut session = self.session.lock().unwrap();
             if session.epoch != epoch || !session.identity.cookies.contains_key(LOGIN) {
                 return Err(Error::SignInRequired);
@@ -143,10 +144,11 @@ impl Ncm {
             if reply.profile.is_none() {
                 session.clear();
             }
-        }
+            session.epoch
+        };
         let Some(profile) = reply.profile else {
             self.persist(None).await.map_err(storage)?;
-            return Err(Error::SignInRequired);
+            return Err(Error::Expired(resulting));
         };
         if !profile.valid() {
             return Err(Error::Other("invalid profile".into()));

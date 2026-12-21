@@ -54,6 +54,9 @@ fn project_name_stays_in_package_names_and_identity() {
         }
         let manifest = path.ends_with("Cargo.toml");
         for (n, line) in text.lines().enumerate() {
+            if path == ".github/workflows/ci.yml" && line.contains(&format!(" -p {name} ")) {
+                continue;
+            }
             let package_name = manifest
                 && (line.trim_start().starts_with("name =") || line.contains("package = "));
             if line.to_lowercase().contains(&name) && !package_name {

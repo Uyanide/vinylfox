@@ -147,7 +147,7 @@ pub enum Logged {
 pub struct Rig<T = Player> {
     pub player: T,
     output: TestOutput,
-    events: Receiver<PlayerEvent>,
+    pub events: Receiver<PlayerEvent>,
     /// Frames rendered so far, and what happened by then.
     pub frame: usize,
     pub log: Vec<(usize, Logged)>,

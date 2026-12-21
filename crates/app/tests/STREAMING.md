@@ -22,7 +22,7 @@ cargo run -p vinylfox -- --config "$trial/config.toml" --data-dir "$trial/data"
    address in 地区 IP (`ncm.real_ip`). Verify 重启后生效 beside changed
    settings. Reverting a change should clear its marker.
 2. Restart and confirm saved values with no pending markers. Clear 地区 IP,
-   check 随机, restart and verify it persists. Test a known region-sensitive
+   check 未设置, restart and verify it persists. Test a known region-sensitive
    song with the switch off and on across restarts. Use `ctrl+r` to request
    fresh audio. An unrestricted song cannot establish a regional effect.
 3. Finish a standard track, then change 音质 to `lossless` and restart.
