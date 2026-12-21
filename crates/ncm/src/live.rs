@@ -561,15 +561,25 @@ async fn translations(api: &Ncm) {
                 })
                 .expect("desktop lyrics request failed");
             if let Some(yrc) = body["yrc"]["lyric"].as_str().filter(|s| !s.trim().is_empty()) {
-                let flat = crate::media::flatten(yrc).expect("invalid word timing");
-                let doc = docs.iter().find(|d| d.original == flat).expect("word timing unused");
+                let enhanced = crate::media::enhanced_lrc(yrc).expect("invalid word timing");
+                let doc = docs.iter().find(|d| d.original == enhanced).expect("word timing unused");
                 let timeline = lrc::timeline(doc).unwrap();
                 if let Some(translation) =
                     body["ytlrc"]["lyric"].as_str().filter(|s| lrc::parse(s, None).is_some())
                 {
                     assert!(doc.translation.as_deref() == Some(translation));
                     assert!(timeline.groups().iter().any(|g| !g.translation.is_empty()));
-                    word_timed = true;
+                    word_timed |= timeline.groups().iter().any(|g| {
+                        if g.translation.is_empty() {
+                            return false;
+                        }
+                        let at = std::time::Duration::from_millis(g.at as u64);
+                        let cursor = timeline.cursor(Some(at), 0).unwrap();
+                        g.lines
+                            .iter()
+                            .enumerate()
+                            .any(|(i, line)| (1..line.len()).contains(&g.highlighted(i, cursor)))
+                    });
                 }
             }
         }

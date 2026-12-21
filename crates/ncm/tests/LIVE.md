@@ -120,7 +120,7 @@ cargo test -p vinylfox-ncm live::stations_heart_continuation -- --exact --ignore
 The account checks open the liked list and other collections, resolve
 the first upload and read its CDN audio header. They open personal recommendations
 and repeat the translation measurement with desktop lyrics. At least one
-sample must use flattened YRC with an aligned YTLRC translation.
+sample must show a partially highlighted YRC line at its start with an aligned YTLRC translation.
 The station checks require a fresh song in the next batch of each radio
 mode. The separate heart mode probe keeps the liked song as the starting
 seed and advances the cursor to the last recommendation. It tests a

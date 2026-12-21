@@ -91,7 +91,15 @@ fn text(field: Option<Text>) -> Option<String> {
     field?.lyric.filter(|s| usable(s))
 }
 
-pub(super) fn flatten(yrc: &str) -> Option<String> {
+pub(super) fn enhanced_lrc(yrc: &str) -> Option<String> {
+    let mut out = convert_yrc(yrc, true);
+    if out.len() > MAX_LYRIC_DOCUMENT {
+        out = convert_yrc(yrc, false);
+    }
+    Some(out).filter(|s| usable(s))
+}
+
+fn convert_yrc(yrc: &str, include_words: bool) -> String {
     let mut out = String::new();
     for row in yrc.lines() {
         let Some((header, words)) = row.strip_prefix('[').and_then(|r| r.split_once(']')) else {
@@ -99,28 +107,38 @@ pub(super) fn flatten(yrc: &str) -> Option<String> {
         };
         let Some((start, len)) = header.split_once(',') else { continue };
         let (Ok(ms), Ok(_)) = (start.parse::<u64>(), len.parse::<u64>()) else { continue };
+        if i64::try_from(ms).is_err() {
+            continue;
+        }
         let mut line = String::new();
         let mut timed = false;
+        let mut has_text = false;
         for part in words.split('(').skip(1) {
             if let Some((mark, word)) = part.split_once(')')
                 && let mut fields = mark.splitn(3, ',')
-                && fields.next().is_some_and(|s| s.parse::<u64>().is_ok())
+                && let Some(at) = fields.next().and_then(|s| s.parse::<u64>().ok())
                 && fields.next().is_some_and(|s| s.parse::<u64>().is_ok())
                 && fields.next().is_some_and(|s| s.parse::<u64>().is_ok())
             {
                 timed = true;
+                if include_words && i64::try_from(at).is_ok() {
+                    write!(line, "<{:02}:{:02}.{:03}>", at / 60000, at / 1000 % 60, at % 1000)
+                        .unwrap();
+                }
+                has_text |= !word.trim().is_empty();
                 line.push_str(word);
             } else if timed {
+                has_text = true;
                 line.push('(');
                 line.push_str(part);
             }
         }
-        if !line.trim().is_empty() {
+        if has_text {
             writeln!(out, "[{:02}:{:02}.{:03}]{}", ms / 60000, ms / 1000 % 60, ms % 1000, line)
                 .unwrap();
         }
     }
-    Some(out).filter(|s| usable(s))
+    out
 }
 
 fn document(id: &str, original: String, translation: Option<String>) -> LyricAnswer {
@@ -139,7 +157,7 @@ impl Reply {
             .yrc
             .and_then(|t| t.lyric)
             .filter(|s| s.len() <= MAX_LYRIC_DOCUMENT)
-            .and_then(|s| flatten(&s))
+            .and_then(|s| enhanced_lrc(&s))
         {
             return Some(document(id, original, text(self.ytlrc).or(translation)));
         }

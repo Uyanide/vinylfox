@@ -526,6 +526,14 @@ async fn radio_diagnoses_only_empty_batches() {
     }
 }
 
+#[test]
+fn oversized_word_tags_keep_the_line_text() {
+    let row = format!("[0,1]{}", "(0,1,0)a".repeat(provider::MAX_LYRIC_DOCUMENT / 8 - 1));
+    assert!(row.len() <= provider::MAX_LYRIC_DOCUMENT);
+    let text = crate::media::enhanced_lrc(&row).unwrap();
+    assert!(text.starts_with("[00:00.000]aaa"));
+}
+
 #[tokio::test]
 async fn desktop_word_timing_and_web_fallback() {
     use provider::{LyricAnswer, Lyrics};
@@ -537,7 +545,13 @@ async fn desktop_word_timing_and_web_fallback() {
     }"#;
     let (answer, _) = tokio::join!(Lyrics::get(&api, "1"), server.reply("", body));
     let LyricAnswer::Documents(docs) = answer.unwrap() else { panic!() };
-    assert_eq!(docs[0].original, "[01:02.234]one two (echo)\n");
+    let t = lrc::timeline(&docs[0]).unwrap();
+    let g = &t.groups()[0];
+    assert_eq!(&*g.lines[0], "one two (echo)");
+    for (ms, prefix) in [(62234, "one "), (62633, "one "), (62634, "one two (echo)")] {
+        let c = t.cursor(Some(std::time::Duration::from_millis(ms)), 0).unwrap();
+        assert_eq!(&g.lines[0][..g.highlighted(0, c)], prefix);
+    }
     assert_eq!(docs[0].translation.as_deref(), Some("[01:02.6]translation"));
     let (answer, _) = tokio::join!(Lyrics::get(&api, "1"), async {
         server.reply("", r#"{"code":500}"#).await;
@@ -754,7 +768,7 @@ async fn untimed_lyrics_fall_through_and_literal_parentheses_survive() {
         server.reply("", body).await;
     });
     let LyricAnswer::Documents(docs) = answer.unwrap() else { panic!() };
-    assert_eq!(docs[0].original, "[00:01.000]one (1,2,text)\n");
+    assert_eq!(docs[0].original, "[00:01.000]<00:01.000>one (1,2,text)\n");
     assert_eq!(docs[0].translation.as_deref(), Some("[00:01]two"));
     let (answer, _) = tokio::join!(Lyrics::get(&api, "1"), async {
         server.reply("", r#"{"code":200,"lrc":{"lyric":"[ar:a]"}}"#).await;
