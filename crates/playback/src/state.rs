@@ -25,6 +25,8 @@ enum Stored {
         name: String,
         #[serde(default)]
         shuffle: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        seed: Option<(String, String)>,
     },
     Collection {
         name: String,
@@ -69,9 +71,13 @@ impl Source {
             Self::Album { name } => Stored::Album { name },
             Self::ArtistHotTracks { name } => Stored::ArtistHotTracks { name },
             Self::RemotePlaylist { name } => Stored::RemotePlaylist { name },
-            Self::Station { provider, id, name, shuffle } => {
-                Stored::Station { provider, id, name, shuffle }
-            }
+            Self::Station { provider, id, name, shuffle, seed } => Stored::Station {
+                provider,
+                id,
+                name,
+                shuffle,
+                seed: seed.map(|t| (t.provider, t.id)),
+            },
             Self::Collection { name } => Stored::Collection { name },
             Self::Unknown(raw) => return Ok(raw),
         };
@@ -88,9 +94,13 @@ impl Source {
             Ok(Stored::Album { name }) => Self::Album { name },
             Ok(Stored::ArtistHotTracks { name }) => Self::ArtistHotTracks { name },
             Ok(Stored::RemotePlaylist { name }) => Self::RemotePlaylist { name },
-            Ok(Stored::Station { provider, id, name, shuffle }) => {
-                Self::Station { provider, id, name, shuffle }
-            }
+            Ok(Stored::Station { provider, id, name, shuffle, seed }) => Self::Station {
+                provider,
+                id,
+                name,
+                shuffle,
+                seed: seed.map(|(provider, id)| TrackRef { provider, id }),
+            },
             Ok(Stored::Collection { name }) => Self::Collection { name },
             Err(_) => Self::Unknown(text),
         }

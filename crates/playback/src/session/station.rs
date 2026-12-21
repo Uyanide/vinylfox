@@ -24,8 +24,10 @@ impl Session {
 
     pub fn play_station(&mut self, provider: String, id: String, name: String) {
         let request = self.player.batch(&provider, id.clone(), None);
-        self.station.start =
-            Some((request, Source::Station { provider, id, name, shuffle: self.shuffle() }));
+        self.station.start = Some((
+            request,
+            Source::Station { provider, id, name, shuffle: self.shuffle(), seed: None },
+        ));
     }
 
     pub fn cancel_station_start(&mut self) {
@@ -66,7 +68,7 @@ impl Session {
     }
 
     fn refill(&mut self) {
-        let Some(Source::Station { provider, id, .. }) = &self.source else { return };
+        let Some(Source::Station { provider, id, seed, .. }) = &self.source else { return };
         let q = self.player.queue();
         let drop = q.play_order().played.saturating_sub(STATION_HISTORY + 1);
         if drop > 0 {
@@ -81,7 +83,7 @@ impl Session {
         {
             return;
         }
-        let seed = q.entries().last().map(|e| e.track.clone());
+        let seed = seed.clone().or_else(|| q.entries().last().map(|e| e.track.clone()));
         self.station.pending = Some(self.player.batch(provider, id.clone(), seed));
         self.player.refilling = true;
     }
@@ -92,7 +94,8 @@ impl Session {
         epoch: u64,
         result: Result<Vec<provider::SearchTrack>, provider::Error>,
     ) -> Vec<Notice> {
-        let start = self.station.start.take_if(|(r, _)| *r == request).map(|(_, source)| source);
+        let mut start =
+            self.station.start.take_if(|(r, _)| *r == request).map(|(_, source)| source);
         let waiting = self.player.waiting();
         if start.is_none() {
             if self.station.pending != Some(request) {
@@ -132,6 +135,7 @@ impl Session {
             };
             Vec::new()
         });
+        let delivered = tracks.last().map(|t| t.track.clone());
         let mut hints = Vec::new();
         let (batch, snapshots) = split(
             (first..)
@@ -144,6 +148,17 @@ impl Session {
                 })
                 .collect(),
         );
+        if let Some(track) = delivered
+            && (!batch.is_empty() || start.is_none())
+            && let Some(Source::Station { seed, .. }) = start.as_mut().or(self.source.as_mut())
+        {
+            // A duplicate-only refill still moves the provider cursor.
+            let tail = batch.last().or_else(|| entries.last());
+            *seed = Some(track).filter(|t| tail.is_none_or(|e| e.track != *t));
+            if batch.is_empty() {
+                self.write(&snapshots, None);
+            }
+        }
         if batch.is_empty() {
             if start.is_none() {
                 if waiting {

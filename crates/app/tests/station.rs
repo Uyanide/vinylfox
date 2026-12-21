@@ -59,8 +59,19 @@ impl Stations for Radio {
             if last != 0 {
                 let gate = self.gate.lock().unwrap().take();
                 if let Some(rx) = gate {
-                    rx.await.unwrap();
+                    let _ = rx.await;
                 }
+            }
+            if id == "overlap" {
+                let ids = if last == 0 { vec![1, 2, 3, 1] } else { vec![3, 2] };
+                return Ok(ids
+                    .into_iter()
+                    .map(|i| SearchTrack {
+                        track: script_track(&i.to_string()),
+                        info: None,
+                        playable: true,
+                    })
+                    .collect());
             }
             let end = match id {
                 "empty" => 0,
@@ -221,4 +232,47 @@ fn station_start_checks_the_epoch_at_delivery() {
         }
         assert_eq!(r.player.player().queue().len(), 0);
     }
+}
+
+#[test]
+fn station_resumes_before_deduplication_and_advances_on_duplicates() {
+    for stacked in [false, true] {
+        let lib = Library::new(&[], &[]);
+        let radio = Arc::new(Radio::default());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *radio.gate.lock().unwrap() = Some(rx);
+        let mut r = rig(&lib, &radio);
+        if stacked {
+            r.player.push_next(script_track("1"), None);
+        }
+        r.player.play_station("script".into(), "overlap".into(), "Mix".into());
+        wait(&mut r, |_| radio.seeds.lock().unwrap().len() == 2);
+        assert_eq!(*radio.seeds.lock().unwrap(), [0, 1]);
+        assert_eq!(r.player.player().queue().entries().len(), if stacked { 2 } else { 3 });
+        r.player.shutdown();
+        drop(tx);
+        let mut r = rig(&lib, &radio);
+        wait(&mut r, |r| !r.notices().is_empty());
+        assert_eq!(*radio.seeds.lock().unwrap(), [0, 1, 1]);
+        r.player.play_station("script".into(), "empty".into(), "Empty".into());
+        wait(&mut r, |r| r.notices().len() == 2);
+        r.player.tick(Instant::now() + Duration::from_secs(60));
+        wait(&mut r, |_| radio.seeds.lock().unwrap().len() == 5);
+        assert_eq!(*radio.seeds.lock().unwrap(), [0, 1, 1, 0, 2]);
+    }
+}
+
+#[test]
+fn stale_refill_retries_from_the_same_delivery() {
+    let lib = Library::new(&[], &[]);
+    let radio = Arc::new(Radio::default());
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    *radio.gate.lock().unwrap() = Some(rx);
+    let mut r = rig(&lib, &radio);
+    r.player.play_station("script".into(), "overlap".into(), "Mix".into());
+    wait(&mut r, |_| radio.seeds.lock().unwrap().len() == 2);
+    radio.epoch.store(1, std::sync::atomic::Ordering::SeqCst);
+    tx.send(()).unwrap();
+    wait(&mut r, |r| !r.notices().is_empty());
+    assert_eq!(*radio.seeds.lock().unwrap(), [0, 1, 1]);
 }

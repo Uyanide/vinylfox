@@ -45,6 +45,8 @@ pub enum Source {
         id: String,
         name: String,
         shuffle: bool,
+        /// Last delivery when it differs from the queue tail.
+        seed: Option<provider::TrackRef>,
     },
     Collection {
         name: String,

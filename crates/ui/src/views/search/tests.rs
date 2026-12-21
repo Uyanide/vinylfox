@@ -1189,6 +1189,7 @@ fn station_card_shows_the_preference_while_the_queue_stays_sequential() {
             id: "mix".into(),
             name: "Mix".into(),
             shuffle: false,
+            seed: None,
         },
     );
     session.set_shuffle(true);
