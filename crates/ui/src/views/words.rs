@@ -19,13 +19,14 @@ fn rows(
     translation: bool,
     align: Alignment,
 ) -> Vec<Line<'_>> {
+    // A line style also paints the margins, which would mask the spectrum there.
     let mut rows = Vec::new();
     for (i, line) in group.lines.iter().enumerate() {
         let end = cursor.map_or(0, |c| group.highlighted(i, c));
         rows.extend(wrap_with(line, usize::from(width), |start, row| {
             let sung = end.saturating_sub(start);
             let line = if sung == 0 {
-                Line::styled(row, theme.text())
+                Line::from(Span::styled(row, theme.text()))
             } else if sung < row.len()
                 && let Some((split, _)) = row.grapheme_indices(true).find(|(i, _)| *i >= sung)
             {
@@ -35,7 +36,7 @@ fn rows(
                     Span::styled(&row[split..], theme.text()),
                 ])
             } else {
-                Line::styled(row, theme.current())
+                Line::from(Span::styled(row, theme.current()))
             };
             line.alignment(align)
         }));
@@ -45,7 +46,7 @@ fn rows(
             rows.extend(
                 wrap(line, usize::from(width))
                     .into_iter()
-                    .map(|row| Line::styled(row, theme.detail()).alignment(align)),
+                    .map(|row| Line::from(Span::styled(row, theme.detail())).alignment(align)),
             );
         }
     }
@@ -59,7 +60,7 @@ pub fn placeholder(
     theme: Theme,
     align: Alignment,
 ) {
-    let line = Line::styled(message, theme.detail()).alignment(align);
+    let line = Line::from(Span::styled(message, theme.detail())).alignment(align);
     frame.render_widget(line, Rect::new(area.x, area.y + (area.height - 1) / 2, area.width, 1));
 }
 
@@ -165,6 +166,30 @@ mod tests {
                 .unwrap();
             let lines: String = frame.buffer.content.iter().map(|c| c.symbol()).collect();
             assert_eq!(lines, expected);
+        }
+    }
+
+    #[test]
+    fn lyric_margins_stay_clear_as_highlighting_advances() {
+        let t = lyrics::parse("[0:00]a<0:01>b\n[0:02]end", Some("[0:00]译")).unwrap();
+        let mut term = Terminal::new(TestBackend::new(8, 9)).unwrap();
+        for sec in 0..=2 {
+            let cursor = t.cursor(Some(Duration::from_secs(sec)), 0);
+            let frame = term
+                .draw(|f| {
+                    draw(
+                        f,
+                        Some(f.area()),
+                        Some((&t, cursor)),
+                        Theme::new(5),
+                        true,
+                        Alignment::Left,
+                    )
+                })
+                .unwrap();
+            for row in frame.buffer.content.chunks(8) {
+                assert_eq!(row[7], ratatui::buffer::Cell::EMPTY);
+            }
         }
     }
 
