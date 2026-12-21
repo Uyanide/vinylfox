@@ -70,6 +70,10 @@ fn press(key: Option<Key>, what: &str) -> Vec<Phrase> {
 
 pub const SAVE_FAILED: &str = "设置保存失败, 原因见日志";
 
+pub fn provider_unavailable(name: &str) -> String {
+    format!("{name} 初始化失败，本次运行不可用")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,8 +125,4 @@ mod tests {
         assert_eq!(clock(Duration::from_secs(187)), "3:07");
         assert_eq!(clock(Duration::from_secs(3723)), "1:02:03");
     }
-}
-
-pub fn provider_unavailable(name: &str) -> String {
-    format!("{name} 初始化失败，本次运行不可用")
 }

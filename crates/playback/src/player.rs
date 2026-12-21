@@ -96,6 +96,12 @@ struct Loading {
     start_at: Option<Duration>,
 }
 
+enum Completion {
+    Resolved(RequestId, Result<Prepared, provider::Error>),
+    Failed(Token, engine::Error),
+}
+
+#[derive(Clone, Copy)]
 enum Stage {
     Resolving(RequestId),
     /// The engine has it; its `Started` makes it heard.
@@ -578,7 +584,7 @@ impl Player {
         match event {
             PlayerEvent::Resolved { request, result } => {
                 self.in_flight = self.in_flight.saturating_sub(1);
-                self.resolved(request, result, &mut notices);
+                self.completed(Completion::Resolved(request, result), &mut notices);
             }
             PlayerEvent::Batch { .. } => {}
             PlayerEvent::Engine(event) => self.engine_event(event, &mut notices),
@@ -666,24 +672,23 @@ impl Player {
         (request, handle)
     }
 
-    /// A result for anything but the current load or the lined-up track is stale and dropped.
-    fn resolved(
-        &mut self,
-        request: RequestId,
-        result: Result<Prepared, provider::Error>,
-        notices: &mut Vec<Notice>,
-    ) {
-        let (pick, resolution) = match &self.current {
-            Current::Loading(l) if matches!(l.stage,Stage::Resolving(id) if id==request) => {
-                (&l.pick, &l.resolution)
+    /// Match the request or engine token before taking a refresh error from its resolution.
+    fn completed(&mut self, completion: Completion, notices: &mut Vec<Notice>) {
+        let (pick, resolution, stage) = match &self.current {
+            Current::Loading(load) => (&load.pick, &load.resolution, load.stage),
+            Current::Running(running) => {
+                let Some(lined) = running.lined.as_ref() else { return };
+                let stage = lined.token.map_or(Stage::Resolving(lined.request), Stage::Opening);
+                (&lined.pick, &lined.resolution, stage)
             }
-            Current::Running(r) => {
-                let Some(l) =
-                    r.lined.as_ref().filter(|l| l.request == request && l.token.is_none())
-                else {
-                    return;
-                };
-                (&l.pick, &l.resolution)
+            _ => return,
+        };
+        let result = match (stage, completion) {
+            (Stage::Resolving(id), Completion::Resolved(request, result)) if id == request => {
+                result
+            }
+            (Stage::Opening(id), Completion::Failed(token, error)) if id == token => {
+                Err(resolution.failure(error))
             }
             _ => return,
         };
@@ -699,6 +704,7 @@ impl Player {
                 Current::Running(r) => {
                     let l = r.lined.as_mut().unwrap();
                     l.request = request;
+                    l.token = None;
                     l.resolution = resolution;
                 }
                 _ => unreachable!(),
@@ -715,7 +721,7 @@ impl Player {
                     }
                     loading.stage = Stage::Opening(token);
                 }
-                Err(error) => self.load_failed(error, notices),
+                Err(error) => self.load_failed(error, epoch, notices),
             },
             Current::Running(running) => {
                 let lined = running.lined.as_mut().unwrap();
@@ -723,7 +729,7 @@ impl Player {
                     Ok(source) => lined.token = Some(engine.set_next(source)),
                     Err(error) => {
                         let lined = running.lined.take().expect("checked");
-                        self.next_failed(lined.pick, error, notices);
+                        self.next_failed(lined.pick, error, epoch, notices);
                     }
                 }
             }
@@ -742,24 +748,7 @@ impl Player {
                     notices.append(&mut running.held);
                 }
             }
-            Event::Failed { token, error } => {
-                let resolution = match &self.current {
-                    Current::Loading(loading) => Some(&loading.resolution),
-                    Current::Running(running) => running
-                        .heard
-                        .as_ref()
-                        .filter(|h| h.token == token)
-                        .map(|h| &h.resolution)
-                        .or_else(|| running.lined.as_ref().map(|l| &l.resolution)),
-                    _ => None,
-                };
-                let error = if resolution.is_some_and(|r| r.stream.transient()) {
-                    provider::Error::Transient(Box::new(error))
-                } else {
-                    provider::Error::Unplayable(error.to_string())
-                };
-                self.failed(token, error, notices);
-            }
+            Event::Failed { token, error } => self.failed(token, error, notices),
             Event::DeviceFallback { requested } => {
                 notices.push(Notice::DeviceMissing { requested });
             }
@@ -767,29 +756,24 @@ impl Player {
         }
     }
 
-    fn failed(&mut self, token: Token, error: provider::Error, notices: &mut Vec<Notice>) {
-        match &mut self.current {
-            Current::Loading(loading) if matches!(loading.stage, Stage::Opening(t) if t == token) =>
-            {
-                self.load_failed(error, notices);
+    fn failed(&mut self, token: Token, error: engine::Error, notices: &mut Vec<Notice>) {
+        if let Current::Running(running) = &mut self.current
+            && let Some(heard) = running.heard.take_if(|h| h.token == token)
+        {
+            // The engine goes on into the next track, if one is lined up.
+            notices.append(&mut running.held);
+            self.queue.current_failed();
+            let error = heard.resolution.failure(error);
+            let epoch = match &error {
+                provider::Error::Expired(epoch) => *epoch,
+                _ => heard.resolution.epoch,
+            };
+            if self.epoch(&heard.track.provider) == epoch {
+                notices.extend(self.failure_notice(heard.track, error, epoch));
             }
-            Current::Running(running) => {
-                if running.lined.as_ref().is_some_and(|lined| lined.token == Some(token)) {
-                    let lined = running.lined.take().expect("checked");
-                    self.next_failed(lined.pick, error, notices);
-                } else if running.heard.as_ref().is_some_and(|heard| heard.token == token) {
-                    // The engine goes on into the next track, if one is lined up.
-                    running.heard = None;
-                    notices.append(&mut running.held);
-                    self.queue.current_failed();
-                    let track = self.queue.current().map(|pick| pick.track.clone());
-                    if let Some(track) = track {
-                        notices.extend(self.failure_notice(track, error));
-                    }
-                }
-            }
-            Current::Stopped | Current::Parked(_) | Current::Loading(_) => {}
+            return;
         }
+        self.completed(Completion::Failed(token, error), notices);
     }
 
     /// The current load, or a track the engine moved on to by itself, became heard; anything
@@ -869,13 +853,14 @@ impl Player {
         }
     }
 
-    fn failure_notice(&mut self, track: TrackRef, error: provider::Error) -> Option<Notice> {
+    fn failure_notice(
+        &mut self,
+        track: TrackRef,
+        error: provider::Error,
+        epoch: u64,
+    ) -> Option<Notice> {
         if matches!(error, provider::Error::SignInRequired | provider::Error::Expired(_)) {
             let provider = track.provider;
-            let epoch = match error {
-                provider::Error::Expired(e) => e,
-                _ => self.epoch(&provider),
-            };
             if self.epoch(&provider) != epoch
                 || self.login_notices.insert(provider.clone(), epoch) == Some(epoch)
             {
@@ -906,8 +891,15 @@ impl Player {
     /// It never becomes current: the track before it is still heard.
     ///
     /// Its notice waits for the heard track's end, or goes out now when nothing is heard.
-    fn next_failed(&mut self, pick: Pick, error: provider::Error, notices: &mut Vec<Notice>) {
-        let mut told: Vec<_> = self.failure_notice(pick.track.clone(), error).into_iter().collect();
+    fn next_failed(
+        &mut self,
+        pick: Pick,
+        error: provider::Error,
+        epoch: u64,
+        notices: &mut Vec<Notice>,
+    ) {
+        let mut told: Vec<_> =
+            self.failure_notice(pick.track.clone(), error, epoch).into_iter().collect();
         self.queue.pass_over(&pick);
         let more = self.count_failure();
         if !more {
@@ -932,14 +924,14 @@ impl Player {
 
     /// The current load cannot play: a direct choice stays and parks, anything else skips on
     /// in its direction.
-    fn load_failed(&mut self, error: provider::Error, notices: &mut Vec<Notice>) {
+    fn load_failed(&mut self, error: provider::Error, epoch: u64, notices: &mut Vec<Notice>) {
         let Current::Loading(Loading { pick, direction, start_at, .. }) =
             std::mem::replace(&mut self.current, Current::Stopped)
         else {
             return;
         };
         self.queue.current_failed();
-        notices.extend(self.failure_notice(pick.track, error));
+        notices.extend(self.failure_notice(pick.track, error, epoch));
         if direction == Direction::Stay {
             self.stop();
             if let Some(at) = start_at {

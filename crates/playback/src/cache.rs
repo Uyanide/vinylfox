@@ -44,6 +44,7 @@ pub struct Cache {
 #[derive(Default)]
 pub(crate) struct Resolution {
     pub stream: Monitor,
+    refresh_error: Arc<Mutex<Option<Error>>>,
     pub reload: bool,
     pub epoch: u64,
     cancelled: Notify,
@@ -54,6 +55,16 @@ pub(crate) struct Resolution {
 impl Resolution {
     pub fn new(reload: bool, epoch: u64) -> Self {
         Self { reload, epoch, ..Self::default() }
+    }
+
+    pub fn failure(&self, error: engine::Error) -> Error {
+        if self.stream.failed() {
+            if let Some(cause) = self.refresh_error.lock().unwrap().take() {
+                return cause;
+            }
+            return Error::Transient(Box::new(error));
+        }
+        Error::Unplayable(error.to_string())
     }
 
     pub fn cancel(&self) {
@@ -370,17 +381,27 @@ async fn prepare(
     .map_err(|e| Error::Other(Box::new(e)))?;
     resolution.check()?;
     let id = track.id.clone();
+    let cause = resolution.refresh_error.clone();
+    let epoch = resolution.epoch;
     let refresh = Box::new(move || -> provider::BoxFuture<'static, _> {
         let provider = provider.clone();
         let id = id.clone();
+        let cause = cause.clone();
         Box::pin(async move {
-            if let Playback::Engine(Source { input: Input::Http(input), .. }) =
-                provider::for_account(provider.as_ref(), provider.resolve(&id)).await?
-            {
-                Ok(input)
+            let error = if provider.account_epoch() != epoch {
+                cancelled()
             } else {
-                Err(Error::Unplayable("stream unavailable".into()))
-            }
+                match provider::for_account(provider.as_ref(), provider.resolve(&id)).await {
+                    Ok(Playback::Engine(Source { input: Input::Http(input), .. })) => {
+                        return Some(input);
+                    }
+                    Ok(_) => Error::Unplayable("stream unavailable".into()),
+                    Err(error) => error,
+                }
+            };
+            // Returning None lets the download wake the probe or decoder immediately.
+            *cause.lock().unwrap() = Some(error);
+            None
         })
     });
     let gain = |g: Gain| (g.db, g.peak);
@@ -393,7 +414,7 @@ async fn prepare(
         album: source.gain.album.map(gain),
         segment: source.segment.map(|s| (s.start, s.end)),
     };
-    let monitor = resolution.stream.clone();
+
     let download = Download::start(
         cache.client.clone(),
         input.clone(),
@@ -413,19 +434,12 @@ async fn prepare(
             }
             drop(lease);
         },
-        monitor.clone(),
+        resolution.stream.clone(),
     );
-    tokio::task::spawn_blocking(move || {
-        Prepared::stream(source, download).map_err(|e| {
-            if monitor.transient() {
-                Error::Transient(Box::new(e))
-            } else {
-                Error::Unplayable(e.to_string())
-            }
-        })
-    })
-    .await
-    .map_err(|e| Error::Other(Box::new(e)))?
+    tokio::task::spawn_blocking(move || Prepared::stream(source, download))
+        .await
+        .map_err(|e| Error::Other(Box::new(e)))?
+        .map_err(|e| resolution.failure(e))
 }
 
 #[cfg(test)]

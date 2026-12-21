@@ -22,8 +22,13 @@ const MAX_FAILURES: usize = 5;
 const STARVED_AFTER: Duration = Duration::from_millis(250);
 const COMMAND_POLL: Duration = Duration::from_millis(10);
 
-pub type Refresh =
-    Box<dyn Fn() -> BoxFuture<'static, Result<HttpInput, provider::Error>> + Send + Sync>;
+pub type Refresh = Box<dyn Fn() -> BoxFuture<'static, Option<HttpInput>> + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    Interrupted,
+    RetriesExhausted,
+}
 
 #[derive(Default)]
 struct State {
@@ -31,8 +36,7 @@ struct State {
     ranges: Vec<Range<u64>>,
     demand: Option<u64>,
     waiting: Option<Instant>,
-    failed: bool,
-    unplayable: bool,
+    failure: Option<Failure>,
     commands: Option<Arc<AtomicU64>>,
 }
 impl State {
@@ -83,12 +87,10 @@ impl Monitor {
     }
 
     pub fn failed(&self) -> bool {
-        self.0.state.lock().unwrap().failed
+        self.failure().is_some()
     }
-
-    pub fn transient(&self) -> bool {
-        let state = self.0.state.lock().unwrap();
-        state.failed && !state.unplayable
+    pub fn failure(&self) -> Option<Failure> {
+        self.0.state.lock().unwrap().failure
     }
 
     pub(crate) fn attach(&self, commands: Arc<AtomicU64>) {
@@ -96,7 +98,7 @@ impl Monitor {
     }
 
     pub fn cancel(&self) {
-        self.0.state.lock().unwrap().failed = true;
+        self.0.state.lock().unwrap().failure.get_or_insert(Failure::Interrupted);
         self.0.cv.notify_all();
     }
 }
@@ -159,7 +161,7 @@ impl Read for Download {
         let shared = &self.monitor.0;
         let mut st = shared.state.lock().unwrap();
         let count = loop {
-            if st.failed {
+            if st.failure.is_some() {
                 break Err(io::Error::other("download failed"));
             }
             if st.len.is_some_and(|len| self.pos >= len) {
@@ -240,13 +242,14 @@ async fn run(
     let mut len = input.size;
     'request: loop {
         if failures >= MAX_FAILURES {
+            shared.state.lock().unwrap().failure.get_or_insert(Failure::RetriesExhausted);
             return None;
         }
         if failures > 0 && !refreshed {
             tokio::time::sleep(BACKOFF).await;
         }
         refreshed = false;
-        if shared.state.lock().unwrap().failed {
+        if shared.state.lock().unwrap().failure.is_some() {
             return None;
         }
         failures += 1;
@@ -258,14 +261,7 @@ async fn run(
         let Ok(Ok(mut resp)) = tokio::time::timeout(STALL, req.send()).await else { continue };
         let (size, limit) = match resp.status() {
             StatusCode::FORBIDDEN | StatusCode::GONE => {
-                let fresh = match refresh().await {
-                    Ok(input) => input,
-                    Err(provider::Error::Unplayable(_)) => {
-                        shared.state.lock().unwrap().unplayable = true;
-                        return None;
-                    }
-                    Err(_) => return None,
-                };
+                let fresh = refresh().await?;
                 if fresh.quality_key != input.quality_key
                     || fresh.format != input.format
                     || fresh.size.zip(len).is_some_and(|(a, b)| a != b)
@@ -533,21 +529,16 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn bounds_retries_and_preserves_refresh_refusals() {
-        for (status, attempts, transient) in
-            [(503, MAX_FAILURES, true), (403, 1, false), (410, 1, true), (200, 1, true)]
-        {
+    async fn bounds_retries_and_reports_interruption() {
+        for (status, attempts, failure) in [
+            (503, MAX_FAILURES, Failure::RetriesExhausted),
+            (403, 1, Failure::Interrupted),
+            (410, 1, Failure::Interrupted),
+            (200, 1, Failure::Interrupted),
+        ] {
             let (listener, client, input, temp) = setup();
             let monitor = Monitor::default();
-            let refresh: Refresh = Box::new(move || {
-                Box::pin(async move {
-                    Err(if transient {
-                        provider::Error::Transient("offline".into())
-                    } else {
-                        provider::Error::Unplayable("gone".into())
-                    })
-                })
-            });
+            let refresh: Refresh = Box::new(|| Box::pin(async { None }));
             let mut reader = Download::start(
                 client,
                 input,
@@ -563,7 +554,7 @@ mod tests {
             }
             drop(listener);
             assert!(reader.read(&mut [0]).is_err());
-            assert_eq!(monitor.transient(), transient, "{status}");
+            assert_eq!(monitor.failure(), Some(failure), "{status}");
         }
     }
 }

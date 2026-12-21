@@ -37,6 +37,14 @@ impl Provider for Remote {
                 }));
             }
             let call = self.calls.fetch_add(1, Ordering::Relaxed);
+            if call > 0 {
+                match id {
+                    "login" => return Err(provider::Error::SignInRequired),
+                    "rights" => return Err(provider::Error::Unplayable("refused".into())),
+                    "outage" => return Err(provider::Error::Transient("offline".into())),
+                    _ => {}
+                }
+            }
             if id == "pending" {
                 std::future::pending::<()>().await;
             }
@@ -415,4 +423,66 @@ fn queued_expiry_prompts_only_while_current() {
             assert!(!rig.player.resolving());
         }
     }
+}
+
+#[test]
+fn refresh_failures_reach_the_matching_probe_or_decoder() {
+    let data = std::fs::read(engine_fixture("sine.flac")).unwrap();
+    for status in [403, 410] {
+        for late in [false, true] {
+            for id in ["login", "rights", "outage"] {
+                let dir = tempfile::tempdir().unwrap();
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let remote = Arc::new(Remote {
+                    url: format!("http://{}", listener.local_addr().unwrap()),
+                    calls: AtomicUsize::new(0),
+                });
+                let mut rig = Rig::with(remote.clone()).map(|p| p.with_cache(Some(disk(&dir, 0))));
+                rig.player.play_source(scripted(&[id]), Some(queue::EntryId(1)));
+                let mut socket = accept(&listener, 0, 0);
+                if late {
+                    let sent = data.len() * 3 / 4;
+                    write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", data.len())
+                        .unwrap();
+                    socket.write_all(&data[..sent]).unwrap();
+                    rig.render(CHUNK);
+                    assert_eq!(rig.started(), 1);
+                    drop(socket);
+                    socket = accept(&listener, 0, sent);
+                }
+                write!(socket, "HTTP/1.1 {status} Expired\r\nContent-Length: 0\r\n\r\n").unwrap();
+                rig.render(SINE + CHUNK);
+                assert_eq!(remote.calls.load(Ordering::Relaxed), 2);
+                let notices = rig.notices();
+                assert!(
+                    matches!(
+                        (id, notices.as_slice()),
+                        ("login", [Notice::SignInRequired { epoch: 0, .. }])
+                            | ("rights", [Notice::Unplayable { .. }])
+                            | ("outage", [Notice::Unreachable])
+                    ),
+                    "{status} late={late} {id}: {notices:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn replacing_a_pending_track_discards_its_refresh_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let remote = Arc::new(Remote {
+        url: format!("http://{}", listener.local_addr().unwrap()),
+        calls: AtomicUsize::new(0),
+    });
+    let mut rig = Rig::with(remote).map(|p| p.with_cache(Some(disk(&dir, 0))));
+    rig.player.play_source(scripted(&["login"]), None);
+    write!(accept(&listener, 0, 0), "HTTP/1.1 403 Expired\r\nContent-Length: 0\r\n\r\n").unwrap();
+    let failure = rig.events.recv_timeout(Duration::from_secs(3)).unwrap();
+    rig.player.play_source(scripted(&["local"]), None);
+    assert!(rig.player.handle(failure).is_empty());
+    rig.render(CHUNK);
+    assert_eq!(rig.player.heard_track(), Some(&script_track("local")));
+    assert!(rig.notices().is_empty());
 }
