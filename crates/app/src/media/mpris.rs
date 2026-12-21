@@ -44,7 +44,9 @@ fn micros(at: Duration) -> i64 {
 type Metadata = HashMap<&'static str, Variant<'static>>;
 
 fn metadata(snapshot: &Snapshot) -> Metadata {
-    let Some(Track { item, info, cover }) = &snapshot.state.track else { return Metadata::new() };
+    let Some(Track { item, info, cover, .. }) = &snapshot.state.track else {
+        return Metadata::new();
+    };
     let mut fields = HashMap::from([("mpris:trackid", Variant::from(track_path(*item)))]);
     if let Some(duration) = info.duration {
         fields.insert("mpris:length", micros(duration).into());

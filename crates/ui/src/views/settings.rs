@@ -25,7 +25,7 @@ use provider::settings::{Schema, Section};
 
 /// Settings by category, in `s::CATEGORIES` order.
 const GROUPS: &[&[Setting]] = &[
-    &[Device, Mode, Preamp, Untagged, MediaControls, CacheSize],
+    &[Device, Mode, Preamp, Untagged, MediaControls, DiscordStatus, CacheSize],
     &[Roots, Separators],
     &[Accent, Spectrum, FrameRate, Translation, Cover, CoverAccent],
     &[Level],

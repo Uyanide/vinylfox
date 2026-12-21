@@ -205,13 +205,20 @@ fn separators<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>,
 #[serde(default)]
 pub struct PlaybackConfig {
     pub media_controls: bool,
+    /// Off by default: it makes what plays public.
+    pub discord_status: bool,
     pub output_device: Option<String>,
     pub replaygain: ReplayGainConfig,
 }
 
 impl Default for PlaybackConfig {
     fn default() -> Self {
-        Self { media_controls: true, output_device: None, replaygain: ReplayGainConfig::default() }
+        Self {
+            media_controls: true,
+            discord_status: false,
+            output_device: None,
+            replaygain: ReplayGainConfig::default(),
+        }
     }
 }
 

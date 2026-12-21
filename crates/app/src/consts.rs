@@ -15,6 +15,9 @@ pub const CREDENTIALS_DIR_NAME: &str = "credentials";
 pub const CACHE_DIR_NAME: &str = "cache";
 pub const LOG_DIR_NAME: &str = "log";
 
+/// The application registered with Discord; public, as every client sees it.
+pub const DISCORD_APP_ID: &str = "1584707326672117790";
+
 /// Report overruns through store close. Pending writes drain even past this budget.
 pub const QUIT_BUDGET: Duration = Duration::from_millis(300);
 /// Input thread poll timeout; bounds how long shutdown waits for that thread.

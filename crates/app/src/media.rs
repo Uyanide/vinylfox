@@ -1,4 +1,5 @@
-//! System media controls: what the OS is told about playback, and what it asks for.
+//! What is told about playback outside the app: the OS's media controls, which also ask for
+//! changes, and Discord.
 //!
 //! A platform backend only translates [`Snapshot`]s out and [`Request`]s in.
 // Until every platform has a backend, the parts only a backend reads are unused elsewhere.
@@ -7,6 +8,7 @@
     expect(dead_code, reason = "no media control backend on this platform yet")
 )]
 
+mod discord;
 #[cfg(target_os = "linux")]
 mod mpris;
 #[cfg(target_os = "macos")]
@@ -15,9 +17,10 @@ mod now_playing;
 mod smtc;
 
 use crate::{action::Playback, cover::Location, event::AppEvent};
+use discord::Discord;
 use engine::Token;
 use playback::{player::Phase, session::Session};
-use provider::TrackInfo;
+use provider::{Providers, TrackInfo, TrackRef};
 use queue::{ItemId, Repeat};
 use std::{
     sync::{Arc, mpsc::Sender},
@@ -96,11 +99,12 @@ pub enum Status {
 #[derive(Clone, PartialEq)]
 pub struct Track {
     pub item: ItemId,
+    pub source: TrackRef,
     pub info: TrackInfo,
     pub cover: Option<Location>,
 }
 
-/// What the OS shows apart from the position.
+/// What is shown apart from the position.
 #[derive(Default, PartialEq)]
 pub struct State {
     pub status: Status,
@@ -115,7 +119,7 @@ pub struct State {
     pub can_pause: bool,
 }
 
-/// The position as last read; OSes extrapolate it while it runs.
+/// The position as last read; what shows it extrapolates while it runs.
 pub struct Clock {
     position: Duration,
     read: Instant,
@@ -169,11 +173,11 @@ impl Snapshot {
         if position.is_none() && phase != Phase::Idle {
             return None;
         }
-        let track = match queue.current_id() {
-            Some(item) => {
+        let track = match queue.current_id().zip(queue.current()) {
+            Some((item, pick)) => {
                 let mut info = details?.info.clone().unwrap_or_default();
                 info.duration = length(session, details);
-                Some(Track { item, info, cover: cover.cloned() })
+                Some(Track { item, source: pick.track.clone(), info, cover: cover.cloned() })
             }
             None => None,
         };
@@ -234,48 +238,77 @@ type Backend = smtc::Smtc;
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 type Backend = std::convert::Infallible;
 
-/// Keeps the platform backend told; snapshots go out only when something besides the running
-/// position changed, as every OS extrapolates that itself.
+/// Starts the platform's backend; `None` where this platform has none or it cannot start.
+fn controls(
+    instance: u32,
+    current: &Arc<Snapshot>,
+    runtime: &Handle,
+    tx: Sender<AppEvent>,
+) -> Option<Backend> {
+    #[cfg(target_os = "linux")]
+    {
+        let (send, receive) = watch::channel(Arc::clone(current));
+        runtime.spawn(async move {
+            if let Err(err) = mpris::serve(instance, tx, receive).await {
+                tracing::warn!(%err, "MPRIS unavailable");
+            }
+        });
+        Some(send)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (instance, runtime);
+        // Shows `current` from the start, as the Linux channel does; the first read can
+        // equal it and send nothing.
+        now_playing::NowPlaying::start(tx).map(|mut backend| {
+            backend.publish(current);
+            backend
+        })
+    }
+    #[cfg(windows)]
+    {
+        let _ = (instance, runtime);
+        smtc::Smtc::start(tx).inspect(|backend| backend.publish(current))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = (instance, current, runtime, tx);
+        None
+    }
+}
+
+/// Keeps the OS's media controls and Discord told; snapshots go out only when something
+/// besides the running position changed, as both extrapolate that themselves.
 pub struct Publisher {
     current: Arc<Snapshot>,
-    backend: Backend,
+    controls: Option<Backend>,
+    discord: Discord,
+    /// Whether the user has the Discord presence on.
+    presence: bool,
 }
 
 impl Publisher {
-    /// Starts the platform's backend; `None` where this platform has none or it cannot start.
-    pub fn start(instance: u32, runtime: &Handle, tx: Sender<AppEvent>) -> Option<Self> {
+    /// `instance` names the media controls, `None` for none.
+    pub fn start(
+        instance: Option<u32>,
+        providers: Providers,
+        runtime: &Handle,
+        tx: Sender<AppEvent>,
+    ) -> Self {
         let current = Arc::new(Snapshot::empty());
-        #[cfg(target_os = "linux")]
-        let backend = {
-            let (send, receive) = watch::channel(Arc::clone(&current));
-            runtime.spawn(async move {
-                if let Err(err) = mpris::serve(instance, tx, receive).await {
-                    tracing::warn!(%err, "MPRIS unavailable");
-                }
-            });
-            Some(send)
-        };
-        #[cfg(target_os = "macos")]
-        let backend = {
-            let _ = (instance, runtime);
-            // Shows `current` from the start, as the Linux channel does; the first read can
-            // equal it and send nothing.
-            now_playing::NowPlaying::start(tx).map(|mut backend| {
-                backend.publish(&current);
-                backend
-            })
-        };
-        #[cfg(windows)]
-        let backend = {
-            let _ = (instance, runtime);
-            smtc::Smtc::start(tx).inspect(|backend| backend.publish(&current))
-        };
-        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-        let backend: Option<Backend> = {
-            let _ = (instance, runtime, tx);
-            None
-        };
-        Some(Self { current, backend: backend? })
+        let controls = instance.and_then(|instance| controls(instance, &current, runtime, tx));
+        Self { current, controls, discord: Discord::start(providers, runtime), presence: false }
+    }
+
+    /// Whether something shows the cover from its exported file.
+    pub fn reads_cover_file(&self) -> bool {
+        self.controls.is_some()
+    }
+
+    pub fn set_presence(&mut self, on: bool) {
+        if on != std::mem::replace(&mut self.presence, on) {
+            self.discord.publish(on.then(|| Arc::clone(&self.current)));
+        }
     }
 
     pub fn update(
@@ -285,10 +318,6 @@ impl Publisher {
         position: Option<Duration>,
         cover: Option<&Location>,
     ) {
-        #[cfg(target_os = "linux")]
-        if self.backend.is_closed() {
-            return;
-        }
         let Some(mut new) = Snapshot::read(session, details, position, cover) else { return };
         let old = &self.current;
         let jumped = new.jumped(old);
@@ -298,23 +327,38 @@ impl Publisher {
         }
         new.jumps = old.jumps + u64::from(jumped);
         self.current = Arc::new(new);
+        if self.presence {
+            self.discord.publish(Some(Arc::clone(&self.current)));
+        }
         #[cfg(target_os = "linux")]
-        self.backend.send_replace(Arc::clone(&self.current));
+        if let Some(controls) = &self.controls {
+            controls.send_replace(Arc::clone(&self.current));
+        }
         #[cfg(any(target_os = "macos", windows))]
-        self.backend.publish(&self.current);
+        if let Some(controls) = &mut self.controls {
+            controls.publish(&self.current);
+        }
     }
 
-    /// Takes the app off the OS's media controls, waiting for a backend thread until `deadline`.
+    /// Starts taking the app off Discord, which `finish` waits for.
+    pub fn stop(&mut self) {
+        self.discord.stop();
+    }
+
+    /// Takes the app off the OS's media controls and Discord, waiting until `deadline`.
     pub fn finish(self, deadline: Instant) {
         #[cfg(windows)]
-        self.backend.finish(deadline);
-        #[cfg(not(windows))]
-        let _ = deadline;
+        if let Some(controls) = self.controls {
+            controls.finish(deadline);
+        }
+        self.discord.finish(deadline);
     }
 
     /// Lets the OS deliver what it has queued for the app; called once per main loop turn.
     pub fn pump(&self) {
         #[cfg(target_os = "macos")]
-        self.backend.pump();
+        if let Some(controls) = &self.controls {
+            controls.pump();
+        }
     }
 }

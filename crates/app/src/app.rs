@@ -193,16 +193,14 @@ pub fn run(
         let lyrics = (lyric_chain(store.handle(), &providers)?, runtime.handle().clone());
         reader = Some(worker);
         let handle = store.handle();
-        media = config
-            .playback
-            .media_controls
-            .then(|| {
-                crate::media::Publisher::start(std::process::id(), runtime.handle(), tx.clone())
-            })
-            .flatten();
-        let media = media.as_mut();
+        let media = media.insert(crate::media::Publisher::start(
+            config.playback.media_controls.then(std::process::id),
+            providers.clone(),
+            runtime.handle(),
+            tx.clone(),
+        ));
         let (cover, worker) = Cover::spawn(
-            media.as_ref().and(db.parent()),
+            db.parent().filter(|_| media.reads_cover_file()),
             cache,
             capabilities,
             providers,
@@ -222,12 +220,15 @@ pub fn run(
             (&tx, &rx),
             active,
             (&library, &handle, &mut commands),
-            (&lookup, Some(lyrics), cover, media),
+            (&lookup, Some(lyrics), cover, Some(media)),
         )
     })();
     let quitting = Instant::now();
     stop.store(true, Ordering::SeqCst);
     library.stop();
+    if let Some(media) = &mut media {
+        media.stop();
+    }
     if let Some(tui) = terminal {
         terminal::release(tui);
     }
@@ -373,6 +374,7 @@ fn event_loop(
         model.refresh(session, lookup, &mut cover, tx, now);
         model.position = session.player().position();
         if let Some(media) = media.as_deref_mut() {
+            media.set_presence(config.playback.discord_status);
             media.update(session, model.details(session), model.position, cover.location());
         }
         dirty |= model.lyrics.tick(model.position, commands);

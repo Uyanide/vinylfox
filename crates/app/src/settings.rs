@@ -48,8 +48,8 @@ pub fn save(
             }
         }
         Roots | Separators | Accent | Cover | CoverAccent | Spectrum | FrameRate | Translation
-        | LyricsEnabled | Sources | Online | Provider(..) | CacheSize | MediaControls | Device
-        | Level | Graphics | Background | Colors => {}
+        | LyricsEnabled | Sources | Online | Provider(..) | CacheSize | MediaControls
+        | DiscordStatus | Device | Level | Graphics | Background | Colors => {}
     }
     ui.setting_saved(setting, changed, now);
 }

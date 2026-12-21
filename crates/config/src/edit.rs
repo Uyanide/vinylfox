@@ -51,6 +51,7 @@ macro_rules! settings {
 settings! {
     Device: playback.output_device,
     MediaControls: playback.media_controls,
+    DiscordStatus: playback.discord_status,
     CacheSize: cache.max_mib,
     Mode: playback.replaygain.mode,
     Preamp: playback.replaygain.preamp_db,
@@ -137,6 +138,7 @@ impl Setting {
         match self {
             Self::Device => Value::Device(config.playback.device().map(str::to_owned)),
             Self::MediaControls => Value::Toggle(config.playback.media_controls),
+            Self::DiscordStatus => Value::Toggle(config.playback.discord_status),
             Self::Provider(section, f) => match config.providers.get(section, f) {
                 Stored::Choice(v) => Value::Choice(v),
                 Stored::Toggle(v) => Value::Toggle(v),

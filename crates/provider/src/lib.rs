@@ -119,6 +119,12 @@ pub trait Artwork: Send + Sync {
         false
     }
 
+    /// Whether `get` answers with an address anyone can load, so that it may be handed to
+    /// other services.
+    fn public(&self, _track_id: &str) -> bool {
+        false
+    }
+
     /// `None` when the track has no artwork; `Err` when it may have some that cannot be read.
     fn get<'a>(
         &'a self,

@@ -23,6 +23,10 @@ pub fn info(key: Setting) -> (&'static str, &'static str) {
     use Setting::*;
     match key {
         MediaControls => ("系统媒体控制", "允许通过系统媒体面板和媒体键控制播放。"),
+        DiscordStatus => (
+            "Discord 状态",
+            "在 Discord 个人资料上公开正在播放的曲目，需要运行 Discord 桌面客户端。",
+        ),
         Setting::Provider(_, field) => (field.label, field.explanation),
         CacheSize => ("缓存上限", "在线音频和封面共用的磁盘空间。设为 0 仅保留播放中的临时文件。"),
         Device => ("输出设备", "选择播放设备。指定设备不可用时，使用系统默认设备。"),

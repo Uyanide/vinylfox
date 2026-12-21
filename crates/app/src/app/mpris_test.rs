@@ -153,11 +153,11 @@ fn mpris_round_trip() -> Result<()> {
         canvas: ui::Canvas::default(),
     };
     let (cover, worker) =
-        Cover::spawn(Some(dir.path()), None, caps, providers, handle.clone(), tx.clone())?;
+        Cover::spawn(Some(dir.path()), None, caps, providers.clone(), handle.clone(), tx.clone())?;
     let pid = std::process::id();
-    let mut media =
-        crate::media::Publisher::start(pid, handle, tx.clone()).context("no backend")?;
-    let _second = crate::media::Publisher::start(pid + 1, handle, tx.clone());
+    let start =
+        |pid| crate::media::Publisher::start(Some(pid), providers.clone(), handle, tx.clone());
+    let (mut media, _second) = (start(pid), start(pid + 1));
     let done = tx.clone();
     let test = runtime.spawn(async move {
         let result = timeout(WAIT, tokio::spawn(client(pid))).await;
