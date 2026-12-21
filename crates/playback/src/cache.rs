@@ -224,7 +224,7 @@ impl Cache {
         Some(bytes)
     }
 
-    pub async fn fetch_artwork(&self, track: &TrackRef, url: &str) -> Option<Vec<u8>> {
+    pub async fn fetch_artwork(&self, url: &str) -> Option<Vec<u8>> {
         let report =
             |e: reqwest::Error| tracing::warn!(error = %e.without_url(), "artwork request failed");
         let mut response = self.client.get(url).send().await.map_err(report).ok()?;
@@ -244,7 +244,11 @@ impl Cache {
             tracing::warn!("empty artwork response");
             return None;
         }
-        if bytes.len() as u64 > self.cap {
+        Some(bytes)
+    }
+
+    pub async fn cache_artwork(&self, track: &TrackRef, bytes: Vec<u8>) -> Option<Vec<u8>> {
+        if bytes.len() as u64 > self.cap || bytes.len() > MAX_ARTWORK || bytes.is_empty() {
             return Some(bytes);
         }
         let path = self.dir.join(format!("{}.cover", key(track)));
@@ -325,27 +329,31 @@ async fn prepare(
     track: TrackRef,
     resolution: &Resolution,
 ) -> Result<Prepared, Error> {
+    let reuse = provider.audio_reuse(&track.id);
     let mut lease = if let Some(cache) = &cache
-        && track.provider != store::LOCAL_PROVIDER
+        && reuse != provider::AudioReuse::None
     {
         let slot = resolution.slot.get_or_init(|| cache.slot(&track));
         Some(slot.clone().lock_owned().await)
     } else {
         None
     };
-    let qualities = provider.cached_qualities(&track.id);
+    let qualities = match reuse {
+        provider::AudioReuse::Disk(keys) => Some(keys),
+        _ => None,
+    };
     if !resolution.reload
         && let Some(temp) = lease.as_deref().and_then(Option::as_ref).cloned()
-        && (qualities.is_empty() || qualities.contains(&temp.meta.quality))
+        && qualities.as_ref().is_none_or(|keys| keys.contains(&temp.meta.quality))
         && let Ok(Some(prepared)) =
             tokio::task::spawn_blocking(move || temp.meta.prepare(temp.file.path())).await
     {
         return Ok(prepared);
     }
-    let cacheable = !qualities.is_empty();
+    let cacheable = qualities.is_some();
     if !resolution.reload
         && let Some(cache) = cache.clone()
-        && cacheable
+        && let Some(qualities) = qualities
     {
         let id = track.clone();
         if let Ok(Some((source, path))) =

@@ -24,8 +24,15 @@ impl Provider for Remote {
     fn name(&self) -> &'static str {
         "测试"
     }
-    fn cached_qualities(&self, _: &str) -> Vec<String> {
-        vec!["high".into(), "low".into()]
+    fn audio_reuse(&self, id: &str) -> provider::AudioReuse {
+        match id {
+            "local" => provider::AudioReuse::None,
+            "temporary" => provider::AudioReuse::Temporary,
+            _ => provider::AudioReuse::Disk(vec!["high".into(), "low".into()]),
+        }
+    }
+    fn can_reload(&self, id: &str) -> bool {
+        id != "local"
     }
     fn resolve<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Playback, provider::Error>> {
         Box::pin(async move {
@@ -258,7 +265,8 @@ fn artwork_is_reused_and_shares_the_disk_budget() {
         .unwrap();
     let track = script_track("../track");
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    runtime.block_on(cache.fetch_artwork(&track, &url)).unwrap();
+    let bytes = runtime.block_on(cache.fetch_artwork(&url)).unwrap();
+    runtime.block_on(cache.cache_artwork(&track, bytes)).unwrap();
     server.join().unwrap();
     assert!(!old.exists());
     assert_eq!(cache.artwork(&track).unwrap(), b"cover");
@@ -267,8 +275,20 @@ fn artwork_is_reused_and_shares_the_disk_budget() {
 }
 
 #[test]
+fn file_provider_plays_without_transport_or_reload() {
+    let remote = Arc::new(Remote { url: String::new(), calls: AtomicUsize::new(0) });
+    let mut rig = Rig::with(remote);
+    rig.player.play_source(scripted(&["local"]), None);
+    rig.render(CHUNK);
+    assert!(!rig.player.can_reload_audio());
+    rig.player.reload_audio();
+    rig.render(SINE - CHUNK);
+    assert_matches(&rig.audio, &reference(), "file playback");
+}
+
+#[test]
 fn adjacent_plays_share_an_unfinished_download() {
-    for cap in [0, 1024 * 1024] {
+    for (cap, id) in [(0, "song"), (1024 * 1024, "song"), (1024 * 1024, "temporary")] {
         let dir = tempfile::tempdir().unwrap();
         let cache = disk(&dir, cap);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -277,7 +297,7 @@ fn adjacent_plays_share_an_unfinished_download() {
             calls: AtomicUsize::new(0),
         });
         let mut rig = Rig::with(remote.clone()).map(|p| p.with_cache(Some(cache)));
-        rig.player.play_source(scripted(&["song", "song"]), None);
+        rig.player.play_source(scripted(&[id, id]), None);
         let mut socket = accept(&listener, 0, 0);
         drop(listener);
         let data = std::fs::read(engine_fixture("sine.flac")).unwrap();
@@ -298,60 +318,68 @@ fn adjacent_plays_share_an_unfinished_download() {
 
 #[test]
 fn highest_acceptable_copy_restores_segment_and_gain_only_touching_on_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let cache = disk(&dir, 1024 * 1024);
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let remote = Arc::new(Remote {
-        url: format!("http://{}", listener.local_addr().unwrap()),
-        calls: AtomicUsize::new(0),
-    });
-    let server = std::thread::spawn(move || {
-        let data = std::fs::read(engine_fixture("sine.flac")).unwrap();
-        for call in 0..2 {
-            let mut socket = accept(&listener, call, 0);
-            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", data.len()).unwrap();
-            socket.write_all(&data).unwrap();
+    for cap in [0, 1024 * 1024] {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = disk(&dir, cap);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let remote = Arc::new(Remote {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            calls: AtomicUsize::new(0),
+        });
+        let server = std::thread::spawn(move || {
+            let data = std::fs::read(engine_fixture("sine.flac")).unwrap();
+            for call in 0..2 {
+                let mut socket = accept(&listener, call, 0);
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", data.len())
+                    .unwrap();
+                socket.write_all(&data).unwrap();
+            }
+        });
+        let mut rig = Rig::with(remote.clone()).map(|p| p.with_cache(Some(cache)));
+        let id = "cut/长".repeat(120);
+        rig.player.play_source(scripted(&[&id]), None);
+        rig.render(CHUNK);
+        if cap > 0 {
+            published(&dir, 1);
         }
-    });
-    let mut rig = Rig::with(remote.clone()).map(|p| p.with_cache(Some(cache)));
-    let id = "cut/长".repeat(120);
-    rig.player.play_source(scripted(&[&id]), None);
-    rig.render(CHUNK);
-    published(&dir, 1);
-    rig.player.reload_audio();
-    rig.render(SINE);
-    assert_eq!(remote.calls.load(Ordering::Relaxed), 2);
-    server.join().unwrap();
-    published(&dir, 2);
-    let files: Vec<_> = dir
-        .path()
-        .read_dir()
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "audio"))
-        .collect();
-    assert_eq!(files.len(), 2);
-    let old = std::time::UNIX_EPOCH + Duration::from_secs(10);
-    for path in &files {
-        std::fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+        rig.player.reload_audio();
+        rig.render(SINE);
+        assert_eq!(remote.calls.load(Ordering::Relaxed), 2);
+        server.join().unwrap();
+        if cap == 0 {
+            continue;
+        }
+        published(&dir, 2);
+        let files: Vec<_> = dir
+            .path()
+            .read_dir()
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "audio"))
+            .collect();
+        assert_eq!(files.len(), 2);
+        let old = std::time::UNIX_EPOCH + Duration::from_secs(10);
+        for path in &files {
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(old).unwrap();
+        }
+        let touched =
+            || files.iter().filter(|p| p.metadata().unwrap().modified().unwrap() > old).count();
+        rig.player.play_source(scripted(&["local", &id]), None);
+        rig.render(CHUNK);
+        rig.player.stop();
+        assert_eq!(touched(), 0);
+        rig.audio.clear();
+        rig.player.play_source(scripted(&[&id]), None);
+        rig.render(SINE);
+        let cut = RATE as usize / 5 * 2;
+        let expected: Vec<_> = reference()[..cut].iter().map(|sample| sample * 0.5).collect();
+        assert_matches(&rig.audio, &expected, "cached segment with peak limit");
+        assert!(rig.audio[cut..].iter().all(|&sample| sample == 0.0));
+        assert_eq!(remote.calls.load(Ordering::Relaxed), 2);
+        wait_until(|| touched() > 0);
+        assert_eq!(touched(), 1);
     }
-    let touched =
-        || files.iter().filter(|p| p.metadata().unwrap().modified().unwrap() > old).count();
-    rig.player.play_source(scripted(&["local", &id]), None);
-    rig.render(CHUNK);
-    rig.player.stop();
-    assert_eq!(touched(), 0);
-    rig.audio.clear();
-    rig.player.play_source(scripted(&[&id]), None);
-    rig.render(SINE);
-    let cut = RATE as usize / 5 * 2;
-    let expected: Vec<_> = reference()[..cut].iter().map(|sample| sample * 0.5).collect();
-    assert_matches(&rig.audio, &expected, "cached segment with peak limit");
-    assert!(rig.audio[cut..].iter().all(|&sample| sample == 0.0));
-    assert_eq!(remote.calls.load(Ordering::Relaxed), 2);
-    wait_until(|| touched() > 0);
-    assert_eq!(touched(), 1);
 }
 
 #[test]

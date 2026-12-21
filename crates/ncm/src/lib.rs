@@ -81,8 +81,11 @@ impl Provider for Ncm {
     fn auth(&self) -> Option<&dyn provider::Auth> {
         Some(self)
     }
-    fn cached_qualities(&self, _: &str) -> Vec<String> {
-        stream::CACHE_LEVELS.iter().map(|s| (*s).into()).collect()
+    fn audio_reuse(&self, _: &str) -> provider::AudioReuse {
+        provider::AudioReuse::Disk(stream::CACHE_LEVELS.iter().map(|s| (*s).into()).collect())
+    }
+    fn can_reload(&self, _: &str) -> bool {
+        true
     }
     fn resolve<'a>(&'a self, track: &'a str) -> BoxFuture<'a, Result<Playback, Error>> {
         Box::pin(async move {

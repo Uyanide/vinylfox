@@ -149,22 +149,28 @@ async fn artwork(
     track: &TrackRef,
     pixels: u32,
 ) -> Option<Vec<u8>> {
-    if let Some(cache) = disk.filter(|_| track.provider != store::LOCAL_PROVIDER) {
+    let p = providers.get(track.provider.as_str())?;
+    let art = p.artwork()?;
+    let reuse = disk.filter(|_| art.disk_reuse(&track.id));
+    if let Some(cache) = reuse {
         let cache = cache.clone();
         let id = track.clone();
         if let Ok(Some(bytes)) = tokio::task::spawn_blocking(move || cache.artwork(&id)).await {
             return Some(bytes);
         }
     }
-    let p = providers.get(track.provider.as_str())?;
-    match provider::for_account(p.as_ref(), p.artwork()?.get(&track.id, pixels)).await {
+    let bytes = match provider::for_account(p.as_ref(), art.get(&track.id, pixels)).await {
         Ok(Some(ArtworkSource::Bytes(bytes))) => Some(bytes),
-        Ok(Some(ArtworkSource::Url(url))) => disk?.fetch_artwork(track, &url).await,
+        Ok(Some(ArtworkSource::Url(url))) => disk?.fetch_artwork(&url).await,
         Ok(None) => None,
         Err(err) => {
             tracing::warn!(?track, %err, "cannot read artwork");
             None
         }
+    }?;
+    match reuse {
+        Some(cache) => cache.cache_artwork(track, bytes).await,
+        None => Some(bytes),
     }
 }
 
@@ -754,11 +760,14 @@ mod tests {
             tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let (tx, rx) = mpsc::channel();
         let dir = tempfile::tempdir()?;
-        let disk =
-            playback::cache::Cache::new(dir.path().into(), 0, crate::http::fixture::client()?);
+        let disk = playback::cache::Cache::new(
+            dir.path().into(),
+            1024 * 1024,
+            crate::http::fixture::client()?,
+        );
         let (mut cover, worker) = Cover::spawn(
             None,
-            Some(disk),
+            Some(disk.clone()),
             capabilities(ProtocolType::Halfblocks, ColorDepth::Truecolor),
             Providers::from([(provider.id(), provider)]),
             runtime.handle().clone(),
@@ -784,6 +793,7 @@ mod tests {
         };
         let mut buf = Buffer::empty(SLOT);
 
+        runtime.block_on(disk.cache_artwork(&track("a"), BLUE.to_vec()));
         cover.draw(&mut buf, place(SLOT), &[]);
         cover.refresh(Some(&track("a")), Some(&track("b")));
         answer(server.accept()?, RED)?;
@@ -810,6 +820,8 @@ mod tests {
         assert!(!turn(&mut cover)?);
         assert_eq!(cover.images.len(), 2);
 
+        assert_eq!(disk.artwork(&track("a")).as_deref(), Some(BLUE));
+        assert!(disk.artwork(&track("b")).is_none());
         drop(cover);
         worker.finish(Instant::now() + wait);
         Ok(())

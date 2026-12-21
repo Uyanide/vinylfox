@@ -42,6 +42,9 @@ struct Picture {
 }
 
 impl Artwork for Ncm {
+    fn disk_reuse(&self, _: &str) -> bool {
+        true
+    }
     fn get<'a>(
         &'a self,
         track: &'a str,

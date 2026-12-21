@@ -26,6 +26,15 @@ pub fn provider_names(providers: &Providers) -> ProviderNames {
 /// Boxed so that `Provider` stays usable as a trait object.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum AudioReuse {
+    None,
+    /// Overlapping requests can share a download until the last listener releases it.
+    Temporary,
+    /// Also reuse complete copies, in descending order of acceptable quality keys.
+    Disk(Vec<String>),
+}
+
 /// An audio source provider; optional capabilities are separate traits.
 pub trait Provider: Send + Sync {
     /// Stable identity, stored in track refs; never shown to users.
@@ -35,9 +44,12 @@ pub trait Provider: Send + Sync {
     /// language (Simplified Chinese).
     fn name(&self) -> &'static str;
 
-    /// Acceptable cached qualities, in descending preference order, including higher tiers.
-    fn cached_qualities(&self, _track_id: &str) -> Vec<String> {
-        Vec::new()
+    fn audio_reuse(&self, _track_id: &str) -> AudioReuse {
+        AudioReuse::None
+    }
+
+    fn can_reload(&self, _track_id: &str) -> bool {
+        false
     }
 
     fn artwork(&self) -> Option<&dyn Artwork> {
@@ -103,6 +115,10 @@ pub async fn for_account<T>(
 }
 
 pub trait Artwork: Send + Sync {
+    fn disk_reuse(&self, _track_id: &str) -> bool {
+        false
+    }
+
     /// `None` when the track has no artwork; `Err` when it may have some that cannot be read.
     fn get<'a>(
         &'a self,

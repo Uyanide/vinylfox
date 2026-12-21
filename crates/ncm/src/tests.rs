@@ -411,8 +411,12 @@ async fn stream_caps_once_and_caches_the_delivered_level() {
     assert_eq!(input.headers.last().unwrap().1, "no-cache");
     assert_eq!(input.quality_key, "standard");
     assert_eq!(
-        api.cached_qualities("42"),
-        ["hires", "lossless", "exhigh", "higher", "standard", "unrated"]
+        api.audio_reuse("42"),
+        provider::AudioReuse::Disk(
+            ["hires", "lossless", "exhigh", "higher", "standard", "unrated"]
+                .map(String::from)
+                .to_vec()
+        )
     );
     assert_eq!(input.size, Some(2300000));
     assert_eq!(gain.track, Some(provider::Gain { db: -8.7978, peak: Some(1.0) }));
@@ -778,7 +782,9 @@ async fn cloud_audio_with_non_configurable_levels_is_reusable() {
         });
         let Playback::Engine(source) = play.unwrap() else { panic!() };
         let provider::Input::Http(input) = source.input else { panic!() };
-        assert!(api.cached_qualities("cloud:1").contains(&input.quality_key));
+        assert!(
+            matches!(api.audio_reuse("cloud:1"), provider::AudioReuse::Disk(keys) if keys.contains(&input.quality_key))
+        );
     }
 }
 

@@ -253,12 +253,20 @@ impl Player {
         }
     }
 
-    /// Restart the current remote track with a fresh request. The previous
+    pub fn can_reload_audio(&self) -> bool {
+        self.engine.is_some()
+            && self.queue.current().is_some_and(|pick| {
+                self.providers
+                    .get(pick.track.provider.as_str())
+                    .is_some_and(|p| p.can_reload(&pick.track.id))
+            })
+    }
+
+    /// Restart the current track with a fresh request. The previous
     /// download stays available for ordinary replay if this request fails.
     pub fn reload_audio(&mut self) {
-        if let Some(pick) = self.queue.resume_pick()
-            && pick.track.provider != store::LOCAL_PROVIDER
-            && self.engine.is_some()
+        if self.can_reload_audio()
+            && let Some(pick) = self.queue.resume_pick()
         {
             self.failures = 0;
             self.begin(pick, Direction::Stay, None, Start::Reload);

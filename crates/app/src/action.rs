@@ -211,6 +211,11 @@ impl Commands {
         library: &Library,
         ui: &mut ui::Ui,
     ) {
+        if matches!(command, Command::Playback(Playback::ReloadAudio))
+            && !session.player().can_reload_audio()
+        {
+            return;
+        }
         if matches!(
             command,
             Command::PlayPlaylist { .. }
@@ -551,6 +556,9 @@ mod tests {
             Arc::new(library::local::LocalProvider::new(Connection::open_in_memory()?));
         let providers = provider::Providers::from([(local.id(), local)]);
         let mut ui = ui::Ui::new(&config::Config::default(), None, &providers);
+        commands.queue.push_back(Job::Play(id, None));
+        commands.run(Command::Playback(Playback::ReloadAudio), &mut session, &library, &mut ui);
+        assert!(matches!(commands.queue.pop_front(), Some(Job::Play(..))));
         let (tx, rx) = std::sync::mpsc::channel();
         let mut execute = |command| {
             commands.run(command, &mut session, &library, &mut ui);
