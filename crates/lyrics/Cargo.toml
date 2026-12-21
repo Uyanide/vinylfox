@@ -13,6 +13,7 @@ workspace = true
 name = "lyrics"
 
 [dependencies]
+lrc.workspace = true
 provider.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true

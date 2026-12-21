@@ -728,7 +728,7 @@ async fn metadata_lookup_only_needs_web_search() {
         api.fetch(&hits[0].id),
         server.reply("", include_str!("../tests/fixtures/lyrics.json"))
     );
-    assert!(matches!(answer, Ok(LyricAnswer::Documents(d)) if lyrics::timeline(&d[0]).is_some()));
+    assert!(matches!(answer, Ok(LyricAnswer::Documents(d)) if lrc::timeline(&d[0]).is_some()));
     let (answer, _) =
         tokio::join!(api.fetch(&hits[0].id), server.reply("", r#"{"code":200,"nolyric":true}"#));
     assert!(matches!(answer, Ok(LyricAnswer::Instrumental)));

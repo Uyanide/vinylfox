@@ -4491,6 +4491,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vinylfox-lrc"
+version = "0.1.1"
+dependencies = [
+ "vinylfox-provider",
+]
+
+[[package]]
 name = "vinylfox-lyrics"
 version = "0.1.1"
 dependencies = [
@@ -4501,6 +4508,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+ "vinylfox-lrc",
  "vinylfox-provider",
  "vinylfox-store",
  "vinylfox-text",
@@ -4528,7 +4536,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
- "vinylfox-lyrics",
+ "vinylfox-lrc",
  "vinylfox-provider",
 ]
 

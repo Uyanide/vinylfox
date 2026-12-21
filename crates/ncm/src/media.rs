@@ -82,7 +82,7 @@ struct Cloud {
 }
 
 fn usable(text: &str) -> bool {
-    lyrics::parse(text, None).is_some()
+    lrc::parse(text, None).is_some()
 }
 fn text(field: Option<Text>) -> Option<String> {
     field?.lyric.filter(|s| usable(s))

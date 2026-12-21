@@ -563,9 +563,9 @@ async fn translations(api: &Ncm) {
             if let Some(yrc) = body["yrc"]["lyric"].as_str().filter(|s| !s.trim().is_empty()) {
                 let flat = crate::media::flatten(yrc).expect("invalid word timing");
                 let doc = docs.iter().find(|d| d.original == flat).expect("word timing unused");
-                let timeline = lyrics::timeline(doc).unwrap();
+                let timeline = lrc::timeline(doc).unwrap();
                 if let Some(translation) =
-                    body["ytlrc"]["lyric"].as_str().filter(|s| lyrics::parse(s, None).is_some())
+                    body["ytlrc"]["lyric"].as_str().filter(|s| lrc::parse(s, None).is_some())
                 {
                     assert!(doc.translation.as_deref() == Some(translation));
                     assert!(timeline.groups().iter().any(|g| !g.translation.is_empty()));
@@ -576,11 +576,11 @@ async fn translations(api: &Ncm) {
         let mut lines = 0;
         let mut aligned = 0;
         for doc in docs {
-            let Some(translated) = doc.translation.as_deref().and_then(|s| lyrics::parse(s, None))
+            let Some(translated) = doc.translation.as_deref().and_then(|s| lrc::parse(s, None))
             else {
                 continue;
             };
-            let original = lyrics::timeline(&doc).unwrap();
+            let original = lrc::timeline(&doc).unwrap();
             lines += translated.groups().iter().filter(|g| !g.lines.is_empty()).count();
             aligned += original.groups().iter().filter(|g| !g.translation.is_empty()).count();
         }
@@ -701,7 +701,7 @@ mod content {
         let hit = hits.first().expect("UNVERIFIED: sample lyric candidate required");
         let answer = api.fetch(&hit.id).await.unwrap();
         assert!(matches!(answer, LyricAnswer::Documents(v)
-            if v.iter().any(|d| lyrics::timeline(d).is_some())));
+            if v.iter().any(|d| lrc::timeline(d).is_some())));
     }
 
     #[tokio::test]
@@ -891,14 +891,14 @@ pub(super) async fn verify_cloud_lyrics<'a>(api: &Ncm, tracks: impl Iterator<Ite
             empty += 1;
             continue;
         };
-        if lyrics::parse(&embedded, None).is_none() {
+        if lrc::parse(&embedded, None).is_none() {
             unusable += 1;
             continue;
         }
         let answer = Lyrics::get(api, track).await.unwrap();
         assert!(
             matches!(answer, LyricAnswer::Documents(v)
-            if v.iter().any(|doc| doc.original == embedded && lyrics::timeline(doc).is_some())),
+            if v.iter().any(|doc| doc.original == embedded && lrc::timeline(doc).is_some())),
             "player did not return the synchronized cloud lyrics"
         );
         return;
