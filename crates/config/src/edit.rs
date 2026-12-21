@@ -164,7 +164,7 @@ impl Setting {
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e.into()),
         };
-        let disk = parse(&src, path)?.config;
+        let disk = parse_with(&src, path, config.sections)?.config;
         let mut doc = src.parse::<DocumentMut>()?;
         let mut slot = doc.as_item_mut();
         let mut parts = self.name().split('.').peekable();
@@ -184,7 +184,7 @@ impl Setting {
         }
         self.write_value(slot, value, &disk)?;
         let text = doc.to_string();
-        let updated = parse(&text, path)?.config;
+        let updated = parse_with(&text, path, config.sections)?.config;
         let target = if path.is_symlink() { path.canonicalize()? } else { path.to_owned() };
         let parent =
             target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));

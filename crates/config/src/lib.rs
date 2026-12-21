@@ -1,6 +1,8 @@
 //! Configuration schema and validation shared by startup and interactive edits.
 
 mod edit;
+mod providers;
+use provider::settings::{Section, Values};
 pub mod key;
 pub mod keys;
 pub use edit::{Setting, Value};
@@ -17,6 +19,10 @@ use crate::keys::{KeybindingsConfig, Keymap};
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    #[serde(skip)]
+    pub sections: &'static [Section],
+    #[serde(skip)]
+    pub providers: Values,
     pub log: LogConfig,
     pub library: LibraryConfig,
     pub playback: PlaybackConfig,
@@ -349,11 +355,11 @@ pub struct Loaded {
 }
 
 /// Missing default file means built-in defaults; a missing explicit file is an error.
-pub fn load(path: &Path, explicit: bool) -> Result<Loaded> {
+pub fn load(path: &Path, explicit: bool, sections: &'static [Section]) -> Result<Loaded> {
     match fs::read_to_string(path) {
-        Ok(src) => parse(&src, path),
+        Ok(src) => parse_with(&src, path, sections),
         Err(err) if err.kind() == io::ErrorKind::NotFound && !explicit => {
-            Ok(Loaded { config: Config::default(), warnings: Vec::new() })
+            parse_with("", path, sections)
         }
         Err(err) => Err(err).with_context(|| format!("cannot read config {}", path.display())),
     }
@@ -362,6 +368,10 @@ pub fn load(path: &Path, explicit: bool) -> Result<Loaded> {
 /// Errors read `{file}:{line}: key `{path}`: {message}`; the key part is omitted
 /// for syntax errors.
 pub fn parse(src: &str, file: &Path) -> Result<Loaded> {
+    parse_with(src, file, &[])
+}
+fn parse_with(src: &str, file: &Path, sections: &'static [Section]) -> Result<Loaded> {
+    providers::validate(sections)?;
     let shown = file.display();
     let line_of = |err: &toml::de::Error| {
         let offset = err.span().map_or(0, |span| span.start);
@@ -371,6 +381,10 @@ pub fn parse(src: &str, file: &Path) -> Result<Loaded> {
         .map_err(|err| anyhow!("{shown}:{}: {}", line_of(&err), err.message()))?;
     let mut warnings = Vec::new();
     let mut on_ignored = |path: serde_ignored::Path| {
+        if matches!(&path,serde_ignored::Path::Map{parent:serde_ignored::Path::Root,key} if sections.iter().any(|s|s.key()==key))
+        {
+            return;
+        }
         warnings.push(format!("{shown}: unknown key `{path}`"));
     };
     let ignoring = serde_ignored::Deserializer::new(document, &mut on_ignored);
@@ -382,6 +396,8 @@ pub fn parse(src: &str, file: &Path) -> Result<Loaded> {
             _ => anyhow!("{shown}:{line}: key `{path}`: {}", inner.message()),
         }
     })?;
+    config.sections = sections;
+    providers::decode(src, file, &mut config, &mut warnings)?;
     if let Some(ids) = &config.lyrics.sources {
         for (i, id) in ids.iter().enumerate() {
             anyhow::ensure!(
@@ -414,7 +430,7 @@ mod tests {
     fn missing_default_uses_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        let loaded = load(&path, false).unwrap();
+        let loaded = load(&path, false, &[]).unwrap();
         assert_eq!(loaded.config.log.level, None);
         assert!(!path.exists());
     }
@@ -423,14 +439,14 @@ mod tests {
     fn missing_explicit_is_error() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        let err = load(&path, true).unwrap_err();
+        let err = load(&path, true, &[]).unwrap_err();
         assert!(format!("{err:#}").contains(&path.display().to_string()));
     }
 
     #[test]
     fn config_unreadable_is_error() {
         let dir = tempfile::tempdir().unwrap();
-        let err = load(dir.path(), false).unwrap_err();
+        let err = load(dir.path(), false, &[]).unwrap_err();
         assert!(format!("{err:#}").contains(&dir.path().display().to_string()));
     }
 

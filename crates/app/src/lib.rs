@@ -49,7 +49,7 @@ pub fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<()> {
     let paths = Paths::resolve(&cli)?;
     let _lock = paths::lock_data_dir(&paths.data_dir)?;
-    let loaded = config::load(&paths.config_file, paths.config_explicit)?;
+    let loaded = config::load(&paths.config_file, paths.config_explicit, &[])?;
     let log_dir = paths.data_dir.join(LOG_DIR_NAME);
     let log_file = logging::rotate(&log_dir)
         .with_context(|| format!("cannot rotate logs in {}", log_dir.display()))?;
