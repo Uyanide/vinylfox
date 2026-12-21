@@ -1648,6 +1648,11 @@ fn discovery_discards_late_continuations_and_bounds_empty_hops() {
     f.key(Down);
     f.key(Up);
     f.browse_reply(late, empty(1));
+    let (late, job) = f.browse_request();
+    assert!(matches!(job, Job::Section(id) if id == "0"));
+    f.key(Char('2'));
+    f.browse_reply(late, empty(1));
+    f.key(Char('6'));
     for n in 0..model::MAX_EMPTY_HOPS {
         let (seq, job) = f.browse_request();
         assert!(matches!(job, Job::Section(id) if id == n.to_string()));

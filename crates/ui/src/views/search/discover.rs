@@ -480,16 +480,21 @@ impl Discover {
         Some(result)
     }
 
+    pub fn pause(&mut self) {
+        if let Some(tree) = self.sources.get_mut(self.active) {
+            for id in [Some(tree.left), tree.child()].into_iter().flatten() {
+                tree.nodes.get_mut(&id).unwrap().pause_continuation();
+            }
+        }
+    }
+
     pub fn back(&mut self) -> bool {
         self.navigate(Tree::back).unwrap_or(false)
     }
 
     pub fn key(&mut self, action: Action, rows: &Rows, now: Instant) -> Done {
         if action == Action::DiscoverSource && self.multiple_sources() {
-            let tree = &mut self.sources[self.active];
-            for node in tree.nodes.values_mut() {
-                node.pause_continuation();
-            }
+            self.pause();
             self.active = (self.active + 1) % self.sources.len();
             return Done::Page(Outcome::Redraw);
         }

@@ -154,7 +154,13 @@ impl Group {
 
     pub(super) fn append(&mut self, page: SearchPage) {
         let offset = self.len();
-        match (&mut self.rows, page.items) {
+        self.extend(page.items);
+        self.more = page.more && self.len() > offset;
+        self.total = page.total;
+    }
+
+    fn extend(&mut self, items: SearchItems) {
+        match (&mut self.rows, items) {
             (Items::Tracks(rows), SearchItems::Tracks(t)) => rows.extend(t),
             (Items::Named(rows), SearchItems::Albums(a)) => {
                 rows.extend(a.into_iter().map(|a| Item {
@@ -182,8 +188,6 @@ impl Group {
             }
             _ => unreachable!("the worker checks the requested kind"),
         }
-        self.more = page.more && self.len() > offset;
-        self.total = page.total;
     }
 }
 
@@ -231,7 +235,7 @@ impl Group {
             }
         };
         if let Some(items) = items {
-            self.append(SearchPage { items, total: 0, more: false });
+            self.extend(items);
         }
         if self.len() == offset && page.next.is_some() {
             if self.empty_hops >= MAX_EMPTY_HOPS {

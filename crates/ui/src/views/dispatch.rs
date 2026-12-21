@@ -368,6 +368,9 @@ impl Ui {
         if self.page == Page::Local {
             self.local.cancel();
         }
+        if self.page == Page::Discover {
+            self.discover.pause();
+        }
         self.page = page;
         if page == Page::Search {
             self.search.show();
