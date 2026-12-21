@@ -1,6 +1,8 @@
 //! Every string the UI shows; Simplified Chinese.
 
+mod catalog;
 mod dialog;
+mod discover;
 mod filter;
 mod frame;
 mod keys;
@@ -15,7 +17,9 @@ pub mod settings;
 mod table;
 
 use crate::views::key::Key;
+pub use catalog::*;
 pub use dialog::*;
+pub use discover::*;
 pub use filter::*;
 pub use frame::*;
 pub use keys::*;

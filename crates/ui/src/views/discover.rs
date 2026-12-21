@@ -1,22 +1,48 @@
 //! Two adjacent levels of a provider's directory. Each row owns its child
 //! so a reply can populate a background branch without moving either cursor.
 
-use super::browser::{collection_source, track_action};
-use super::model::{Group, Item, Items, RowsKind, Status, Target};
-use super::*;
-use crate::action::Command;
-use crate::search::{Job, Response};
-use crate::views::mouse::Pane;
+mod draw;
+mod model;
+#[cfg(test)]
+mod tests;
+
+use super::{
+    Done, Outcome,
+    catalog::{self, Items, Status, collection_source, track_action},
+    keys::Action,
+    mouse::Pane,
+    strings,
+};
+use crate::{
+    action::Command,
+    rows::Rows,
+    search::{Job, Reply, Request, Response},
+};
+use model::{RowsKind, Section};
 use playback::Source;
-use provider::{Provider, SearchKind};
-use std::collections::{HashMap, VecDeque};
+use provider::{Collection, Provider, Providers, SearchKind};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use store::LOCAL_PROVIDER;
 
 const PREVIEW_DELAY: Duration = Duration::from_millis(150);
 const KEPT_COLLECTIONS: usize = 8;
 
+type Item = catalog::Item<Target>;
+
+#[derive(PartialEq, Eq)]
+enum Target {
+    Remote(Collection),
+    Station(String),
+    Link(String),
+}
+
 pub struct Discover {
-    pub(super) sources: Vec<Tree>,
-    pub(super) active: usize,
+    sources: Vec<Tree>,
+    active: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,10 +53,10 @@ enum Focus {
     Entering,
 }
 
-pub(super) struct Tree {
-    pub(super) nodes: HashMap<usize, Node>,
+struct Tree {
+    nodes: HashMap<usize, Node>,
     next_id: usize,
-    pub(super) left: usize,
+    left: usize,
     focus: Focus,
     provider: Arc<dyn Provider>,
     seq: u64,
@@ -38,40 +64,32 @@ pub(super) struct Tree {
     collections: VecDeque<usize>,
 }
 
-pub(super) struct Node {
-    pub(super) name: String,
-    pub(super) parent: Option<usize>,
-    pub(super) group: Group,
+struct Node {
+    name: String,
+    parent: Option<usize>,
+    section: Section,
     children: HashMap<usize, usize>,
     refresh: Option<Box<Refresh>>,
     job: Job,
 }
 
-// Keep the visible group empty until every replacement page is ready.
+// Keep the visible section empty until every replacement page is ready.
 struct Refresh {
-    previous: Group,
-    fresh: Group,
+    previous: Section,
+    fresh: Section,
 }
 
 impl Node {
     fn new(name: String, parent: Option<usize>, job: Job) -> Self {
-        Self { name, parent, group: Self::empty(), children: HashMap::new(), job, refresh: None }
+        Self { name, parent, section: Section::new(), children: HashMap::new(), job, refresh: None }
     }
 
-    fn empty() -> Group {
-        Group {
-            kind: RowsKind::Pending,
-            status: Status::Pending,
-            ..Group::new(SearchKind::Tracks, Items::Tracks(Vec::new()))
-        }
-    }
-
-    fn loading(&self) -> &Group {
-        self.refresh.as_ref().map_or(&self.group, |r| &r.fresh)
+    fn loading(&self) -> &Section {
+        self.refresh.as_ref().map_or(&self.section, |r| &r.fresh)
     }
 
     fn pause_continuation(&mut self) {
-        let g = self.refresh.as_mut().map_or(&mut self.group, |r| &mut r.fresh);
+        let g = self.refresh.as_mut().map_or(&mut self.section, |r| &mut r.fresh);
         if g.next.is_some() && matches!(g.status, Status::Loading(_)) {
             g.status = Status::Pending;
         }
@@ -80,24 +98,24 @@ impl Node {
     fn refresh(&mut self) {
         // A refresh supersedes a continuation but shares an in-flight first page.
         if self.refresh.is_some()
-            || (self.group.next.is_none()
-                && self.group.len() == 0
-                && matches!(self.group.status, Status::Loading(_)))
+            || (self.section.next.is_none()
+                && self.section.len() == 0
+                && matches!(self.section.status, Status::Loading(_)))
         {
             return;
         }
-        if self.group.len() == 0 && !matches!(self.group.status, Status::Ready) {
-            self.group = Self::empty();
+        if self.section.len() == 0 && !matches!(self.section.status, Status::Ready) {
+            self.section = Section::new();
         } else {
-            self.group.status = Status::Ready;
-            let previous = std::mem::replace(&mut self.group, Self::empty());
-            self.refresh = Some(Box::new(Refresh { previous, fresh: Self::empty() }));
+            self.section.status = Status::Ready;
+            let previous = std::mem::replace(&mut self.section, Section::new());
+            self.refresh = Some(Box::new(Refresh { previous, fresh: Section::new() }));
         }
     }
 
     fn item(&self) -> Option<&Item> {
-        let Items::Named(items) = &self.group.rows else { return None };
-        items.get(self.group.list.selected())
+        let Items::Named(items) = &self.section.rows else { return None };
+        items.get(self.section.list.selected())
     }
 
     fn child(&self, parent: usize) -> Option<Self> {
@@ -108,14 +126,14 @@ impl Node {
                 Job::Section(page.clone())
             }
             Target::Link(page) => Job::Sections(Some(page.clone())),
-            _ => return None,
+            Target::Station(_) => return None,
         };
         Some(Self::new(item.name.clone(), Some(parent), job))
     }
 
     fn received(&mut self, response: Response) -> Result<(), provider::Error> {
         let initial = self.refresh.is_none();
-        let g = self.refresh.as_mut().map_or(&mut self.group, |r| &mut r.fresh);
+        let g = self.refresh.as_mut().map_or(&mut self.section, |r| &mut r.fresh);
         g.status = Status::Ready;
         match response {
             Response::Sections(mut sections) => {
@@ -142,7 +160,7 @@ impl Node {
             }
             Response::Section(page) => {
                 let Job::Section(first) = &self.job else { unreachable!() };
-                g.append_section(first, page)?;
+                g.append(first, page)?;
             }
             Response::Tracks(tracks) => {
                 g.kind = RowsKind::Catalog(SearchKind::Tracks);
@@ -153,7 +171,7 @@ impl Node {
             _ => unreachable!("browse response"),
         }
         if let Some(Refresh { previous, fresh }) = self.refresh.as_deref_mut()
-            && fresh.more
+            && fresh.next.is_some()
             && fresh.len() < previous.len()
         {
             fresh.status = Status::Pending;
@@ -162,8 +180,11 @@ impl Node {
     }
 
     fn more(&mut self) {
-        let g = &mut self.group;
-        if g.more && g.list.selected() + 1 == g.len() && !matches!(g.status, Status::Loading(_)) {
+        let g = &mut self.section;
+        if g.next.is_some()
+            && g.list.selected() + 1 == g.len()
+            && !matches!(g.status, Status::Loading(_))
+        {
             g.status = Status::Pending;
         }
     }
@@ -184,9 +205,9 @@ impl Tree {
         }
     }
 
-    pub(super) fn child(&self) -> Option<usize> {
+    fn child(&self) -> Option<usize> {
         let left = &self.nodes[&self.left];
-        left.children.get(&left.group.list.selected()).copied()
+        left.children.get(&left.section.list.selected()).copied()
     }
 
     fn ensure_child(&mut self) -> Option<usize> {
@@ -197,12 +218,12 @@ impl Tree {
         let id = self.next_id;
         self.next_id += 1;
         let left = self.nodes.get_mut(&self.left).unwrap();
-        left.children.insert(left.group.list.selected(), id);
+        left.children.insert(left.section.list.selected(), id);
         self.nodes.insert(id, node);
         Some(id)
     }
 
-    pub(super) fn right(&self) -> bool {
+    fn right(&self) -> bool {
         self.focus != Focus::Directory
     }
 
@@ -226,15 +247,16 @@ impl Tree {
     fn enter(&mut self) {
         let Some(id) = self.ensure_child() else { return };
         let node = self.nodes.get_mut(&id).unwrap();
-        if node.group.len() == 0 && matches!(node.group.status, Status::Failed(_)) {
-            node.group = Node::empty();
+        if node.section.len() == 0 && matches!(node.section.status, Status::Failed(_)) {
+            node.section = Section::new();
         }
-        self.focus =
-            if node.group.kind == RowsKind::Pending || (node.group.len() == 0 && node.group.more) {
-                Focus::Entering
-            } else {
-                Focus::Preview
-            };
+        self.focus = if node.section.kind == RowsKind::Pending
+            || (node.section.len() == 0 && node.section.next.is_some())
+        {
+            Focus::Entering
+        } else {
+            Focus::Preview
+        };
         if node
             .item()
             .is_some_and(|item| matches!(item.target, Target::Link(_) | Target::Remote(_)))
@@ -263,13 +285,13 @@ impl Tree {
         }
         let id = self.focused_node();
         let node = self.nodes.get_mut(&id).unwrap();
-        let g = &mut node.group;
+        let g = &mut node.section;
         if g.list.act(action, g.len(), |_| true) {
             node.more();
             return redraw;
         }
         if action == Action::Confirm && g.len() == 0 && matches!(g.status, Status::Failed(_)) {
-            *g = Node::empty();
+            *g = Section::new();
             return redraw;
         }
         if self.focus == Focus::Directory {
@@ -333,7 +355,7 @@ impl Tree {
                 removed.push(child);
             }
         }
-        node.group = fresh;
+        node.section = fresh;
         self.nodes.insert(id, node);
         if self.left == id && self.child().is_none() {
             self.focus = Focus::Directory;
@@ -360,7 +382,7 @@ impl Tree {
 
     fn send(&mut self, id: usize, out: &mut Vec<Request>) {
         let node = self.nodes.get_mut(&id).unwrap();
-        let loading = node.refresh.as_mut().map_or(&mut node.group, |r| &mut r.fresh);
+        let loading = node.refresh.as_mut().map_or(&mut node.section, |r| &mut r.fresh);
         if !matches!(loading.status, Status::Pending) {
             return;
         }
@@ -378,7 +400,7 @@ impl Tree {
         let delay = self.preview.take();
         let Some(id) = self.ensure_child() else { return };
         if matches!(self.nodes[&id].job, Job::BrowseTracks(_)) {
-            if !self.right() && matches!(self.nodes[&id].group.status, Status::Pending) {
+            if !self.right() && matches!(self.nodes[&id].section.status, Status::Pending) {
                 let due =
                     delay.filter(|(at, _)| *at == id).map_or(now + PREVIEW_DELAY, |(_, due)| due);
                 if now < due {
@@ -393,9 +415,9 @@ impl Tree {
                 let old = self.collections.pop_front().unwrap();
                 let evicted = self.nodes.get_mut(&old).unwrap();
                 if let Some(refresh) = evicted.refresh.take() {
-                    evicted.group = refresh.previous;
+                    evicted.section = refresh.previous;
                 }
-                let g = &mut evicted.group;
+                let g = &mut evicted.section;
                 g.rows = Items::Tracks(Vec::new());
                 g.status = Status::Pending;
             }
@@ -447,10 +469,10 @@ impl Discover {
         if let Err(err) = result.and_then(|r| node.received(r)) {
             let failure = strings::content_failure(&err);
             let notice = if let Some(refresh) = node.refresh.take() {
-                node.group = refresh.previous;
+                node.section = refresh.previous;
                 Some(failure)
             } else {
-                node.group.status = Status::Failed(failure);
+                node.section.status = Status::Failed(failure);
                 None
             };
             if tree.child() == Some(id) && tree.focus == Focus::Entering {
@@ -511,8 +533,8 @@ impl Discover {
             let id = tree.focused_node();
             if let Some(at) = at {
                 let node = tree.nodes.get_mut(&id).unwrap();
-                if at < node.group.len() {
-                    node.group.list.select(at);
+                if at < node.section.len() {
+                    node.section.list.select(at);
                     node.more();
                 }
             }

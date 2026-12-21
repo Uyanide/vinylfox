@@ -1,9 +1,6 @@
 //! Shared query, with a separate result set and browsing position per source.
 
 mod browser;
-pub(super) use browser::track_action;
-mod discover;
-pub(super) use discover::Discover;
 mod draw;
 mod model;
 

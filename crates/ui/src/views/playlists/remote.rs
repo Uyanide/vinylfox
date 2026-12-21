@@ -196,12 +196,7 @@ impl PlaylistsPage {
             Collection::Playlist(_) => playback::Source::RemotePlaylist { name },
             _ => playback::Source::Collection { name },
         };
-        let action = match action {
-            Action::PushEntry => Action::SearchNext,
-            Action::EntryAddTo => Action::SearchAddTo,
-            _ => action,
-        };
-        crate::views::search::track_action(
+        crate::views::catalog::track_action(
             action,
             &saved.tracks,
             saved.cursor.selected(),

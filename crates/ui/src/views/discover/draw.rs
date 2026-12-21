@@ -1,14 +1,31 @@
 use super::*;
 use crate::views::layout::{Plan, pane_table};
-use crate::views::search::discover::{Node, Tree};
 use crate::views::text;
+use crate::views::{
+    NO_ROWS, View,
+    catalog::Context,
+    chrome::{self, Hint},
+    input,
+    keys::Keymap,
+    layout::Column,
+    mouse::{self, Targets},
+    table,
+    theme::{GAP, Theme},
+    track,
+};
+use provider::{SearchKind as Kind, TrackRef};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    text::{Line, Span},
+};
 
 impl Discover {
     pub fn hints(&self, keys: &Keymap) -> Vec<Hint> {
         let mut hints = Vec::new();
         if let Some(tree) = self.sources.get(self.active) {
             if tree.right() || tree.nodes[&tree.left].parent.is_some() {
-                hints.push(fixed(input::LEAVE_KEY, strings::BACK));
+                hints.push(Hint::new(input::fixed_key(input::LEAVE_KEY), strings::BACK));
             }
             if tree.child().is_some() {
                 hints.extend(Hint::of(
@@ -104,7 +121,7 @@ impl Context<'_> {
     ) {
         let area = self.area;
         let theme = self.theme;
-        let g = &mut node.group;
+        let g = &mut node.section;
         let left = pane == Pane::Directory;
         let len = g.len();
         let top = Rect { height: 1, ..area };
@@ -121,7 +138,7 @@ impl Context<'_> {
         let mut hints = Vec::new();
         if !left && len > 0 {
             let play = matches!(g.kind, RowsKind::Stations | RowsKind::Catalog(Kind::Tracks));
-            hints.extend(hint(
+            hints.extend(Hint::of(
                 self.keys,
                 Action::Confirm,
                 if play { strings::ROW_PLAY } else { strings::OPEN },
@@ -139,9 +156,9 @@ impl Context<'_> {
         let width =
             area.width.saturating_sub(hints.width() + if hints.is_empty() { 0 } else { GAP });
         let state = if len > 0 && !left {
-            if self.focused && (g.more || len > capacity) {
-                strings::search_position(at + 1, g.total)
-            } else if g.more && g.total <= len {
+            if self.focused && (g.next.is_some() || len > capacity) {
+                strings::list_position(at + 1, g.total)
+            } else if g.next.is_some() && g.total <= len {
                 strings::browse_partial_count(len)
             } else {
                 g.total.to_string()
@@ -178,7 +195,14 @@ impl Context<'_> {
         let mut body = body;
         if !matches!(g.status, Status::Ready) {
             body.height -= 1;
-            self.page_status(frame, body.bottom(), g, pane, self.focused, targets);
+            self.page_status(
+                frame,
+                body.bottom(),
+                &g.status,
+                pane,
+                g.status.retry(self.focused, at, len),
+                targets,
+            );
         }
         let show_detail = matches!(&g.rows, Items::Named(items) if header.is_some() && items.iter().any(|i| !i.detail.is_empty()));
         if let Some(kind) = header {
@@ -186,7 +210,7 @@ impl Context<'_> {
                 self.area = pane_table(area);
                 table::header(frame, self.area, body.y, self.columns, theme);
             } else {
-                let headers = strings::search_columns(kind, true);
+                let headers = strings::catalog_columns(kind, true);
                 self.named(
                     frame,
                     body.y,

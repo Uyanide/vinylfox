@@ -1,6 +1,4 @@
-mod discover;
-
-use super::model::{Items, RowsKind, Status};
+use crate::views::catalog::{Context, Items, Status};
 use crate::views::track;
 use provider::TrackRef;
 use provider::{SearchKind as Kind, SearchTrack};
@@ -10,7 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Block;
 
 use super::*;
-use crate::rows::TrackRow;
+
 use crate::views::chrome::Hint;
 use crate::views::keys::Keymap;
 use crate::views::layout::Column;
@@ -186,11 +184,7 @@ impl Search {
                 focused: ctx.focused,
                 pane: Pane::SearchList,
             };
-            let hints = ctx.row_hints(
-                RowsKind::Catalog(Kind::Tracks),
-                true,
-                sub.tracks.get(sub.list.selected()),
-            );
+            let hints = ctx.row_hints(Kind::Tracks, true, sub.tracks.get(sub.list.selected()));
             title.draw(frame, area, y, hints.into_iter(), theme, targets);
             y += 1;
             if !sub.tracks.is_empty() {
@@ -257,7 +251,7 @@ impl Search {
             } else if !full && let Status::Failed(message) = g.status {
                 message.to_owned()
             } else if b.before.is_some() || (full && ctx.focused && g.truncated()) {
-                strings::search_position(g.list.selected() + 1, g.total)
+                strings::list_position(g.list.selected() + 1, g.total)
             } else if g.truncated() {
                 strings::search_shown(g.height.min(g.len()), g.total)
             } else {
@@ -268,7 +262,7 @@ impl Search {
             let pane = Rect { y, height: g.height as u16 + chrome, ..area };
             targets.add(pane, Target::Pane(Pane::SearchGroup(i)));
             let title = chrome::Title {
-                name: strings::search_group(g.kind.search()).into(),
+                name: strings::search_group(g.kind).into(),
                 state,
                 focused: selected && ctx.focused,
                 pane: Pane::SearchGroup(i),
@@ -283,9 +277,8 @@ impl Search {
             if g.height == 0 {
                 continue;
             }
-            let headers =
-                strings::search_columns(g.kind.search(), b.provider.id() != LOCAL_PROVIDER);
-            if g.kind == RowsKind::Catalog(Kind::Tracks) {
+            let headers = strings::catalog_columns(g.kind, b.provider.id() != LOCAL_PROVIDER);
+            if g.kind == Kind::Tracks {
                 table::header(frame, area, y, columns, theme);
             } else {
                 table::group(frame, area, y, columns, headers, table::Band::Header, theme);
@@ -317,71 +310,26 @@ impl Search {
             }
             y += g.height as u16;
             if tail {
-                ctx.page_status(frame, y - 1, g, title.pane, title.focused, targets);
+                ctx.page_status(
+                    frame,
+                    y - 1,
+                    &g.status,
+                    title.pane,
+                    g.status.retry(title.focused, g.list.selected(), g.len()),
+                    targets,
+                );
             }
         }
     }
 }
 
-struct Context<'a> {
-    area: Rect,
-    columns: &'a [(Column, u16)],
-    keys: &'a Keymap,
-    theme: Theme,
-    wanted: &'a mut Vec<TrackRef>,
-    rows: &'a Rows,
-    current: Option<&'a TrackRef>,
-    focused: bool,
-}
-
 impl Context<'_> {
-    fn page_status(
-        &self,
-        frame: &mut Frame,
-        y: u16,
-        g: &model::Group,
-        pane: Pane,
-        focused: bool,
-        targets: &mut Targets,
-    ) {
-        let row = Rect { y, height: 1, ..self.area };
-        let mut line = Line::styled(
-            match g.status {
-                Status::Failed(message) => message,
-                _ => strings::LOADING,
-            },
-            self.theme.detail(),
-        );
-        let retry = match g.status {
-            Status::Failed(_) if focused && g.len() == 0 => Some(Action::Confirm),
-            Status::Failed(_) if focused && g.list.selected() + 1 == g.len() => Some(Action::Down),
-            _ => None,
-        };
-        let at = chrome::width(&line) + GAP;
-        let retry = chrome::fitting(
-            retry.and_then(|action| hint(self.keys, action, strings::RETRY)).into_iter(),
-            row.width.saturating_sub(at),
-            self.theme,
-            true,
-        );
-        if !retry.is_empty() {
-            line.push_span(Span::raw(" ".repeat(GAP.into())));
-            line.spans.extend(retry.line().spans);
-        }
-        let x = row.x + row.width.saturating_sub(chrome::width(&line)) / 2;
-        frame.render_widget(line.centered(), row);
-        if !retry.is_empty() {
-            retry.take_pointer(frame, (x + at, y), Some(pane), self.theme, targets);
-        }
-    }
-
-    fn row_hints(&self, kind: RowsKind, selected: bool, item: Option<&SearchTrack>) -> Vec<Hint> {
+    fn row_hints(&self, kind: Kind, selected: bool, item: Option<&SearchTrack>) -> Vec<Hint> {
         if !self.focused || !selected {
             return Vec::new();
         }
-        if kind != RowsKind::Catalog(Kind::Tracks) {
-            let label = if kind == RowsKind::Stations { strings::ROW_PLAY } else { strings::OPEN };
-            return hint(self.keys, Action::Confirm, label).into_iter().collect();
+        if kind != Kind::Tracks {
+            return hint(self.keys, Action::Confirm, strings::OPEN).into_iter().collect();
         }
         let Some(item) = item else { return Vec::new() };
         let row = self.rows.get(&item.track);
@@ -391,21 +339,5 @@ impl Context<'_> {
             .chain(actions)
             .flatten()
             .collect()
-    }
-
-    fn track(&mut self, frame: &mut Frame, y: u16, item: &SearchTrack, selected: bool) {
-        let snapshot =
-            item.info.as_ref().map(|info| TrackRow { info: info.clone(), ..TrackRow::default() });
-        let row = snapshot.as_ref().or_else(|| self.rows.get(&item.track));
-        if row.is_none() {
-            self.wanted.push(item.track.clone());
-        }
-        let look = table::Look {
-            selected,
-            failed: !item.playable,
-            current: self.current == Some(&item.track),
-            ..Default::default()
-        };
-        table::row(frame, self.area, y, self.columns, row, look, self.theme);
     }
 }

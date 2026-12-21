@@ -240,3 +240,6 @@ impl Ui {
         self.queued.take().or_else(|| self.playlists.settle(now))
     }
 }
+
+#[cfg(test)]
+mod tests;

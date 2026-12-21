@@ -1,13 +1,11 @@
-use super::model::{Group, Item, Items, Status, Subpage, Target};
-use crate::action::Command;
+use super::model::{Group, Item, Subpage, Target};
 use crate::rows::Rows;
 use crate::search::{Job, Request, Response};
-use crate::views::{
-    Done, Outcome, keys::Action, list::List, mouse, overlay::AddTo, strings, track,
-};
+use crate::views::catalog::{Items, Status, collection_source, track_action};
+use crate::views::{Done, Outcome, keys::Action, list::List, mouse};
 use library::search::Hits;
 use playback::state::Source;
-use provider::{Collection, Provider, SearchKind as Kind, SearchTrack};
+use provider::{Provider, SearchKind as Kind, SearchTrack};
 use std::sync::Arc;
 use store::refs;
 
@@ -126,8 +124,7 @@ impl Browser {
         };
         for g in &mut self.groups {
             if matches!(g.status, Status::Pending) {
-                let job =
-                    Job::Page { query: self.query.clone(), kind: g.kind.search(), offset: g.len() };
+                let job = Job::Page { query: self.query.clone(), kind: g.kind, offset: g.len() };
                 send(&mut g.status, job);
             }
         }
@@ -308,7 +305,7 @@ impl Browser {
                 match &item.target {
                     Target::Filter(_, value) => Done::Local(value.clone()),
                     Target::Playlist(id) => Done::Playlist(*id),
-                    Target::Station(_) | Target::Link(_) => unreachable!("discovery target"),
+
                     Target::Remote(list) => {
                         let name = item.name.clone();
                         let source = collection_source(list, name);
@@ -344,45 +341,5 @@ impl Browser {
             }
             _ => {}
         }
-    }
-}
-
-pub(super) fn collection_source(list: &Collection, name: String) -> Source {
-    match list {
-        Collection::Album(_) => Source::Album { name },
-        Collection::ArtistHotTracks(_) => Source::ArtistHotTracks { name },
-        Collection::Custom(_) => Source::Collection { name },
-        Collection::Playlist(_) => Source::RemotePlaylist { name },
-    }
-}
-
-pub(in crate::views) fn track_action(
-    action: Action,
-    tracks: &[SearchTrack],
-    at: usize,
-    source: Source,
-    rows: &Rows,
-) -> Done {
-    let Some(item) = tracks.get(at) else { return Done::Page(Outcome::Ignored) };
-    match action {
-        Action::Confirm => Done::Page(Outcome::Run(Command::PlaySearch {
-            tracks: crate::action::Tracks(tracks.to_vec()),
-            start: at,
-            source,
-        })),
-        Action::SearchNext | Action::DiscoverNext => {
-            track::push(rows.get(&item.track), item.track.clone(), item.info.clone())
-        }
-        Action::SearchAddTo | Action::DiscoverAddTo => {
-            let title = item
-                .info
-                .as_ref()
-                .or_else(|| rows.get(&item.track).map(|r| &r.info))
-                .and_then(|info| info.title.as_deref())
-                .unwrap_or(strings::UNKNOWN_TRACK);
-            let picker = AddTo::search(strings::adding(Some(title), 1), item.clone());
-            track::add(picker)
-        }
-        _ => Done::Page(Outcome::Ignored),
     }
 }

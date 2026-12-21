@@ -1,8 +1,12 @@
 //! Terminal UI: pages, the card beside them, notices.
 
+mod catalog;
 mod chrome;
+mod discover;
 mod field;
 mod filter;
+#[cfg(test)]
+mod fixture;
 mod help;
 mod input;
 use config::{key, keys};
@@ -144,7 +148,7 @@ pub struct Ui {
     cover: CoverPlace,
     live_bitrate: LiveBitrate,
     queue: QueuePage,
-    discover: search::Discover,
+    discover: discover::Discover,
     accounts: std::collections::HashMap<&'static str, AccountState>,
     auth_requests: Vec<crate::search::Request>,
     providers: Providers,
@@ -229,7 +233,7 @@ impl Ui {
                 .collect(),
             auth_requests: Vec::new(),
             providers: providers.clone(),
-            discover: search::Discover::new(providers),
+            discover: discover::Discover::new(providers),
             search: search::Search::new(providers),
             playlists: PlaylistsPage::with_providers(providers),
             queued: None,
