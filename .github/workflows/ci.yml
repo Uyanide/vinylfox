@@ -128,13 +128,12 @@ jobs:
 
           target=$(rustc --print host-tuple)
           archive="$APP-$GITHUB_REF_NAME-$target"
-          mkdir dist
-          cp target/THIRD-PARTY-NOTICES.txt .
+          mkdir -p dist "$archive"
+          cp "$binary" LICENSE target/THIRD-PARTY-NOTICES.txt "$archive/"
           if [[ $RUNNER_OS == Windows ]]; then
-            cp "$binary" .
-            7z a "dist/$archive.zip" "$APP$exe" LICENSE THIRD-PARTY-NOTICES.txt
+            7z a "dist/$archive.zip" "$archive"
           else
-            tar -czf "dist/$archive.tar.gz" LICENSE THIRD-PARTY-NOTICES.txt -C target/release "$APP"
+            tar -czf "dist/$archive.tar.gz" "$archive"
           fi
 
       - uses: actions/upload-artifact@v7
