@@ -178,6 +178,7 @@ impl Ui {
                 self.open(Overlay::Settings(settings::Settings::new(
                     self.log_override,
                     sources,
+                    view.config,
                     &self.providers,
                 )))
             }

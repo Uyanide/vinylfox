@@ -330,7 +330,7 @@ async fn signed_in() -> Ncm {
 
 mod playback {
     use super::*;
-    use config::NcmQuality;
+    use crate::NcmQuality;
     use provider::{Error, HttpInput, Input, Playback, Provider, Source};
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -476,7 +476,7 @@ mod playback {
     #[tokio::test]
     #[ignore]
     async fn regional_cdn() {
-        let api = Ncm::configured(config::NcmConfig { region_unblock: true, ..Default::default() })
+        let api = Ncm::configured(crate::NcmConfig { region_unblock: true, ..Default::default() })
             .unwrap();
         let (input, _) =
             audio(api.stream(api.epoch(), SONGS[0], NcmQuality::Standard).await.unwrap());
@@ -492,7 +492,7 @@ mod playback {
     #[tokio::test]
     #[ignore]
     async fn gain() {
-        let api = Ncm::configured(config::NcmConfig {
+        let api = Ncm::configured(crate::NcmConfig {
             quality: NcmQuality::Standard,
             ..Default::default()
         })

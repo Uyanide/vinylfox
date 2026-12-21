@@ -12,3 +12,9 @@ pub const SECTIONS: &[(&str, &str)] = &[
 ];
 pub const MODES: &[(&str, &str)] =
     &[("DEFAULT", "私人漫游"), ("FAMILIAR", "熟悉的歌"), ("EXPLORE", "新发现")];
+
+pub const NETEASE: &str = "网易云";
+pub const QUALITY: (&str, &str) = ("音质", "优先请求的音质，受账号权限限制。播放时显示实际音质。");
+pub const REGIONUNBLOCK: (&str, &str) = ("地区解锁", "向网易云发送地区 IP 并切换音频服务器。");
+pub const REALIP: (&str, &str) =
+    ("地区 IP", "仅在地区解锁开启时使用。留空随机选择中国大陆 IPv4 地址。");

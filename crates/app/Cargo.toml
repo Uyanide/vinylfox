@@ -15,7 +15,7 @@ name = "app"
 
 [features]
 default = ["ncm"]
-ncm = ["dep:ncm", "ui/ncm"]
+ncm = ["dep:ncm"]
 
 [dependencies]
 ncm = { workspace = true, optional = true }

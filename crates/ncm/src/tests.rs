@@ -762,7 +762,7 @@ async fn untimed_lyrics_fall_through_and_literal_parentheses_survive() {
 async fn cloud_audio_with_non_configurable_levels_is_reusable() {
     let (api, server) = Server::start().await;
     for level in ["jymaster", "sky", "jyeffect"] {
-        assert_eq!(catalog::quality(level), Some(config::NcmQuality::Hires));
+        assert_eq!(catalog::quality(level), Some(crate::NcmQuality::Hires));
     }
     for level in [Value::Null, json!("higher")] {
         let body = json!({"code":200,"data":[{

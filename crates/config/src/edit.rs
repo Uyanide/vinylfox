@@ -3,6 +3,7 @@ use std::io::Write;
 use toml_edit::{Array, DocumentMut, Item, Table};
 
 use super::*;
+use provider::settings::{DefaultValue, Field, Value as Stored};
 
 /// `playback.output_device` value that follows the host's default device.
 const SYSTEM: &str = "default";
@@ -19,22 +20,24 @@ impl PlaybackConfig {
 macro_rules! settings {
     ($($Setting:ident: $first:ident $(. $rest:ident)*,)*) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum Setting { $($Setting,)* }
+        pub enum Setting { Provider(&'static str,&'static Field), $($Setting,)* }
 
         impl Setting {
             pub const ALL: &[Self] = &[$(Self::$Setting,)*];
 
             /// Its key in the config file.
-            pub fn name(self) -> &'static str {
+            pub fn name(self) -> String {
                 match self {
-                    $(Self::$Setting => concat!(stringify!($first) $(, ".", stringify!($rest))*),)*
+                    Self::Provider(section,f)=>format!("{}.{}",toml_edit::Key::new(section),toml_edit::Key::new(f.key)),
+ $(Self::$Setting => concat!(stringify!($first) $(, ".", stringify!($rest))*).into(),)*
                 }
             }
 
             /// Moves this setting's value from `from` into `config`.
             fn take(self, config: &mut Config, from: Config) {
                 match self {
-                    $(Self::$Setting => config.$first $(.$rest)* = from.$first $(.$rest)*,)*
+                    Self::Provider(section,f)=>config.providers.set(section,f,from.providers.get(section,f)),
+ $(Self::$Setting => config.$first $(.$rest)* = from.$first $(.$rest)*,)*
                 }
             }
         }
@@ -44,9 +47,6 @@ macro_rules! settings {
 settings! {
     Device: playback.output_device,
     MediaControls: playback.media_controls,
-    Quality: ncm.quality,
-    RegionUnblock: ncm.region_unblock,
-    RealIp: ncm.real_ip,
     CacheSize: cache.max_mib,
     Mode: playback.replaygain.mode,
     Preamp: playback.replaygain.preamp_db,
@@ -73,7 +73,7 @@ settings! {
 pub enum Value {
     /// An `engine::OutputDevice` id; `None` follows the host's default.
     Device(Option<String>),
-    Quality(NcmQuality),
+    Choice(&'static str),
     Ip(Option<std::net::Ipv4Addr>),
     Mode(ReplayGainMode),
     Gain(f32),
@@ -99,9 +99,7 @@ impl Setting {
             self,
             Self::Device
                 | Self::MediaControls
-                | Self::Quality
-                | Self::RealIp
-                | Self::RegionUnblock
+                | Self::Provider(..)
                 | Self::CacheSize
                 | Self::Level
                 | Self::Graphics
@@ -113,7 +111,12 @@ impl Setting {
     /// Every value of a setting with a fixed set of them; empty for the others.
     pub fn choices(self) -> Vec<Value> {
         match self {
-            Self::Quality => NcmQuality::ALL.iter().copied().map(Value::Quality).collect(),
+            Self::Provider(_, field) => match field.default {
+                DefaultValue::Choice { choices, .. } => {
+                    choices.iter().copied().map(Value::Choice).collect()
+                }
+                _ => vec![],
+            },
             Self::Mode => ReplayGainMode::ALL.iter().copied().map(Value::Mode).collect(),
             Self::Graphics => Graphics::ALL.iter().copied().map(Value::Graphics).collect(),
             Self::Background => Background::ALL.iter().copied().map(Value::Background).collect(),
@@ -130,9 +133,11 @@ impl Setting {
         match self {
             Self::Device => Value::Device(config.playback.device().map(str::to_owned)),
             Self::MediaControls => Value::Toggle(config.playback.media_controls),
-            Self::Quality => Value::Quality(config.ncm.quality),
-            Self::RegionUnblock => Value::Toggle(config.ncm.region_unblock),
-            Self::RealIp => Value::Ip(config.ncm.real_ip),
+            Self::Provider(section, f) => match config.providers.get(section, f) {
+                Stored::Choice(v) => Value::Choice(v),
+                Stored::Toggle(v) => Value::Toggle(v),
+                Stored::Ip(v) => Value::Ip(v),
+            },
             Self::CacheSize => Value::Mib(config.cache.max_mib),
             Self::Mode => Value::Mode(gain.mode),
             Self::Preamp => Value::Gain(gain.preamp_db),
@@ -167,9 +172,21 @@ impl Setting {
         let disk = parse_with(&src, path, config.sections)?.config;
         let mut doc = src.parse::<DocumentMut>()?;
         let mut slot = doc.as_item_mut();
-        let mut parts = self.name().split('.').peekable();
+        let name = self.name();
+        let path_parts = match self {
+            Self::Provider(section, f) => {
+                anyhow::ensure!(config.sections.iter().any(|s|matches!(s,Section::Active(schema) if schema.section==section && schema.fields.contains(f))),"inactive setting {name}");
+                vec![section, f.key]
+            }
+            _ => name.split('.').collect(),
+        };
+        let mut parts = path_parts.into_iter().peekable();
         while let Some(part) = parts.next() {
             let table = slot.as_table_like_mut().context("expected table")?;
+            if parts.peek().is_none() && matches!(value, Value::Ip(None) | Value::AllSources) {
+                table.remove(part);
+                break;
+            }
             if !table.contains_key(part) {
                 let item = if parts.peek().is_some() {
                     let mut table = Table::new();
@@ -181,8 +198,11 @@ impl Setting {
                 table.insert(part, item);
             }
             slot = table.get_mut(part).context("missing key")?;
+            if parts.peek().is_none() {
+                self.write_value(slot, value, &disk)?;
+                break;
+            }
         }
-        self.write_value(slot, value, &disk)?;
         let text = doc.to_string();
         let updated = parse_with(&text, path, config.sections)?.config;
         let target = if path.is_symlink() { path.canonicalize()? } else { path.to_owned() };
@@ -202,12 +222,9 @@ impl Setting {
     fn write_value(self, slot: &mut Item, value: Value, disk: &Config) -> Result<()> {
         let old = slot.as_value_mut().context("expected value")?;
         let mut next = match value {
-            Value::Quality(q) => q.as_str().into(),
+            Value::Choice(q) => q.into(),
             Value::Ip(Some(ip)) => ip.to_string().into(),
-            Value::Ip(None) | Value::AllSources => {
-                *slot = Item::None;
-                return Ok(());
-            }
+            Value::Ip(None) | Value::AllSources => unreachable!(),
             Value::Device(id) => id.as_deref().unwrap_or(SYSTEM).into(),
             Value::Mode(mode) => mode.as_str().into(),
             Value::Graphics(graphics) => graphics.as_str().into(),
@@ -286,6 +303,7 @@ fn remove_entry(array: &mut Array, at: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use provider::settings::{DefaultValue, Field, Value as Stored};
     #[test]
     fn every_setting_saves_to_a_key_the_schema_reads() {
         let dir = tempfile::tempdir().unwrap();
@@ -296,18 +314,6 @@ mod tests {
         }
         let loaded = parse(&fs::read_to_string(&file).unwrap(), &file).unwrap();
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
-    }
-
-    #[test]
-    fn clearing_the_region_address_restores_automatic_selection() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("config.toml");
-        let mut config = Config::default();
-        let ip = "192.0.2.1".parse().unwrap();
-        Setting::RealIp.save(&mut config, &file, Value::Ip(Some(ip))).unwrap();
-        assert_eq!(config.ncm.real_ip, Some(ip));
-        Setting::RealIp.save(&mut config, &file, Value::Ip(None)).unwrap();
-        assert_eq!(config.ncm.real_ip, None);
     }
 
     #[test]

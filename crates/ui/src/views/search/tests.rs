@@ -1543,3 +1543,36 @@ fn short_login_window_preserves_paste_and_confirmation_instructions() {
         assert!(screen.contains(expected), "{screen}");
     }
 }
+
+#[test]
+fn provider_settings_with_and_without_account() {
+    use provider::settings::{DefaultValue, Field, Schema, Section};
+    for auth in [false, true] {
+        let mut f = Fixture::new(auth);
+        f.config.sections = &[Section::Active(&Schema {
+            id: "mock",
+            section: "mock",
+            title: "Music",
+            fields: &[Field {
+                key: "flag",
+                label: "Flag",
+                explanation: "Choice",
+                default: DefaultValue::Toggle(false),
+            }],
+        })];
+        f.ui = Ui::new(&f.config, None, &f.providers);
+        for key in [Char(','), End, Enter] {
+            f.key(key);
+        }
+        let screen = f.draw(120, 30);
+        assert!(screen.contains("Flag") && screen.contains("Music"), "{screen}");
+        assert_eq!(screen.contains(strings::settings::SIGNED_OUT), auth);
+        if auth {
+            f.key(Down);
+        }
+        assert!(matches!(
+            f.key(Enter),
+            Outcome::Save(config::Setting::Provider("mock", _), config::Value::Toggle(true))
+        ));
+    }
+}

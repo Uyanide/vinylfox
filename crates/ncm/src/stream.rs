@@ -1,4 +1,4 @@
-use config::NcmQuality;
+use crate::NcmQuality;
 use provider::{Error, Gain, HttpInput, Input, Playback, ReplayGain, Source};
 use serde::Deserialize;
 use serde_json::{Value, json};

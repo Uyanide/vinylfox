@@ -34,7 +34,7 @@ const GROUPS: &[&[Setting]] = &[
 
 struct Category<'a> {
     name: &'static str,
-    keys: &'static [Setting],
+    keys: &'a [Setting],
     provider: Option<&'a dyn provider::Provider>,
 }
 
@@ -55,12 +55,33 @@ const CACHE_STEP_MIB: u32 = 128;
 
 /// The values the session started with of the settings that apply only after a restart.
 pub fn startup(config: &Config) -> Vec<(Setting, Value)> {
-    Setting::ALL.iter().filter(|k| k.restart()).map(|&k| (k, k.read(config))).collect()
+    Setting::ALL
+        .iter()
+        .copied()
+        .chain(schemas(config).flat_map(fields))
+        .filter(|k| k.restart())
+        .map(|k| (k, k.read(config)))
+        .collect()
+}
+use provider::settings::{Schema, Section};
+fn schemas(config: &Config) -> impl Iterator<Item = &'static Schema> + '_ {
+    config.sections.iter().filter_map(|s| match s {
+        Section::Active(schema) if !schema.fields.is_empty() => Some(*schema),
+        _ => None,
+    })
+}
+fn fields(schema: &'static Schema) -> impl Iterator<Item = Setting> {
+    schema.fields.iter().map(|f| Setting::Provider(schema.section, f))
+}
+struct Service {
+    name: &'static str,
+    keys: Vec<Setting>,
+    account: Option<std::sync::Arc<dyn provider::Provider>>,
 }
 
 #[derive(Default)]
 pub struct Settings {
-    accounts: Vec<std::sync::Arc<dyn provider::Provider>>,
+    services: Vec<Service>,
     last: Option<Account>,
     pub(super) request: Option<(&'static str, AuthAction)>,
     log_override: Option<&'static str>,
@@ -126,12 +147,28 @@ impl Settings {
     pub fn new(
         log_override: Option<&'static str>,
         sources: Vec<String>,
+        config: &Config,
         providers: &playback::player::Providers,
     ) -> Self {
-        let mut accounts: Vec<_> =
-            providers.values().filter(|p| p.auth().is_some()).cloned().collect();
-        accounts.sort_by_key(|p| p.id());
-        Self { accounts, log_override, sources, ..Default::default() }
+        let mut services = std::collections::BTreeMap::new();
+        for schema in schemas(config) {
+            services.insert(
+                schema.id,
+                Service { name: schema.title, keys: fields(schema).collect(), account: None },
+            );
+        }
+        for p in providers.values().filter(|p| p.auth().is_some()) {
+            services
+                .entry(p.id())
+                .or_insert_with(|| Service { name: p.name(), keys: vec![], account: None })
+                .account = Some(p.clone());
+        }
+        Self {
+            services: services.into_values().collect(),
+            log_override,
+            sources,
+            ..Default::default()
+        }
     }
     fn displayed(&self, key: Setting, config: &Config) -> Value {
         match key.read(config) {
@@ -141,25 +178,16 @@ impl Settings {
     }
 
     fn categories(&self) -> usize {
-        GROUPS.len() + self.accounts.len()
+        GROUPS.len() + self.services.len()
     }
 
     fn group(&self, index: usize) -> Category<'_> {
         if let Some(keys) = GROUPS.get(index) {
             return Category { name: s::CATEGORIES[index], keys, provider: None };
         }
-        let provider = self.accounts[index - GROUPS.len()].as_ref();
-        #[cfg(feature = "ncm")]
-        if provider.id() == config::NcmConfig::PROVIDER_ID {
-            return Category {
-                name: s::NETEASE,
-                keys: &[Quality, RegionUnblock, RealIp],
-                provider: Some(provider),
-            };
-        }
-        Category { name: provider.name(), keys: &[], provider: Some(provider) }
+        let service = &self.services[index - GROUPS.len()];
+        Category { name: service.name, keys: &service.keys, provider: service.account.as_deref() }
     }
-
     fn current(&self) -> Category<'_> {
         self.group(self.category.selected())
     }
@@ -371,7 +399,7 @@ impl Settings {
             Value::Index(index) => {
                 scalar(Scalar::Index, &index.map_or(config::AUTO_ACCENT.into(), |n| n.to_string()))
             }
-            current @ (Value::Quality(_)
+            current @ (Value::Choice(_)
             | Value::Mode(_)
             | Value::Rate(_)
             | Value::Level(_)
@@ -395,8 +423,9 @@ impl Settings {
             for &key in group.keys {
                 let range = s::range(key, self.log_override);
                 let default = s::default_value(key, &self.displayed(key, &defaults));
+                let name = key.name();
                 let lines = [
-                    (key.name(), theme.detail()),
+                    (name.as_str(), theme.detail()),
                     (s::info(key).1, theme.text()),
                     (range.as_str(), theme.detail()),
                     (default.as_str(), theme.detail()),
@@ -830,7 +859,7 @@ fn stepped(setting: Setting, value: Value, up: bool) -> Option<Value> {
             (db + if up { GAIN_STEP } else { -GAIN_STEP })
                 .clamp(*REPLAYGAIN_DB_RANGE.start(), *REPLAYGAIN_DB_RANGE.end()),
         ),
-        Value::Quality(_)
+        Value::Choice(_)
         | Value::Mode(_)
         | Value::Rate(_)
         | Value::Level(_)

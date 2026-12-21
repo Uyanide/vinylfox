@@ -72,13 +72,13 @@ struct Privilege {
     level: Option<String>,
 }
 
-pub(super) fn quality(level: &str) -> Option<config::NcmQuality> {
+pub(super) fn quality(level: &str) -> Option<crate::NcmQuality> {
     // Enhanced mixes are candidates for the highest ordinary tier. The player
     // response still determines which tier was actually delivered.
     if matches!(level, "jymaster" | "sky" | "jyeffect" | "vivid") {
-        return Some(config::NcmQuality::Hires);
+        return Some(crate::NcmQuality::Hires);
     }
-    config::NcmQuality::ALL.iter().copied().find(|q| q.as_str() == level)
+    crate::NcmQuality::ALL.iter().copied().find(|q| q.as_str() == level)
 }
 
 impl Ncm {
@@ -86,7 +86,7 @@ impl Ncm {
         &self,
         epoch: u64,
         id: u64,
-    ) -> Result<Option<config::NcmQuality>, Error> {
+    ) -> Result<Option<crate::NcmQuality>, Error> {
         #[derive(Deserialize)]
         struct Rights {
             privileges: Option<Vec<Privilege>>,

@@ -88,6 +88,10 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo clippy --no-default-features --all-targets --locked
 
+      - name: Provider settings without default features
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p vinylfox --no-default-features --lib provider_settings
+
       # Keep debug assertions and overflow checks on Linux. Elsewhere the tests
       # can share compiled dependencies with the release build.
       - name: Test (debug)

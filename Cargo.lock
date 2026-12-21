@@ -4528,7 +4528,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
- "vinylfox-config",
  "vinylfox-lyrics",
  "vinylfox-provider",
 ]

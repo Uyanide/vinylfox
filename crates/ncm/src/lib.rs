@@ -5,8 +5,10 @@ mod catalog;
 mod content;
 mod media;
 mod session;
+mod settings;
 mod stream;
 mod strings;
+pub use settings::{NcmConfig, NcmQuality, SCHEMA};
 mod wire;
 
 #[cfg(test)]
@@ -23,7 +25,7 @@ use serde_json::Value;
 use session::{Session, Update};
 use wire::Transport;
 
-pub const ID: &str = config::NcmConfig::PROVIDER_ID;
+pub const ID: &str = "ncm";
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(12);
 const RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -39,7 +41,7 @@ pub struct Ncm {
     #[cfg(test)]
     capture: Option<Capture>,
     http: reqwest::Client,
-    quality: config::NcmQuality,
+    quality: crate::NcmQuality,
     region: Option<std::net::Ipv4Addr>,
     session: Arc<Mutex<Session>>,
     #[cfg(test)]
@@ -253,10 +255,10 @@ fn decode<T: DeserializeOwned>(value: &Value) -> Result<T, Failure> {
 
 impl Ncm {
     pub fn new() -> std::io::Result<Self> {
-        Self::configured(config::NcmConfig::default())
+        Self::configured(crate::NcmConfig::default())
     }
 
-    pub fn configured(settings: config::NcmConfig) -> std::io::Result<Self> {
+    pub fn configured(settings: crate::NcmConfig) -> std::io::Result<Self> {
         let region =
             settings.region_unblock.then(|| settings.real_ip.unwrap_or_else(wire::region_ip));
         #[expect(deprecated, reason = "ring keeps release binaries independent of system AWS-LC")]

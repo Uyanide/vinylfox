@@ -85,7 +85,7 @@ pub fn run(
         #[cfg(feature = "ncm")]
         let providers = {
             let mut providers = providers;
-            let remote = ncm::Ncm::configured(config.ncm)?;
+            let remote = ncm::Ncm::configured(ncm::NcmConfig::from(&config.providers))?;
             providers.insert(remote.id(), Arc::new(remote));
             providers
         };

@@ -14,7 +14,6 @@ name = "ncm"
 
 [dependencies]
 aes.workspace = true
-config.workspace = true
 cookie.workspace = true
 ecb.workspace = true
 fastrand.workspace = true
