@@ -118,14 +118,7 @@ impl PlaylistsPage {
         let selected = self.remote_row();
         for (index, g) in self.remote.iter_mut().enumerate() {
             if matches!(g.status, Load::Stale) {
-                if providers[g.id]
-                    .auth()
-                    .is_some_and(|auth| !matches!(auth.account(), provider::Account::SignedIn(_)))
-                {
-                    g.status = Load::Failed(strings::SIGN_IN_REQUIRED);
-                } else {
-                    g.status.send(&mut self.remote_seq, providers, g.id, Job::Library, out);
-                }
+                g.status.send(&mut self.remote_seq, providers, g.id, Job::Library, out);
             }
             if let Some((at, i)) = selected
                 && at == index
@@ -168,6 +161,9 @@ impl PlaylistsPage {
                         .collect();
                     group.status = Load::Ready;
                     self.settle_list(anchor);
+                }
+                Err(provider::Error::SignInRequired) => {
+                    group.status = Load::Failed(strings::SIGN_IN_REQUIRED)
                 }
                 Err(err) => return fail(&mut group.status, err),
                 _ => unreachable!(),

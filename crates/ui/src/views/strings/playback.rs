@@ -4,9 +4,13 @@ use provider::{AudioQuality, Codec};
 use std::time::Duration;
 
 /// What a player notice tells the user; a lower layer's reason goes only to the log.
-pub fn notice(notice: &Notice) -> String {
+pub fn notice(notice: &Notice, providers: &provider::Providers) -> String {
     match notice {
-        Notice::PersonalizationDisabled => "请在官方 App 中开启「个性化服务」后重试".into(),
+        Notice::PersonalizationDisabled { provider } => providers
+            .get(provider.as_str())
+            .and_then(|p| p.stations()?.personalization_hint())
+            .unwrap_or("个性化服务不可用")
+            .into(),
         Notice::StationUnavailable => "电台暂无更多曲目".into(),
         Notice::SignInRequired { .. } => super::SIGN_IN_REQUIRED.into(),
         Notice::Unreachable => "暂时无法连接音乐平台".to_owned(),

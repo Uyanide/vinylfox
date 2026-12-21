@@ -319,6 +319,10 @@ pub trait Browse: Send + Sync {
 }
 
 pub trait Stations: Send + Sync {
+    fn personalization_hint(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The last delivered track, including any unplayed tail restored with the queue.
     /// Stateful feeds may ignore the seed.
     fn batch<'a>(

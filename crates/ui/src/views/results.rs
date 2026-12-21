@@ -193,6 +193,10 @@ impl Ui {
         std::mem::take(&mut self.wanted)
     }
 
+    pub fn playback_notice(&mut self, notice: &playback::player::Notice, now: Instant) {
+        self.notify(strings::notice(notice, &self.providers), Tone::of(notice), now);
+    }
+
     pub fn notify(&mut self, text: String, tone: Tone, now: Instant) {
         self.notices.push(text, tone, now);
     }

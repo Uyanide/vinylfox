@@ -1,3 +1,4 @@
+pub const PERSONALIZATION: &str = "请在官方 App 中开启「个性化服务」后重试";
 pub const NAME: &str = "网易云音乐";
 pub const CLOUD: &str = "音乐云盘";
 pub const SECTIONS: &[(&str, &str)] = &[

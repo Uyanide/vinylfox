@@ -38,7 +38,9 @@ pub enum PlayerEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
     StationUnavailable,
-    PersonalizationDisabled,
+    PersonalizationDisabled {
+        provider: String,
+    },
     SignInRequired {
         provider: String,
         epoch: u64,

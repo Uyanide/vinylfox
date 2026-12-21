@@ -591,7 +591,7 @@ fn event_loop(
             Ok(AppEvent::Player(event)) => {
                 for notice in session.handle(event) {
                     tracing::info!(?notice, "playback");
-                    ui.notify(ui::strings::notice(&notice), Tone::of(&notice), now);
+                    ui.playback_notice(&notice, now);
                 }
                 dirty = true;
             }

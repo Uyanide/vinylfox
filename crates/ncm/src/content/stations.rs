@@ -28,6 +28,10 @@ struct Setting {
 }
 
 impl Stations for Ncm {
+    fn personalization_hint(&self) -> Option<&'static str> {
+        Some(strings::PERSONALIZATION)
+    }
+
     fn batch<'a>(
         &'a self,
         id: &'a str,

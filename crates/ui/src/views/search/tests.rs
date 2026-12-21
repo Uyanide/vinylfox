@@ -28,6 +28,7 @@ use store::{self, Store};
 
 #[derive(Default)]
 struct Mock {
+    public: bool,
     account: std::sync::Mutex<Option<provider::Account>>,
     epoch: std::sync::atomic::AtomicU64,
     kinds: Option<&'static [Kind]>,
@@ -946,7 +947,12 @@ impl provider::Auth for Mock {
 }
 impl provider::Library for Mock {
     fn collections(&self) -> BoxFuture<'_, Result<Vec<provider::SavedCollection>, Error>> {
-        Box::pin(async {
+        Box::pin(async move {
+            if !self.public
+                && !matches!(provider::Auth::account(self), provider::Account::SignedIn(_))
+            {
+                return Err(Error::SignInRequired);
+            }
             Ok(vec![
                 provider::SavedCollection {
                     collection: Collection::Custom("drive".into()),
@@ -1100,10 +1106,18 @@ fn discovery_pages_return_to_their_own_cursor() {
 }
 
 #[test]
+fn signed_out_library_can_offer_public_collections() {
+    let mut f = Fixture::with_mock(Some(Mock { public: true, ..Default::default() }));
+    f.key(Char('4'));
+    f.finish();
+    assert!(f.draw(120, 30).contains("Drive"));
+}
+
+#[test]
 fn account_changes_clear_personal_content_and_reject_late_replies() {
     let mut f = Fixture::new(true);
     f.key(Char('4'));
-    assert!(f.ui.search_requests(f.now).is_empty());
+    f.finish();
     assert!(f.draw(120, 30).contains(strings::SIGN_IN_REQUIRED));
     f.key(Char(','));
     f.key(End);
