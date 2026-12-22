@@ -39,13 +39,18 @@ const FAST_INERTIA_SECONDS: f32 = 0.030;
 /// `INERTIA_RANGE_SECONDS` more at 1.
 const MIN_INERTIA_SECONDS: f32 = 1.0 / 30.0;
 const INERTIA_RANGE_SECONDS: f32 = 7.0 / 30.0;
-/// The outermost band lags the axis by `BASE_TRAVEL_SECONDS / (MIN_SPEED + speed * SPEED_RANGE)`.
+/// The width, in columns, the travel and the blur are set for. The bands always span the page, so
+/// on a narrower one the same crest is squeezed into fewer columns and steepens: there the blur
+/// widens and the travel shortens, see `blur_sigma` and `travel`. Wider pages stretch the crest.
+const FULL_WIDTH: f32 = 160.0;
+/// At full width the outermost band lags the axis by
+/// `BASE_TRAVEL_SECONDS / (MIN_SPEED + speed * SPEED_RANGE)`.
 const BASE_TRAVEL_SECONDS: f32 = 0.4;
 const MIN_SPEED: f32 = 0.5;
 const SPEED_RANGE: f32 = 1.5;
-/// Gaussian blur across bands, in bands.
-const BLUR_RADIUS: i32 = 5;
+/// Gaussian blur across bands at full width, in bands, and where it is cut off, in sigmas.
 const BLUR_SIGMA: f32 = 1.65;
+const BLUR_REACH: f32 = 3.0;
 /// The deepest a crest reaches from its edge, as a share of the page height: `MIN_DEPTH` of it
 /// at depth 0, all of it at 1.
 const DEPTH_SHARE: f32 = 0.44;
@@ -213,8 +218,8 @@ impl Field {
         if self.history.is_empty() {
             return;
         }
-        let surfaces = [self.surface(0), self.surface(1)];
         let (w, h) = (i32::from(area.width), i32::from(area.height));
+        let surfaces = [self.surface(0, w), self.surface(1, w)];
         let Tuning { depth, glow: reach, fade, .. } = self.tuning;
         let depth = h as f32 * DEPTH_SHARE * (MIN_DEPTH + (1.0 - MIN_DEPTH) * depth);
         let haze = MIN_GLOW + reach * GLOW_RANGE;
@@ -255,10 +260,10 @@ impl Field {
         }
     }
 
-    /// Each band of `side` as it was its lag ago, interpolated between samples, so the speed
-    /// follows elapsed time whatever the frame rate.
-    fn surface(&self, side: usize) -> [f32; BANDS] {
-        let travel = BASE_TRAVEL_SECONDS / (MIN_SPEED + self.tuning.speed * SPEED_RANGE);
+    /// Each band of `side` as it was its lag ago on a page `w` columns wide, interpolated between
+    /// samples, so the speed follows elapsed time whatever the frame rate.
+    fn surface(&self, side: usize, w: i32) -> [f32; BANDS] {
+        let travel = travel(self.tuning.speed, w);
         let now = self.history[0].time;
         let mut age = 0;
         std::array::from_fn(|i| {
@@ -279,6 +284,20 @@ impl Field {
     }
 }
 
+/// Seconds the outermost band lags the axis on a page `w` columns wide: below `FULL_WIDTH` in
+/// proportion to it, so transients cross as many columns a second.
+fn travel(speed: f32, w: i32) -> f32 {
+    BASE_TRAVEL_SECONDS / (MIN_SPEED + speed * SPEED_RANGE) * (w as f32 / FULL_WIDTH).min(1.0)
+}
+
+/// The blur's sigma in bands on a page `w` columns wide.
+///
+/// Below `FULL_WIDTH` it grows with the square root of the squeeze: growing in proportion would
+/// keep the slopes but merge the crest into a single hump.
+fn blur_sigma(w: i32) -> f32 {
+    BLUR_SIGMA * (FULL_WIDTH / w as f32).max(1.0).sqrt()
+}
+
 /// The blurred energy at column `x` of `w`, on a band axis from the left channel's treble
 /// through both basses to the right channel's treble.
 ///
@@ -297,8 +316,10 @@ fn energy(surfaces: &[[f32; BANDS]; 2], x: i32, w: i32) -> f32 {
     };
     let (mut sum, mut mass) = (0.0, 0.0);
     let nearest = at.round() as i32;
-    for k in nearest - BLUR_RADIUS..=nearest + BLUR_RADIUS {
-        let weight = (-0.5 * ((k as f32 - at) / BLUR_SIGMA).powi(2)).exp();
+    let sigma = blur_sigma(w);
+    let radius = (BLUR_REACH * sigma).ceil() as i32;
+    for k in nearest - radius..=nearest + radius {
+        let weight = (-0.5 * ((k as f32 - at) / sigma).powi(2)).exp();
         sum += weight * band(k);
         mass += weight;
     }
@@ -478,12 +499,24 @@ mod tests {
                 })
                 .collect();
             let field = Field { history, ..Field::default() };
-            let travel = BASE_TRAVEL_SECONDS / (MIN_SPEED + SPEED_RANGE * field.tuning.speed);
-            for (i, sample) in field.surface(0).into_iter().enumerate() {
-                let expected = travel * i as f32 / (BANDS - 1) as f32 * field.tuning.gain;
-                assert!((sample - expected).abs() < 1e-5, "{fps} fps, band {i}: {sample}");
+            let full = BASE_TRAVEL_SECONDS / (MIN_SPEED + SPEED_RANGE * field.tuning.speed);
+            for (w, travel) in [(240, full), (160, full), (80, full / 2.0)] {
+                for (i, sample) in field.surface(0, w).into_iter().enumerate() {
+                    let expected = travel * i as f32 / (BANDS - 1) as f32 * field.tuning.gain;
+                    assert!((sample - expected).abs() < 1e-5, "{fps} fps, {w}, band {i}: {sample}");
+                }
             }
         }
+    }
+
+    #[test]
+    fn a_narrow_page_steepens_the_crest_less_than_it_squeezes_it() {
+        let bumps = std::array::from_fn(|i| if i / 4 % 2 == 0 { 0.8 } else { 0.2 });
+        let steepest = |w: i32| {
+            let at = |x| energy(&[bumps; 2], x, w);
+            (1..w).map(|x| (at(x) - at(x - 1)).abs()).fold(0.0, f32::max)
+        };
+        assert!(steepest(60) < 1.5 * steepest(160), "{} {}", steepest(60), steepest(160));
     }
 
     #[test]
