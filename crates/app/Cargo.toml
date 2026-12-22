@@ -49,6 +49,9 @@ tracing-subscriber.workspace = true
 engine = { workspace = true, features = ["test-support"] }
 playback = { workspace = true, features = ["test-support"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 url.workspace = true
 zbus.workspace = true

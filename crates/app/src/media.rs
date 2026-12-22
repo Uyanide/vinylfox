@@ -101,6 +101,8 @@ pub struct Track {
     pub item: ItemId,
     pub source: TrackRef,
     pub info: TrackInfo,
+    /// See [`Details::title_from_file`].
+    pub title_from_file: bool,
     pub cover: Option<Location>,
 }
 
@@ -175,9 +177,16 @@ impl Snapshot {
         }
         let track = match queue.current_id().zip(queue.current()) {
             Some((item, pick)) => {
-                let mut info = details?.info.clone().unwrap_or_default();
+                let Details { info, title_from_file, .. } = details?;
+                let mut info = info.clone().unwrap_or_default();
                 info.duration = length(session, details);
-                Some(Track { item, source: pick.track.clone(), info, cover: cover.cloned() })
+                Some(Track {
+                    item,
+                    source: pick.track.clone(),
+                    info,
+                    title_from_file: *title_from_file,
+                    cover: cover.cloned(),
+                })
             }
             None => None,
         };

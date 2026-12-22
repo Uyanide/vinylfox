@@ -35,7 +35,12 @@ type Stream = tokio::net::windows::named_pipe::NamedPipeClient;
 
 #[cfg(unix)]
 async fn open(path: &Path) -> Result<Stream> {
-    Stream::connect(path).await
+    let stream = Stream::connect(path).await?;
+    // Other users can listen in a shared temporary directory and would learn what plays.
+    if stream.peer_cred()?.uid() != rustix::process::geteuid().as_raw() {
+        return Err(Error::new(ErrorKind::PermissionDenied, "the listener is another user's"));
+    }
+    Ok(stream)
 }
 
 #[cfg(windows)]
@@ -89,6 +94,9 @@ pub struct Client {
     stream: Stream,
     /// Bytes read past the last whole frame.
     pending: Vec<u8>,
+    /// Bytes of accepted frames still to write. Kept here so that a dropped future leaves the
+    /// rest of its frame to the next write.
+    unsent: Vec<u8>,
     commands: u64,
 }
 
@@ -110,9 +118,13 @@ impl Client {
         Err(last)
     }
 
+    fn new(stream: Stream) -> Self {
+        Self { stream, pending: Vec::new(), unsent: Vec::new(), commands: 0 }
+    }
+
     async fn handshake(path: &Path, app: &str) -> Result<Self> {
         let stream = open(path).await?;
-        let mut client = Self { stream, pending: Vec::new(), commands: 0 };
+        let mut client = Self::new(stream);
         client.write(HANDSHAKE, &json!({ "v": VERSION, "client_id": app })).await?;
         let answer = client.read().await?;
         if answer["evt"] != "READY" {
@@ -124,11 +136,25 @@ impl Client {
     async fn write(&mut self, opcode: u32, payload: &Value) -> Result<()> {
         let body = payload.to_string();
         let len = u32::try_from(body.len()).map_err(|_| invalid("payload too long".into()))?;
-        let mut frame = Vec::with_capacity(HEADER + body.len());
-        frame.extend(opcode.to_le_bytes());
-        frame.extend(len.to_le_bytes());
-        frame.extend(body.as_bytes());
-        timeout(TIMEOUT, self.stream.write_all(&frame)).await?
+        self.unsent.extend(opcode.to_le_bytes());
+        self.unsent.extend(len.to_le_bytes());
+        self.unsent.extend(body.as_bytes());
+        self.flush().await
+    }
+
+    /// Writes out `unsent`. Dropping the future loses nothing, unlike `write_all`.
+    async fn flush(&mut self) -> Result<()> {
+        let write = async {
+            while !self.unsent.is_empty() {
+                let written = self.stream.write(&self.unsent).await?;
+                if written == 0 {
+                    return Err(ErrorKind::WriteZero.into());
+                }
+                self.unsent.drain(..written);
+            }
+            Ok(())
+        };
+        timeout(TIMEOUT, write).await?
     }
 
     /// Takes a whole frame out of `pending`, if there is one.
@@ -145,9 +171,9 @@ impl Client {
         Ok(Some((opcode, payload)))
     }
 
-    /// The next message, answering pings on the way. Dropping the future between messages
-    /// loses nothing.
+    /// The next message, answering pings on the way. Dropping the future loses nothing.
     pub async fn read(&mut self) -> Result<Value> {
+        self.flush().await?;
         loop {
             match self.frame()? {
                 Some((FRAME, payload)) => return Ok(payload),
@@ -174,17 +200,63 @@ impl Client {
         self.write(FRAME, &command).await
     }
 
+    /// Whether `answer` is to the last command.
+    pub fn answers_last(&self, answer: &Value) -> bool {
+        answer["nonce"].as_str().and_then(|nonce| nonce.parse().ok()) == Some(self.commands)
+    }
+
     /// Clears the activity and hangs up once the client took it: closing a pipe right after a
     /// write can drop what the other end has not read.
     pub async fn close(mut self) {
         let clear = async {
             self.set_activity(&Value::Null).await?;
-            let nonce = self.commands.to_string();
-            while self.read().await?["nonce"] != nonce.as_str() {}
-            Result::Ok(())
+            loop {
+                let answer = self.read().await?;
+                if self.answers_last(&answer) {
+                    return Result::Ok(());
+                }
+            }
         };
         if let Err(err) = timeout(CLOSE_WAIT, clear).await.unwrap_or_else(|e| Err(e.into())) {
             tracing::debug!(%err, "Discord did not confirm the cleared activity");
         }
     }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn cancelled_read_keeps_frames_whole() {
+    let (stream, mut peer) = Stream::pair().unwrap();
+    let mut client = Client::new(stream);
+    // Its answer is more than the socket buffers, so sending it stalls midway.
+    let ping = json!("x".repeat(MAX_PAYLOAD - 2)).to_string();
+    let sent = tokio::spawn(async move {
+        peer.write_all(&[PING.to_le_bytes(), (ping.len() as u32).to_le_bytes()].concat()).await?;
+        peer.write_all(ping.as_bytes()).await?;
+        Result::Ok(peer)
+    });
+    let stalled = async {
+        let peer = sent.await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        peer
+    };
+    let peer = tokio::select! {
+        answer = client.read() => panic!("{answer:?}"),
+        peer = stalled => peer,
+    };
+    let mut peer = Client::new(peer);
+    let received = async {
+        let mut opcodes = Vec::new();
+        while opcodes.len() < 2 {
+            match peer.frame().unwrap() {
+                Some((opcode, _)) => opcodes.push(opcode),
+                None => assert_ne!(peer.stream.read_buf(&mut peer.pending).await.unwrap(), 0),
+            }
+        }
+        opcodes
+    };
+    let (set, opcodes) =
+        tokio::join!(client.set_activity(&Value::Null), timeout(TIMEOUT, received));
+    set.unwrap();
+    assert_eq!(opcodes.expect("two whole frames"), [PONG, FRAME]);
 }

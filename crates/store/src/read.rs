@@ -23,7 +23,7 @@ pub struct TrackRow {
 
 /// `track` as a row shows it; a track the store no longer knows has no title.
 pub fn track_row(conn: &Connection, track: &TrackRef) -> Result<TrackRow> {
-    let info = refs::describe(conn, track)?.unwrap_or_default();
+    let info = refs::describe(conn, track)?.map(|found| found.info).unwrap_or_default();
     let source = None;
     let Some(id) =
         (track.provider == LOCAL_PROVIDER).then(|| track.id.parse::<i64>().ok()).flatten()
@@ -43,6 +43,8 @@ pub fn track_row(conn: &Connection, track: &TrackRef) -> Result<TrackRow> {
 pub struct Details {
     /// `None` when the store no longer knows the track.
     pub info: Option<TrackInfo>,
+    /// See [`refs::Description::title_from_file`].
+    pub title_from_file: bool,
     pub favorite: bool,
     pub revision: Option<FileRevision>,
 }
@@ -118,9 +120,11 @@ pub fn details(conn: &Connection, track: &TrackRef) -> Result<Details> {
     } else {
         None
     };
+    let found = refs::describe(conn, track)?;
     Ok(Details {
         revision,
-        info: refs::describe(conn, track)?,
+        title_from_file: found.as_ref().is_some_and(|found| found.title_from_file),
+        info: found.map(|found| found.info),
         favorite: playlists::is_favorite(conn, track)?,
     })
 }

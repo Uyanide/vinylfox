@@ -117,19 +117,28 @@ pub fn ensure(
     Ok(Some(id))
 }
 
-/// What is known of `track`: a library track's tags, else the snapshot stored with its ref.
-///
-/// `None` for a library track no longer in the library or a ref that no longer exists.
-pub fn describe(conn: &Connection, track: &TrackRef) -> Result<Option<TrackInfo>> {
-    metadata(conn, track, true)
+/// A track as shown.
+pub struct Description {
+    pub info: TrackInfo,
+    /// The title is the file name of an untagged track, which stays on this machine.
+    pub title_from_file: bool,
 }
 
 /// Tags or snapshot suitable for external queries. File names stay local.
 pub fn tags(conn: &Connection, track: &TrackRef) -> Result<Option<TrackInfo>> {
-    metadata(conn, track, false)
+    let found = describe(conn, track)?;
+    Ok(found.map(|Description { mut info, title_from_file }| {
+        if title_from_file {
+            info.title = None;
+        }
+        info
+    }))
 }
 
-fn metadata(conn: &Connection, track: &TrackRef, use_stem: bool) -> Result<Option<TrackInfo>> {
+/// What is known of `track`: a library track's tags, else the snapshot stored with its ref.
+///
+/// `None` for a library track no longer in the library or a ref that no longer exists.
+pub fn describe(conn: &Connection, track: &TrackRef) -> Result<Option<Description>> {
     if track.provider != LOCAL_PROVIDER {
         let info = conn
             .prepare_cached(
@@ -140,7 +149,7 @@ fn metadata(conn: &Connection, track: &TrackRef, use_stem: bool) -> Result<Optio
                 Ok(info(row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
             })
             .optional()?;
-        return Ok(info);
+        return Ok(info.map(|info| Description { info, title_from_file: false }));
     }
     let Ok(id) = track.id.parse::<i64>() else { return Ok(None) };
     let row = conn
@@ -151,15 +160,15 @@ fn metadata(conn: &Connection, track: &TrackRef, use_stem: bool) -> Result<Optio
         .query_row([id], |row| {
             let title: Option<String> = row.get(0)?;
             // An untagged track goes by its file name, as in listings and search.
-            let title = match title {
-                None if use_stem => Some(crate::path::file_stem(row.get(1)?)),
-                title => title,
+            let (title, title_from_file) = match title {
+                None => (crate::path::file_stem(row.get(1)?), true),
+                Some(title) => (title, false),
             };
             let duration: Option<i64> = row.get(3)?;
-            Ok((title, row.get::<_, Option<String>>(2)?, duration))
+            Ok((title, title_from_file, row.get::<_, Option<String>>(2)?, duration))
         })
         .optional()?;
-    let Some((title, album, duration_ms)) = row else { return Ok(None) };
+    let Some((title, title_from_file, album, duration_ms)) = row else { return Ok(None) };
     let artists = conn
         .prepare_cached(
             "SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id \
@@ -168,16 +177,21 @@ fn metadata(conn: &Connection, track: &TrackRef, use_stem: bool) -> Result<Optio
         .query_map([id], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
     let duration = duration_ms.map(|ms| Duration::from_millis(u64::try_from(ms).unwrap_or(0)));
-    Ok(Some(TrackInfo { title, artists, album, duration }))
+    let info = TrackInfo { title: Some(title), artists, album, duration };
+    Ok(Some(Description { info, title_from_file }))
 }
 
 #[test]
 fn missing_title_is_only_filled_for_display() {
     let conn = crate::fixture::library(&[]);
     conn.execute("UPDATE tracks SET title=NULL WHERE id=1", []).unwrap();
-    assert!(crate::read::details(&conn, &local(1)).unwrap().revision.is_some());
+    conn.execute("UPDATE tracks SET title='Tagged' WHERE id=2", []).unwrap();
+    let details = |id| crate::read::details(&conn, &local(id)).unwrap();
+    assert!(details(1).revision.is_some());
+    assert!(details(1).title_from_file);
+    assert!(!details(2).title_from_file);
     assert!(tags(&conn, &local(1)).unwrap().unwrap().title.is_none());
-    assert!(describe(&conn, &local(1)).unwrap().unwrap().title.is_some());
+    assert!(details(1).info.unwrap().title.is_some());
 }
 
 /// A snapshot from its `track_refs` columns: title, artists, album, duration.

@@ -222,7 +222,7 @@ mod tests {
     #[test]
     fn a_change_drops_the_next_details_read_before_it() {
         let track = store::refs::local(1);
-        let found = || Some(Details { revision: None, info: None, favorite: false });
+        let found = || Some(Details::default());
         let mut model = Model { asked_next: Some(track.clone()), next_seq: 1, ..Model::default() };
         model.next_details_read(1, track.clone(), found());
         assert!(model.next_details.is_some());

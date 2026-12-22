@@ -184,7 +184,8 @@ impl Fixture {
                 .call(move |conn| refs::describe(conn, &current))
                 .unwrap()
                 .unwrap()
-                .unwrap();
+                .unwrap()
+                .info;
             assert_eq!(info.title, Some(format!("Song{}", ids[selected])));
         }
         drop(restored.shutdown());

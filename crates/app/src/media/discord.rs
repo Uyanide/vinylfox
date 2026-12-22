@@ -102,8 +102,10 @@ impl Activity {
     fn new(track: &Track, clock: &Clock, cover: Option<String>) -> Self {
         let position = clock.at(std::time::Instant::now());
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        // Everyone can read the profile, and a file name can reveal personal information.
+        let title = track.info.title.as_deref().filter(|_| !track.title_from_file);
         Self {
-            title: track.info.title.as_deref().and_then(text),
+            title: title.and_then(text),
             artists: track.info.artists.join(", "),
             album: track.info.album.as_deref().and_then(text),
             cover,
@@ -221,7 +223,8 @@ struct Presence {
     cover: Cover,
     /// The activity the client was last told, refused or not.
     sent: Option<Activity>,
-    refused: bool,
+    /// Whether the last command cleared the profile.
+    cleared: bool,
     /// Earliest time of the next update, or of the next connection without a client.
     next: Instant,
 }
@@ -235,7 +238,7 @@ impl Presence {
             client: None,
             cover: Cover::default(),
             sent: None,
-            refused: false,
+            cleared: false,
             next: Instant::now(),
         }
     }
@@ -329,8 +332,8 @@ impl Presence {
         let payload = activity.as_ref().map_or(Value::Null, Activity::json);
         match client.set_activity(&payload).await {
             Ok(()) => {
+                self.cleared = activity.is_none();
                 self.sent = activity;
-                self.refused = false;
                 self.next = Instant::now() + self.gap;
             }
             Err(err) => self.lost(&err),
@@ -346,12 +349,15 @@ impl Presence {
             return;
         }
         tracing::warn!(error = %answer["data"], "Discord refused an activity");
-        // The previous track would stay on the profile. A refused clear is not repeated.
-        if self.sent.is_some()
-            && !std::mem::replace(&mut self.refused, true)
-            && let Some(client) = &mut self.client
-            && let Err(err) = client.set_activity(&Value::Null).await
-        {
+        let Some(client) = &mut self.client else { return };
+        // A later command already replaces what an earlier one left on the profile.
+        if !client.answers_last(&answer) {
+            return;
+        }
+        // The previous track would stay on the profile; hanging up is the other way to end it.
+        if std::mem::replace(&mut self.cleared, true) {
+            self.lost(&std::io::Error::other("clearing the activity was refused"));
+        } else if let Err(err) = client.set_activity(&Value::Null).await {
             self.lost(&err);
         }
     }

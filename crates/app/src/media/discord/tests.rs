@@ -15,7 +15,7 @@ fn snapshot(title: &str, status: Status, position: Duration) -> Shown {
         duration: Some(Duration::from_secs(200)),
     };
     let source = TrackRef { provider: "none".into(), id: title.into() };
-    let track = Track { item: ItemId::Stack(1), source, info, cover: None };
+    let track = Track { item: ItemId::Stack(1), source, info, title_from_file: false, cover: None };
     let state = State { status, track: Some(track), ..State::default() };
     let clock =
         Clock { position, read: std::time::Instant::now(), runs: status == Status::Playing };
@@ -57,13 +57,31 @@ impl Peer {
         self.0.write_all(end).unwrap();
     }
 
-    /// The activity of the next command, answered with `evt`.
-    fn activity(&mut self, evt: Option<&str>) -> Value {
+    /// The next command, left unanswered.
+    fn command(&mut self) -> Value {
         let (_, command) = self.read();
         assert_eq!(command["cmd"], "SET_ACTIVITY");
+        command
+    }
+
+    fn answer(&mut self, command: &Value, evt: Option<&str>) {
         self.write(1, &json!({ "nonce": command["nonce"], "evt": evt, "data": {} }));
+    }
+
+    /// The activity of the next command, answered with `evt`.
+    fn activity(&mut self, evt: Option<&str>) -> Value {
+        let command = self.command();
+        self.answer(&command, evt);
         command["args"]["activity"].clone()
     }
+
+    fn hung_up(&mut self) -> bool {
+        self.0.read(&mut [0]).unwrap() == 0
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap()
 }
 
 #[test]
@@ -72,8 +90,7 @@ fn presence_follows_playback() {
     let [stale, live] = ["stale", "live"].map(|name| dir.path().join(name));
     drop(UnixListener::bind(&stale).unwrap());
     let listener = UnixListener::bind(&live).unwrap();
-    let runtime =
-        tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let runtime = runtime();
     let discord = Discord::spawn(
         vec![dir.path().join("missing"), stale, live],
         Duration::from_millis(50),
@@ -105,12 +122,23 @@ fn presence_follows_playback() {
     // A refused activity does not leave the previous one up.
     playing("Two", Duration::ZERO);
     assert_eq!(peer.activity(Some("ERROR"))["details"], "Two");
-    assert_eq!(peer.activity(Some("ERROR")), Value::Null);
+    assert_eq!(peer.activity(None), Value::Null);
+
+    // The refusal of an activity already replaced leaves its successor up.
+    playing("Late", Duration::ZERO);
+    let late = peer.command();
+    playing("Next", Duration::ZERO);
+    let next = peer.command();
+    peer.answer(&late, Some("ERROR"));
+    peer.answer(&next, None);
+    std::thread::sleep(Duration::from_millis(100));
+    playing("After", Duration::ZERO);
+    assert_eq!(peer.activity(None)["details"], "After");
 
     // Switching off hangs up, switching on connects again at once.
     discord.publish(None);
     assert_eq!(peer.activity(None), Value::Null);
-    assert_eq!(peer.0.read(&mut [0]).unwrap(), 0);
+    assert!(peer.hung_up());
     playing("Three", Duration::ZERO);
     let mut peer = Peer::accept(&listener);
     assert_eq!(peer.activity(None)["details"], "Three");
@@ -118,6 +146,29 @@ fn presence_follows_playback() {
     let closing = std::thread::spawn(move || peer.activity(None));
     discord.finish(std::time::Instant::now() + WAIT);
     assert_eq!(closing.join().unwrap(), Value::Null);
+}
+
+#[test]
+fn refused_clear_hangs_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("live");
+    let listener = UnixListener::bind(&path).unwrap();
+    let runtime = runtime();
+    let discord = Discord::spawn(vec![path], Duration::ZERO, Providers::new(), runtime.handle());
+    discord.publish(snapshot("One", Status::Playing, Duration::ZERO));
+    let mut peer = Peer::accept(&listener);
+    assert_eq!(peer.activity(None)["details"], "One");
+    discord.publish(snapshot("One", Status::Paused, Duration::ZERO));
+    assert_eq!(peer.activity(Some("ERROR")), Value::Null);
+    assert!(peer.hung_up());
+}
+
+#[test]
+fn file_name_stays_private() {
+    let shown = snapshot("Interview", Status::Playing, Duration::ZERO).unwrap();
+    let mut track = shown.state.track.clone().unwrap();
+    track.title_from_file = true;
+    assert!(!Activity::new(&track, &shown.clock, None).json().to_string().contains("Interview"));
 }
 
 #[test]
