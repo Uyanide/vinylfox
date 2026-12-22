@@ -28,14 +28,14 @@ const BANDS: usize = 32;
 /// place: the fall holds against small dips, the easing makes a second low-pass stage.
 const FALL_SECONDS: f32 = 0.336;
 const EASE_SECONDS: f32 = 0.058;
-/// A band rising by more than `SMALL_RISE` over what shows follows faster, from `LARGE_RISE` on
-/// with these time constants for the easing and the inertia.
+/// A band rising by more than `SMALL_RISE` over what shows follows with a shorter inertia, from
+/// `LARGE_RISE` on with `FAST_INERTIA_SHARE` of it.
 ///
-/// Hits show at once, while small changes, among them the jitter, keep the full smoothing.
+/// Hits show sooner, while small changes, among them the jitter, keep the full smoothing. Much
+/// shorter, and the crest jumps on hits.
 const SMALL_RISE: f32 = 0.08;
 const LARGE_RISE: f32 = 0.25;
-const FAST_EASE_SECONDS: f32 = 0.012;
-const FAST_INERTIA_SECONDS: f32 = 0.030;
+const FAST_INERTIA_SHARE: f32 = 0.5;
 /// The time constant the field follows the bands with: `MIN_INERTIA_SECONDS` at inertia 0,
 /// `INERTIA_RANGE_SECONDS` more at 1.
 const MIN_INERTIA_SECONDS: f32 = 1.0 / 30.0;
@@ -125,9 +125,9 @@ impl Settling {
         let rise = (fallen - self.shown - SMALL_RISE) / (LARGE_RISE - SMALL_RISE);
         let rise = rise.clamp(0.0, 1.0);
         let fast = rise * rise * (3.0 - 2.0 * rise);
-        let step = |slow: f32, quick: f32| 1.0 - (-elapsed / (slow + (quick - slow) * fast)).exp();
-        self.eased += (fallen - self.eased) * step(EASE_SECONDS, FAST_EASE_SECONDS);
-        self.shown += (self.eased - self.shown) * step(inertia, FAST_INERTIA_SECONDS);
+        let inertia = inertia * (1.0 - (1.0 - FAST_INERTIA_SHARE) * fast);
+        self.eased += (fallen - self.eased) * (1.0 - (-elapsed / EASE_SECONDS).exp());
+        self.shown += (self.eased - self.shown) * (1.0 - (-elapsed / inertia).exp());
         self.shown
     }
 }
@@ -568,8 +568,7 @@ mod tests {
             let mut band = Settling::default();
             (0..3).map(|_| band.follow(level, 1.0 / 30.0, 0.15)).last().unwrap() / level
         };
-        assert!(share(0.8) > 0.8, "{}", share(0.8));
-        assert!(share(0.1) < 0.5, "{}", share(0.1));
+        assert!(share(0.8) > 1.3 * share(0.05), "{} {}", share(0.8), share(0.05));
     }
 
     #[test]
