@@ -4393,7 +4393,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vinylfox"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "block2",
@@ -4436,7 +4436,7 @@ dependencies = [
 
 [[package]]
 name = "vinylfox-config"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "crossterm",
@@ -4452,7 +4452,7 @@ dependencies = [
 
 [[package]]
 name = "vinylfox-engine"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "cpal",
  "reqwest",
@@ -4471,7 +4471,7 @@ dependencies = [
 
 [[package]]
 name = "vinylfox-library"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "encoding_rs",
@@ -4494,14 +4494,14 @@ dependencies = [
 
 [[package]]
 name = "vinylfox-lrc"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "vinylfox-provider",
 ]
 
 [[package]]
 name = "vinylfox-lyrics"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "reqwest",
  "rusqlite",
@@ -4518,7 +4518,7 @@ dependencies = [
 
 [[package]]
 name = "vinylfox-ncm"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "aes",
  "cookie",
@@ -4544,7 +4544,7 @@ dependencies = [
 
 [[package]]
 name = "vinylfox-playback"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "fastrand",
@@ -4568,11 +4568,11 @@ dependencies = [
 
 [[package]]
 name = "vinylfox-provider"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "vinylfox-queue"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "fastrand",
  "tracing",
@@ -4581,7 +4581,7 @@ dependencies = [
 
 [[package]]
 name = "vinylfox-store"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -4596,7 +4596,7 @@ dependencies = [
 
 [[package]]
 name = "vinylfox-text"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "pinyin",
  "unicode-normalization",
@@ -4604,7 +4604,7 @@ dependencies = [
 
 [[package]]
 name = "vinylfox-ui"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "crossterm",
  "fastrand",
