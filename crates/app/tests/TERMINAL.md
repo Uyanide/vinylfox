@@ -1,6 +1,6 @@
 # Terminal probe checks
 
-Linux under niri: `scripts/terminal-matrix` runs the Linux rows and the cover checks, saving screenshots and `results.md` to `target/terminal-matrix/`. The steps below cover the rest.
+Linux under niri: `scripts/terminal-matrix` runs the Linux rows and the cover checks, saving screenshots and `results.md` to `target/terminal-matrix/`. It opens windows on the running desktop. The steps below cover the rest.
 
 1. Build with `cargo build -p vinylfox`. Use a fresh data directory and an empty config file. Run `target/debug/vinylfox --config FILE --data-dir DIR` with `VINYLFOX_LOG` unset.
 2. Quit with `q`. Read the `terminal probe` line in `DIR/log/latest.log` before the next run. Record the terminal version, `graphics`, `cell` (width x height in pixels), `background` (RGB), `colors` and `fallback`.
@@ -56,7 +56,8 @@ Run these checks once per supported protocol below. Set `terminal.graphics` and 
 1. Play the first track, pause, then visit Local and Play. Both show a centered cover. Advance to the second track. The cover stays in place without flashing. Skip rapidly among tracks and stop on the third. The landscape image fits with its aspect intact. On the fourth, Play leaves the square blank.
 2. With the third track paused, make the window narrower and shorter, then restore it. Check the image fits at each size and returns after the slot disappears. Press `ctrl+l` and check that the screen clears and the cover returns. In tmux repeat after reattaching from a new terminal.
 3. On Play, open and close Help. Trigger a notice over the image, e.g. adjust the lyric offset with `)` on a track with timed lyrics in a narrow window. Check the overlap against the table during and after the notice. Help on Local leaves the separate card visible.
-4. Toggle 封面 in Settings. On a narrow Play page with stacked lyrics, disabling it makes more room for lyrics. Re-enable it while paused and check the same image returns without a track change.
+4. With the first track paused, make the terminal's font smaller, then larger, then restore it, on Play and on Local. Each time the square cover fills its slot without blank rows or columns, no part of it stays outside, and it returns to its first size. Sixel and iTerm2 covers may blank for a moment. The script does this except in foot and xterm, which it gives no way to change the font; its `font changes` column gives the cells and pixels after each change, or `no change` when the emulator ignored it. In tmux repeat on one emulator.
+5. Toggle 封面 in Settings. On a narrow Play page with stacked lyrics, disabling it makes more room for lyrics. Re-enable it while paused and check the same image returns without a track change.
 
 | graphics | Expected while a window overlaps |
 | --- | --- |

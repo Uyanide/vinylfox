@@ -15,6 +15,7 @@ import re
 import select
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import termios
@@ -28,6 +29,9 @@ TITLE = "terminal-matrix"
 # Large enough for Play's cover beside the lyrics at a typical cell size.
 WINDOW = (1500, 950)
 FONT_PT = 11
+# Far enough from FONT_PT, on either side, for the cell's ratio to change along with its size.
+SMALL_PT = 8
+LARGE_PT = 16
 THEMES = {
     "dark": ("#1d1f21", "#c5c8c6"),
     "light": ("#fafafa", "#383a42"),
@@ -36,6 +40,7 @@ TMUX_SOCKET = "terminal-matrix"
 # Seconds: the probe waits up to 1 s for replies; scanning a four-track library is quick.
 STARTUP_TIMEOUT = 15.0
 SETTLE = 1.5
+FONT_TIMEOUT = 5.0
 TRACK_SECONDS = 600
 
 # (terminal setting, background setting, colors setting, through tmux, theme)
@@ -73,36 +78,53 @@ def key(name):
 # least 60 columns at 9-pixel cells keep the player above its minimum size.
 NARROW = (640, 950)
 
-# Scenes: (name, keys to send before the screenshot, window size or None to keep it). Each
-# starts where the last ended.
+# Scenes: (name, keys to send before the screenshot, window size or None to keep it, font
+# size or None for a scene that does not test it). Each starts where the last ended.
+#
+# The font scenes are skipped where a script cannot change the font, so together they return
+# to the page and size they started with.
 SCENES = [
-    ("play", ["1"], None),
-    ("play-help", ["?"], None),
-    ("play-settings", ["esc", ","], None),
-    ("local", ["esc", "5"], None),
-    ("local-help", ["?"], None),
-    ("redraw", ["esc", "1", "ctrl+l"], None),
-    ("narrow", [], NARROW),
-    ("narrow-notice", [")"], None),
-    ("restored", ["("], WINDOW),
-    ("same-album", [">"], None),
-    ("landscape", [">"], None),
-    ("no-art", [">"], None),
+    ("play", ["1"], None, None),
+    ("play-help", ["?"], None, None),
+    ("play-settings", ["esc", ","], None, None),
+    ("local", ["esc", "5"], None, None),
+    ("local-help", ["?"], None, None),
+    ("redraw", ["esc", "1", "ctrl+l"], None, None),
+    ("narrow", [], NARROW, None),
+    ("narrow-notice", [")"], None, None),
+    ("restored", ["("], WINDOW, None),
+    ("font-small", [], None, SMALL_PT),
+    ("font-small-local", ["5"], None, SMALL_PT),
+    ("font-large-local", [], None, LARGE_PT),
+    ("font-large", ["1"], None, LARGE_PT),
+    ("font-restored", [], None, FONT_PT),
+    ("same-album", [">"], None, None),
+    ("landscape", [">"], None, None),
+    ("no-art", [">"], None, None),
 ]
 
 
 # --- PTY relay -----------------------------------------------------------------------------
 
 
+def size_file(fifo):
+    """Holds the terminal's cells and pixels as its programs see them."""
+    return Path(fifo).with_name("size")
+
+
 def relay(fifo, command):
     """Runs `command` on a PTY the emulator's terminal mirrors; bytes written to `fifo` are
-    typed into it."""
+    typed into it. The terminal's size is kept in a file beside `fifo`."""
     stdin = sys.stdin.fileno()
     master, slave = os.openpty()
 
     def copy_size(*_):
         size = fcntl.ioctl(stdin, termios.TIOCGWINSZ, b"\0" * 8)
         fcntl.ioctl(master, termios.TIOCSWINSZ, size)
+        rows, columns, width, height = struct.unpack("4H", size)
+        new = Path(fifo).with_name("size.new")
+        new.write_text(f"{columns}x{rows} in {width}x{height}")
+        new.replace(size_file(fifo))
 
     saved = termios.tcgetattr(stdin)
     tty.setraw(stdin)
@@ -168,70 +190,161 @@ def ready_outer(stdin, timeout=10.0):
 
 
 def emulators(work, theme):
-    """The command that starts each emulator with `cmd`, isolated from the user's config."""
+    """For each emulator, the command that starts it with `cmd`, isolated from the user's
+    config, its extra environment, and what changes the font size of the running process:
+    a function of the process and the points, or None where no script can."""
     bg, fg = THEMES[theme]
     plain = (bg.lstrip("#"), fg.lstrip("#"))
 
+    def kitty(cmd):
+        socket = f"unix:{work / 'ipc.sock'}"
+        return [
+            "kitty", "--config", "NONE", "-o", f"font_size={FONT_PT}",
+            "-o", f"background={bg}", "-o", f"foreground={fg}",
+            "-o", "allow_remote_control=socket-only", "--listen-on", socket,
+            "--class", APP_ID, "--title", TITLE, *cmd,
+        ], {}, lambda _, size: control("kitty", "@", "--to", socket, "set-font-size", str(size))
+
+    def ghostty(cmd):
+        conf = work / "ghostty.conf"
+
+        def write(size):
+            conf.write_text(f"font-size = {size}\n")
+
+        def change(process, size):
+            write(size)
+            process.send_signal(signal.SIGUSR2)
+
+        write(FONT_PT)
+        return [
+            "ghostty", "--config-default-files=false", f"--config-file={conf}",
+            f"--background={bg}", f"--foreground={fg}", f"--class={APP_ID}",
+            f"--title={TITLE}", "--gtk-single-instance=false", "-e", *cmd,
+        ], {}, change
+
+    def wezterm(cmd):
+        conf = work / "wezterm.lua"
+
+        # WezTerm reloads the file by itself, but keeps what the command line set.
+        def write(size):
+            conf.write_text(
+                f"return {{ font_size = {size},"
+                f" colors = {{ background = '{bg}', foreground = '{fg}' }} }}\n"
+            )
+
+        write(FONT_PT)
+        return [
+            "wezterm", "--config-file", str(conf),
+            "start", "--always-new-process", "--class", APP_ID, "--", *cmd,
+        ], {}, lambda _, size: write(size)
+
+    # foot changes the font by key bindings only.
     def foot(cmd):
         conf = work / "foot.ini"
         conf.write_text(
             f"[main]\nfont=monospace:size={FONT_PT}\n"
             f"[colors-dark]\nbackground={plain[0]}\nforeground={plain[1]}\n"
         )
-        return ["foot", "-c", str(conf), "--app-id", APP_ID, "--title", TITLE, *cmd], {}
+        return ["foot", "-c", str(conf), "--app-id", APP_ID, "--title", TITLE, *cmd], {}, None
+
+    def alacritty(cmd):
+        socket = str(work / "ipc.sock")
+        return [
+            "alacritty", "--config-file", "/dev/null", "--socket", socket,
+            "-o", f"font.size={FONT_PT}",
+            "-o", f'colors.primary.background="{bg}"', "-o", f'colors.primary.foreground="{fg}"',
+            "--class", APP_ID, "--title", TITLE, "-e", *cmd,
+        ], {}, lambda _, size: control(
+            "alacritty", "msg", "--socket", socket, "config", "-w", "-1", f"font.size={size}"
+        )
 
     def rio(cmd):
         home = work / "rio"
         home.mkdir(exist_ok=True)
-        (home / "config.toml").write_text(
-            f"[fonts]\nsize = {FONT_PT * 4 // 3}\n"
-            f"[colors]\nbackground = '{bg}'\nforeground = '{fg}'\n"
-            "[renderer]\ndisable-unfocused-render = false\ndisable-occluded-render = false\n"
-        )
+
+        # Rio reloads the file by itself.
+        def write(size):
+            (home / "config.toml").write_text(
+                f"[fonts]\nsize = {size * 4 // 3}\n"
+                f"[colors]\nbackground = '{bg}'\nforeground = '{fg}'\n"
+                "[renderer]\ndisable-unfocused-render = false\n"
+                "disable-occluded-render = false\n"
+            )
+
+        write(FONT_PT)
         return ["rio", "--app-id", APP_ID, "--title", TITLE, "-e", *cmd], {
             "RIO_CONFIG_HOME": str(home)
-        }
+        }, lambda _, size: write(size)
 
+    # Konsole ignores a font set by escape sequence. It switches profiles over D-Bus, a call
+    # it denies unless its config allows it; the config here is this run's own.
     def konsole(cmd):
+        config, share = work / "config", work / "share"
+        profiles = share / "konsole"
+        config.mkdir(exist_ok=True)
+        profiles.mkdir(parents=True, exist_ok=True)
+        (config / "konsolerc").write_text(
+            "[KonsoleWindow]\nEnableSecuritySensitiveDBusAPI=true\n"
+        )
         scheme = "BlackOnWhite" if theme == "light" else "WhiteOnBlack"
+        for size in (SMALL_PT, FONT_PT, LARGE_PT):
+            (profiles / f"{size}.profile").write_text(
+                f"[Appearance]\nColorScheme={scheme}\n"
+                f"Font=Monospace,{size},-1,5,400,0,0,0,0,0\n"
+                f"[General]\nName={size}\nParent=FALLBACK/\nLocalTabTitleFormat={TITLE}\n"
+            )
         return [
             "konsole", "--separate", "--builtin-profile",
             "-p", f"ColorScheme={scheme}", "-p", f"Font=Monospace,{FONT_PT}",
             "-p", f"LocalTabTitleFormat={TITLE}", "-e", *cmd,
-        ], {"XDG_CONFIG_HOME": str(work / "config")}
+        ], {"XDG_CONFIG_HOME": str(config), "XDG_DATA_HOME": str(share)}, (
+            lambda process, size: control(
+                "busctl", "--user", "call", f"org.kde.konsole-{process.pid}", "/Sessions/1",
+                "org.kde.konsole.Session", "setProfile", "s", str(size),
+            )
+        )
 
-    return {
-        "kitty": lambda cmd: ([
-            "kitty", "--config", "NONE", "-o", f"font_size={FONT_PT}",
-            "-o", f"background={bg}", "-o", f"foreground={fg}",
-            "--class", APP_ID, "--title", TITLE, *cmd,
-        ], {}),
-        "ghostty": lambda cmd: ([
-            "ghostty", "--config-default-files=false", f"--font-size={FONT_PT}",
-            f"--background={bg}", f"--foreground={fg}", f"--class={APP_ID}",
-            f"--title={TITLE}", "--gtk-single-instance=false", "-e", *cmd,
-        ], {}),
-        "wezterm": lambda cmd: ([
-            "wezterm", "-n", "--config", f"font_size={FONT_PT}",
-            "--config", f'colors={{background="{bg}",foreground="{fg}"}}',
-            "start", "--always-new-process", "--class", APP_ID, "--", *cmd,
-        ], {}),
-        "konsole": konsole,
-        "foot": foot,
-        "alacritty": lambda cmd: ([
-            "alacritty", "--config-file", "/dev/null", "-o", f"font.size={FONT_PT}",
-            "-o", f'colors.primary.background="{bg}"', "-o", f'colors.primary.foreground="{fg}"',
-            "--class", APP_ID, "--title", TITLE, "-e", *cmd,
-        ], {}),
-        "rio": rio,
-        # The VT340 identity turns sixel on; 256 registers keep covers in color. `-fa` picks a
-        # scalable font, as the default bitmap font has no CJK glyphs.
-        "xterm": lambda cmd: ([
+    # The VT340 identity turns sixel on; 256 registers keep covers in color. `-fa` picks a
+    # scalable font, as the default bitmap font has no CJK glyphs.
+    #
+    # xterm 414 ignores a scalable font set by escape sequence.
+    def xterm(cmd):
+        return [
             "xterm", "-class", APP_ID, "-T", TITLE, "-bg", bg, "-fg", fg,
             "-fa", "monospace", "-fs", str(FONT_PT),
             "-ti", "vt340", "-xrm", "*numColorRegisters: 256", "-e", *cmd,
-        ], {}),
+        ], {}, None
+
+    return {
+        "kitty": kitty,
+        "ghostty": ghostty,
+        "wezterm": wezterm,
+        "konsole": konsole,
+        "foot": foot,
+        "alacritty": alacritty,
+        "rio": rio,
+        "xterm": xterm,
     }
+
+
+def control(*command):
+    """Runs an emulator's own remote control; a refusal shows as a font that did not change."""
+    try:
+        subprocess.run(command, capture_output=True, timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def change_font(change, process, points, size):
+    """Whether the terminal's size, kept in the file `size`, followed the font."""
+    before = size.read_text()
+    change(process, points)
+    deadline = time.monotonic() + FONT_TIMEOUT
+    while time.monotonic() < deadline:
+        if size.read_text() != before:
+            return True
+        time.sleep(0.1)
+    return False
 
 
 # --- niri ------------------------------------------------------------------------------------
@@ -369,14 +482,15 @@ def run(binary, music, out, terminal, case):
     command = [sys.executable, str(Path(__file__).resolve()), "relay", str(fifo), "--", *player]
     if tmux:
         command = ["tmux", "-L", TMUX_SOCKET, "-f", "/dev/null", "new-session", *command]
-    argv, extra = emulators(work, theme)[terminal](command)
+    argv, extra, font = emulators(work, theme)[terminal](command)
     env = {k: v for k, v in os.environ.items() if not FOREIGN_ENV.match(k)}
     # The probe line is logged at the default level; a log override could hide it.
     env = {k: v for k, v in env.items() if not k.endswith("_LOG")}
     env.update(extra)
-    started = subprocess.Popen(argv, env=env, stdout=subprocess.DEVNULL,
+    started = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL,
                                stderr=open(work / "emulator.log", "w"), start_new_session=True)
-    result = {"terminal": terminal, "case": case, "probe": None, "error": None}
+    result = {"terminal": terminal, "case": case, "probe": None, "error": None, "fonts": []}
     window = find_window(started)
     try:
         if window is None:
@@ -408,10 +522,21 @@ def run(binary, music, out, terminal, case):
         send("5", "enter")
         time.sleep(SETTLE)
         send("p")
-        for scene, keys, size in SCENES:
+        points = FONT_PT
+        if font is None:
+            result["fonts"].append("not scriptable")
+        for scene, keys, size, wanted in SCENES:
+            if wanted is not None and font is None:
+                continue
             if size:
                 resize(window, size)
                 time.sleep(SETTLE)
+            if wanted not in (None, points):
+                points = wanted
+                followed = change_font(font, started, points, size_file(fifo))
+                time.sleep(SETTLE)
+                seen = size_file(fifo).read_text() if followed else "no change"
+                result["fonts"].append(f"{points} pt: {seen}")
             send(*keys)
             time.sleep(SETTLE)
             screenshot(window, work / f"{scene}.png")
@@ -433,7 +558,7 @@ def run(binary, music, out, terminal, case):
             started.wait(timeout=5)
         except subprocess.TimeoutExpired:
             os.killpg(started.pid, signal.SIGKILL)
-        shots = [work / f"{s}.png" for s, _, _ in SCENES if (work / f"{s}.png").exists()]
+        shots = [work / f"{s}.png" for s, *_ in SCENES if (work / f"{s}.png").exists()]
         if shots:
             subprocess.run([
                 "magick", "montage", *[f"{p}[0]" for p in shots], "-label", "%t",
@@ -445,15 +570,15 @@ def run(binary, music, out, terminal, case):
 def report(out, results):
     keys = ["graphics", "detected", "cell", "osc11", "background", "colors", "tmux", "fallback"]
     lines = [
-        "| terminal | case | " + " | ".join(keys) + " | note |",
-        "|" + " --- |" * (len(keys) + 3),
+        "| terminal | case | " + " | ".join(keys) + " | font changes | note |",
+        "|" + " --- |" * (len(keys) + 4),
     ]
     for result in results:
         probe = fields(result["probe"])
         lines.append(
             f"| {result['terminal']} | {result['case']} | "
             + " | ".join(probe.get(k, "").strip('"') for k in keys)
-            + f" | {result['error'] or ''} |"
+            + f" | {', '.join(result.get('fonts', []))} | {result['error'] or ''} |"
         )
     (out / "results.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
