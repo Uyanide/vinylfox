@@ -29,8 +29,9 @@ const BANDS: usize = 32;
 const FALL_SECONDS: f32 = 0.336;
 const EASE_SECONDS: f32 = 0.058;
 /// A band rising by more than `SMALL_RISE` over what shows follows faster, from `LARGE_RISE` on
-/// with these time constants for the easing and the inertia: hits show at once, while small
-/// changes, among them the jitter, keep the full smoothing.
+/// with these time constants for the easing and the inertia.
+///
+/// Hits show at once, while small changes, among them the jitter, keep the full smoothing.
 const SMALL_RISE: f32 = 0.08;
 const LARGE_RISE: f32 = 0.25;
 const FAST_EASE_SECONDS: f32 = 0.012;
@@ -43,8 +44,10 @@ const INERTIA_RANGE_SECONDS: f32 = 7.0 / 30.0;
 const FULL_WIDTH: f32 = 160.0;
 const FULL_HEIGHT: f32 = 43.0;
 /// At full width the outermost band lags the axis by
-/// `BASE_TRAVEL_SECONDS / (MIN_SPEED + speed * SPEED_RANGE)`, on a narrow page by no less than
-/// `MIN_TRAVEL_SHARE` of it, so the outward motion stays visible.
+/// `BASE_TRAVEL_SECONDS / (MIN_SPEED + speed * SPEED_RANGE)`.
+///
+/// On a narrow page it lags by no less than `MIN_TRAVEL_SHARE` of that, so the outward motion
+/// stays visible.
 const BASE_TRAVEL_SECONDS: f32 = 0.4;
 const MIN_SPEED: f32 = 0.5;
 const SPEED_RANGE: f32 = 1.5;
@@ -298,8 +301,10 @@ fn travel(speed: f32, w: i32) -> f32 {
 /// The blur's sigma in bands on a page of `w` columns and `h` rows.
 ///
 /// The bands always span the page and the crest's depth follows its height, so slopes steepen
-/// with height over width. The blur grows with the square root of that: growing in proportion
-/// would keep the slopes but merge the crest into a single hump.
+/// with height over width.
+///
+/// The blur grows with the square root of that: growing in proportion would keep the slopes but
+/// merge the crest into a single hump.
 fn blur_sigma(w: i32, h: i32) -> f32 {
     let steepening = (h as f32 / FULL_HEIGHT) / (w as f32 / FULL_WIDTH);
     BLUR_SIGMA * steepening.sqrt().clamp(1.0, MAX_BLUR_SCALE)
