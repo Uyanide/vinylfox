@@ -54,10 +54,13 @@ impl Ui {
         let page_area = if self.page == Page::Play {
             let page_area = chrome::play(frame, area, view.config, theme, &mut self.targets);
             let block = Block { now: &playing, keys: Some(&view.config.keymap), theme };
-            let areas =
-                play::layout(page_area, view.config.lyrics.enabled, view.config.ui.cover, |w| {
-                    block.rows(w)
-                });
+            let areas = play::layout(
+                page_area,
+                self.cell,
+                view.config.lyrics.enabled,
+                view.config.ui.cover,
+                |w| block.rows(w),
+            );
             self.cover = areas.cover;
             block.draw(frame, areas.block, &mut self.targets);
             fill(frame, &areas, view, theme);
@@ -78,10 +81,13 @@ impl Ui {
                 let inner = chrome::card(frame, card, theme);
                 let block = Block { now: &playing, keys: None, theme };
                 let inner = inner.inner(Margin::new(CONTENT_INSET, 0));
-                let areas =
-                    play::card(inner, view.config.lyrics.enabled, view.config.ui.cover, |w| {
-                        block.rows(w)
-                    });
+                let areas = play::card(
+                    inner,
+                    self.cell,
+                    view.config.lyrics.enabled,
+                    view.config.ui.cover,
+                    |w| block.rows(w),
+                );
                 self.cover = areas.cover;
                 block.draw(frame, areas.block, &mut self.targets);
                 fill(frame, &areas, view, theme);

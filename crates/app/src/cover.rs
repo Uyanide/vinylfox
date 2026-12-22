@@ -110,11 +110,10 @@ pub struct Cover {
     deletions: String,
 }
 
-// The same cached image serves every slot, including after a page switch.
-fn cover_bounds(caps: &Capabilities) -> (u32, u32) {
-    let cell = caps.picker.font_size();
-    let rows = u32::from(ui::MAX_COVER_ROWS);
-    (rows * 2 * u32::from(cell.width), rows * u32::from(cell.height))
+/// The widest slot's side in pixels; slots are square. The same cached image serves every
+/// slot, including after a page switch.
+fn cover_side(caps: &Capabilities) -> u32 {
+    u32::from(ui::MAX_COVER_WIDTH) * u32::from(caps.picker.font_size().width)
 }
 
 /// Reads artwork bytes off the worker, so what it waits for can change meanwhile.
@@ -344,8 +343,7 @@ impl Cover {
         tx: Sender<AppEvent>,
     ) -> std::io::Result<(Self, Worker)> {
         let (jobs, requests) = watch::channel(Request::default());
-        let (width, height) = cover_bounds(&caps);
-        let pixels = width.max(height);
+        let pixels = cover_side(&caps);
         let export = export.map(Path::to_owned);
         let worker = Worker::spawn("cover", move || {
             Artist {
@@ -595,9 +593,9 @@ impl Cache {
                 .inspect_err(|err| tracing::warn!(%err, "cannot decode artwork"))
                 .ok()?;
             accent = accent::extract(&image, caps.canvas.rgb(), caps.canvas.depth());
-            let (width, height) = cover_bounds(caps);
-            Some(Arc::new(if image.width() > width || image.height() > height {
-                image.thumbnail(width, height)
+            let side = cover_side(caps);
+            Some(Arc::new(if image.width() > side || image.height() > side {
+                image.thumbnail(side, side)
             } else {
                 image
             }))

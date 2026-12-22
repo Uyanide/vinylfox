@@ -81,7 +81,7 @@ fn available(action: Action, lyrics_enabled: bool) -> bool {
 static NO_ROWS: std::sync::LazyLock<Rows> = std::sync::LazyLock::new(Rows::default);
 
 pub use crate::views::local::Request as FilterRequest;
-pub use crate::views::play::{CoverPlace, MAX_COVER_ROWS};
+pub use crate::views::play::{CellSize, CoverPlace, MAX_COVER_WIDTH};
 pub use crate::views::playlists::{EntriesRead, Request as PlaylistsRequest};
 pub use crate::views::theme::{Accent, Canvas, TerminalColors};
 
@@ -167,6 +167,7 @@ pub struct Ui {
     dark_background: bool,
     /// The background cells show and how many colors the terminal shows.
     canvas: Canvas,
+    cell: CellSize,
     /// The Play page's visualizer while `ui.spectrum` is on and the terminal can show it.
     field: Option<field::Field>,
 }
@@ -244,14 +245,17 @@ impl Ui {
             source_width: u16::try_from(source_width).unwrap_or(u16::MAX),
             dark_background: true,
             canvas: Canvas::default(),
+            cell: CellSize::default(),
             field: None,
         }
     }
 
-    /// The background cells show, whether it is `dark`, and how many colors the terminal shows.
-    pub fn set_terminal(&mut self, canvas: Canvas, dark: bool) {
+    /// The background cells show, whether it is `dark`, how many colors the terminal shows,
+    /// and its cell's size.
+    pub fn set_terminal(&mut self, canvas: Canvas, dark: bool, cell: CellSize) {
         self.dark_background = dark;
         self.canvas = canvas;
+        self.cell = cell;
         self.field = None;
     }
 }

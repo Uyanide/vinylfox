@@ -6,8 +6,8 @@ use crate::views::theme::{CONTENT_INSET, GROUP_GAP, SPACING};
 
 /// Widest the left column grows; wider, the block's lines get too long to read at a glance.
 const COLUMN_MAX: u16 = 64;
-/// The tallest cover slot: half the widest column, as a slot is twice as wide as tall.
-pub const MAX_COVER_ROWS: u16 = COLUMN_MAX / 2;
+/// The widest cover slot, in cells.
+pub const MAX_COVER_WIDTH: u16 = COLUMN_MAX;
 /// A cover shorter than this reads as a stamp, not a picture, and is left out.
 const MIN_COVER_ROWS: u16 = 6;
 /// Play keeps one row in `MARGIN_SHARE` blank above the content and as many below, room for
@@ -24,6 +24,42 @@ const LYRICS_MIN_WIDTH: u16 = 24;
 
 const LYRICS_MIN_ROWS: u16 = 3;
 const LYRICS_MAX_ROWS: u16 = 9;
+
+/// A terminal cell in pixels. Only the ratio matters here: it makes the cover slot a square.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellSize {
+    width: u16,
+    height: u16,
+}
+
+impl Default for CellSize {
+    fn default() -> Self {
+        Self { width: 10, height: 20 }
+    }
+}
+
+impl CellSize {
+    /// The default when a side is zero, as a terminal may report.
+    pub fn new(width: u16, height: u16) -> Self {
+        if width == 0 || height == 0 { Self::default() } else { Self { width, height } }
+    }
+
+    /// Rows of a square slot `width` cells wide. Both ways round up, as the image does when it
+    /// is laid out in cells: rounding down would leave it a cell short of the other side.
+    fn rows(self, width: u16) -> u16 {
+        scale(width, self.width, self.height)
+    }
+
+    /// Cells across a square slot of `rows`.
+    fn columns(self, rows: u16) -> u16 {
+        scale(rows, self.height, self.width)
+    }
+}
+
+fn scale(cells: u16, from: u16, to: u16) -> u16 {
+    let cells = (u32::from(cells) * u32::from(from)).div_ceil(u32::from(to));
+    u16::try_from(cells).unwrap_or(u16::MAX)
+}
 
 /// Where a frame places the cover image; `None` when the layout has no cover square.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -60,6 +96,7 @@ struct Column {
 /// right edge are equally far from the sides; the current line sits on the group's middle row.
 pub fn layout(
     area: Rect,
+    cell: CellSize,
     lyrics: bool,
     cover_enabled: bool,
     block_rows: impl Fn(u16) -> u16,
@@ -76,21 +113,22 @@ pub fn layout(
         let stacked = stacked_lyrics && block + SPACING + LYRICS_MIN_ROWS <= open;
         let least = block + if stacked { SPACING + LYRICS_MIN_ROWS } else { 0 };
         let fits_cover = cover_enabled
-            && width / 2 >= MIN_COVER_ROWS
+            && cell.rows(width) >= MIN_COVER_ROWS
             && least + MIN_COVER_ROWS + SPACING <= open;
         let floor = least + if fits_cover { MIN_COVER_ROWS + SPACING } else { 0 };
         let margin =
             (area.height / MARGIN_SHARE).min(area.height.saturating_sub(floor) / 2).max(SPACING);
         let room = area.height.saturating_sub(2 * margin + least + SPACING);
-        let cover =
-            Some((width / 2).min(room)).filter(|&rows| cover_enabled && rows >= MIN_COVER_ROWS);
+        let cover = Some(cell.rows(width).min(room))
+            .filter(|&rows| cover_enabled && rows >= MIN_COVER_ROWS);
         (Column { width, block, margin, cover }, stacked)
     };
     // A narrower column may fold the block's controls, and the taller block leaves the cover
     // fewer rows: narrow until the column is as wide as its cover.
     let (mut column, mut stacked) = fit(widest);
     loop {
-        let width = column.cover.map_or(0, |rows| 2 * rows).max(BLOCK_MIN_WIDTH).min(widest);
+        let width =
+            column.cover.map_or(0, |rows| cell.columns(rows)).max(BLOCK_MIN_WIDTH).min(widest);
         if width >= column.width {
             break;
         }
@@ -108,7 +146,8 @@ pub fn layout(
     let mut y = top + height.saturating_sub(used) / 2;
     let middle = y + group.saturating_sub(1) / 2;
     let cover = cover.map(|rows| {
-        let rect = Rect::new(x + (width - rows * 2) / 2, y, rows * 2, rows);
+        let across = cell.columns(rows).min(width);
+        let rect = Rect::new(x + (width - across) / 2, y, across, rows);
         y += rows + SPACING;
         rect
     });
@@ -134,13 +173,15 @@ pub fn layout(
 /// cover and block are centered together.
 pub fn card(
     area: Rect,
+    cell: CellSize,
     lyrics: bool,
     cover_enabled: bool,
     block_rows: impl Fn(u16) -> u16,
 ) -> Areas {
     let block = block_rows(area.width);
     let reserve = if lyrics { LYRICS_MIN_ROWS + SPACING } else { 0 };
-    let cover = (area.width / 2).min(area.height.saturating_sub(block + 3 * SPACING + reserve));
+    let cover =
+        cell.rows(area.width).min(area.height.saturating_sub(block + 3 * SPACING + reserve));
     let cover = (cover_enabled && cover >= MIN_COVER_ROWS).then_some(cover);
     let top = cover.map_or(0, |rows| rows + SPACING) + block;
     let rows = area.height.saturating_sub(top + 3 * SPACING);
@@ -151,7 +192,8 @@ pub fn card(
     let mut y =
         if lyrics { area.y + SPACING } else { area.y + area.height.saturating_sub(top) / 2 };
     let cover = cover.map(|rows| {
-        let rect = Rect::new(area.x + (area.width - rows * 2) / 2, y, rows * 2, rows);
+        let across = cell.columns(rows).min(area.width);
+        let rect = Rect::new(area.x + (area.width - across) / 2, y, across, rows);
         y += rows + SPACING;
         rect
     });
@@ -167,7 +209,7 @@ mod tests {
     #[test]
     fn card_tops_with_lyrics_and_centers_without() {
         let area = Rect::new(0, 0, 26, 36);
-        let with = card(area, true, true, |_| 12);
+        let with = card(area, CellSize::default(), true, true, |_| 12);
         let cover = with.cover.at.unwrap();
         assert_eq!(cover.y, SPACING);
         assert_eq!(with.block.y, cover.bottom() + SPACING);
@@ -175,15 +217,15 @@ mod tests {
         assert_eq!(lyrics.y, with.block.bottom() + SPACING);
         assert!(lyrics.bottom() + SPACING <= area.bottom());
         assert!(area.bottom() - lyrics.bottom() <= SPACING + 1);
-        let without = card(area, false, true, |_| 12);
+        let without = card(area, CellSize::default(), false, true, |_| 12);
         let top = without.cover.at.unwrap().y;
         assert_eq!(top - area.y, area.bottom() - without.block.bottom());
         assert!(without.lyrics.is_none());
-        let off = card(area, true, false, |_| 12);
+        let off = card(area, CellSize::default(), true, false, |_| 12);
         assert_eq!(off.cover, CoverPlace::default());
         assert!(off.lyrics.unwrap().height > lyrics.height);
         // Too short for lyrics: laid out as without them.
-        let short = card(Rect { height: 16, ..area }, true, false, |_| 12);
+        let short = card(Rect { height: 16, ..area }, CellSize::default(), true, false, |_| 12);
         assert!(short.lyrics.is_none());
         assert_eq!(short.block.y, 2);
     }
@@ -193,22 +235,22 @@ mod tests {
 fn lyric_columns_and_short_layouts() {
     let area = |width, height| Rect::new(0, 0, width + 2 * CONTENT_INSET, height);
     let two = BLOCK_MIN_WIDTH + GROUP_GAP + LYRICS_MIN_WIDTH;
-    let narrow = layout(area(two - 1, 20), true, true, |_| 8);
+    let narrow = layout(area(two - 1, 20), CellSize::default(), true, true, |_| 8);
     assert!(narrow.lyrics.unwrap().y > narrow.block.bottom());
     assert_eq!(narrow.align, Alignment::Center);
-    let wide = layout(area(two, 20), true, true, |_| 8);
+    let wide = layout(area(two, 20), CellSize::default(), true, true, |_| 8);
     let lyrics = wide.lyrics.unwrap();
     assert_eq!(lyrics.x, wide.block.right() + GROUP_GAP);
     assert_eq!(wide.align, Alignment::Left);
     let cover = wide.cover.at.unwrap();
     assert_eq!(lyrics.y + lyrics.height / 2, cover.y + (wide.block.bottom() - cover.y - 1) / 2);
     // Stacked lyrics take their minimum before the margins shrink to one row, never below.
-    let short = layout(area(two - 1, 16), true, true, |_| 10);
+    let short = layout(area(two - 1, 16), CellSize::default(), true, true, |_| 10);
     assert_eq!(short.lyrics.unwrap().height, 3);
     assert_eq!(short.block.y, SPACING);
     assert_eq!(short.lyrics.unwrap().bottom(), 16 - SPACING);
-    assert!(layout(area(two - 1, 15), true, true, |_| 10).lyrics.is_none());
-    assert!(card(area(26, 12), true, true, |_| 10).lyrics.is_none());
+    assert!(layout(area(two - 1, 15), CellSize::default(), true, true, |_| 10).lyrics.is_none());
+    assert!(card(area(26, 12), CellSize::default(), true, true, |_| 10).lyrics.is_none());
 }
 
 #[test]
@@ -217,13 +259,13 @@ fn left_column_follows_the_cover_and_the_pair_is_centered() {
     let block = |width| if width < BLOCK_MIN_WIDTH + 10 { 11 } else { 9 };
     for (width, height) in [(156, 43), (196, 48), (236, 58), (116, 28)] {
         let page = Rect::new(0, 0, width, height);
-        let areas = layout(page, true, true, block);
+        let areas = layout(page, CellSize::default(), true, true, block);
         let (cover, lyrics) = (areas.cover.at.unwrap(), areas.lyrics.unwrap());
         assert_eq!(areas.block.width, cover.width.max(BLOCK_MIN_WIDTH), "{page:?}");
         assert!(lyrics.width <= LYRICS_WIDTH);
         let (left, right) = (areas.block.x, page.right() - lyrics.right());
         assert!(left.abs_diff(right) <= 1, "{page:?}: {left} left, {right} right");
-        let alone = layout(page, false, true, block);
+        let alone = layout(page, CellSize::default(), false, true, block);
         assert_eq!(alone.block.width, alone.cover.at.unwrap().width.max(BLOCK_MIN_WIDTH));
     }
 }
@@ -232,7 +274,7 @@ fn left_column_follows_the_cover_and_the_pair_is_centered() {
 fn margins_frame_the_content_alike() {
     let area = |width, height| Rect::new(0, 0, width, height);
     for (page, lyrics) in [(area(156, 43), false), (area(116, 28), true), (area(60, 18), false)] {
-        let areas = layout(page, lyrics, true, |_| 10);
+        let areas = layout(page, CellSize::default(), lyrics, true, |_| 10);
         let top = areas.cover.at.map_or(areas.block.y, |cover| cover.y);
         let bottom = areas.lyrics.filter(|_| page.width < 80).unwrap_or(areas.block).bottom();
         let (above, below) = (top - page.y, page.bottom() - bottom);
@@ -240,6 +282,25 @@ fn margins_frame_the_content_alike() {
         assert!(above.min(below) >= (page.height / MARGIN_SHARE).max(SPACING), "{page:?}");
     }
     // The share gives way to the cover's minimum, one row of margin staying.
-    let tight = layout(area(60, 19), false, true, |_| 10);
+    let tight = layout(area(60, 19), CellSize::default(), false, true, |_| 10);
     assert_eq!(tight.cover.at.unwrap().y, SPACING);
+}
+
+#[test]
+fn a_square_cover_fills_its_slot_whatever_the_cell() {
+    for (w, h) in [(10, 20), (9, 20), (14, 34), (10, 18)] {
+        let cell = CellSize::new(w, h);
+        for (width, height) in [(80, 24), (61, 51), (100, 28), (156, 43), (236, 58)] {
+            let page = Rect::new(0, 0, width, height);
+            let side = Rect::new(0, 0, 24, height);
+            for areas in
+                [layout(page, cell, true, true, |_| 9), card(side, cell, false, true, |_| 9)]
+            {
+                let slot = areas.cover.at.unwrap();
+                let pixels = (slot.width * w).min(slot.height * h);
+                let image = (pixels.div_ceil(w), pixels.div_ceil(h));
+                assert_eq!(image, (slot.width, slot.height), "{cell:?} {page:?}");
+            }
+        }
+    }
 }

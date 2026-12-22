@@ -186,7 +186,9 @@ pub fn run(
             );
         }
         let canvas = capabilities.canvas;
-        ui.set_terminal(canvas, crate::cover::dark(canvas.rgb()));
+        let cell = capabilities.picker.font_size();
+        let cell = ui::CellSize::new(cell.width, cell.height);
+        ui.set_terminal(canvas, crate::cover::dark(canvas.rgb()), cell);
 
         let (lookup, worker) =
             Lookup::spawn(store::open_reader(db)?, names, runtime.handle().clone(), tx.clone())?;
