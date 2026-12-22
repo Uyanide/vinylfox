@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use config::{Colors, Graphics, TerminalConfig};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use crossterm::terminal::{Clear, ClearType};
+use ratatui_image::FontSize;
 use ratatui_image::picker::cap_parser::QueryStdioOptions;
 use ratatui_image::picker::{Capability, Picker, ProtocolType};
 use ui::{Canvas, TerminalColors};
@@ -17,6 +18,97 @@ pub use ui::colors::ColorDepth;
 pub struct Capabilities {
     pub picker: Picker,
     pub canvas: Canvas,
+}
+
+/// The cell's size as the font changes, read without a query: a reply would land in the
+/// input thread's stdin.
+///
+/// The window's size in pixels tells whether and how far the cell moved from the probed one.
+///
+/// It is no substitute for the probe: it may count points instead of device pixels, or
+/// include the padding and the pixels left beside the last whole cell.
+pub struct CellTracker {
+    probed: FontSize,
+    width: Axis,
+    height: Axis,
+}
+
+/// One direction of the window at startup, in the window's unit.
+struct Axis {
+    cell: f64,
+    /// Pixels beside the cells.
+    margin: f64,
+    /// Probed pixels in one of the window's.
+    scale: f64,
+}
+
+/// Pixels along the window and cells across it.
+type Extent = (u16, u16);
+
+impl Axis {
+    fn new(probed: u16, (pixels, cells): Extent) -> Self {
+        let (probed, pixels, cells) = (f64::from(probed), f64::from(pixels), f64::from(cells));
+        let scale = (probed * cells / pixels).round().max(1.0);
+        let cell = probed / scale;
+        Self { cell, margin: pixels - cells * cell, scale }
+    }
+
+    /// Whether the startup cell explains the window: what is left beside the last whole cell
+    /// changes with the window, by less than a cell.
+    fn holds(&self, (pixels, cells): Extent) -> bool {
+        (f64::from(pixels) - f64::from(cells) * self.cell - self.margin).abs() < self.cell
+    }
+
+    /// The probed size of the cells across the window; `exact` when they fill it.
+    fn probed(&self, (pixels, cells): Extent, exact: bool) -> u16 {
+        let (pixels, cells) = (f64::from(pixels), f64::from(cells));
+        let cell = if exact {
+            pixels / cells
+        } else if self.margin < self.cell {
+            // What a window has left beside its last whole cell: half a cell on average.
+            pixels / (cells + 0.5)
+        } else {
+            (pixels - self.margin) / cells
+        };
+        (cell * self.scale).round().max(1.0) as u16
+    }
+}
+
+impl CellTracker {
+    /// `None` where the window's size in pixels is unknown: the probed cell then stays.
+    pub fn new(probed: FontSize) -> Option<Self> {
+        let (width, height) = window()?;
+        Some(Self::at(probed, width, height))
+    }
+
+    fn at(probed: FontSize, width: Extent, height: Extent) -> Self {
+        let (width, height) = (Axis::new(probed.width, width), Axis::new(probed.height, height));
+        Self { probed, width, height }
+    }
+
+    pub fn read(&self) -> Option<FontSize> {
+        let (width, height) = window()?;
+        Some(self.cell(width, height))
+    }
+
+    fn cell(&self, width: Extent, height: Extent) -> FontSize {
+        // Whole cells both ways leave no room for a margin, even where startup had one: xterm
+        // leaves its padding out after a font change.
+        let whole = |(pixels, cells): Extent| pixels.is_multiple_of(cells);
+        let exact = whole(width) && whole(height);
+        if !exact && self.width.holds(width) && self.height.holds(height) {
+            return self.probed;
+        }
+        FontSize::new(self.width.probed(width, exact), self.height.probed(height, exact))
+    }
+}
+
+/// The window's width and height; `None` when the terminal leaves a part of them zero.
+fn window() -> Option<(Extent, Extent)> {
+    let size = crossterm::terminal::window_size().ok()?;
+    let known =
+        size.width >= size.columns && size.height >= size.rows && size.columns > 0 && size.rows > 0;
+    known.then_some(((size.width, size.columns), (size.height, size.rows)))
 }
 
 /// The picker needs exclusive access to raw stdin until the terminal replies.
@@ -186,6 +278,59 @@ mod tests {
         assert!(is_iterm2(Some("tmux"), Some("iTerm2"), Some("id")));
         assert!(!is_iterm2(Some("tmux"), Some("iTerm2"), Some("")));
         assert!(!is_iterm2(Some("tmux"), None, Some("id")));
+    }
+
+    #[test]
+    fn a_font_change_scales_the_probed_cell() {
+        let points = CellTracker::at(FontSize::new(14, 34), (700, 100), (680, 40));
+        assert_eq!(points.cell((840, 120), (510, 30)), FontSize::new(14, 34));
+        assert_eq!(points.cell((800, 100), (800, 40)), FontSize::new(16, 40));
+    }
+
+    /// Sizes xterm reported with a 16 px padding.
+    #[test]
+    fn padding_in_the_window_size_is_no_font_change() {
+        let cell = FontSize::new(6, 13);
+        let padded = [
+            ((632, 100), (344, 24)),
+            ((632, 100), (552, 40)),
+            ((632, 100), (812, 60)),
+            // Sized in pixels, with a part of a cell left over.
+            ((700, 111), (409, 29)),
+            ((705, 112), (361, 25)),
+        ];
+        // After a font sequence, without the padding.
+        let bare = ((672, 112), (325, 25));
+        for (width, height) in padded {
+            let tracker = CellTracker::at(cell, width, height);
+            for (width, height) in padded.into_iter().chain([bare]) {
+                assert_eq!(tracker.cell(width, height), cell, "{width:?} {height:?}");
+            }
+        }
+        let tracker = CellTracker::at(cell, (632, 100), (344, 24));
+        assert_eq!(tracker.cell((932, 100), (392, 24)), FontSize::new(9, 15));
+        assert_eq!(tracker.cell((900, 100), (360, 24)), FontSize::new(9, 15));
+    }
+
+    /// Sizes Ghostty reported at 11, 8, 16 and 13 pt in one window.
+    #[test]
+    fn pixels_left_beside_the_cells_follow_the_font() {
+        let sizes = [
+            ((169, 49), (11, 24)),
+            ((233, 69), (8, 17)),
+            ((116, 32), (16, 36)),
+            ((143, 40), (13, 29)),
+        ];
+        let window = |(columns, rows)| ((1869, columns), (1182, rows));
+        let cell = |(width, height)| FontSize::new(width, height);
+        for (grid, start) in sizes {
+            let (width, height) = window(grid);
+            let tracker = CellTracker::at(cell(start), width, height);
+            for (grid, now) in sizes {
+                let (width, height) = window(grid);
+                assert_eq!(tracker.cell(width, height), cell(now), "{start:?} to {now:?}");
+            }
+        }
     }
 
     #[test]

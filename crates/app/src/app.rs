@@ -187,8 +187,8 @@ pub fn run(
         }
         let canvas = capabilities.canvas;
         let cell = capabilities.picker.font_size();
-        let cell = ui::CellSize::new(cell.width, cell.height);
-        ui.set_terminal(canvas, crate::cover::dark(canvas.rgb()), cell);
+        ui.set_terminal(canvas, crate::cover::dark(canvas.rgb()));
+        ui.set_cell(ui::CellSize::new(cell.width, cell.height));
 
         let (lookup, worker) =
             Lookup::spawn(store::open_reader(db)?, names, runtime.handle().clone(), tx.clone())?;
@@ -450,6 +450,9 @@ fn event_loop(
                 }
             }
             Ok(AppEvent::Resize) => {
+                if let Some(cell) = cover.resized() {
+                    ui.set_cell(ui::CellSize::new(cell.width, cell.height));
+                }
                 repaint = true;
                 dirty = true;
             }

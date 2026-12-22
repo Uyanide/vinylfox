@@ -170,7 +170,7 @@ pub use image::imageops::FilterType;
 type Result<T> = std::result::Result<T, errors::Errors>;
 
 /// The terminal's font size in `(width, height)`
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct FontSize {
     pub width: u16,
     pub height: u16,

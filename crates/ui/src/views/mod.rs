@@ -250,12 +250,14 @@ impl Ui {
         }
     }
 
-    /// The background cells show, whether it is `dark`, how many colors the terminal shows,
-    /// and its cell's size.
-    pub fn set_terminal(&mut self, canvas: Canvas, dark: bool, cell: CellSize) {
+    /// The background cells show, whether it is `dark`, and how many colors the terminal shows.
+    pub fn set_terminal(&mut self, canvas: Canvas, dark: bool) {
         self.dark_background = dark;
         self.canvas = canvas;
-        self.cell = cell;
         self.field = None;
+    }
+
+    pub fn set_cell(&mut self, cell: CellSize) {
+        self.cell = cell;
     }
 }

@@ -248,6 +248,11 @@ impl Picker {
         self.font_size
     }
 
+    /// Follow a font change without another query.
+    pub fn set_font_size(&mut self, font_size: FontSize) {
+        self.font_size = font_size;
+    }
+
     /// Whether launch-time detection (from `TERM`/`TERM_PROGRAM`) concluded this
     /// app is running inside tmux.
     ///

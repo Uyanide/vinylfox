@@ -27,14 +27,14 @@ use ratatui::{
     layout::{Rect, Size},
     widgets::Widget,
 };
-use ratatui_image::{Image, Resize, picker::ProtocolType, picker::cap_parser::Parser};
+use ratatui_image::{FontSize, Image, Resize, picker::ProtocolType, picker::cap_parser::Parser};
 use tokio::{runtime::Handle, sync::watch, task::JoinSet};
 use ui::{Accent, CoverArt, CoverPlace};
 
 use crate::{
     consts::COVER_DIR_NAME,
     event::AppEvent,
-    terminal::probe::{Capabilities, ColorDepth},
+    terminal::probe::{Capabilities, CellTracker, ColorDepth},
     worker::Worker,
 };
 
@@ -50,6 +50,8 @@ struct Request {
     /// The track to have ready next; never the current one.
     next: Option<TrackRef>,
     size: Option<Size>,
+    /// The cell to encode for, once the terminal resized.
+    cell: Option<FontSize>,
 }
 
 /// The artwork of the track expected next, encoded for the slots in use.
@@ -74,6 +76,8 @@ pub struct Reply {
 #[derive(Debug)]
 struct Encoded {
     slot: Size,
+    /// The cell it was encoded for.
+    cell: FontSize,
     cells: Buffer,
     kitty: Option<Kitty>,
     over_grid: bool,
@@ -106,6 +110,7 @@ pub struct Cover {
     /// Encodings of the current artwork, most recent first.
     images: Vec<Shown>,
     accent: Option<Accent>,
+    tracker: Option<CellTracker>,
     /// Kitty deletions of dropped images, sent with the next cell drawn.
     deletions: String,
 }
@@ -241,6 +246,14 @@ impl Artist {
                 }
             };
             seq = request.seq;
+            if let Some(cell) = request.cell.filter(|&cell| cell != self.caps.picker.font_size()) {
+                self.caps.picker.set_font_size(cell);
+                self.fetcher.pixels = cover_side(&self.caps);
+                self.current.refit(&self.caps);
+                if let Some(Ahead { stage: Stage::Loaded(cache), .. }) = &mut self.ahead {
+                    cache.refit(&self.caps);
+                }
+            }
             if track_seq != request.track_seq {
                 if let Some(export) = &mut self.export {
                     export.clear();
@@ -344,6 +357,7 @@ impl Cover {
     ) -> std::io::Result<(Self, Worker)> {
         let (jobs, requests) = watch::channel(Request::default());
         let pixels = cover_side(&caps);
+        let tracker = CellTracker::new(caps.picker.font_size());
         let export = export.map(Path::to_owned);
         let worker = Worker::spawn("cover", move || {
             Artist {
@@ -358,7 +372,21 @@ impl Cover {
             }
             .run();
         })?;
-        Ok((Self { jobs: Some(jobs), ..Self::default() }, worker))
+        Ok((Self { jobs: Some(jobs), tracker, ..Self::default() }, worker))
+    }
+
+    /// The cell's size after the terminal resized, which a font change does too; the next
+    /// draw asks for encodings that fit it.
+    ///
+    /// Until they come, images made of cells stay on screen; the others, of a fixed size in
+    /// pixels, are left out.
+    pub fn resized(&mut self) -> Option<FontSize> {
+        let cell = self.tracker.as_ref()?.read()?;
+        if self.wanted.cell != Some(cell) {
+            self.wanted.cell = Some(cell);
+            self.wanted.size = None;
+        }
+        Some(cell)
     }
 
     /// Follows the current track, and the one expected after it, which is made ready.
@@ -479,6 +507,10 @@ impl Cover {
             return;
         };
         let image = &shown.image;
+        // Its pixels cover other cells than its area says, maybe past the slot.
+        if image.over_grid && self.wanted.cell.is_some_and(|cell| cell != image.cell) {
+            return;
+        }
         let mut area = image.cells.area;
         area.x = at.x + (at.width - area.width) / 2;
         area.y = at.y + (at.height - area.height) / 2;
@@ -571,6 +603,22 @@ impl Export {
     }
 }
 
+fn decode(bytes: &[u8]) -> Option<DynamicImage> {
+    image::load_from_memory(bytes)
+        .inspect_err(|err| tracing::warn!(%err, "cannot decode artwork"))
+        .ok()
+}
+
+/// The image no larger than the widest slot shows it.
+fn bounded(image: DynamicImage, caps: &Capabilities) -> Arc<DynamicImage> {
+    let side = cover_side(caps);
+    Arc::new(if image.width() > side || image.height() > side {
+        image.thumbnail(side, side)
+    } else {
+        image
+    })
+}
+
 /// One artwork and what was made of it; clones share the pixels.
 #[derive(Clone, Default)]
 struct Cache {
@@ -589,18 +637,17 @@ impl Cache {
         let generation = GENERATIONS.fetch_add(1, Ordering::Relaxed);
         let mut accent = None;
         let source = bytes.as_ref().and_then(|bytes| {
-            let image = image::load_from_memory(bytes)
-                .inspect_err(|err| tracing::warn!(%err, "cannot decode artwork"))
-                .ok()?;
+            let image = decode(bytes)?;
             accent = accent::extract(&image, caps.canvas.rgb(), caps.canvas.depth());
-            let side = cover_side(caps);
-            Some(Arc::new(if image.width() > side || image.height() > side {
-                image.thumbnail(side, side)
-            } else {
-                image
-            }))
+            Some(bounded(image, caps))
         });
         Self { generation, bytes: bytes.map(Into::into), source, encoded: Vec::new(), accent }
+    }
+
+    /// Starts over from the bytes for another cell size; it stays the same artwork.
+    fn refit(&mut self, caps: &Capabilities) {
+        self.encoded.clear();
+        self.source = self.bytes.as_deref().and_then(decode).map(|image| bounded(image, caps));
     }
 
     /// The artwork `bytes` hold: this one when they are the same.
@@ -663,7 +710,8 @@ impl Cache {
             }
         }
         let over_grid = matches!(kind, ProtocolType::Sixel | ProtocolType::Iterm2);
-        let image = Arc::new(Encoded { slot, cells, kitty, over_grid });
+        let image =
+            Arc::new(Encoded { slot, cell: caps.picker.font_size(), cells, kitty, over_grid });
         self.encoded.insert(0, image.clone());
         self.encoded.truncate(KEPT_SLOTS);
         Some(image)
@@ -921,6 +969,52 @@ mod tests {
         cover.repaint();
         cover.draw(&mut buf, place(SLOT), &[]);
         assert!(buf[(0, 0)].symbol().contains("_G"));
+    }
+
+    #[test]
+    fn another_cell_size_replaces_the_encoding_in_the_same_slot() {
+        let mut caps = capabilities(ProtocolType::Halfblocks, ColorDepth::Truecolor);
+        let mut cache = Cache::default();
+        cache.replace(Some(RED.to_vec()), &caps);
+        let mut cover = Cover::default();
+        assert!(cover.receive(reply(0, &mut cache, SLOT, &caps)));
+        assert_eq!(cover.images[0].image.cells.area.as_size(), SLOT.as_size());
+        caps.picker.set_font_size(FontSize::new(10, 30));
+        cache.refit(&caps);
+        assert!(cover.receive(reply(0, &mut cache, SLOT, &caps)));
+        assert_eq!(cover.images.len(), 1);
+        assert_eq!(cover.images[0].image.cells.area.as_size(), Size::new(12, 4));
+    }
+
+    #[test]
+    fn pixel_protocols_wait_for_an_encoding_that_fits_the_cell() {
+        for kind in [ProtocolType::Sixel, ProtocolType::Iterm2] {
+            let mut caps = capabilities(kind, ColorDepth::Truecolor);
+            let mut cache = Cache::default();
+            cache.replace(Some(RED.to_vec()), &caps);
+            let mut cover = Cover::default();
+            let next = TrackRef { provider: "local".into(), id: "next".into() };
+            cover.refresh(None, Some(&next));
+            cache.encode(SLOT.as_size(), &caps);
+            cover.receive_next(Ready {
+                track: next.clone(),
+                source: cache.generation,
+                images: cache.encoded.clone(),
+                accent: None,
+            });
+            caps.picker.set_font_size(FontSize::new(5, 10));
+            cover.wanted.cell = Some(caps.picker.font_size());
+            // The next track brings an encoding made before the font changed.
+            cover.refresh(Some(&next), None);
+            assert_eq!(cover.images.len(), 1);
+            let mut buf = Buffer::empty(SLOT);
+            cover.draw(&mut buf, place(SLOT), &[]);
+            assert_eq!(buf, Buffer::empty(SLOT));
+            cache.refit(&caps);
+            assert!(cover.receive(reply(cover.wanted.seq, &mut cache, SLOT, &caps)));
+            cover.draw(&mut buf, place(SLOT), &[]);
+            assert_ne!(buf[(0, 0)].symbol(), " ");
+        }
     }
 
     #[test]
