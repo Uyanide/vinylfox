@@ -214,6 +214,11 @@ pub fn run(
         event_loop(
             |ui, view, cover, repaint| {
                 screen.draw(repaint, |frame| {
+                    // Only once the frame that clears the screen is drawn: images marked unsent
+                    // before it could be dropped without being freed.
+                    if repaint {
+                        cover.repaint();
+                    }
                     ui.draw(frame, view, |buf, place, windows| cover.draw(buf, place, windows))
                 })
             },
@@ -263,7 +268,7 @@ pub fn run(
     // Last, so a terminal that reads slowly or not at all delays no save.
     let deadline = quitting + terminal::RESTORE_TIMEOUT;
     if !terminal::await_restored(deadline) {
-        tracing::warn!("the terminal reads nothing; leaving it unrestored");
+        tracing::warn!("the terminal did not take its restoration in time");
     }
     if let Some(output) = output {
         output.finish(deadline);
@@ -411,17 +416,10 @@ fn event_loop(
                 lookup.search(request);
             }
             let view = model.view(&config, config_file, session, &cover);
-            if repaint {
-                cover.repaint();
-            }
             drawn = match draw(ui, &view, &mut cover, repaint) {
                 Ok(drawn) => drawn,
                 Err(err) => break Err(err),
             };
-        }
-        if drawn {
-            repaint = false;
-            model.request_rows(session, lookup, ui.take_wanted(), now);
             if let Some(request) = ui.take_filter_request() {
                 lookup.filter(request.catalog, request.filter, request.seq);
             }
@@ -434,6 +432,10 @@ fn event_loop(
                     ui::PlaylistsRequest::Entries { seq, id } => lookup.entries(seq, id),
                 }
             }
+        }
+        if drawn {
+            model.request_rows(session, lookup, ui.take_wanted(), now);
+            repaint = false;
             dirty = false;
             shown = playback;
             next_frame = now + Duration::from_secs(1) / u32::from(config.ui.frame_rate);
@@ -765,6 +767,71 @@ mod tests {
         drop(session.shutdown());
         store.close();
         assert!(stalled && recovered);
+        Ok(())
+    }
+
+    #[test]
+    fn a_held_up_terminal_delays_the_repaint_but_not_the_keys() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join(crate::consts::DB_FILE_NAME);
+        let conn = store::open(&db)?;
+        let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(&db)?));
+        let providers = Providers::from([(local.id(), local)]);
+        let config = Config::default();
+        let (tx, rx) = mpsc::channel();
+        let (store, library, worker) = start_library(conn, &db, &config.library, tx.clone())?;
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let (lookup, reader) = Lookup::spawn(
+            store::open_reader(&db)?,
+            provider::provider_names(&providers),
+            runtime.handle().clone(),
+            tx.clone(),
+        )?;
+        let mut ui = Ui::new(&config, None, &providers);
+        let player = Player::new(
+            None,
+            providers,
+            runtime.handle().clone(),
+            Arc::new(|_| panic!()),
+            fastrand::Rng::new(),
+        );
+        let mut session = Session::restore(player, store.handle())?;
+        let volume = session.volume();
+        tx.send(AppEvent::Resize).unwrap();
+        tx.send(AppEvent::Key(KeyCode::Char('-').into())).unwrap();
+        let started = Instant::now();
+        let (mut held, mut repainted) = (false, false);
+        let result = event_loop(
+            |_, view, _, repaint| {
+                assert!(started.elapsed() < TEST_WAIT);
+                if repainted || !repaint {
+                    assert!(!held || repainted, "a held up repaint stays due");
+                    return Ok(true);
+                }
+                if !held || view.session.unwrap().volume() == volume {
+                    held = true;
+                    return Ok(false);
+                }
+                repainted = true;
+                let failed = std::io::Error::other("closed");
+                tx.send(AppEvent::Output(Err(failed))).unwrap();
+                Ok(true)
+            },
+            &mut ui,
+            (config, dir.path()),
+            (&tx, &rx),
+            &mut session,
+            (&library, &store.handle(), &mut Commands::default()),
+            (&lookup, None, Cover::default(), None),
+        );
+        assert!(repainted);
+        assert_eq!(result.unwrap_err().to_string(), "closed");
+        library.stop();
+        drop(lookup);
+        worker.join_for_test();
+        reader.join_for_test();
+        drop(session.shutdown());
+        store.close();
         Ok(())
     }
 

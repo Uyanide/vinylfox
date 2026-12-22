@@ -68,8 +68,10 @@ pub fn restore() {
 }
 
 /// Errors are ignored: after a hangup the terminal may already be gone.
+///
+/// Raw mode ends last: before, the terminal would echo mouse reports and translate newlines
+/// in the frame still being written.
 fn write_restore() {
-    let _ = disable_raw_mode();
     // Waits for the frame being written to end.
     let mut stdout = io::stdout().lock();
     let _ = execute!(
@@ -80,18 +82,26 @@ fn write_restore() {
         LeaveAlternateScreen,
         Show
     );
+    let _ = disable_raw_mode();
     drop(stdout);
     *owner() = Owner::Shell;
     RESTORED.notify_all();
 }
 
 /// Waits until a started `restore` is done, at most until `deadline`; returns whether it is.
+///
+/// Past the deadline it ends raw mode itself, which needs no reading terminal.
 pub fn await_restored(deadline: Instant) -> bool {
     let timeout = deadline.saturating_duration_since(Instant::now());
     let (owner, _) = RESTORED
         .wait_timeout_while(owner(), timeout, |owner| *owner == Owner::Restoring)
         .unwrap_or_else(PoisonError::into_inner);
-    *owner != Owner::Restoring
+    let restored = *owner != Owner::Restoring;
+    drop(owner);
+    if !restored {
+        let _ = disable_raw_mode();
+    }
+    restored
 }
 
 /// Takes over the terminal; marked so once raw mode is on, so a later failure is undone and a

@@ -59,7 +59,7 @@ impl Output {
     /// Hands over a frame; only after `ready`.
     pub fn send(&self, frame: Vec<u8>) {
         self.state.store(WRITING, Ordering::Release);
-        // Fails only after a write failed, which the main loop hears of by itself.
+        // The thread ends early only on a failed write, after which `ready` stays false.
         let _ = self.frames.send(frame);
     }
 
