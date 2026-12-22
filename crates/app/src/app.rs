@@ -136,7 +136,7 @@ pub fn run(
     let mut reader = None;
     let mut artwork = None;
     let mut media = None;
-    let mut terminal = None;
+    let mut screen = None;
     let result = (|| {
         let (providers, warnings) = audio_providers(db, &config)?;
         let names = provider::provider_names(&providers);
@@ -164,8 +164,9 @@ pub fn run(
         ));
 
         event::spawn_signals(&runtime, tx.clone())?;
-        let tui = terminal.insert(terminal::enter()?);
+        terminal::enter()?;
         let capabilities = terminal::probe::run(&config.terminal);
+        let screen = screen.insert(terminal::Screen::start(tx.clone())?);
         input = Some(event::spawn_input(
             tx.clone(),
             Arc::clone(&stop),
@@ -210,10 +211,9 @@ pub fn run(
             tx.clone(),
         )?;
         artwork = Some(worker);
-        let mut last_frame = None;
         event_loop(
             |ui, view, cover, repaint| {
-                terminal::draw(tui, &mut last_frame, repaint, |frame| {
+                screen.draw(repaint, |frame| {
                     ui.draw(frame, view, |buf, place, windows| cover.draw(buf, place, windows))
                 })
             },
@@ -231,11 +231,9 @@ pub fn run(
     if let Some(media) = &mut media {
         media.stop();
     }
-    if let Some(tui) = terminal {
-        terminal::release(tui);
-    }
+    let output = screen.map(terminal::Screen::close);
     terminal::restore();
-    let restored = Instant::now();
+    let stopping = Instant::now();
     if let Some(active) = &mut session {
         drain(&mut commands, active, &store.handle(), &tx, &rx);
     }
@@ -262,14 +260,24 @@ pub fn run(
     let settled = Instant::now();
     store.close();
     let closed = Instant::now();
-    let elapsed = closed - quitting;
+    // Last, so a terminal that reads slowly or not at all delays no save.
+    let deadline = quitting + terminal::RESTORE_TIMEOUT;
+    if !terminal::await_restored(deadline) {
+        tracing::warn!("the terminal reads nothing; leaving it unrestored");
+    }
+    if let Some(output) = output {
+        output.finish(deadline);
+    }
+    let restored = Instant::now();
+    let elapsed = restored - quitting;
     let phases = [
-        ("stop_and_restore", restored - quitting),
-        ("drain", drained - restored),
+        ("stop", stopping - quitting),
+        ("drain", drained - stopping),
         ("join", joined - drained),
         ("session", stopped - joined),
         ("runtime", settled - stopped),
         ("store_close", closed - settled),
+        ("restore", restored - closed),
     ];
     if elapsed > crate::consts::QUIT_BUDGET {
         tracing::warn!(?elapsed, ?phases, "shutdown exceeded its budget");
@@ -344,7 +352,8 @@ fn lyric_chain(store: StoreHandle, providers: &Providers) -> Result<Chain> {
 }
 
 fn event_loop(
-    mut draw: impl FnMut(&mut Ui, &View, &mut Cover, bool) -> Result<()>,
+    // Returns false when it could not draw yet; `AppEvent::Output` follows once it can.
+    mut draw: impl FnMut(&mut Ui, &View, &mut Cover, bool) -> Result<bool>,
     ui: &mut Ui,
     (mut config, config_file): (Config, &Path),
     (tx, rx): (&Sender<AppEvent>, &Receiver<AppEvent>),
@@ -396,6 +405,7 @@ fn event_loop(
         };
         let now = Instant::now();
         dirty |= animating && now >= next_frame;
+        let mut drawn = false;
         if dirty {
             for request in ui.search_requests(now) {
                 lookup.search(request);
@@ -404,9 +414,13 @@ fn event_loop(
             if repaint {
                 cover.repaint();
             }
-            if let Err(err) = draw(ui, &view, &mut cover, std::mem::take(&mut repaint)) {
-                break Err(err);
-            }
+            drawn = match draw(ui, &view, &mut cover, repaint) {
+                Ok(drawn) => drawn,
+                Err(err) => break Err(err),
+            };
+        }
+        if drawn {
+            repaint = false;
             model.request_rows(session, lookup, ui.take_wanted(), now);
             if let Some(request) = ui.take_filter_request() {
                 lookup.filter(request.catalog, request.filter, request.seq);
@@ -427,7 +441,8 @@ fn event_loop(
         if let Some(media) = media.as_deref() {
             media.pump();
         }
-        let wait = if animating {
+        // A frame that is due but held up waits for the terminal, not for its time.
+        let wait = if animating && !dirty {
             next_frame.saturating_duration_since(Instant::now())
         } else {
             LOOP_TICK
@@ -449,6 +464,9 @@ fn event_loop(
                     dirty = true;
                 }
             }
+            // What it waits for is still to be drawn.
+            Ok(AppEvent::Output(Ok(()))) => {}
+            Ok(AppEvent::Output(Err(err))) => break Err(err.into()),
             Ok(AppEvent::Resize) => {
                 if let Some(cell) = cover.resized() {
                     ui.set_cell(ui::CellSize::new(cell.width, cell.height));
@@ -730,7 +748,7 @@ mod tests {
                     recovered = true;
                     tx.send(AppEvent::Quit(QuitReason::Signal("done"))).unwrap();
                 }
-                Ok(())
+                Ok(true)
             },
             &mut ui,
             (config, dir.path()),
@@ -894,7 +912,7 @@ mod tests {
                 // The next loop tick must expire this notice even with a write in flight.
                 let expired = Instant::now() - Duration::from_secs(60);
                 ui.notify("expired".into(), Tone::Plain, expired);
-                Ok(())
+                Ok(true)
             },
             &mut ui,
             (config, dir.path()),

@@ -38,6 +38,8 @@ pub enum AppEvent {
     Paste(String),
     /// Size is read at draw time.
     Resize,
+    /// The terminal took the frame that kept the loop from drawing, or the write failed.
+    Output(std::io::Result<()>),
     Cover(crate::cover::Reply),
     NextCover(crate::cover::Ready),
     Quit(QuitReason),

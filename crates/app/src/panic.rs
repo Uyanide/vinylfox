@@ -1,6 +1,7 @@
 use crate::terminal;
 use std::backtrace::Backtrace;
 use std::thread;
+use std::time::Instant;
 
 /// Exit code of a process ended by a panic on any thread.
 const PANIC_EXIT_CODE: i32 = 101;
@@ -11,6 +12,7 @@ const PANIC_EXIT_CODE: i32 = 101;
 pub fn install() {
     std::panic::set_hook(Box::new(|info| {
         terminal::restore();
+        terminal::await_restored(Instant::now() + terminal::RESTORE_TIMEOUT);
         let payload = info
             .payload()
             .downcast_ref::<&str>()

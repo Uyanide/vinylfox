@@ -179,7 +179,7 @@ fn mpris_round_trip() -> Result<()> {
             } else {
                 output.render(64);
             }
-            Ok(())
+            Ok(true)
         },
         &mut ui,
         (config, dir.path()),

@@ -1,7 +1,12 @@
+pub mod output;
 pub mod probe;
 
+use std::cell::RefCell;
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::rc::Rc;
+use std::sync::mpsc::Sender;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use crossterm::cursor::{Hide, MoveTo, Show};
@@ -19,89 +24,184 @@ use ratatui::layout::Position;
 use ratatui::{Frame, Terminal};
 
 use crate::consts::APP_NAME;
+use crate::event::AppEvent;
+use crate::terminal::output::Output;
+use crate::worker::Worker;
 
-pub type Tui = Terminal<CrosstermBackend<io::Stdout>>;
+/// How long the process waits for the terminal to take its normal state back. A slow one first
+/// reads the frame being written; one that reads nothing is left as it is.
+pub const RESTORE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Set while the TUI owns the terminal (raw mode + alternate screen).
-pub static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Who the terminal belongs to.
+#[derive(Clone, Copy, PartialEq)]
+enum Owner {
+    Shell,
+    /// Raw mode and the alternate screen are on.
+    App,
+    /// On its way back to the shell.
+    Restoring,
+}
 
-/// Returns the terminal to its normal state; safe to call any number of times.
+static OWNER: Mutex<Owner> = Mutex::new(Owner::Shell);
+static RESTORED: Condvar = Condvar::new();
+
+/// Never held while writing, so asking who owns the terminal does not wait for it.
+fn owner() -> MutexGuard<'static, Owner> {
+    OWNER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Starts returning the terminal to its normal state; safe to call any number of times.
 ///
-/// Errors are ignored: after a hangup the terminal may already be gone.
+/// A thread of its own does it, as the terminal may not be reading; `await_restored` waits.
 pub fn restore() {
-    let mut stdout = io::stdout().lock();
-    if ACTIVE.swap(false, Ordering::SeqCst) {
-        let _ = disable_raw_mode();
-        let _ = execute!(
-            stdout,
-            EndSynchronizedUpdate,
-            DisableMouseCapture,
-            DisableBracketedPaste,
-            LeaveAlternateScreen,
-            Show
-        );
+    {
+        let mut owner = owner();
+        if *owner != Owner::App {
+            return;
+        }
+        *owner = Owner::Restoring;
+    }
+    if let Err(err) = std::thread::Builder::new().name("restore".into()).spawn(write_restore) {
+        tracing::warn!("cannot restore the terminal in the background: {err}");
+        write_restore();
     }
 }
 
-/// Takes over the terminal; marked active once raw mode is on, so a later failure is
-/// undone and a failed start (no tty) writes nothing to stdout.
-pub fn enter() -> Result<Tui> {
+/// Errors are ignored: after a hangup the terminal may already be gone.
+fn write_restore() {
+    let _ = disable_raw_mode();
+    // Waits for the frame being written to end.
+    let mut stdout = io::stdout().lock();
+    let _ = execute!(
+        stdout,
+        EndSynchronizedUpdate,
+        DisableMouseCapture,
+        DisableBracketedPaste,
+        LeaveAlternateScreen,
+        Show
+    );
+    drop(stdout);
+    *owner() = Owner::Shell;
+    RESTORED.notify_all();
+}
+
+/// Waits until a started `restore` is done, at most until `deadline`; returns whether it is.
+pub fn await_restored(deadline: Instant) -> bool {
+    let timeout = deadline.saturating_duration_since(Instant::now());
+    let (owner, _) = RESTORED
+        .wait_timeout_while(owner(), timeout, |owner| *owner == Owner::Restoring)
+        .unwrap_or_else(PoisonError::into_inner);
+    *owner != Owner::Restoring
+}
+
+/// Takes over the terminal; marked so once raw mode is on, so a later failure is undone and a
+/// failed start (no tty) writes nothing to stdout.
+pub fn enter() -> Result<()> {
     enable_raw_mode().context("cannot set up the terminal")?;
-    ACTIVE.store(true, Ordering::SeqCst);
+    *owner() = Owner::App;
     // Without bracketed paste, pasted text arrives as keys and fires their actions.
     // Mouse capture reports motion too, which hover needs.
     execute!(io::stdout(), EnterAlternateScreen, Hide, EnableBracketedPaste, EnableMouseCapture)?;
-    Ok(Terminal::new(CrosstermBackend::new(io::stdout()))?)
+    Ok(())
 }
 
-/// Draws a frame, then keeps it to compare the next one against; draws nothing once the
-/// terminal was handed back (a panic on another thread restores it before the process ends).
-///
-/// A wide character drawn over the left half of another makes the terminal blank that one's
-/// right half, which both buffers hold alike, so ratatui never repaints it.
-///
-/// [issue: ratatui/ratatui#2933, open; drop this once a release fixes it]
-///
-/// `render` returns the cell text is typed at, if any. Terminals open the IME window at their
-/// cursor even while it is hidden, so every frame ends with the cursor there.
-///
-/// The synchronized update hides the places the cursor passes while drawing.
-pub fn draw(
-    tui: &mut Tui,
-    last: &mut Option<Buffer>,
-    repaint: bool,
-    render: impl FnOnce(&mut Frame) -> Option<Position>,
-) -> Result<()> {
-    // Hold stdout from the ownership check through the last write so a panic on another
-    // thread cannot restore the terminal mid-frame. The backend takes the same lock reentrantly.
+/// Writes a frame unless the terminal was handed back (a panic on another thread restores it
+/// before the process ends).
+fn write_frame(frame: &[u8]) -> io::Result<()> {
+    // Held from the ownership check through the last write, so the restore cannot land
+    // mid-frame.
     let mut stdout = io::stdout().lock();
-    if !ACTIVE.load(Ordering::SeqCst) {
+    if *owner() != Owner::App {
         return Ok(());
     }
-    if repaint {
-        // Fullscreen resize clears both the screen and the diff baseline. Terminal::clear
-        // queries the cursor position, racing the input thread for the reply.
-        let size = tui.size()?;
-        tui.resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))?;
-        *last = None;
+    stdout.write_all(frame)?;
+    stdout.flush()
+}
+
+/// Collects a frame's bytes until it is complete.
+#[derive(Clone, Default)]
+struct Pending(Rc<RefCell<Vec<u8>>>);
+
+impl Write for Pending {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
     }
-    let mut caret = None;
-    let completed = tui.try_draw(|frame| -> io::Result<()> {
-        caret = render(frame);
-        if let Some(last) = last.as_ref() {
-            rewrite_orphans(last, frame.buffer_mut());
-        }
-        if caret.is_some() {
-            queue!(stdout, BeginSynchronizedUpdate)?;
-        }
+
+    /// The backend flushes several times a frame; `Screen::draw` sends the whole.
+    fn flush(&mut self) -> io::Result<()> {
         Ok(())
-    })?;
-    if let Some(Position { x, y }) = caret {
-        execute!(stdout, MoveTo(x, y), EndSynchronizedUpdate)?;
     }
-    drop(stdout);
-    *last = Some(completed.buffer.clone());
-    Ok(())
+}
+
+/// Draws frames in memory and leaves writing them to the output thread.
+pub struct Screen {
+    tui: Terminal<CrosstermBackend<Pending>>,
+    pending: Pending,
+    /// The last frame, to compare the next one against.
+    last: Option<Buffer>,
+    output: Output,
+}
+
+impl Screen {
+    /// After `enter`, and after everything else that writes to the terminal.
+    pub fn start(events: Sender<AppEvent>) -> Result<Self> {
+        let pending = Pending::default();
+        let tui = Terminal::new(CrosstermBackend::new(pending.clone()))?;
+        Ok(Self { tui, pending, last: None, output: Output::spawn(write_frame, events)? })
+    }
+
+    /// Draws a frame, or returns false when the terminal is still reading the last one;
+    /// `AppEvent::Output` tells when to try again.
+    ///
+    /// A wide character drawn over the left half of another makes the terminal blank that one's
+    /// right half, which both buffers hold alike, so ratatui never repaints it.
+    ///
+    /// [issue: ratatui/ratatui#2933, open; drop this once a release fixes it]
+    ///
+    /// `render` returns the cell text is typed at, if any. Terminals open the IME window at
+    /// their cursor even while it is hidden, so every frame ends with the cursor there.
+    ///
+    /// The synchronized update hides the places the cursor passes while drawing.
+    pub fn draw(
+        &mut self,
+        repaint: bool,
+        render: impl FnOnce(&mut Frame) -> Option<Position>,
+    ) -> Result<bool> {
+        if !self.output.ready() {
+            return Ok(false);
+        }
+        let Self { tui, pending, last, output } = self;
+        if repaint {
+            // Fullscreen resize clears both the screen and the diff baseline. Terminal::clear
+            // queries the cursor position, racing the input thread for the reply.
+            let size = tui.size()?;
+            tui.resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))?;
+            *last = None;
+        }
+        let mut caret = None;
+        let completed = tui.try_draw(|frame| -> io::Result<()> {
+            caret = render(frame);
+            if let Some(last) = last.as_ref() {
+                rewrite_orphans(last, frame.buffer_mut());
+            }
+            if caret.is_some() {
+                queue!(pending, BeginSynchronizedUpdate)?;
+            }
+            Ok(())
+        })?;
+        if let Some(Position { x, y }) = caret {
+            queue!(pending, MoveTo(x, y), EndSynchronizedUpdate)?;
+        }
+        *last = Some(completed.buffer.clone());
+        output.send(pending.0.take());
+        Ok(true)
+    }
+
+    /// Lets the output thread end after the frame it is writing.
+    pub fn close(self) -> Worker {
+        self.output.close()
+    }
 }
 
 /// Marks for rewriting every cell where `prev` had the right half of a wide character whose
@@ -141,16 +241,6 @@ fn rewrite_orphans(prev: &Buffer, next: &mut Buffer) {
 /// (forced to width 1) and skips the rest.
 fn image(cell: &Cell) -> bool {
     matches!(cell.diff_option, CellDiffOption::Skip | CellDiffOption::ForcedWidth(_))
-}
-
-/// Drops the TUI without letting ratatui print to a possibly closed stderr.
-///
-/// `Terminal::drop` retries showing the cursor and `eprintln!`s on failure, which panics
-/// once the terminal is gone [code: ratatui-core-0.1.2/src/terminal.rs:479-483].
-pub fn release(mut tui: Tui) {
-    if tui.show_cursor().is_err() {
-        std::mem::forget(tui);
-    }
 }
 
 /// Writes a line to stderr; never panics when the terminal is gone.

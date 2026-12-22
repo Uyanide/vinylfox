@@ -18,7 +18,8 @@ pub const LOG_DIR_NAME: &str = "log";
 /// The application registered with Discord; public, as every client sees it.
 pub const DISCORD_APP_ID: &str = "1584707326672117790";
 
-/// Report overruns through store close. Pending writes drain even past this budget.
+/// Report overruns through store close and terminal restoration. Pending writes drain even past
+/// this budget.
 pub const QUIT_BUDGET: Duration = Duration::from_millis(300);
 /// Input thread poll timeout; bounds how long shutdown waits for that thread.
 pub const INPUT_POLL: Duration = Duration::from_millis(100);
