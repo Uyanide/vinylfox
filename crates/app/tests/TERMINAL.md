@@ -1,6 +1,6 @@
 # Terminal probe checks
 
-Linux under niri: `scripts/terminal-matrix` runs the Linux rows and the cover checks, saving screenshots and `results.md` to `target/terminal-matrix/`. It opens windows on the running desktop. The steps below cover the rest.
+Linux under niri: `scripts/terminal-matrix` runs the Linux rows and the cover checks, saving screenshots and `results.md` to `target/terminal-matrix/`. It opens windows in the four corners of the running desktop; keep that workspace in view, as a hidden window may miss the probe timeout. The steps below cover the rest.
 
 1. Build with `cargo build -p vinylfox`. Use a fresh data directory and an empty config file. Run `target/debug/vinylfox --config FILE --data-dir DIR` with `VINYLFOX_LOG` unset.
 2. Quit with `q`. Read the `terminal probe` line in `DIR/log/latest.log` before the next run. Record the terminal version, `graphics`, `cell` (width x height in pixels), `background` (RGB), `colors` and `fallback`.

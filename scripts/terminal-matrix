@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Screenshot the cover and probe checks in real terminal emulators under niri.
 
-    scripts/terminal-matrix [--terminals kitty,foot] [--cases auto-dark,sixel] [--out DIR]
+    scripts/terminal-matrix [--terminals kitty,foot] [--cases auto-dark,sixel] [--jobs N] [--out DIR]
 
 Writes DIR/<terminal>/<case>/<scene>.png, a contact sheet per run and DIR/results.md.
 Emulators, player and library use fresh configs; keys go in through a PTY relay.
+Cases run side by side, each in its own corner of the screen.
 """
 
 import argparse
@@ -21,11 +22,12 @@ import sys
 import termios
 import time
 import tty
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from queue import SimpleQueue
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parent.parent
-APP_ID = "dev.terminal.matrix"
-TITLE = "terminal-matrix"
 # Large enough for Play's cover beside the lyrics at a typical cell size.
 WINDOW = (1500, 950)
 FONT_PT = 11
@@ -36,7 +38,6 @@ THEMES = {
     "dark": ("#1d1f21", "#c5c8c6"),
     "light": ("#fafafa", "#383a42"),
 }
-TMUX_SOCKET = "terminal-matrix"
 # Seconds: the probe waits up to 1 s for replies; scanning a four-track library is quick.
 STARTUP_TIMEOUT = 15.0
 SETTLE = 1.5
@@ -68,6 +69,29 @@ PLACED = b"\0"
 
 # Keys as the terminal sends them.
 KEYS = {"enter": b"\r", "esc": b"\x1b", "ctrl+l": b"\x0c"}
+
+
+class Slot(NamedTuple):
+    """What one of the cases running side by side has to itself."""
+
+    name: str
+    # The corner its window lies in, as shares of the free width and height.
+    right: int
+    bottom: int
+
+    @property
+    def app_id(self):
+        return f"dev.terminal.matrix.{self.name}"
+
+    @property
+    def title(self):
+        """Names the window and the tmux server."""
+        return f"terminal-matrix-{self.name}"
+
+
+# One per corner: a hidden window gets fewer frame callbacks, and an emulator that answers
+# queries from its render loop (Rio) then misses the probe timeout.
+SLOTS = [Slot("a", 0, 0), Slot("b", 1, 0), Slot("c", 0, 1), Slot("d", 1, 1)]
 
 
 def key(name):
@@ -189,11 +213,12 @@ def ready_outer(stdin, timeout=10.0):
 # --- Emulators -------------------------------------------------------------------------------
 
 
-def emulators(work, theme):
+def emulators(work, theme, slot):
     """For each emulator, the command that starts it with `cmd`, isolated from the user's
     config, its extra environment, and what changes the font size of the running process:
     a function of the process and the points, or None where no script can."""
     bg, fg = THEMES[theme]
+    app_id, title = slot.app_id, slot.title
     plain = (bg.lstrip("#"), fg.lstrip("#"))
 
     def kitty(cmd):
@@ -202,7 +227,7 @@ def emulators(work, theme):
             "kitty", "--config", "NONE", "-o", f"font_size={FONT_PT}",
             "-o", f"background={bg}", "-o", f"foreground={fg}",
             "-o", "allow_remote_control=socket-only", "--listen-on", socket,
-            "--class", APP_ID, "--title", TITLE, *cmd,
+            "--class", app_id, "--title", title, *cmd,
         ], {}, lambda _, size: control("kitty", "@", "--to", socket, "set-font-size", str(size))
 
     def ghostty(cmd):
@@ -218,8 +243,8 @@ def emulators(work, theme):
         write(FONT_PT)
         return [
             "ghostty", "--config-default-files=false", f"--config-file={conf}",
-            f"--background={bg}", f"--foreground={fg}", f"--class={APP_ID}",
-            f"--title={TITLE}", "--gtk-single-instance=false", "-e", *cmd,
+            f"--background={bg}", f"--foreground={fg}", f"--class={app_id}",
+            f"--title={title}", "--gtk-single-instance=false", "-e", *cmd,
         ], {}, change
 
     def wezterm(cmd):
@@ -235,7 +260,7 @@ def emulators(work, theme):
         write(FONT_PT)
         return [
             "wezterm", "--config-file", str(conf),
-            "start", "--always-new-process", "--class", APP_ID, "--", *cmd,
+            "start", "--always-new-process", "--class", app_id, "--", *cmd,
         ], {}, lambda _, size: write(size)
 
     # foot changes the font by key bindings only.
@@ -245,7 +270,7 @@ def emulators(work, theme):
             f"[main]\nfont=monospace:size={FONT_PT}\n"
             f"[colors-dark]\nbackground={plain[0]}\nforeground={plain[1]}\n"
         )
-        return ["foot", "-c", str(conf), "--app-id", APP_ID, "--title", TITLE, *cmd], {}, None
+        return ["foot", "-c", str(conf), "--app-id", app_id, "--title", title, *cmd], {}, None
 
     def alacritty(cmd):
         socket = str(work / "ipc.sock")
@@ -253,7 +278,7 @@ def emulators(work, theme):
             "alacritty", "--config-file", "/dev/null", "--socket", socket,
             "-o", f"font.size={FONT_PT}",
             "-o", f'colors.primary.background="{bg}"', "-o", f'colors.primary.foreground="{fg}"',
-            "--class", APP_ID, "--title", TITLE, "-e", *cmd,
+            "--class", app_id, "--title", title, "-e", *cmd,
         ], {}, lambda _, size: control(
             "alacritty", "msg", "--socket", socket, "config", "-w", "-1", f"font.size={size}"
         )
@@ -272,7 +297,7 @@ def emulators(work, theme):
             )
 
         write(FONT_PT)
-        return ["rio", "--app-id", APP_ID, "--title", TITLE, "-e", *cmd], {
+        return ["rio", "--app-id", app_id, "--title", title, "-e", *cmd], {
             "RIO_CONFIG_HOME": str(home)
         }, lambda _, size: write(size)
 
@@ -291,12 +316,12 @@ def emulators(work, theme):
             (profiles / f"{size}.profile").write_text(
                 f"[Appearance]\nColorScheme={scheme}\n"
                 f"Font=Monospace,{size},-1,5,400,0,0,0,0,0\n"
-                f"[General]\nName={size}\nParent=FALLBACK/\nLocalTabTitleFormat={TITLE}\n"
+                f"[General]\nName={size}\nParent=FALLBACK/\nLocalTabTitleFormat={title}\n"
             )
         return [
             "konsole", "--separate", "--builtin-profile",
             "-p", f"ColorScheme={scheme}", "-p", f"Font=Monospace,{FONT_PT}",
-            "-p", f"LocalTabTitleFormat={TITLE}", "-e", *cmd,
+            "-p", f"LocalTabTitleFormat={title}", "-e", *cmd,
         ], {"XDG_CONFIG_HOME": str(config), "XDG_DATA_HOME": str(share)}, (
             lambda process, size: control(
                 "busctl", "--user", "call", f"org.kde.konsole-{process.pid}", "/Sessions/1",
@@ -310,7 +335,7 @@ def emulators(work, theme):
     # xterm 414 ignores a scalable font set by escape sequence.
     def xterm(cmd):
         return [
-            "xterm", "-class", APP_ID, "-T", TITLE, "-bg", bg, "-fg", fg,
+            "xterm", "-class", app_id, "-T", title, "-bg", bg, "-fg", fg,
             "-fa", "monospace", "-fs", str(FONT_PT),
             "-ti", "vt340", "-xrm", "*numColorRegisters: 256", "-e", *cmd,
         ], {}, None
@@ -369,7 +394,7 @@ def descendants(pid):
     return found
 
 
-def find_window(process, timeout=15.0):
+def find_window(process, slot, timeout=15.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -378,8 +403,8 @@ def find_window(process, timeout=15.0):
             pids = set()
         for window in niri_json("windows"):
             if (
-                window["app_id"] == APP_ID
-                or window.get("title") == TITLE
+                window["app_id"] == slot.app_id
+                or window.get("title") == slot.title
                 or window.get("pid") in pids
             ):
                 return window["id"]
@@ -387,16 +412,16 @@ def find_window(process, timeout=15.0):
     return None
 
 
-def place(window):
-    # The window stays where niri opens it: a hidden window gets fewer frame callbacks, and an
-    # emulator that answers queries from its render loop (Rio) then misses the probe timeout.
-    niri("action", "move-window-to-floating", "--id", str(window))
-    resize(window, WINDOW)
-
-
-def resize(window, size):
+def place(window, slot, size):
+    """Gives the window its size, in its slot's corner of the output niri opened it on."""
     niri("action", "set-window-width", "--id", str(window), str(size[0]))
     niri("action", "set-window-height", "--id", str(window), str(size[1]))
+    workspace = next(w["workspace_id"] for w in niri_json("windows") if w["id"] == window)
+    output = next(w["output"] for w in niri_json("workspaces") if w["id"] == workspace)
+    screen = niri_json("outputs")[output]["logical"]
+    x = max(screen["width"] - size[0], 0) * slot.right
+    y = max(screen["height"] - size[1], 0) * slot.bottom
+    niri("action", "move-floating-window", "--id", str(window), "-x", str(x), "-y", str(y))
 
 
 def screenshot(window, path):
@@ -463,7 +488,7 @@ def fields(line):
     return dict(pairs)
 
 
-def run(binary, music, out, terminal, case):
+def run(binary, music, out, terminal, case, slot):
     graphics, background, colors, tmux, theme = CASES[case]
     work = out / terminal / case
     shutil.rmtree(work, ignore_errors=True)
@@ -481,8 +506,8 @@ def run(binary, music, out, terminal, case):
     player = [str(binary), "--config", str(config), "--data-dir", str(data)]
     command = [sys.executable, str(Path(__file__).resolve()), "relay", str(fifo), "--", *player]
     if tmux:
-        command = ["tmux", "-L", TMUX_SOCKET, "-f", "/dev/null", "new-session", *command]
-    argv, extra, font = emulators(work, theme)[terminal](command)
+        command = ["tmux", "-L", slot.title, "-f", "/dev/null", "new-session", *command]
+    argv, extra, font = emulators(work, theme, slot)[terminal](command)
     env = {k: v for k, v in os.environ.items() if not FOREIGN_ENV.match(k)}
     # The probe line is logged at the default level; a log override could hide it.
     env = {k: v for k, v in env.items() if not k.endswith("_LOG")}
@@ -491,12 +516,13 @@ def run(binary, music, out, terminal, case):
                                stdout=subprocess.DEVNULL,
                                stderr=open(work / "emulator.log", "w"), start_new_session=True)
     result = {"terminal": terminal, "case": case, "probe": None, "error": None, "fonts": []}
-    window = find_window(started)
+    window = find_window(started, slot)
     try:
         if window is None:
             result["error"] = "no window"
             return result
-        place(window)
+        niri("action", "move-window-to-floating", "--id", str(window))
+        place(window, slot, WINDOW)
         time.sleep(SETTLE)
         with open(fifo, "wb") as keys:
             keys.write(PLACED)
@@ -529,7 +555,7 @@ def run(binary, music, out, terminal, case):
             if wanted is not None and font is None:
                 continue
             if size:
-                resize(window, size)
+                place(window, slot, size)
                 time.sleep(SETTLE)
             if wanted not in (None, points):
                 points = wanted
@@ -546,6 +572,10 @@ def run(binary, music, out, terminal, case):
         except subprocess.TimeoutExpired:
             pass
         return result
+    # Such as a window the user closed; the other cases go on.
+    except subprocess.CalledProcessError as error:
+        result["error"] = f"niri {' '.join(error.cmd[2:5])} failed"
+        return result
     finally:
         if window is not None and started.poll() is None:
             try:
@@ -553,7 +583,7 @@ def run(binary, music, out, terminal, case):
             except subprocess.CalledProcessError:
                 pass
         if tmux:
-            subprocess.run(["tmux", "-L", TMUX_SOCKET, "kill-server"], capture_output=True)
+            subprocess.run(["tmux", "-L", slot.title, "kill-server"], capture_output=True)
         try:
             started.wait(timeout=5)
         except subprocess.TimeoutExpired:
@@ -603,11 +633,13 @@ def main():
         assert separator == "--"
         sys.exit(relay(fifo, command))
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    names = list(emulators(Path("."), "dark"))
+    names = list(emulators(Path("."), "dark", SLOTS[0]))
     parser.add_argument("--terminals", default=",".join(names))
     parser.add_argument("--cases", default=",".join(CASES))
     parser.add_argument("--out", type=Path, default=ROOT / "target" / "terminal-matrix")
     parser.add_argument("--binary", type=Path, help="skip the build and run this binary")
+    parser.add_argument("--jobs", type=int, default=len(SLOTS), choices=range(1, len(SLOTS) + 1),
+                        help="cases to run side by side")
     args = parser.parse_args()
     terminals = args.terminals.split(",")
     cases = args.cases.split(",")
@@ -625,15 +657,31 @@ def main():
     music = out / "music"
     if not music.exists():
         library(music)
-    results = []
+    free = SimpleQueue()
+    for slot in SLOTS[:args.jobs]:
+        free.put(slot)
+
+    def in_free_slot(terminal, case):
+        slot = free.get()
+        try:
+            print(f"{terminal} {case}", file=sys.stderr)
+            return run(binary, music, out, terminal, case, slot)
+        finally:
+            free.put(slot)
+
+    pool = ThreadPoolExecutor(args.jobs)
+    runs = []
     for terminal in terminals:
         if shutil.which(terminal) is None:
-            results.append({"terminal": terminal, "case": "-", "probe": None,
-                            "error": "not installed"})
+            missing = {"terminal": terminal, "case": "-", "probe": None, "error": "not installed"}
+            runs.append(lambda missing=missing: missing)
             continue
-        for case in cases:
-            print(f"{terminal} {case}", file=sys.stderr)
-            results.append(run(binary, music, out, terminal, case))
+        runs += [pool.submit(in_free_slot, terminal, case).result for case in cases]
+    try:
+        results = [result() for result in runs]
+    finally:
+        # After an interrupt, only the cases already running finish.
+        pool.shutdown(cancel_futures=True)
     report(out, results)
 
 
