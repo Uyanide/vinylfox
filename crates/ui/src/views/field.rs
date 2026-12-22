@@ -31,25 +31,28 @@ const EASE_SECONDS: f32 = 0.058;
 /// A band rising by more than `SMALL_RISE` over what shows follows faster, from `LARGE_RISE` on
 /// with these time constants for the easing and the inertia: hits show at once, while small
 /// changes, among them the jitter, keep the full smoothing.
-const SMALL_RISE: f32 = 0.10;
-const LARGE_RISE: f32 = 0.45;
+const SMALL_RISE: f32 = 0.08;
+const LARGE_RISE: f32 = 0.25;
 const FAST_EASE_SECONDS: f32 = 0.012;
 const FAST_INERTIA_SECONDS: f32 = 0.030;
 /// The time constant the field follows the bands with: `MIN_INERTIA_SECONDS` at inertia 0,
 /// `INERTIA_RANGE_SECONDS` more at 1.
 const MIN_INERTIA_SECONDS: f32 = 1.0 / 30.0;
 const INERTIA_RANGE_SECONDS: f32 = 7.0 / 30.0;
-/// The width, in columns, the travel and the blur are set for. The bands always span the page, so
-/// on a narrower one the same crest is squeezed into fewer columns and steepens: there the blur
-/// widens and the travel shortens, see `blur_sigma` and `travel`. Wider pages stretch the crest.
+/// The page the travel and the blur are set for, in columns and rows: a 160x45 terminal's.
 const FULL_WIDTH: f32 = 160.0;
+const FULL_HEIGHT: f32 = 43.0;
 /// At full width the outermost band lags the axis by
-/// `BASE_TRAVEL_SECONDS / (MIN_SPEED + speed * SPEED_RANGE)`.
+/// `BASE_TRAVEL_SECONDS / (MIN_SPEED + speed * SPEED_RANGE)`, on a narrow page by no less than
+/// `MIN_TRAVEL_SHARE` of it, so the outward motion stays visible.
 const BASE_TRAVEL_SECONDS: f32 = 0.4;
 const MIN_SPEED: f32 = 0.5;
 const SPEED_RANGE: f32 = 1.5;
-/// Gaussian blur across bands at full width, in bands, and where it is cut off, in sigmas.
+const MIN_TRAVEL_SHARE: f32 = 0.45;
+/// Gaussian blur across bands on a full page, in bands, how much wider it gets at most on a
+/// steeper one, and where it is cut off, in sigmas.
 const BLUR_SIGMA: f32 = 1.65;
+const MAX_BLUR_SCALE: f32 = 2.0;
 const BLUR_REACH: f32 = 3.0;
 /// The deepest a crest reaches from its edge, as a share of the page height: `MIN_DEPTH` of it
 /// at depth 0, all of it at 1.
@@ -223,8 +226,9 @@ impl Field {
         let Tuning { depth, glow: reach, fade, .. } = self.tuning;
         let depth = h as f32 * DEPTH_SHARE * (MIN_DEPTH + (1.0 - MIN_DEPTH) * depth);
         let haze = MIN_GLOW + reach * GLOW_RANGE;
+        let sigma = blur_sigma(w, h);
         for x in 0..w {
-            let energy = energy(&surfaces, x, w);
+            let energy = energy(&surfaces, x, w, sigma);
             let crest = depth * (energy * CREST_SLOPE).tanh();
             let strength = (energy * STRENGTH_SLOPE).tanh();
             // Each half cell takes the light of the same moving crest at its own middle.
@@ -285,17 +289,20 @@ impl Field {
 }
 
 /// Seconds the outermost band lags the axis on a page `w` columns wide: below `FULL_WIDTH` in
-/// proportion to it, so transients cross as many columns a second.
+/// proportion to it, so transients cross as many columns a second, down to `MIN_TRAVEL_SHARE`.
 fn travel(speed: f32, w: i32) -> f32 {
-    BASE_TRAVEL_SECONDS / (MIN_SPEED + speed * SPEED_RANGE) * (w as f32 / FULL_WIDTH).min(1.0)
+    let share = (w as f32 / FULL_WIDTH).clamp(MIN_TRAVEL_SHARE, 1.0);
+    BASE_TRAVEL_SECONDS / (MIN_SPEED + speed * SPEED_RANGE) * share
 }
 
-/// The blur's sigma in bands on a page `w` columns wide.
+/// The blur's sigma in bands on a page of `w` columns and `h` rows.
 ///
-/// Below `FULL_WIDTH` it grows with the square root of the squeeze: growing in proportion would
-/// keep the slopes but merge the crest into a single hump.
-fn blur_sigma(w: i32) -> f32 {
-    BLUR_SIGMA * (FULL_WIDTH / w as f32).max(1.0).sqrt()
+/// The bands always span the page and the crest's depth follows its height, so slopes steepen
+/// with height over width. The blur grows with the square root of that: growing in proportion
+/// would keep the slopes but merge the crest into a single hump.
+fn blur_sigma(w: i32, h: i32) -> f32 {
+    let steepening = (h as f32 / FULL_HEIGHT) / (w as f32 / FULL_WIDTH);
+    BLUR_SIGMA * steepening.sqrt().clamp(1.0, MAX_BLUR_SCALE)
 }
 
 /// The blurred energy at column `x` of `w`, on a band axis from the left channel's treble
@@ -303,7 +310,7 @@ fn blur_sigma(w: i32) -> f32 {
 ///
 /// The blur crosses the vertical axis into the other channel, so the axis shows no seam where
 /// the channels differ.
-fn energy(surfaces: &[[f32; BANDS]; 2], x: i32, w: i32) -> f32 {
+fn energy(surfaces: &[[f32; BANDS]; 2], x: i32, w: i32, sigma: f32) -> f32 {
     // Negative toward the left edge.
     let at = (2 * x + 1 - w) as f32 / w as f32 * (BANDS - 1) as f32;
     let band = |k: i32| {
@@ -316,7 +323,6 @@ fn energy(surfaces: &[[f32; BANDS]; 2], x: i32, w: i32) -> f32 {
     };
     let (mut sum, mut mass) = (0.0, 0.0);
     let nearest = at.round() as i32;
-    let sigma = blur_sigma(w);
     let radius = (BLUR_REACH * sigma).ceil() as i32;
     for k in nearest - radius..=nearest + radius {
         let weight = (-0.5 * ((k as f32 - at) / sigma).powi(2)).exp();
@@ -500,7 +506,9 @@ mod tests {
                 .collect();
             let field = Field { history, ..Field::default() };
             let full = BASE_TRAVEL_SECONDS / (MIN_SPEED + SPEED_RANGE * field.tuning.speed);
-            for (w, travel) in [(240, full), (160, full), (80, full / 2.0)] {
+            for (w, travel) in
+                [(240, full), (160, full), (80, full / 2.0), (40, full * MIN_TRAVEL_SHARE)]
+            {
                 for (i, sample) in field.surface(0, w).into_iter().enumerate() {
                     let expected = travel * i as f32 / (BANDS - 1) as f32 * field.tuning.gain;
                     assert!((sample - expected).abs() < 1e-5, "{fps} fps, {w}, band {i}: {sample}");
@@ -510,13 +518,21 @@ mod tests {
     }
 
     #[test]
-    fn a_narrow_page_steepens_the_crest_less_than_it_squeezes_it() {
+    fn narrow_and_tall_pages_steepen_the_crest_less_than_they_squeeze_it() {
         let bumps = std::array::from_fn(|i| if i / 4 % 2 == 0 { 0.8 } else { 0.2 });
-        let steepest = |w: i32| {
-            let at = |x| energy(&[bumps; 2], x, w);
+        // Rows between adjacent columns, up to the depth's constant share of the height.
+        let steepest = |w: i32, h: i32| {
+            let at = |x| energy(&[bumps; 2], x, w, blur_sigma(w, h)) * h as f32;
             (1..w).map(|x| (at(x) - at(x - 1)).abs()).fold(0.0, f32::max)
         };
-        assert!(steepest(60) < 1.5 * steepest(160), "{} {}", steepest(60), steepest(160));
+        let full = steepest(160, 43);
+        // Squeezed 2.7 and 1.9 times.
+        for (w, h) in [(60, 43), (160, 80)] {
+            let ratio = steepest(w, h) / full;
+            assert!(ratio < 1.5, "{w}x{h}: {ratio}");
+        }
+        // A small page of the same shape is as steep as a full one and keeps its detail.
+        assert!(blur_sigma(80, 22) < 1.05 * BLUR_SIGMA);
     }
 
     #[test]
