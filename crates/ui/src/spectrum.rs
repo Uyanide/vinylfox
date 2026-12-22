@@ -3,7 +3,7 @@
 //! Each update transforms the engine's last heard window; nothing runs while the visualizer
 //! is hidden.
 //!
-//! Levels are this window's alone: the visualizer's inertia is the one smoothing over time.
+//! Levels are this window's alone: the visualizer does all smoothing over time.
 //!
 //! Bands follow mygo-music `internal/player/stream.go:660-760`; levels use a fixed power-law
 //! curve with a subtracted floor.
@@ -17,6 +17,11 @@ use realfft::{RealFftPlanner, RealToComplex};
 /// Audio one update looks at; the transform takes the nearest power of two of frames. As
 /// cava's 4096 frames at 48 kHz: shorter windows jitter from frame to frame.
 const WINDOW: Duration = Duration::from_millis(85);
+/// The window rises over this share of its length and falls over the rest, its newest audio: a
+/// peak this late shows an onset sooner than a symmetric Hann window of the same length.
+///
+/// The steep side leaks more: -28 dB instead of -54 dB 60 Hz from a tone at 48 kHz.
+const WINDOW_RISE: f32 = 7.0 / 8.0;
 /// Lowest and highest band edge.
 const LOW_HZ: f32 = 40.0;
 const HIGH_HZ: f32 = 14_000.0;
@@ -32,8 +37,8 @@ const POWER: f32 = 0.55;
 
 pub struct Spectrum {
     fft: Arc<dyn RealToComplex<f32>>,
-    /// Hann window, as long as the transform.
-    hann: Vec<f32>,
+    /// Weights of the heard frames, oldest first, as long as the transform.
+    window: Vec<f32>,
     input: Vec<f32>,
     output: Vec<Complex<f32>>,
     scratch: Vec<Complex<f32>>,
@@ -51,18 +56,12 @@ impl Spectrum {
         let frames = (WINDOW.as_secs_f64() * f64::from(rate)) as usize;
         let len = frames.next_power_of_two().max(2);
         let fft = RealFftPlanner::<f32>::new().plan_fft_forward(len);
-        let hann = (0..len)
-            .map(|i| {
-                let phase = std::f32::consts::TAU * i as f32 / len as f32;
-                0.5 * (1.0 - phase.cos())
-            })
-            .collect();
         Self {
             input: fft.make_input_vec(),
             output: fft.make_output_vec(),
             scratch: fft.make_scratch_vec(),
             fft,
-            hann,
+            window: window(len),
             edges: Vec::new(),
             levels: Vec::new(),
             rate,
@@ -75,7 +74,7 @@ impl Spectrum {
 
     /// Frames of heard audio an update takes.
     pub fn window_len(&self) -> usize {
-        self.hann.len()
+        self.window.len()
     }
 
     /// Takes `bands` levels from `heard` (`window_len` frames), or silence when nothing plays.
@@ -101,7 +100,7 @@ impl Spectrum {
 
     /// Each band's fixed power-law level in `0.0..=1.0`.
     fn measure(&mut self, heard: &[f32]) {
-        for ((slot, sample), weight) in self.input.iter_mut().zip(heard).zip(&self.hann) {
+        for ((slot, sample), weight) in self.input.iter_mut().zip(heard).zip(&self.window) {
             *slot = sample * weight;
         }
         if self
@@ -113,7 +112,8 @@ impl Spectrum {
             return;
         }
         let len = self.window_len() as f32;
-        // A full-scale sine peaks at a quarter of the length once Hann-windowed.
+        // A full-scale sine peaks at a quarter of the length once windowed: the
+        // weights average one half.
         let scale = 4.0 / len;
         let bin_hz = self.rate as f32 / len;
         for (level, edge) in self.levels.iter_mut().zip(self.edges.windows(2)) {
@@ -124,6 +124,19 @@ impl Spectrum {
             *level = ((amp - NOISE_FLOOR).max(0.0) * GAIN).powf(POWER).min(1.0);
         }
     }
+}
+
+/// Halves of two Hann windows, the longer one rising to the peak and the shorter one falling.
+fn window(len: usize) -> Vec<f32> {
+    let rise = len as f32 * WINDOW_RISE;
+    let fall = len as f32 - rise;
+    (0..len)
+        .map(|i| {
+            let i = i as f32;
+            let phase = if i < rise { i / rise } else { (len as f32 - i) / fall };
+            (std::f32::consts::FRAC_PI_2 * phase).sin().powi(2)
+        })
+        .collect()
 }
 
 /// Bins splitting `LOW_HZ..HIGH_HZ` into `bands` equal pitch steps, each band at least one

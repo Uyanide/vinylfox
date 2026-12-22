@@ -28,6 +28,13 @@ const BANDS: usize = 32;
 /// place: the fall holds against small dips, the easing makes a second low-pass stage.
 const FALL_SECONDS: f32 = 0.336;
 const EASE_SECONDS: f32 = 0.058;
+/// A band rising by more than `SMALL_RISE` over what shows follows faster, from `LARGE_RISE` on
+/// with these time constants for the easing and the inertia: hits show at once, while small
+/// changes, among them the jitter, keep the full smoothing.
+const SMALL_RISE: f32 = 0.10;
+const LARGE_RISE: f32 = 0.45;
+const FAST_EASE_SECONDS: f32 = 0.012;
+const FAST_INERTIA_SECONDS: f32 = 0.030;
 /// The time constant the field follows the bands with: `MIN_INERTIA_SECONDS` at inertia 0,
 /// `INERTIA_RANGE_SECONDS` more at 1.
 const MIN_INERTIA_SECONDS: f32 = 1.0 / 30.0;
@@ -83,26 +90,34 @@ impl Default for Tuning {
     }
 }
 
-/// One band's way to the inertia.
+/// One band's smoothing over time.
 #[derive(Debug, Clone, Copy, Default)]
 struct Settling {
     /// Where the band last rose to, and how long it has fallen since.
     top: f32,
     falling: f32,
     eased: f32,
+    /// The eased level behind the inertia.
+    shown: f32,
 }
 
 impl Settling {
-    /// Takes `measured` after `elapsed` seconds: the fall's level, eased.
-    fn follow(&mut self, measured: f32, elapsed: f32) -> f32 {
+    /// Takes `measured` after `elapsed` seconds and returns the level to show; `inertia` is the
+    /// time constant for small changes.
+    fn follow(&mut self, measured: f32, elapsed: f32, inertia: f32) -> f32 {
         self.falling += elapsed;
         let t = self.falling / FALL_SECONDS;
         let mut fallen = self.top * (1.0 - t * t).max(0.0);
         if measured >= fallen {
             (self.top, self.falling, fallen) = (measured, 0.0, measured);
         }
-        self.eased += (fallen - self.eased) * (1.0 - (-elapsed / EASE_SECONDS).exp());
-        self.eased
+        let rise = (fallen - self.shown - SMALL_RISE) / (LARGE_RISE - SMALL_RISE);
+        let rise = rise.clamp(0.0, 1.0);
+        let fast = rise * rise * (3.0 - 2.0 * rise);
+        let step = |slow: f32, quick: f32| 1.0 - (-elapsed / (slow + (quick - slow) * fast)).exp();
+        self.eased += (fallen - self.eased) * step(EASE_SECONDS, FAST_EASE_SECONDS);
+        self.shown += (self.eased - self.shown) * step(inertia, FAST_INERTIA_SECONDS);
+        self.shown
     }
 }
 
@@ -162,13 +177,11 @@ impl Field {
             return;
         };
         let elapsed = now.duration_since(last.time).as_secs_f32();
-        let tau = MIN_INERTIA_SECONDS + self.tuning.inertia * INERTIA_RANGE_SECONDS;
-        let keep = (-elapsed / tau).exp();
+        let inertia = MIN_INERTIA_SECONDS + self.tuning.inertia * INERTIA_RANGE_SECONDS;
         let mut bands = [[0.0; BANDS]; 2];
         for (side, spectrum) in analysis.iter().enumerate() {
             for (i, measured) in spectrum.levels().enumerate() {
-                let settled = self.settling[side][i].follow(measured, elapsed);
-                bands[side][i] = settled * (1.0 - keep) + last.bands[side][i] * keep;
+                bands[side][i] = self.settling[side][i].follow(measured, elapsed, inertia);
             }
         }
         self.history.push_front(Sample { time: now, bands });
@@ -489,9 +502,20 @@ mod tests {
     fn the_fall_holds_against_a_short_dip() {
         let mut band = Settling::default();
         for _ in 0..30 {
-            band.follow(0.8, 1.0 / 30.0);
+            band.follow(0.8, 1.0 / 30.0, 0.15);
         }
-        assert!(band.follow(0.2, 1.0 / 30.0) > 0.75);
+        assert!(band.follow(0.2, 1.0 / 30.0, 0.15) > 0.75);
+    }
+
+    #[test]
+    fn a_hit_shows_sooner_than_a_small_rise() {
+        // The share of a rise from rest that shows after 100 ms.
+        let share = |level: f32| {
+            let mut band = Settling::default();
+            (0..3).map(|_| band.follow(level, 1.0 / 30.0, 0.15)).last().unwrap() / level
+        };
+        assert!(share(0.8) > 0.8, "{}", share(0.8));
+        assert!(share(0.1) < 0.5, "{}", share(0.1));
     }
 
     #[test]
