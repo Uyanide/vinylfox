@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use crate::views::keys::Action;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct List {
     /// The row under the cursor.
     selected: usize,

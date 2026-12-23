@@ -6,7 +6,9 @@ use lofty::config::ParseOptions;
 use lofty::file::TaggedFileExt;
 use lofty::probe::Probe;
 use lofty::tag::ItemKey;
-use provider::{BoxFuture, Error, LyricAnswer, LyricDocument, Lyrics, MAX_LYRIC_DOCUMENT, Segment};
+use provider::{
+    BoxFuture, Error, LyricAnswer, LyricDocument, LyricOrigin, Lyrics, MAX_LYRIC_DOCUMENT, Segment,
+};
 
 use super::LocalProvider;
 use store::path::blob_path;
@@ -65,6 +67,7 @@ fn read(path: &Path, segment: Option<Segment>) -> Result<LyricAnswer, Error> {
                 }
                 docs.push(LyricDocument {
                     id: ext.into(),
+                    origin: Some(LyricOrigin::Sidecar),
                     original,
                     translation,
                     segment,
@@ -112,6 +115,7 @@ fn read_tags(
                 if text.len() <= MAX_LYRIC_DOCUMENT {
                     docs.push(LyricDocument {
                         id: format!("{:?}-{key:?}-{n}", tag.tag_type()),
+                        origin: Some(LyricOrigin::Embedded),
                         original: text.to_owned(),
                         segment,
                         ..Default::default()

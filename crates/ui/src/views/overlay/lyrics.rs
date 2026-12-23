@@ -1,3 +1,5 @@
+mod table;
+
 use super::Outcome;
 use crate::action::Command;
 use crate::views::{
@@ -12,6 +14,8 @@ use crate::views::{
     text,
     theme::{GAP, SPACING, Theme},
 };
+use table::Table;
+
 use lyrics::lookup::{self, Chain, Source, Status};
 use provider::{LyricAnswer, LyricCandidate, TrackInfo, TrackRef};
 use ratatui::{
@@ -19,11 +23,13 @@ use ratatui::{
     layout::Rect,
     text::{Line, Span},
 };
-use std::sync::mpsc;
+use std::{ops::Range, sync::mpsc};
 use store::lyrics::{Choice, Edit, Pin};
 use tokio::{runtime::Handle, task::JoinHandle};
 
-const PREVIEW_WIDTH: u16 = 60;
+/// Cells of content, fixed so that the edges and columns stay put while sources answer one by
+/// one; past this, wide gaps make a row hard to follow.
+const WIDTH: u16 = 96;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Switch {
@@ -43,20 +49,10 @@ fn switches(view: &View) -> &'static [Switch] {
     }
 }
 
-/// One selectable row: the switches first, then each group's candidates.
+/// One selectable row: the switches first, then the track's own lyrics, then the candidates.
 enum Entry<'a> {
     Switch(Switch),
     Candidate(&'a Source, &'a Row),
-}
-
-impl<'a> Entry<'a> {
-    fn label(&self) -> &'a str {
-        match self {
-            Self::Switch(Switch::Restore) => s::RESTORE,
-            Self::Switch(Switch::Hide) => s::HIDE,
-            Self::Candidate(_, row) => &row.label,
-        }
-    }
 }
 
 // Each operation owns its return channel. Closing the window or replacing
@@ -94,14 +90,16 @@ struct Row {
 
 struct Group {
     source: Source,
+    /// Holds the lyrics that come with the track, not matches for it.
+    own: bool,
     task: Option<Task<Result<Vec<Row>, provider::Error>>>,
     rows: Vec<Row>,
     note: Option<&'static str>,
 }
 
 impl Group {
-    fn new(source: Source, task: Task<Result<Vec<Row>, provider::Error>>) -> Self {
-        Self { source, task: Some(task), rows: Vec::new(), note: Some(strings::LOADING) }
+    fn new(source: Source, own: bool, task: Task<Result<Vec<Row>, provider::Error>>) -> Self {
+        Self { source, own, task: Some(task), rows: Vec::new(), note: Some(strings::LOADING) }
     }
     fn receive(&mut self) -> bool {
         let Some(reply) = self.task.as_ref().and_then(Task::poll) else { return false };
@@ -122,20 +120,23 @@ impl Group {
 }
 
 fn documents(name: &str, answer: LyricAnswer) -> Vec<Row> {
-    let LyricAnswer::Documents(docs) = answer else { return Vec::new() };
+    let LyricAnswer::Documents(mut docs) = answer else { return Vec::new() };
+    docs.retain(|doc| lyrics::timeline(doc).is_some());
+    let origins: Vec<_> = docs.iter().map(|doc| doc.origin).collect();
+    let same = |among: &[_], origin| among.iter().filter(|&&other| other == origin).count();
     docs.into_iter()
         .enumerate()
-        .filter_map(|(n, doc)| {
-            let timeline = lyrics::timeline(&doc)?;
-            let preview = timeline.groups().iter().find_map(|g| g.lines.first())?;
-            let label = s::local(name, n + 1, &text::fit(preview, PREVIEW_WIDTH));
+        .map(|(at, doc)| {
+            let number =
+                (same(&origins, doc.origin) > 1).then(|| same(&origins[..=at], doc.origin));
+            let label = s::own(name, doc.origin, number);
             let candidate = LyricCandidate {
                 id: doc.id.clone(),
                 info: doc.info.clone(),
                 matched: false,
                 inline: Some(LyricAnswer::Documents(vec![doc])),
             };
-            Some(Row { label, candidate })
+            Row { label, candidate }
         })
         .collect()
 }
@@ -154,6 +155,68 @@ fn candidates(source: &Source, list: Vec<LyricCandidate>) -> Vec<Row> {
             Some(Row { label: s::label(source.name(), &candidate.info), candidate })
         })
         .collect()
+}
+
+/// Which entries each part of the list holds.
+struct Sections {
+    switches: Range<usize>,
+    own: Range<usize>,
+    candidates: Range<usize>,
+    /// Rows below the candidates that say how their lookups went.
+    notes: usize,
+}
+
+impl Sections {
+    fn count(&self) -> usize {
+        self.candidates.end
+    }
+
+    /// The candidates' heading shows with any of them, and for the notes below it while there
+    /// are none.
+    fn table_shown(&self, range: &Range<usize>) -> bool {
+        range.end > self.candidates.start
+            || self.candidates.is_empty() && self.notes > 0 && range.end == self.count()
+    }
+
+    /// Rows that the entries in `range` take with their headings, `spacing` between parts, and
+    /// the notes once the range reaches the end.
+    fn lines(&self, range: &Range<usize>, spacing: u16) -> usize {
+        let switches = range.start < self.switches.end;
+        let own = range.start < self.own.end && range.end > self.own.start;
+        let table = self.table_shown(range);
+        let names = table && !self.candidates.is_empty();
+        let parts = [switches, own, table].into_iter().filter(|&shown| shown).count();
+        let notes = if range.end == self.count() { self.notes } else { 0 };
+        range.len()
+            + notes
+            + [own, table, names].into_iter().filter(|&shown| shown).count()
+            + usize::from(spacing) * parts.saturating_sub(1)
+    }
+
+    /// The most entries around the cursor that fit `height` rows with their headings, and the
+    /// spacing between parts.
+    ///
+    /// A list that scrolls gives the spacing up where headings and spacing would take over
+    /// half the rows.
+    fn window(&self, list: &mut List, height: usize) -> (Range<usize>, u16) {
+        let full = self.lines(&(0..self.count()), SPACING);
+        let spaced = full <= height || 2 * (full - self.count() - self.notes) <= height;
+        let spacing = if spaced { SPACING } else { 0 };
+        let fit = |list: &mut List| {
+            for entries in (1..=height).rev() {
+                let mut tried = list.clone();
+                let range = tried.window(self.count(), entries);
+                if self.lines(&range, spacing) <= height || entries == 1 {
+                    *list = tried;
+                    return range;
+                }
+            }
+            0..0
+        };
+        // Following the cursor can scroll a heading out, whose rows then take more entries.
+        fit(list);
+        (fit(list), spacing)
+    }
 }
 
 pub struct Picker {
@@ -219,8 +282,9 @@ impl Picker {
                 let Some(search) = source.search() else { return Ok(Vec::new()) };
                 Ok(candidates(&source, source.for_account(search.lookup(&info)).await?))
             });
-            self.groups.push(Group::new(step.source.clone(), task));
+            self.groups.push(Group::new(step.source.clone(), own, task));
         }
+        self.groups.sort_by_key(|group| !group.own);
     }
 
     fn search(&mut self) {
@@ -237,7 +301,7 @@ impl Picker {
             let list = s.for_account(s.search().unwrap().search(&query)).await?;
             Ok(candidates(&s, list))
         });
-        self.groups = vec![Group::new(source, task)];
+        self.groups = vec![Group::new(source, false, task)];
         self.list = List::default();
     }
 
@@ -442,56 +506,29 @@ impl Picker {
             }
         }
         let fallback = TrackInfo::default();
-        let info = view
-            .details
-            .and_then(|d| d.info.as_ref())
-            .or(state.prepared.map(|p| &p.info))
-            .unwrap_or(&fallback);
+        let prepared = state.prepared.map(|p| &p.info);
+        let info = view.details.and_then(|d| d.info.as_ref()).or(prepared).unwrap_or(&fallback);
+        let duration = table::length(info).or_else(|| prepared.and_then(table::length));
         let name = self
             .chain
             .sources
             .iter()
             .find(|s| Some(s.id()) == result.source.as_deref())
             .map(Source::name);
-        let track = s::track(info);
         let status = s::status(state, name);
-        let candidates: usize = self.groups.iter().map(|group| group.rows.len()).sum();
-        let header = match &self.query {
-            Some(query) => Line::from(Span::styled(s::query(query), theme.heading())),
-            None => Line::from(vec![
-                Span::styled(s::LOOKUP, theme.heading()),
-                Span::raw(" ".repeat(GAP.into())),
-                Span::styled(candidates.to_string(), theme.detail()),
-            ]),
-        };
         let notes = self.notes(result.status);
-        let search = self.editing.then(|| s::search(self.services[self.service].name()));
-        let mut width = text::width(&track);
-        for (label, value) in &status {
-            width = width.max(text::width(label) + usize::from(GAP) + text::width(value));
-        }
-        let gap = if self.switches.is_empty() { 0 } else { SPACING };
-        let count = self.switches.len() + candidates;
-        let rows = if let Some(search) = &search {
-            width = width.max(text::width(search));
+        let sections = self.sections(notes.len());
+        let rows = if self.editing {
             2
         } else if self.fetching.is_some() {
-            width = width.max(text::width(s::FETCH));
             1
         } else {
-            for entry in self.entries() {
-                width = width.max(text::width(entry.label()));
-            }
-            width = width.max(header.width());
-            for note in self.note.into_iter().chain(notes.iter().map(String::as_str)) {
-                width = width.max(text::width(note));
-            }
-            count + usize::from(gap) + 1 + notes.len() + usize::from(self.note.is_some())
+            sections.lines(&(0..sections.count()), SPACING) + usize::from(self.note.is_some())
         };
         let leave = if self.editing { strings::CANCEL } else { strings::CLOSE };
         let rect = super::content_window(
             area,
-            width,
+            WIDTH.into(),
             1 + status.len() + usize::from(SPACING) + rows,
             &hints,
             leave,
@@ -513,19 +550,29 @@ impl Picker {
                 inner.height -= 1;
             }
         };
-        line(Line::styled(text::fit(&track, width), theme.title()));
-        for (label, value) in status {
-            let room = width.saturating_sub(text::width(label) as u16 + GAP);
-            line(Line::from(vec![
+        // A long title is cut before the length, which the candidates are judged by.
+        let length = duration
+            .map(|d| format!("{}{}", strings::SEPARATOR, strings::clock(d)))
+            .unwrap_or_default();
+        let room = width.saturating_sub(text::width(&length) as u16);
+        line(Line::styled(text::fit(&s::track(info), room) + &length, theme.title()));
+        let last = status.len() - 1;
+        for (at, (label, value)) in status.into_iter().enumerate() {
+            let mut spans = vec![
                 Span::styled(label, theme.text()),
                 Span::raw(" ".repeat(GAP.into())),
-                Span::styled(text::fit(&value, room), theme.setting_value()),
-            ]));
+                Span::styled(value, theme.setting_value()),
+            ];
+            if at == last && state.offset != 0 {
+                spans.push(Span::styled(s::OFFSET_CLEARS, theme.detail()));
+            }
+            line(Line::from(text::fit_spans(spans, width)));
         }
         for _ in 0..SPACING {
             line(Line::default());
         }
-        if let Some(search) = search {
+        if self.editing {
+            let search = s::search(self.services[self.service].name());
             line(Line::styled(search, theme.heading()));
             self.input.draw(frame, inner, strings::QUERY_PROMPT, true, theme, targets);
             return;
@@ -538,34 +585,96 @@ impl Picker {
             line(Line::styled(note, theme.text()));
         }
         targets.add(inner, Target::Pane(Pane::Lyrics));
-        let range = self.list.window(count, usize::from(inner.height.saturating_sub(1 + gap)));
-        let labels: Vec<&str> = self.entries().map(|e| e.label()).collect();
-        let switches = self.switches.len();
-        let mut row = |area: Rect, at: usize, label: &str| {
-            targets.add(area, Target::Row(Pane::Lyrics, at));
-            let style = if at == self.list.selected() { theme.selected() } else { theme.text() };
-            frame.render_widget(Line::styled(text::fit(label, area.width), style), area);
-        };
+        let height = usize::from(inner.height);
+        let (range, spacing) = sections.window(&mut self.list, height);
+        let entries: Vec<Entry> = self.entries().collect();
+        let selected = self.list.selected();
+        // Every source a search may switch to, so that switching leaves the columns in place.
+        let sources = self.chain.sources.iter().filter(|s| s.search().is_some()).map(Source::name);
+        let table = Table::new(inner, sources, duration);
         let mut y = inner.y;
-        for at in range.clone().take_while(|&i| i < switches) {
-            row(Rect { y, height: 1, ..inner }, at, labels[at]);
+        let shown =
+            |section: &Range<usize>| range.start.max(section.start)..range.end.min(section.end);
+        let mut plain = |frame: &mut Frame, y: u16, at: usize, label: &str| {
+            let area = Rect { y, height: 1, ..inner };
+            targets.add(area, Target::Row(Pane::Lyrics, at));
+            let style = if at == selected { theme.selected() } else { theme.text() };
+            frame.render_widget(Line::styled(text::fit(label, width), style), area);
+        };
+        for at in shown(&sections.switches) {
+            let label = match entries[at] {
+                Entry::Switch(Switch::Restore) => s::RESTORE,
+                _ => s::HIDE,
+            };
+            plain(frame, y, at, label);
             y += 1;
         }
-        if y != inner.y {
-            y += SPACING;
+        let own = shown(&sections.own);
+        if !own.is_empty() {
+            if y > inner.y {
+                y += spacing;
+            }
+            let heading = Line::styled(s::OWN, theme.heading());
+            frame.render_widget(heading, Rect { y, height: 1, ..inner });
+            y += 1;
+            for at in own {
+                if let Entry::Candidate(_, row) = entries[at] {
+                    plain(frame, y, at, &row.label);
+                }
+                y += 1;
+            }
         }
-        let header_area = Rect { y, height: 1, ..inner };
+        if !sections.table_shown(&range) {
+            return;
+        }
+        if y > inner.y {
+            y += spacing;
+        }
+        if y >= inner.bottom() {
+            return;
+        }
+        let heading = match &self.query {
+            Some(query) => vec![Span::styled(s::query(query), theme.heading())],
+            None => vec![
+                Span::styled(s::LOOKUP, theme.heading()),
+                Span::raw(" ".repeat(GAP.into())),
+                Span::styled(sections.candidates.len().to_string(), theme.detail()),
+            ],
+        };
+        let heading = Line::from(text::fit_spans(heading, width));
+        frame.render_widget(heading, Rect { y, height: 1, ..inner });
         y += 1;
-        for at in range.filter(|&i| i >= switches) {
-            row(Rect { y, height: 1, ..inner }, at, labels[at]);
+        let candidates = shown(&sections.candidates);
+        if !candidates.is_empty() {
+            table.header(frame, y, theme);
             y += 1;
         }
-        frame.render_widget(Line::from(text::fit_spans(header.spans, inner.width)), header_area);
+        for at in candidates {
+            if let Entry::Candidate(source, row) = entries[at] {
+                targets.add(Rect { y, height: 1, ..inner }, Target::Row(Pane::Lyrics, at));
+                table.row(frame, y, source.name(), &row.candidate.info, at == selected, theme);
+            }
+            y += 1;
+        }
         for (y, note) in (y..inner.bottom()).zip(notes) {
             frame.render_widget(
-                Line::styled(text::fit(&note, inner.width), theme.detail()),
+                Line::styled(text::fit(&note, width), theme.detail()),
                 Rect { y, height: 1, ..inner },
             );
+        }
+    }
+
+    fn sections(&self, notes: usize) -> Sections {
+        let rows = |own| -> usize {
+            self.groups.iter().filter(|g| g.own == own).map(|g| g.rows.len()).sum()
+        };
+        let switches = self.switches.len();
+        let table = switches + rows(true);
+        Sections {
+            switches: 0..switches,
+            own: switches..table,
+            candidates: table..table + rows(false),
+            notes,
         }
     }
 
@@ -584,8 +693,13 @@ impl Picker {
             };
             return vec![tip.to_owned()];
         }
-        let notes =
-            self.groups.iter().filter_map(|g| g.note.map(|n| s::service(g.source.name(), n)));
+        // Lacking lyrics of its own is usual for a track; only a lookup's outcome is worth a row.
+        let matching = self.groups.iter().any(|g| !g.own);
+        let notes = self
+            .groups
+            .iter()
+            .filter(|g| !(matching && g.own && g.note == Some(s::NO_MATCH)))
+            .filter_map(|g| g.note.map(|n| s::service(g.source.name(), n)));
         let empty = (self.started && self.groups.is_empty()).then(|| s::NO_SOURCES.to_owned());
         notes.chain(empty).collect()
     }
@@ -636,65 +750,132 @@ mod tests {
         assert_eq!(picker.service, 0);
     }
 
+    fn track(title: &str, artist: &str, album: &str, ms: u64) -> TrackInfo {
+        TrackInfo {
+            title: Some(title.into()),
+            artists: vec![artist.into()],
+            album: Some(album.into()),
+            duration: Some(std::time::Duration::from_millis(ms)),
+        }
+    }
+
+    fn row(info: TrackInfo) -> Row {
+        let candidate = LyricCandidate { id: "1".into(), info, matched: false, inline: None };
+        Row { label: String::new(), candidate }
+    }
+
     #[tokio::test]
-    async fn picker_fits_hints_and_wide_candidates_then_scrolls_inside_the_page() {
+    async fn candidates_line_up_and_keep_the_cursor_shown_on_any_page() {
         let store = store::Store::spawn(store::open(":memory:".as_ref()).unwrap()).unwrap();
-        let result = lookup::ResultSet { status: Status::Missing, ..Default::default() };
+        let result = lookup::ResultSet { status: Status::Found, ..Default::default() };
         let config = config::Config::default();
-        let view = view(&config, &result);
-        let track = TrackRef { provider: "local".into(), id: "1".into() };
+        let playing = track("Hello", "Adele", "25", 295_900);
+        let prepared = lookup::Prepared { info: playing, settings: Default::default() };
+        let mut view = view(&config, &result);
+        let state = lookup::State { result: &result, prepared: Some(&prepared), offset: 300 };
+        view.lyric_state = Some(state);
+        let id = TrackRef { provider: "local".into(), id: "1".into() };
         let mut picker =
-            Picker::new(track, Chain::new(store.handle(), vec![]), Handle::current(), &view);
-        let mut term = Terminal::new(TestBackend::new(200, 50)).unwrap();
-        let mut draw = |picker: &mut Picker, area| {
-            let mut targets = Targets::default();
-            term.draw(|frame| picker.draw(frame, area, &view, Theme::new(4), &mut targets))
-                .unwrap();
-            targets
-        };
-        let page = Rect::new(30, 0, 170, 50);
-        let initial = draw(&mut picker, page);
-        let short = initial.windows()[0];
-        let reload = view.config.keymap.keys(Action::LyricsReload)[0];
-        assert!((short.x..short.right()).any(|x| {
-            initial
-                .at((x, short.bottom() - 1).into())
-                .is_some_and(|(_, target)| target == Target::Hint(None, reload))
-        }));
+            Picker::new(id, Chain::new(store.handle(), vec![]), Handle::current(), &view);
         let source = Source::Audio(std::sync::Arc::new(library::local::LocalProvider::new(
             store::open(":memory:".as_ref()).unwrap(),
         )));
-        let row = || Row {
-            label: "歌".repeat(40),
-            candidate: LyricCandidate {
-                id: "1".into(),
-                info: TrackInfo::default(),
-                matched: false,
-                inline: None,
-            },
+        let document = |origin| provider::LyricDocument {
+            origin: Some(origin),
+            original: "[0:00]line".into(),
+            ..Default::default()
         };
-        picker.groups.push(Group { source, task: None, rows: vec![row()], note: None });
-        let wide = draw(&mut picker, page).windows()[0];
-        assert!(short.width < wide.width);
-        assert_eq!(wide.width, 80 + 2 * (1 + crate::views::theme::CONTENT_INSET));
-        assert_eq!(wide.x, page.x + (page.width - wide.width) / 2);
-        assert_eq!(wide.y, (page.height - wide.height) / 2);
-        assert_eq!(wide.height, short.height + 1);
-        picker.groups[0].rows.extend((0..20).map(|_| row()));
-        picker.list.select(21);
-        let small = Rect::new(30, 0, 64, 16);
-        let targets = draw(&mut picker, small);
-        let buf = term.backend().buffer();
-        assert!((small.y..small.bottom()).any(|y| {
-            let row: String = (small.x..small.right()).map(|x| buf[(x, y)].symbol()).collect();
-            row.split_whitespace().collect::<String>().contains("候选歌词21")
-        }));
-        let bounds = small.inner(super::super::OVERLAY_MARGIN);
-        assert_eq!(targets.windows(), &[bounds]);
-        assert!((bounds.y..bounds.bottom()).any(|y| {
-            targets
-                .at((bounds.x + 4, y).into())
-                .is_some_and(|(_, target)| target == Target::Row(Pane::Lyrics, 21))
-        }));
+        use provider::LyricOrigin::{Embedded, Sidecar};
+        let docs = vec![document(Sidecar), document(Embedded), document(Embedded)];
+        let own = documents(source.name(), LyricAnswer::Documents(docs));
+        let group = |own, rows| Group { source: source.clone(), own, task: None, rows, note: None };
+        picker.groups = vec![group(true, own), group(false, vec![])];
+        let mut term = Terminal::new(TestBackend::new(200, 50)).unwrap();
+        let mut draw = |picker: &mut Picker, area: Rect| {
+            let mut targets = Targets::default();
+            let frame = term
+                .draw(|frame| picker.draw(frame, area, &view, Theme::new(4), &mut targets))
+                .unwrap();
+            let lines: Vec<String> = (area.y..area.bottom())
+                .map(|y| {
+                    let cells = (area.x..area.right()).map(|x| frame.buffer[(x, y)].symbol());
+                    cells.collect::<String>()
+                })
+                .collect();
+            (targets, lines)
+        };
+        let page = Rect::new(30, 0, 170, 50);
+        let before = draw(&mut picker, page).0.windows()[0];
+        let long = "一个长到无论如何都放不进标题列里的歌名".repeat(3);
+        picker.groups[1].rows = vec![
+            row(track("Hello", "Adele", "25", 296_100)),
+            row(track(&long, "Adele", "Hello", 322_000)),
+            row(TrackInfo { duration: None, ..track("Hello", "Adele", "Live", 0) }),
+        ];
+        let (targets, lines) = draw(&mut picker, page);
+        let playing = lines.iter().find(|line| line.contains("Adele · 25")).unwrap();
+        assert!(playing.contains("4:55"));
+        let compact = lines.concat().replace(' ', "");
+        assert!(compact.contains("同名.lrc文件│") && compact.contains("内嵌标签#2"));
+        let rows: Vec<&String> = lines.iter().filter(|line| line.contains("│Adele")).collect();
+        let dividers = |line: &str| -> Vec<usize> {
+            line.chars().enumerate().filter(|(_, c)| *c == '│').map(|(at, _)| at).collect()
+        };
+        assert!(rows[0].contains(" 0s│") && rows[1].contains("+26s│"));
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| dividers(row) == dividers(rows[0])));
+        let after = targets.windows()[0];
+        assert_eq!((before.x, before.width), (after.x, after.width));
+        picker.groups[1].rows.extend((0..20).map(|_| row(track("Hello", "Adele", "25", 290_000))));
+        // The shortest page still shows the row under the cursor below its column names.
+        let last = picker.sections(0).count() - 1;
+        for (height, at) in [(12, 0), (12, 4), (12, last), (30, last)] {
+            picker.list.select(at);
+            let (targets, lines) = draw(&mut picker, Rect::new(0, 0, 60, height));
+            let row = (0..height).find(|&y| {
+                targets.at((10, y).into()).is_some_and(|(_, t)| t == Target::Row(Pane::Lyrics, at))
+            });
+            let row = usize::from(row.unwrap());
+            assert!(row + 1 < usize::from(height) - 1, "above the border");
+            let names = lines.iter().position(|line| line.contains("│ 时"));
+            assert_eq!(names.is_some_and(|names| names < row), at >= 4);
+        }
+    }
+
+    fn sections(switches: usize, own: usize, candidates: usize, notes: usize) -> Sections {
+        let table = switches + own;
+        Sections {
+            switches: 0..switches,
+            own: switches..table,
+            candidates: table..table + candidates,
+            notes,
+        }
+    }
+
+    #[test]
+    fn notes_have_rows_at_the_end_of_the_list_and_a_heading_only_with_them() {
+        let silent = sections(1, 1, 0, 0);
+        assert!(!silent.table_shown(&(0..2)), "no heading over nothing");
+        let mut list = List::default();
+        for (sections, height) in [(sections(1, 1, 20, 2), 20), (sections(2, 1, 0, 1), 5)] {
+            list.select(sections.count() - 1);
+            let (range, spacing) = sections.window(&mut list, height);
+            assert_eq!(range.end, sections.count());
+            assert_eq!(sections.lines(&range, spacing), height, "the notes take the last rows");
+        }
+    }
+
+    #[test]
+    fn scrolling_a_heading_out_leaves_no_blank_rows() {
+        let sections = sections(2, 2, 20, 0);
+        let mut list = List::default();
+        for at in 0..sections.count() {
+            list.select(at);
+            let (range, spacing) = sections.window(&mut list, 12);
+            assert!(range.contains(&at));
+            let more = range.start..range.end + 1;
+            let full = range.end == sections.count() || sections.lines(&more, spacing) > 12;
+            assert!(full, "{at}: {range:?}");
+        }
     }
 }

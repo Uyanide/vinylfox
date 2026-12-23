@@ -122,11 +122,12 @@ fn cell(row: &TrackRow, column: Column) -> String {
     }
 }
 
-struct Cell {
-    width: u16,
-    number: bool,
-    spans: Vec<Span<'static>>,
-    style: Style,
+pub struct Cell {
+    pub width: u16,
+    /// Right-aligned.
+    pub number: bool,
+    pub spans: Vec<Span<'static>>,
+    pub style: Style,
 }
 
 fn track_cells<'a>(
@@ -192,7 +193,14 @@ pub fn group(
     draw(frame, area, y, cells, divider);
 }
 
-fn draw(frame: &mut Frame, area: Rect, y: u16, cells: impl Iterator<Item = Cell>, divider: Style) {
+/// Draws `cells` on `y` right of the gutter, with dividers between them.
+pub fn draw(
+    frame: &mut Frame,
+    area: Rect,
+    y: u16,
+    cells: impl Iterator<Item = Cell>,
+    divider: Style,
+) {
     let mut x = area.x + GUTTER;
     let mut cells = cells.peekable();
     while let Some(Cell { width, number, spans, style }) = cells.next() {

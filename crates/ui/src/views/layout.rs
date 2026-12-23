@@ -51,8 +51,8 @@ pub enum Column {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct ColumnSpec {
-    pub column: Column,
+pub struct ColumnSpec<C = Column> {
+    pub column: C,
     pub min: u16,
     /// Share of the spare width; 0 keeps the column at `min`.
     pub flex: u16,
@@ -130,7 +130,29 @@ pub fn plan(width: u16, columns: &[Column], source: u16, list_pane: bool, min_bo
     }
 }
 
-fn needed(shown: &[ColumnSpec]) -> u16 {
+/// How a track table sizes `column`, for tables that add columns of their own.
+pub fn spec(column: Column) -> ColumnSpec {
+    COLUMNS.iter().copied().find(|spec| spec.column == column).expect("every column has a spec")
+}
+
+/// Column widths for a table alone in `room`, dropping columns in `hide` order until the
+/// rest fit.
+pub fn fitted<C: Copy + PartialEq>(
+    room: u16,
+    columns: &[ColumnSpec<C>],
+    hide: &[C],
+) -> Vec<(C, u16)> {
+    let mut shown = columns.to_vec();
+    for column in hide {
+        if needed(&shown) <= room {
+            break;
+        }
+        shown.retain(|spec| spec.column != *column);
+    }
+    spread(room, &shown)
+}
+
+fn needed<C>(shown: &[ColumnSpec<C>]) -> u16 {
     shown.iter().map(|spec| spec.min).sum::<u16>() + gaps(shown.len())
 }
 
@@ -139,10 +161,10 @@ fn gaps(columns: usize) -> u16 {
 }
 
 /// Splits spare width by flex; rounding leftovers go to the first column.
-fn spread(room: u16, shown: &[ColumnSpec]) -> Vec<(Column, u16)> {
+fn spread<C: Copy>(room: u16, shown: &[ColumnSpec<C>]) -> Vec<(C, u16)> {
     let spare = u32::from(room.saturating_sub(needed(shown)));
     let flex = shown.iter().map(|spec| u32::from(spec.flex)).sum::<u32>().max(1);
-    let mut widths: Vec<(Column, u16)> = shown
+    let mut widths: Vec<(C, u16)> = shown
         .iter()
         .map(|spec| {
             let extra = spare * u32::from(spec.flex) / flex;

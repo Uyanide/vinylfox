@@ -9,15 +9,17 @@ pub fn queryable(info: &TrackInfo) -> bool {
         && info.artists.first().is_some_and(|s| !text::words(s).is_empty())
 }
 
+/// Whether two recordings are close enough in length to be one version.
+pub fn same_length(a: Duration, b: Duration) -> bool {
+    a.abs_diff(b) <= DURATION_TOLERANCE
+}
+
 fn qualifies(track: &TrackInfo, candidate: &TrackInfo) -> bool {
     let words = |s: &Option<String>| text::words(s.as_deref().unwrap_or_default());
     let credit = |info: &TrackInfo| text::words(&info.artists.join(" "));
     let album = words(&track.album);
     let other = words(&candidate.album);
-    track
-        .duration
-        .zip(candidate.duration)
-        .is_some_and(|(a, b)| !b.is_zero() && a.abs_diff(b) <= DURATION_TOLERANCE)
+    track.duration.zip(candidate.duration).is_some_and(|(a, b)| !b.is_zero() && same_length(a, b))
         && words(&track.title) == words(&candidate.title)
         && credit(track) == credit(candidate)
         && (album.is_empty() || other.is_empty() || album == other)

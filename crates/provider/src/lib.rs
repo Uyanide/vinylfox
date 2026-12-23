@@ -170,9 +170,20 @@ pub enum LyricAnswer {
 /// network answer included, can hand the parser.
 pub const MAX_LYRIC_DOCUMENT: usize = 1024 * 1024;
 
+/// Where lyrics that come with a track are kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LyricOrigin {
+    /// A lyric file beside the audio file.
+    Sidecar,
+    /// The audio file's tags.
+    Embedded,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct LyricDocument {
     pub id: String,
+    /// None where the source has a single place to keep them.
+    pub origin: Option<LyricOrigin>,
     pub info: TrackInfo,
     pub original: String,
     pub translation: Option<String>,
