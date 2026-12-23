@@ -50,6 +50,7 @@ pub fn info(key: Setting) -> (&'static str, &'static str) {
         CoverAccent => ("封面配色", "强调色跟随专辑封面。隐藏封面时仍生效，16 色终端除外。"),
         Cover => ("封面", "在播放页和侧栏显示专辑封面。"),
         Spectrum => ("频谱", "在播放页显示实时频谱，仅限真彩色。关闭可减少终端重绘。"),
+        SpectrumGain => ("频谱强度", "频谱的高度和亮度。关闭响度均衡后频谱容易过高，可以调低。"),
         FrameRate => {
             ("帧率", "播放页动画每秒的帧数。降低可减少 CPU 占用和终端重绘，动作会不够流畅。")
         }
@@ -86,6 +87,7 @@ pub fn value(key: Setting, v: &Value) -> String {
         Value::Mib(n) => format!("{n} MiB"),
         Value::Index(None) => config::AUTO_ACCENT.into(),
         Value::Index(Some(n)) => n.to_string(),
+        Value::Factor(factor) => factor.to_string(),
         Value::Rate(fps) => format!("{fps} fps"),
         Value::Toggle(true) => "开启".into(),
         Value::Toggle(false) => "关闭".into(),

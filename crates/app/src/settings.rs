@@ -47,9 +47,9 @@ pub fn save(
                 engine.set_replaygain(replaygain(&config.playback.replaygain));
             }
         }
-        Roots | Separators | Accent | Cover | CoverAccent | Spectrum | FrameRate | Translation
-        | LyricsEnabled | Sources | Online | Provider(..) | CacheSize | MediaControls
-        | DiscordStatus | Device | Level | Graphics | Background | Colors => {}
+        Roots | Separators | Accent | Cover | CoverAccent | Spectrum | SpectrumGain | FrameRate
+        | Translation | LyricsEnabled | Sources | Online | Provider(..) | CacheSize
+        | MediaControls | DiscordStatus | Device | Level | Graphics | Background | Colors => {}
     }
     ui.setting_saved(setting, changed, now);
 }

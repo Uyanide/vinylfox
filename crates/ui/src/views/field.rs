@@ -79,10 +79,9 @@ const GAP: usize = (GROUP_GAP + 2 * LABEL_PADDING) as usize;
 /// Bands below this are dark; a history of dark samples ends, and with it the animation.
 const DARK: f32 = 1e-3;
 
-/// How the field moves and fades, each `0.0..=1.0` but gain, a factor, and fade, in rows.
+/// How the field moves and fades, each `0.0..=1.0` but fade, in rows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tuning {
-    pub gain: f32,
     pub inertia: f32,
     pub depth: f32,
     pub speed: f32,
@@ -92,8 +91,7 @@ pub struct Tuning {
     pub fade: f32,
 }
 
-pub const TUNING: Tuning =
-    Tuning { gain: 0.7, inertia: 0.5, depth: 0.3, speed: 0.8, glow: 0.55, fade: 4.0 };
+pub const TUNING: Tuning = Tuning { inertia: 0.5, depth: 0.3, speed: 0.8, glow: 0.55, fade: 4.0 };
 
 impl Default for Tuning {
     fn default() -> Self {
@@ -217,7 +215,9 @@ impl Field {
 
     /// Draws the field over `area` into the cells nothing drew yet, outside `keep`, which hides
     /// what was drawn there (the cover image, windows); records whether any of it shows.
-    pub fn draw(&mut self, buf: &mut Buffer, area: Rect, keep: &[Rect]) {
+    ///
+    /// `gain` scales the energy, and with it the crests' height and light.
+    pub fn draw(&mut self, buf: &mut Buffer, area: Rect, keep: &[Rect], gain: f32) {
         let mask = Mask::new(buf, area, keep);
         self.shown = mask.is_some();
         let (Some(mask), Some(glow)) = (mask, &self.glow) else { return };
@@ -231,7 +231,7 @@ impl Field {
         let haze = MIN_GLOW + reach * GLOW_RANGE;
         let sigma = blur_sigma(w, h);
         for x in 0..w {
-            let energy = energy(&surfaces, x, w, sigma);
+            let energy = gain * energy(&surfaces, x, w, sigma);
             let crest = depth * (energy * CREST_SLOPE).tanh();
             let strength = (energy * STRENGTH_SLOPE).tanh();
             // Each half cell takes the light of the same moving crest at its own middle.
@@ -282,11 +282,11 @@ impl Field {
             }
             let a = &self.history[age];
             let Some(b) = self.history.get(age + 1) else {
-                return a.bands[side][i] * self.tuning.gain;
+                return a.bands[side][i];
             };
             let t = (lag - now.duration_since(a.time).as_secs_f32())
                 / a.time.duration_since(b.time).as_secs_f32();
-            (a.bands[side][i] + (b.bands[side][i] - a.bands[side][i]) * t) * self.tuning.gain
+            a.bands[side][i] + (b.bands[side][i] - a.bands[side][i]) * t
         })
     }
 }
@@ -462,7 +462,7 @@ mod tests {
         let (cover, window) = (Rect::new(4, 2, 20, 10), Rect::new(50, 15, 20, 7));
         let before = buf.clone();
         let mut lit = field(0.7, 0.7);
-        lit.draw(&mut buf, area, &[cover, window]);
+        lit.draw(&mut buf, area, &[cover, window], 1.0);
         assert!(lit.shown);
         assert_ne!(before, buf, "the field draws");
         for at in buf.area.positions() {
@@ -482,7 +482,7 @@ mod tests {
         let area = Rect::new(0, 1, 80, 22);
         let mut buf = Buffer::empty(Rect::new(0, 0, 80, 24));
         let mut lit = field(0.7, 0.7);
-        lit.draw(&mut buf, area, &[area]);
+        lit.draw(&mut buf, area, &[area], 1.0);
         assert!(!lit.shown);
     }
 
@@ -490,7 +490,7 @@ mod tests {
     fn each_channel_lights_its_own_half() {
         let area = Rect::new(0, 0, 80, 24);
         let mut buf = Buffer::empty(area);
-        field(0.7, 0.0).draw(&mut buf, area, &[]);
+        field(0.7, 0.0).draw(&mut buf, area, &[], 1.0);
         let lit = |columns: std::ops::Range<u16>| {
             columns.flat_map(|x| (0..24).map(move |y| (x, y))).any(|at| buf[at].symbol() != " ")
         };
@@ -515,7 +515,7 @@ mod tests {
                 [(240, full), (160, full), (80, full / 2.0), (40, full * MIN_TRAVEL_SHARE)]
             {
                 for (i, sample) in field.surface(0, w).into_iter().enumerate() {
-                    let expected = travel * i as f32 / (BANDS - 1) as f32 * field.tuning.gain;
+                    let expected = travel * i as f32 / (BANDS - 1) as f32;
                     assert!((sample - expected).abs() < 1e-5, "{fps} fps, {w}, band {i}: {sample}");
                 }
             }

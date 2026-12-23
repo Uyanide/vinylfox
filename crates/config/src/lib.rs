@@ -80,6 +80,9 @@ pub struct UiConfig {
     pub accent: Option<u8>,
     /// Spectrum on the Play page; off spares slow terminals and remote links its redraws.
     pub spectrum: bool,
+    /// Factor on the spectrum's height and brightness, one of `SPECTRUM_GAINS`.
+    #[serde(deserialize_with = "spectrum_gain")]
+    pub spectrum_gain: f32,
     /// Frames a second while the page animates, one of `FRAME_RATES`.
     #[serde(deserialize_with = "frame_rate")]
     pub frame_rate: u16,
@@ -108,6 +111,19 @@ fn frame_rate<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u16, D::Erro
         return Err(de::Error::custom(format!("{rate} fps is not one of {FRAME_RATES:?}")));
     }
     Ok(rate)
+}
+
+/// Accepted `ui.spectrum_gain` values. Levels are calibrated to tracks at the ReplayGain target:
+/// lower values suit louder playback (ReplayGain off, a positive preamp), higher ones quieter.
+pub const SPECTRUM_GAINS: &[f32] = &[0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0, 1.2];
+const DEFAULT_SPECTRUM_GAIN: f32 = 0.7;
+
+fn spectrum_gain<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f32, D::Error> {
+    let gain = f32::deserialize(deserializer)?;
+    if !SPECTRUM_GAINS.contains(&gain) {
+        return Err(de::Error::custom(format!("{gain} is not one of {SPECTRUM_GAINS:?}")));
+    }
+    Ok(gain)
 }
 
 /// The spelling of `ui.accent` that picks by the background.
@@ -143,6 +159,7 @@ impl Default for UiConfig {
         Self {
             accent: None,
             spectrum: true,
+            spectrum_gain: DEFAULT_SPECTRUM_GAIN,
             frame_rate: DEFAULT_FRAME_RATE,
             cover: true,
             cover_accent: true,

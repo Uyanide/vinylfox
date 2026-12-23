@@ -27,7 +27,7 @@ use provider::settings::{Schema, Section};
 const GROUPS: &[&[Setting]] = &[
     &[Device, Mode, Preamp, Untagged, MediaControls, DiscordStatus, CacheSize],
     &[Roots, Separators],
-    &[Accent, Spectrum, FrameRate, Translation, Cover, CoverAccent],
+    &[Accent, Spectrum, SpectrumGain, FrameRate, Translation, Cover, CoverAccent],
     &[Level],
     &[LyricsEnabled, Online, Sources],
     &[Graphics, Background, Colors],
@@ -405,6 +405,7 @@ impl Settings {
             current @ (Value::Choice(_)
             | Value::Mode(_)
             | Value::Rate(_)
+            | Value::Factor(_)
             | Value::Level(_)
             | Value::Graphics(_)
             | Value::Background(_)
@@ -865,6 +866,7 @@ fn stepped(setting: Setting, value: Value, up: bool) -> Option<Value> {
         Value::Choice(_)
         | Value::Mode(_)
         | Value::Rate(_)
+        | Value::Factor(_)
         | Value::Level(_)
         | Value::Graphics(_)
         | Value::Background(_)

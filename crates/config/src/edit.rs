@@ -60,6 +60,7 @@ settings! {
     Separators: library.artist_separators,
     Accent: ui.accent,
     Spectrum: ui.spectrum,
+    SpectrumGain: ui.spectrum_gain,
     FrameRate: ui.frame_rate,
     Cover: ui.cover,
     CoverAccent: ui.cover_accent,
@@ -88,6 +89,8 @@ pub enum Value {
     Toggle(bool),
     /// Frames a second, one of `FRAME_RATES`.
     Rate(u16),
+    /// A plain factor, one of `SPECTRUM_GAINS`.
+    Factor(f32),
     Level(LogLevel),
     Graphics(Graphics),
     Background(Background),
@@ -128,6 +131,9 @@ impl Setting {
             Self::Colors => Colors::ALL.iter().copied().map(Value::Colors).collect(),
             Self::Level => LogLevel::ALL.iter().copied().map(Value::Level).collect(),
             Self::FrameRate => crate::FRAME_RATES.iter().copied().map(Value::Rate).collect(),
+            Self::SpectrumGain => {
+                crate::SPECTRUM_GAINS.iter().copied().map(Value::Factor).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -160,6 +166,7 @@ impl Setting {
             Self::Cover => Value::Toggle(config.ui.cover),
             Self::CoverAccent => Value::Toggle(config.ui.cover_accent),
             Self::Spectrum => Value::Toggle(config.ui.spectrum),
+            Self::SpectrumGain => Value::Factor(config.ui.spectrum_gain),
             Self::FrameRate => Value::Rate(config.ui.frame_rate),
             Self::Graphics => Value::Graphics(config.terminal.graphics),
             Self::Background => Value::Background(config.terminal.background),
@@ -240,7 +247,7 @@ impl Setting {
             Value::Background(background) => background.as_str().into(),
             Value::Colors(colors) => colors.as_str().into(),
             Value::Level(level) => level.as_str().into(),
-            Value::Gain(v) => v.to_string().parse::<f64>()?.into(),
+            Value::Gain(v) | Value::Factor(v) => v.to_string().parse::<f64>()?.into(),
             Value::Index(Some(v)) => i64::from(v).into(),
             Value::Rate(v) => i64::from(v).into(),
             Value::Mib(v) => i64::from(v).into(),

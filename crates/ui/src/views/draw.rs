@@ -265,7 +265,7 @@ impl Ui {
         field.advance(audible(view), Instant::now());
         let mut keep = self.targets.windows().to_vec();
         keep.extend(self.cover.at);
-        field.draw(buf, area, &keep);
+        field.draw(buf, area, &keep, view.config.ui.spectrum_gain);
     }
 }
 
