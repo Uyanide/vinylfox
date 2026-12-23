@@ -9,7 +9,7 @@ use crate::views::strings;
 use crate::views::text;
 use crate::views::theme::{SPACING, Theme};
 use crossterm::event::KeyCode;
-use provider::TrackRef;
+use provider::{TrackInfo, TrackRef};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
@@ -34,14 +34,14 @@ impl AddTo {
         Self { head, tracks, except, targets: None, list: List::default() }
     }
 
-    pub fn search(head: String, item: provider::SearchTrack) -> Self {
-        Self {
-            head,
-            tracks: [(item.track, item.info)].into(),
-            except: None,
-            targets: None,
-            list: List::default(),
-        }
+    /// One track with what its list knows of it, for a track the store may not hold.
+    pub fn one(
+        head: String,
+        track: TrackRef,
+        info: Option<TrackInfo>,
+        except: Option<PlaylistId>,
+    ) -> Self {
+        Self { head, tracks: [(track, info)].into(), except, targets: None, list: List::default() }
     }
 
     pub fn except(&self) -> Option<PlaylistId> {

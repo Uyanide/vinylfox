@@ -13,6 +13,7 @@ mod tests;
 
 use edit::Pending;
 pub use read::{EntriesRead, Request};
+use std::borrow::Cow;
 use std::time::Instant;
 
 use super::track;
@@ -26,6 +27,7 @@ use crate::views::mouse;
 use crate::views::overlay::{AddTo, Confirm, Naming, Overlay, Prompt};
 use crate::views::strings;
 use ::queue::EntryId;
+use store::index::Mark;
 use store::playlists::{Entry, Kind, Playlist, PlaylistId};
 use store::refs::Total;
 
@@ -123,9 +125,10 @@ impl PlaylistsPage {
     }
 
     fn writable_targets(&self, except: Option<PlaylistId>) -> impl Iterator<Item = &Playlist> {
-        self.summaries().iter().map(|(playlist, _)| playlist).filter(move |playlist| {
-            !matches!(playlist.kind, Kind::Smart(_)) && Some(playlist.id) != except
-        })
+        self.summaries()
+            .iter()
+            .map(|(playlist, _)| playlist)
+            .filter(move |playlist| playlist.kind.editable() && Some(playlist.id) != except)
     }
 
     /// The playlists that take entries, named as the list shows them, but `except`; `None`
@@ -210,11 +213,11 @@ impl PlaylistsPage {
             }
             return page(Outcome::Ignored);
         }
-        let Some((playlist, _)) = self.selected() else { return page(Outcome::Ignored) };
+        let Some((playlist, count)) = self.selected() else { return page(Outcome::Ignored) };
         let id = playlist.id;
-        let list = !matches!(playlist.kind, Kind::Smart(_));
+        let list = playlist.kind.editable();
         if self.focus == Pane::List {
-            let builtin = playlist.kind == Kind::Favorites;
+            let builtin = playlist.kind.builtin();
             return match action {
                 Action::Confirm => {
                     self.focus = Pane::Entries;
@@ -223,6 +226,11 @@ impl PlaylistsPage {
                 Action::RenamePlaylist if !builtin => {
                     let prompt = Prompt::new(Naming::Rename(id), name(playlist));
                     Done::Open(Box::new(Overlay::Prompt(prompt)))
+                }
+                Action::Delete if playlist.kind == Kind::History && count > 0 => {
+                    let message = strings::CONFIRM_CLEAR_HISTORY.to_owned();
+                    let confirm = Confirm::new(message, Command::ClearHistory);
+                    Done::Open(Box::new(Overlay::Confirm(confirm)))
                 }
                 Action::Delete if !builtin => {
                     let name = name(playlist).to_owned();
@@ -237,8 +245,10 @@ impl PlaylistsPage {
         let len = shown.entries.len();
         let at = self.entries.selected();
         let Some(entry) = shown.entries.get(at).cloned() else { return page(Outcome::Ignored) };
-        let row = rows.get(&entry.track);
+        let row = entry_row(&entry, rows);
+        let row = row.as_deref();
         match action {
+            Action::Confirm if gone(&entry, rows) => Done::Refuse(strings::TRACK_GONE),
             Action::Confirm => {
                 page(Outcome::Run(Command::PlayPlaylist { id, start: Some(entry.id) }))
             }
@@ -248,7 +258,7 @@ impl PlaylistsPage {
                     return Done::Refuse(strings::NO_OTHER_PLAYLISTS);
                 }
                 let head = strings::adding(Some(&title(row)), 1);
-                track::add(AddTo::new(head, vec![entry.track], Some(id)))
+                track::add(AddTo::one(head, entry.track, entry.info, Some(id)))
             }
             Action::Delete if list => page(self.remove(id, entry.id)),
             Action::MoveDown if list && at + 1 < len => page(self.shift(at, at + 1, now)),
@@ -265,7 +275,8 @@ impl PlaylistsPage {
         }
     }
 
-    /// The list pane's rows: Favorites and lists, then smart playlists when there are any.
+    /// The list pane's rows: Favorites, the history and lists, then smart playlists when there
+    /// are any.
     fn rows(&self) -> Vec<Row> {
         let Some(summaries) = &self.summaries else { return Vec::new() };
         let mut rows = vec![Row::Group(strings::REGULAR_GROUP)];
@@ -309,9 +320,26 @@ fn create() -> Done {
     Done::Open(Box::new(Overlay::Prompt(Prompt::new(Naming::Create, ""))))
 }
 
-/// A playlist by its name; Favorites by the UI's.
+/// A playlist by its name; a built-in one by the UI's.
 fn name(playlist: &Playlist) -> &str {
-    strings::playlist_name(playlist.name.as_deref())
+    strings::playlist_name(playlist)
+}
+
+/// The store no longer knows the entry's track; only the history lists such ones.
+fn gone(entry: &Entry, rows: &Rows) -> bool {
+    entry.track.provider == store::LOCAL_PROVIDER
+        && rows.get(&entry.track).is_some_and(|row| row.info.title.is_none())
+}
+
+/// The row of `entry` once looked up; a track the store does not know shows by the entry's
+/// own snapshot.
+fn entry_row<'a>(entry: &Entry, rows: &'a Rows) -> Option<Cow<'a, TrackRow>> {
+    let row = rows.get(&entry.track)?;
+    let Some(info) = entry.info.as_ref().filter(|_| row.info.title.is_none()) else {
+        return Some(Cow::Borrowed(row));
+    };
+    let mark = gone(entry, rows).then_some(Mark::Missing);
+    Some(Cow::Owned(TrackRow { info: info.clone(), source: row.source, mark }))
 }
 
 fn title(row: Option<&TrackRow>) -> String {

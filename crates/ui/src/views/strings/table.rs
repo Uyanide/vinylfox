@@ -9,6 +9,7 @@ pub const ROW_SKIP: &str = "跳过";
 pub const ROW_RELINK: &str = "重新关联";
 pub const ROW_RENAME: &str = "重命名";
 pub const ROW_DELETE: &str = "删除";
+pub const ROW_CLEAR: &str = "清空";
 pub const ROW_MOVE: &str = "移动";
 /// A track table's column names.
 pub fn column(column: Column) -> &'static str {

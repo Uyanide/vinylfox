@@ -128,13 +128,16 @@ impl PlaylistsPage {
             hints.push(hint(Action::Confirm, strings::ROW_PLAY));
             hints.extend(track::hints(None, keymap, Action::PushEntry, Some(Action::EntryAddTo)));
         }
-        let Some((playlist, _)) = self.selected() else { return hints.into_iter().flatten() };
-        let list = !matches!(playlist.kind, Kind::Smart(_));
+        let Some((playlist, count)) = self.selected() else { return hints.into_iter().flatten() };
+        let list = playlist.kind.editable();
         // `enter` on a playlist only moves into its entries, which every two-pane view does,
         // so it is not hinted.
         match pane {
             Pane::List => {
-                if playlist.kind != Kind::Favorites {
+                if playlist.kind == Kind::History && count > 0 {
+                    hints.push(hint(Action::Delete, strings::ROW_CLEAR));
+                }
+                if !playlist.kind.builtin() {
                     hints.push(hint(Action::RenamePlaylist, strings::ROW_RENAME));
                     hints.push(hint(Action::Delete, strings::ROW_DELETE));
                 }
@@ -159,7 +162,7 @@ impl PlaylistsPage {
                     }
                 }
                 hints.extend(track::hints(
-                    known.get(&entry.track),
+                    entry_row(entry, known).as_deref(),
                     keymap,
                     Action::PushEntry,
                     self.writable_targets(Some(playlist.id)).next().map(|_| Action::EntryAddTo),
@@ -269,19 +272,21 @@ impl PlaylistsPage {
             }
             return;
         }
-        let smart = matches!(self.selected().map(|(p, _)| &p.kind), Some(Kind::Smart(_)));
+        let Some((Playlist { kind, .. }, _)) = self.selected() else { return };
         let Some(shown) = self.current_entries() else { return };
         let len = shown.entries.len();
         if len == 0 {
-            let (message, guide) = if smart {
-                (strings::NO_MATCHES, Vec::new())
-            } else {
-                let key = |action| keymap.keys(action).first().copied();
-                let pages: Vec<_> = ADD_ON
-                    .iter()
-                    .filter_map(|&(page, add)| Some((key(page.action()), page, key(add)?)))
-                    .collect();
-                (strings::PLAYLIST_EMPTY, strings::add_tracks_on(&pages))
+            let (message, guide) = match kind {
+                Kind::Smart(_) => (strings::NO_MATCHES, Vec::new()),
+                Kind::History => (strings::HISTORY_EMPTY, Vec::new()),
+                Kind::Favorites | Kind::Normal => {
+                    let key = |action| keymap.keys(action).first().copied();
+                    let pages: Vec<_> = ADD_ON
+                        .iter()
+                        .filter_map(|&(page, add)| Some((key(page.action()), page, key(add)?)))
+                        .collect();
+                    (strings::PLAYLIST_EMPTY, strings::add_tracks_on(&pages))
+                }
             };
             chrome::empty(frame, area, message, &guide, theme, targets);
             return;
@@ -296,7 +301,7 @@ impl PlaylistsPage {
         for (y, at) in (rows.y..rows.bottom()).zip(window) {
             targets.add(Rect { y, height: 1, ..rows }, Target::Row(mouse::Pane::Entries, at));
             let entry = &shown.entries[at];
-            let found = known.get(&entry.track);
+            let found = entry_row(entry, known);
             if found.is_none() {
                 wanted.push(entry.track.clone());
             }
@@ -310,7 +315,7 @@ impl PlaylistsPage {
                 selected: focused && at == self.entries.selected(),
                 ..Look::default()
             };
-            table::row(frame, rows, y, columns, found, look, theme);
+            table::row(frame, rows, y, columns, found.as_deref(), look, theme);
         }
     }
 }

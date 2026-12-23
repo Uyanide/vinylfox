@@ -452,6 +452,9 @@ fn event_loop(
         let event = rx.recv_timeout(wait.min(LOOP_TICK));
         let now = Instant::now();
         session.tick(now);
+        if let Some(track) = session.take_played() {
+            commands.record(track);
+        }
         dirty |= ui.tick(now);
         if !matches!(event, Ok(AppEvent::Key(_) | AppEvent::Mouse(_)))
             && let Some(command) = ui.take_command(Some(now))

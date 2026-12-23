@@ -102,7 +102,8 @@ pub(super) fn track_action(
                 .or_else(|| rows.get(&item.track).map(|r| &r.info))
                 .and_then(|info| info.title.as_deref())
                 .unwrap_or(strings::UNKNOWN_TRACK);
-            let picker = AddTo::search(strings::adding(Some(title), 1), item.clone());
+            let head = strings::adding(Some(title), 1);
+            let picker = AddTo::one(head, item.track.clone(), item.info.clone(), None);
             track::add(picker)
         }
         _ => Done::Page(Outcome::Ignored),

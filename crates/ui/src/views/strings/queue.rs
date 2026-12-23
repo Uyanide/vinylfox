@@ -1,4 +1,4 @@
-use super::{FAVORITES, Phrase};
+use super::{FAVORITES, HISTORY, Phrase};
 use crate::views::key::Key;
 use crate::views::page::Page;
 use ::queue::Repeat;
@@ -54,6 +54,7 @@ pub fn source(source: Option<&Source>) -> String {
             format!("歌单「{}」", name.as_deref().unwrap_or(FAVORITES))
         }
         Some(Source::Smart { name, .. }) => format!("智能歌单「{name}」"),
+        Some(Source::History) => HISTORY.to_owned(),
         Some(Source::Deleted { name }) => format!("歌单「{name}」"),
         Some(Source::Filter { name }) => format!("本地「{name}」"),
         Some(Source::Search { name }) => format!("搜索「{name}」"),

@@ -241,7 +241,7 @@ fn matching(lists: &[(Playlist, usize)], query: &str) -> Vec<Item> {
     lists
         .iter()
         .filter_map(|(playlist, count)| {
-            let name = strings::playlist_name(playlist.name.as_deref());
+            let name = strings::playlist_name(playlist);
             let folded = text::joined(name);
             let detail = if matches!(playlist.kind, playlists::Kind::Smart(_)) {
                 strings::SMART_GROUP

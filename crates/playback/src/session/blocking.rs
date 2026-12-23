@@ -11,10 +11,10 @@ impl Session {
     }
 
     /// Plays a playlist: a list (Favorites included) binds the queue, so its edits reach it;
-    /// a smart playlist plays as a snapshot.
+    /// a smart playlist or the history plays as a snapshot.
     pub fn play_playlist(&mut self, id: PlaylistId, start: Option<EntryId>) -> Result<()> {
         let (playlist, entries) = self.store.call(move |conn| {
-            anyhow::Ok((playlists::get(conn, id)?, playlists::entries(conn, id)?))
+            anyhow::Ok((playlists::get(conn, id)?, playlists::playable(conn, id)?))
         })??;
         self.start_playlist(playlist, entries, start);
         Ok(())

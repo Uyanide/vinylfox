@@ -106,8 +106,8 @@ pub fn ensure(
         }
     };
     if let Some(info) = info.filter(|_| !local) {
-        let duration = info.duration.map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-        let artists = info.artists.join(&REF_ARTIST_SEPARATOR.to_string());
+        let duration = info.duration.map(stored_duration);
+        let artists = join_artists(&info.artists);
         tx.execute(
             "UPDATE track_refs SET title = ?2, artists = ?3, album = ?4, duration_ms = ?5 \
              WHERE id = ?1",
@@ -194,7 +194,16 @@ fn missing_title_is_only_filled_for_display() {
     assert!(details(1).info.unwrap().title.is_some());
 }
 
-/// A snapshot from its `track_refs` columns: title, artists, album, duration.
+pub(crate) fn stored_duration(duration: Duration) -> i64 {
+    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+}
+
+/// Artist names as a snapshot column stores them.
+pub(crate) fn join_artists(names: &[String]) -> String {
+    names.join(&REF_ARTIST_SEPARATOR.to_string())
+}
+
+/// A snapshot from its stored columns: title, artists, album, duration.
 pub fn info(
     title: Option<String>,
     artists: Option<String>,
@@ -209,8 +218,10 @@ pub fn info(
     TrackInfo { title, artists, album, duration }
 }
 
-/// Points every reference to `from` at `to`; what `from` kept stays until a release.
+/// Points every reference to `from` at `to`, plays included; what `from` kept stays until a
+/// release.
 pub fn retarget(tx: &Transaction<'_>, from: &TrackRef, to: &TrackRef) -> Result<()> {
+    crate::history::retarget(tx, from, to)?;
     let Some(old) = find(tx, from)? else { return Ok(()) };
     match find(tx, to)? {
         Some(new) => {

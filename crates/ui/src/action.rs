@@ -74,6 +74,7 @@ pub enum Command {
         entry: EntryId,
         to: usize,
     },
+    ClearHistory,
     /// Moves every reference of lost track `lost` to present track `to`.
     Relink {
         lost: i64,
@@ -127,6 +128,7 @@ pub enum Feedback {
     },
     Renamed(String),
     Deleted(String),
+    HistoryCleared,
     /// What adding to the list named `name` did.
     Added {
         name: String,

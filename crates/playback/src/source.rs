@@ -13,6 +13,8 @@ pub enum Source {
         id: PlaylistId,
         name: String,
     },
+    /// The play history as it was when played; later plays do not reach the queue.
+    History,
     /// A list deleted while the queue played it; its entries play on.
     Deleted {
         name: String,

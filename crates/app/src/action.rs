@@ -7,9 +7,9 @@ use queue::{EntryId, Repeat};
 use rusqlite::Connection;
 use std::collections::VecDeque;
 use std::sync::{Arc, mpsc::Sender};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use store::playlists::{self, Entry, Playlist, PlaylistId, Refusal};
-use store::{StoreHandle, lost, refs};
+use store::{StoreHandle, history, lost, refs};
 pub use ui::action::*;
 
 /// Delay before rereading a bound playlist after its edit committed.
@@ -55,6 +55,8 @@ enum Job {
     Toggle(TrackRef),
     Lyrics(TrackRef, store::lyrics::Edit),
     Relink(i64, i64),
+    Record(TrackRef, SystemTime),
+    ClearHistory,
     Refresh(PlaylistId),
 }
 
@@ -73,7 +75,11 @@ pub(crate) enum Reply {
 impl Job {
     fn retarget(&mut self, from: &TrackRef, to: &TrackRef) {
         match self {
-            Self::Lyrics(track, _) | Self::Toggle(track) if track == from => *track = to.clone(),
+            Self::Lyrics(track, _) | Self::Toggle(track) | Self::Record(track, _)
+                if track == from =>
+            {
+                *track = to.clone()
+            }
             Self::Add(_, _, tracks) if tracks.iter().any(|(t, _)| t == from) => {
                 for (track, info) in Arc::make_mut(tracks) {
                     if track == from {
@@ -98,7 +104,7 @@ impl Job {
             Self::Play(id, start) => {
                 return Ok(Reply::Start(
                     playlists::get(db, id)?,
-                    playlists::entries(db, id)?,
+                    playlists::playable(db, id)?,
                     start,
                 ));
             }
@@ -146,6 +152,13 @@ impl Job {
                 let moved = lost::relink(db, from, to)?;
                 let refresh = bound.filter(|_| moved).map(|id| (id, playlists::entries(db, id)));
                 return Ok(Reply::Relinked(moved.then_some((from, to)), refresh));
+            }
+            Self::Record(track, at) => {
+                (Effects::membership(history::record(db, &track, at)?, false), None)
+            }
+            Self::ClearHistory => {
+                history::clear(db)?;
+                return Ok(Reply::Done(Feedback::HistoryCleared));
             }
             Self::Refresh(id) => {
                 return Ok(Reply::Edited(
@@ -195,6 +208,11 @@ impl Commands {
 
     pub fn busy(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Records a play of `track`, queued with the edits so a relink ahead of it retargets it.
+    pub fn record(&mut self, track: TrackRef) {
+        self.queue.push_back(Job::Record(track, SystemTime::now()));
     }
 
     pub fn cancel_start(&mut self) {
@@ -293,6 +311,7 @@ impl Commands {
             Command::RemoveEntry { id, entry } => Job::Remove(id, entry),
             Command::MoveEntry { id, entry, to } => Job::Move(id, entry, to),
             Command::Relink { lost, to } => Job::Relink(lost, to),
+            Command::ClearHistory => Job::ClearHistory,
         };
         if let Job::Move(id, ..) | Job::Remove(id, ..) = job {
             ui.edit_started(id);

@@ -1,5 +1,5 @@
-//! App-managed playlists: entries from any provider, the built-in Favorites, and smart
-//! playlists recomputed from a filter set.
+//! App-managed playlists: entries from any provider, the built-in Favorites and play history,
+//! and smart playlists recomputed from a filter set.
 //!
 //! Changes run on the store's write connection; reads work on any connection.
 
@@ -11,6 +11,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::LOCAL_PROVIDER;
 use crate::filter::{self, FilterSet};
+use crate::history;
 use crate::refs::{self, Total, TrackInfo};
 use queue::EntryId;
 
@@ -20,24 +21,40 @@ pub struct PlaylistId(pub i64);
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
     Favorites,
+    /// The tracks played, the latest first.
+    History,
     Normal,
     Smart(FilterSet),
+}
+
+impl Kind {
+    /// Its entries are the user's to add, remove and move.
+    pub fn editable(&self) -> bool {
+        matches!(self, Self::Favorites | Self::Normal)
+    }
+
+    /// Always there: neither renamed nor deleted.
+    pub fn builtin(&self) -> bool {
+        matches!(self, Self::Favorites | Self::History)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Playlist {
     pub id: PlaylistId,
-    /// `None` for Favorites, whose name comes from the UI strings.
+    /// `None` for a built-in one, whose name comes from the UI strings.
     pub name: Option<String>,
     pub kind: Kind,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
-    /// The entry's row id; a smart playlist's entries use the library track id.
+    /// The entry's row id; a smart playlist's entries use the library track id, the history's
+    /// the id of the play.
     pub id: EntryId,
     pub track: TrackRef,
-    /// Snapshot of a track of another provider; library tracks are read from the library.
+    /// Snapshot of a track of another provider, or of any track in the history; other library
+    /// tracks are read from the library.
     pub info: Option<TrackInfo>,
 }
 
@@ -46,10 +63,10 @@ pub struct Entry {
 pub enum Refusal {
     EmptyName,
     NameTaken,
-    /// Favorites cannot be renamed or deleted.
+    /// A built-in playlist cannot be renamed or deleted.
     Builtin,
     NoSuchPlaylist,
-    /// Entries of a smart playlist come from its filter, so they are not edited.
+    /// Entries that come from a filter or from playing are not edited.
     WrongKind,
 }
 
@@ -68,17 +85,19 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// Favorites first, then in creation order.
+/// Favorites first, then the history, then the others in creation order.
 pub fn list(conn: &Connection) -> Result<Vec<Playlist>> {
-    let mut stmt = conn
-        .prepare("SELECT id, name, favorites, filter FROM playlists ORDER BY favorites DESC, id")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, name, favorites, history, filter FROM playlists \
+         ORDER BY favorites DESC, history DESC, id",
+    )?;
     let rows = stmt.query_map([], |row| {
-        Ok((PlaylistId(row.get(0)?), row.get(1)?, row.get(2)?, row.get(3)?))
+        Ok((PlaylistId(row.get(0)?), row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
     })?;
     let mut playlists = Vec::new();
     for row in rows {
-        let (id, name, favorites, filter) = row?;
-        playlists.push(Playlist { id, name, kind: kind(favorites, filter)? });
+        let (id, name, favorites, history, filter) = row?;
+        playlists.push(Playlist { id, name, kind: kind(favorites, history, filter)? });
     }
     Ok(playlists)
 }
@@ -97,6 +116,7 @@ pub fn summaries(conn: &Connection) -> Result<Vec<(Playlist, usize)>> {
         .map(|playlist| {
             let count = match &playlist.kind {
                 Kind::Smart(filter) => filter::measure(conn, filter)?.0,
+                Kind::History => history::measure(conn)?.0,
                 Kind::Favorites | Kind::Normal => counts.get(&playlist.id.0).copied().unwrap_or(0),
             };
             Ok((playlist, count))
@@ -108,6 +128,7 @@ pub fn summaries(conn: &Connection) -> Result<Vec<(Playlist, usize)>> {
 pub fn total(conn: &Connection, id: PlaylistId) -> Result<Total> {
     match kind_of(conn, id)? {
         Kind::Smart(filter) => Ok(filter::measure(conn, &filter)?.1),
+        Kind::History => Ok(history::measure(conn)?.1),
         Kind::Favorites | Kind::Normal => {
             refs::total(conn, "SELECT ref_id FROM playlist_entries WHERE playlist_id = ?1", [id.0])
         }
@@ -116,12 +137,14 @@ pub fn total(conn: &Connection, id: PlaylistId) -> Result<Total> {
 
 pub fn get(conn: &Connection, id: PlaylistId) -> Result<Playlist> {
     let row = conn
-        .query_row("SELECT name, favorites, filter FROM playlists WHERE id = ?1", [id.0], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
+        .query_row(
+            "SELECT name, favorites, history, filter FROM playlists WHERE id = ?1",
+            [id.0],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
         .optional()?;
-    let (name, favorites, filter) = row.ok_or(Refusal::NoSuchPlaylist)?;
-    Ok(Playlist { id, name, kind: kind(favorites, filter)? })
+    let (name, favorites, history, filter) = row.ok_or(Refusal::NoSuchPlaylist)?;
+    Ok(Playlist { id, name, kind: kind(favorites, history, filter)? })
 }
 
 pub fn favorites(conn: &Connection) -> Result<PlaylistId> {
@@ -144,7 +167,7 @@ pub fn create(conn: &mut Connection, name: &str, filter: Option<&FilterSet>) -> 
 /// Returns the name as stored.
 pub fn rename(conn: &mut Connection, id: PlaylistId, name: &str) -> Result<String> {
     let tx = conn.transaction()?;
-    if kind_of(&tx, id)? == Kind::Favorites {
+    if kind_of(&tx, id)?.builtin() {
         return Err(Refusal::Builtin.into());
     }
     let name = free_name(&tx, name, Some(id))?;
@@ -156,7 +179,7 @@ pub fn rename(conn: &mut Connection, id: PlaylistId, name: &str) -> Result<Strin
 /// Deletes the playlist with its entries, and the lost tracks only they kept.
 pub fn delete(conn: &mut Connection, id: PlaylistId) -> Result<()> {
     let tx = conn.transaction()?;
-    if kind_of(&tx, id)? == Kind::Favorites {
+    if kind_of(&tx, id)?.builtin() {
         return Err(Refusal::Builtin.into());
     }
     tx.execute("DELETE FROM playlists WHERE id = ?1", [id.0])?;
@@ -167,11 +190,15 @@ pub fn delete(conn: &mut Connection, id: PlaylistId) -> Result<()> {
 
 /// The playlist's tracks in order; a smart playlist runs its filter over the library now.
 pub fn entries(conn: &Connection, id: PlaylistId) -> Result<Vec<Entry>> {
-    if let Kind::Smart(filter) = kind_of(conn, id)? {
-        let ids = filter::query(conn, &filter)?;
-        let entry =
-            |track| Entry { id: EntryId(row_id(track)), track: refs::local(track), info: None };
-        return Ok(ids.into_iter().map(entry).collect());
+    match kind_of(conn, id)? {
+        Kind::Smart(filter) => {
+            let ids = filter::query(conn, &filter)?;
+            let entry =
+                |track| Entry { id: EntryId(row_id(track)), track: refs::local(track), info: None };
+            return Ok(ids.into_iter().map(entry).collect());
+        }
+        Kind::History => return history::entries(conn),
+        Kind::Favorites | Kind::Normal => {}
     }
     let mut stmt = conn.prepare(
         "SELECT e.id, r.provider, r.track_id, r.title, r.artists, r.album, r.duration_ms \
@@ -188,6 +215,16 @@ pub fn entries(conn: &Connection, id: PlaylistId) -> Result<Vec<Entry>> {
         Ok(Entry { id: EntryId(row_id(row.get(0)?)), track, info })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The entries to play: those of [`entries`], less the history's tracks that are gone.
+///
+/// The saved queue cannot hold a track gone from the library, so its cursor would shift.
+pub fn playable(conn: &Connection, id: PlaylistId) -> Result<Vec<Entry>> {
+    match kind_of(conn, id)? {
+        Kind::History => history::playable(conn),
+        _ => entries(conn, id),
+    }
 }
 
 /// What an addition did with the tracks it was given.
@@ -207,7 +244,7 @@ pub fn add(
     tracks: &[(TrackRef, Option<TrackInfo>)],
 ) -> Result<Added> {
     let tx = conn.transaction()?;
-    if matches!(kind_of(&tx, id)?, Kind::Smart(_)) {
+    if !kind_of(&tx, id)?.editable() {
         return Err(Refusal::WrongKind.into());
     }
     let mut added = Added::default();
@@ -242,7 +279,7 @@ pub fn add(
 /// Removes entries, and the lost tracks only they kept.
 pub fn remove(conn: &mut Connection, id: PlaylistId, entries: &[EntryId]) -> Result<bool> {
     let tx = conn.transaction()?;
-    if matches!(kind_of(&tx, id)?, Kind::Smart(_)) {
+    if !kind_of(&tx, id)?.editable() {
         return Err(Refusal::WrongKind.into());
     }
     let mut removed = 0;
@@ -265,7 +302,7 @@ pub fn move_entry(
     to: usize,
 ) -> Result<bool> {
     let tx = conn.transaction()?;
-    if matches!(kind_of(&tx, id)?, Kind::Smart(_)) {
+    if !kind_of(&tx, id)?.editable() {
         return Err(Refusal::WrongKind.into());
     }
     let order: Vec<(i64, i64)> = {
@@ -336,22 +373,25 @@ pub fn set_favorite(
     Ok(())
 }
 
-fn kind(favorites: bool, filter: Option<String>) -> Result<Kind> {
-    Ok(match (favorites, filter) {
-        (true, _) => Kind::Favorites,
-        (false, None) => Kind::Normal,
-        (false, Some(text)) => Kind::Smart(toml::from_str(&text)?),
+fn kind(favorites: bool, history: bool, filter: Option<String>) -> Result<Kind> {
+    Ok(match filter {
+        _ if favorites => Kind::Favorites,
+        _ if history => Kind::History,
+        None => Kind::Normal,
+        Some(text) => Kind::Smart(toml::from_str(&text)?),
     })
 }
 
 pub fn kind_of(conn: &Connection, id: PlaylistId) -> Result<Kind> {
     let row = conn
-        .query_row("SELECT favorites, filter FROM playlists WHERE id = ?1", [id.0], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
+        .query_row(
+            "SELECT favorites, history, filter FROM playlists WHERE id = ?1",
+            [id.0],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
         .optional()?;
-    let (favorites, filter) = row.ok_or(Refusal::NoSuchPlaylist)?;
-    kind(favorites, filter)
+    let (favorites, history, filter) = row.ok_or(Refusal::NoSuchPlaylist)?;
+    kind(favorites, history, filter)
 }
 
 /// `name` trimmed, unless empty or taken by a playlist other than `own`.
@@ -414,7 +454,10 @@ mod tests {
         let favorites = favorites(&conn).unwrap();
         let mix = create(&mut conn, "  Mix ", None).unwrap();
         let names: Vec<_> = list(&conn).unwrap().into_iter().map(|p| (p.name, p.kind)).collect();
-        assert_eq!(names, [(None, Kind::Favorites), (Some("Mix".into()), Kind::Normal)]);
+        assert_eq!(
+            names,
+            [(None, Kind::Favorites), (None, Kind::History), (Some("Mix".into()), Kind::Normal)]
+        );
         assert_eq!(refusal(create(&mut conn, "Mix", None)), Refusal::NameTaken);
         assert_eq!(refusal(create(&mut conn, " ", None)), Refusal::EmptyName);
         rename(&mut conn, mix, "Mix").unwrap();
@@ -422,7 +465,7 @@ mod tests {
         assert_eq!(refusal(delete(&mut conn, favorites)), Refusal::Builtin);
         add(&mut conn, mix, &[remote("1")]).unwrap();
         delete(&mut conn, mix).unwrap();
-        assert_eq!(list(&conn).unwrap().len(), 1);
+        assert_eq!(list(&conn).unwrap().len(), 2);
         let refs: i64 =
             conn.query_row("SELECT count(*) FROM track_refs", [], |row| row.get(0)).unwrap();
         assert_eq!(refs, 0, "entries go with their playlist");
@@ -507,11 +550,11 @@ mod tests {
         let dir = |name: &str| path_blob(&PathBuf::from("/m").join(name)).unwrap();
         let filter = FilterSet { directories: vec![dir("a")], ..FilterSet::default() };
         let id = create(&mut conn, "S", Some(&filter)).unwrap();
-        assert_eq!(list(&conn).unwrap()[1].kind, Kind::Smart(filter));
+        assert_eq!(list(&conn).unwrap()[2].kind, Kind::Smart(filter));
         assert_eq!(tracks(&conn, id), ["1"]);
         upsert(&mut conn, &[track("a", "2")], &[]).unwrap();
         assert_eq!(tracks(&conn, id), ["1", "3"]);
-        assert_eq!(summaries(&conn).unwrap()[1].1, 2);
+        assert_eq!(summaries(&conn).unwrap()[2].1, 2);
         assert_eq!(refusal(add(&mut conn, id, &[remote("1")])), Refusal::WrongKind);
     }
 }

@@ -98,3 +98,31 @@ fn removal_waits_for_fresh_entries() {
     page.entries_read(seq, id, found(&[2, 3]), now);
     assert!(removed(page.key(Action::Delete, &rows, now), 2));
 }
+
+#[test]
+fn the_history_is_read_only_and_shows_gone_tracks_by_their_snapshot() {
+    let mut page = PlaylistsPage::new();
+    let list = Playlist { id: PlaylistId(7), name: None, kind: Kind::History };
+    let now = Instant::now();
+    let Request::List { seq } = page.take_requests(true).remove(0) else { panic!() };
+    page.listed(seq, Some(vec![(list, 1)]), now);
+    let Request::Entries { seq, id } = page.take_requests(true).remove(0) else { panic!() };
+    let mut entries = entries(&[1]);
+    let info = store::refs::TrackInfo { title: Some("T".into()), ..Default::default() };
+    entries[0].info = Some(info);
+    let entry = entries[0].clone();
+    page.entries_read(seq, id, EntriesRead::Found(entries, Total::default()), now);
+
+    let mut rows = Rows::default();
+    let plays = |done| matches!(done, Done::Page(Outcome::Run(Command::PlayPlaylist { .. })));
+    assert!(matches!(page.key(Action::RenamePlaylist, &rows, now), Done::Page(Outcome::Ignored)));
+    assert!(matches!(page.key(Action::Delete, &rows, now), Done::Open(_)), "asks to clear");
+    page.key(Action::PlaylistsSwitch, &rows, now);
+    assert!(matches!(page.key(Action::Delete, &rows, now), Done::Page(Outcome::Ignored)));
+    assert!(plays(page.key(Action::Confirm, &rows, now)));
+
+    rows.insert(rows.generation(), vec![(entry.track.clone(), TrackRow::default())], vec![], now);
+    let row = entry_row(&entry, &rows).unwrap();
+    assert_eq!((row.info.title.as_deref(), row.mark), (Some("T"), Some(Mark::Missing)));
+    assert!(matches!(page.key(Action::Confirm, &rows, now), Done::Refuse(_)));
+}

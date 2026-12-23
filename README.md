@@ -133,7 +133,7 @@ redraw = []               # 取消绑定
 | macOS | `~/Library/Application Support/vinylfox` | 同左 |
 | Windows | `%APPDATA%\vinylfox` | `%LOCALAPPDATA%\vinylfox` |
 
-数据目录包含曲库索引, 歌单, 缓存, 日志和登录凭据. 用 `--config` 和 `--data-dir` 指定其他位置. 同一数据目录只能运行一个实例.
+数据目录包含曲库索引, 歌单, 播放记录, 缓存, 日志和登录凭据. 用 `--config` 和 `--data-dir` 指定其他位置. 同一数据目录只能运行一个实例.
 
 ## 许可
 

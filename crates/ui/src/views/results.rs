@@ -170,6 +170,7 @@ impl Ui {
                 (strings::renamed(&name), Tone::Plain)
             }
             Feedback::Deleted(name) => (strings::deleted(&name), Tone::Plain),
+            Feedback::HistoryCleared => (strings::HISTORY_CLEARED.to_owned(), Tone::Plain),
             Feedback::Added { name, added } => {
                 let text = strings::added(&name, added.added, added.present, added.gone);
                 let tone = if added.added == 0 { Tone::Attention } else { Tone::Plain };

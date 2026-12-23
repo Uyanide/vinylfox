@@ -11,6 +11,7 @@ mod station;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use crate::listen::Listen;
 use crate::player::{Notice, Player, PlayerEvent};
 use crate::state::{self, Saved, Source, Write};
 use anyhow::Result;
@@ -73,6 +74,7 @@ pub struct Session {
     store: StoreHandle,
     source: Option<Source>,
     volume: f32,
+    listen: Listen,
     /// When the state was last written.
     flushed: Instant,
     /// Something happened since then that a coalesced write should catch.
@@ -102,6 +104,7 @@ impl Session {
             store,
             source: saved.source,
             volume: saved.volume,
+            listen: Listen::default(),
             flushed: Instant::now(),
             dirty: false,
             source_writes: 1,
@@ -116,6 +119,7 @@ impl Session {
     ) {
         let id = playlist.id;
         let source = match playlist.kind {
+            Kind::History => return self.start(entries, start, Some(Source::History)),
             Kind::Smart(_) => Source::Smart { id, name: playlist.name.unwrap_or_default() },
             Kind::Favorites | Kind::Normal => Source::Playlist { id, name: playlist.name },
         };
@@ -373,6 +377,16 @@ impl Session {
         if (playing || self.dirty) && now.duration_since(self.flushed) >= STATE_FLUSH_INTERVAL {
             self.write(&Snapshots::new(), None);
         }
+    }
+
+    /// The heard track, once per load, when enough of it was listened to that it counts as
+    /// played. Listening is measured between calls, so call this on every tick.
+    pub fn take_played(&mut self) -> Option<TrackRef> {
+        let token = self.player.heard_token()?;
+        let at = self.player.position()?;
+        let duration = self.player.heard_info()?.duration;
+        let played = self.listen.at(token, at, duration);
+        played.then(|| self.player.heard_track().cloned()).flatten()
     }
 
     /// Store::close drains this final write before releasing the connection.

@@ -1,13 +1,25 @@
 use super::Phrase;
 use crate::views::key::Key;
 use crate::views::page::Page;
+use store::playlists::{Kind, Playlist};
 
 /// Favorites, stored without a name.
 pub const FAVORITES: &str = "我的收藏";
-/// A playlist by its name; Favorites is stored without one.
-pub fn playlist_name(name: Option<&str>) -> &str {
-    name.unwrap_or(FAVORITES)
+/// The play history, stored without a name.
+pub const HISTORY: &str = "最近播放";
+/// A playlist by its name; the built-in ones are stored without one.
+pub fn playlist_name(playlist: &Playlist) -> &str {
+    match playlist.kind {
+        Kind::History => HISTORY,
+        _ => playlist.name.as_deref().unwrap_or(FAVORITES),
+    }
 }
+
+pub const HISTORY_EMPTY: &str = "还没有播放记录";
+pub const CONFIRM_CLEAR_HISTORY: &str = "清空播放记录? 曲目仍留在曲库中";
+pub const HISTORY_CLEARED: &str = "已清空播放记录";
+/// Refuses to play a track of the history that left the library.
+pub const TRACK_GONE: &str = "这首曲目已不在曲库中";
 
 /// Group labels in the Playlists page's list: the app's lists, and its smart playlists.
 pub const REGULAR_GROUP: &str = "普通";

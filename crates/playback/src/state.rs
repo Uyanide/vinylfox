@@ -40,6 +40,8 @@ enum Stored {
         id: i64,
         name: String,
     },
+    /// Braces: TOML has no document for a bare name.
+    History {},
     Deleted {
         name: String,
     },
@@ -65,6 +67,7 @@ impl Source {
         let stored = match self.clone() {
             Self::Playlist { id, name } => Stored::Playlist { id: id.0, name },
             Self::Smart { id, name } => Stored::Smart { id: id.0, name },
+            Self::History => Stored::History {},
             Self::Deleted { name } => Stored::Deleted { name },
             Self::Filter { name } => Stored::Filter { name },
             Self::Search { name } => Stored::Search { name },
@@ -88,6 +91,7 @@ impl Source {
         match toml::from_str(&text) {
             Ok(Stored::Playlist { id, name }) => Self::Playlist { id: PlaylistId(id), name },
             Ok(Stored::Smart { id, name }) => Self::Smart { id: PlaylistId(id), name },
+            Ok(Stored::History {}) => Self::History,
             Ok(Stored::Deleted { name }) => Self::Deleted { name },
             Ok(Stored::Filter { name }) => Self::Filter { name },
             Ok(Stored::Search { name }) => Self::Search { name },

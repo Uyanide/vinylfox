@@ -2,6 +2,7 @@
 
 pub mod browse;
 pub mod filter;
+pub mod history;
 pub mod index;
 pub mod lost;
 pub mod lyrics;
@@ -37,6 +38,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/008_skipped.sql"),
     include_str!("../migrations/009_artist_tags.sql"),
     include_str!("../migrations/010_lyrics.sql"),
+    include_str!("../migrations/011_history.sql"),
 ];
 
 /// Opens the single write connection and brings the schema up to date.

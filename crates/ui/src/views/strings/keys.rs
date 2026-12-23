@@ -71,7 +71,7 @@ pub fn action(action: Action) -> &'static str {
         Action::PlaylistsSwitch => "切换窗格",
         Action::CreatePlaylist => "新建",
         Action::RenamePlaylist => "重命名歌单",
-        Action::Delete => "删除歌单, 或从歌单移出曲目",
+        Action::Delete => "删除歌单, 清空播放记录, 或从歌单移出曲目",
         Action::MoveDown => "曲目下移",
         Action::MoveUp => "曲目上移",
         Action::PushEntry => "插播",
