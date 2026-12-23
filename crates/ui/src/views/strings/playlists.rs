@@ -20,6 +20,7 @@ pub const CONFIRM_CLEAR_HISTORY: &str = "清空播放记录? 曲目仍留在曲�
 pub const HISTORY_CLEARED: &str = "已清空播放记录";
 /// Refuses to play a track of the history that left the library.
 pub const TRACK_GONE: &str = "这首曲目已不在曲库中";
+pub const START_GONE: &str = "所选曲目已无法播放";
 
 /// Group labels in the Playlists page's list: the app's lists, and its smart playlists.
 pub const REGULAR_GROUP: &str = "普通";

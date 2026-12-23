@@ -171,6 +171,7 @@ impl Ui {
             }
             Feedback::Deleted(name) => (strings::deleted(&name), Tone::Plain),
             Feedback::HistoryCleared => (strings::HISTORY_CLEARED.to_owned(), Tone::Plain),
+            Feedback::StartGone => (strings::START_GONE.to_owned(), Tone::Attention),
             Feedback::Added { name, added } => {
                 let text = strings::added(&name, added.added, added.present, added.gone);
                 let tone = if added.added == 0 { Tone::Attention } else { Tone::Plain };

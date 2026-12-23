@@ -27,12 +27,14 @@ use crate::views::mouse;
 use crate::views::overlay::{AddTo, Confirm, Naming, Overlay, Prompt};
 use crate::views::strings;
 use ::queue::EntryId;
+use provider::ProviderNames;
 use store::index::Mark;
 use store::playlists::{Entry, Kind, Playlist, PlaylistId};
 use store::refs::Total;
 
 #[derive(Debug, Default)]
 pub struct PlaylistsPage {
+    sources: ProviderNames,
     remote: Vec<remote::Group>,
     remote_seq: u64,
     focus: Pane,
@@ -245,10 +247,12 @@ impl PlaylistsPage {
         let len = shown.entries.len();
         let at = self.entries.selected();
         let Some(entry) = shown.entries.get(at).cloned() else { return page(Outcome::Ignored) };
-        let row = entry_row(&entry, rows);
+        let row = self.entry_row(&entry, rows);
         let row = row.as_deref();
         match action {
-            Action::Confirm if gone(&entry, rows) => Done::Refuse(strings::TRACK_GONE),
+            Action::Confirm | Action::EntryAddTo if gone(&entry, rows) => {
+                Done::Refuse(strings::TRACK_GONE)
+            }
             Action::Confirm => {
                 page(Outcome::Run(Command::PlayPlaylist { id, start: Some(entry.id) }))
             }
@@ -313,6 +317,28 @@ impl PlaylistsPage {
         let id = self.selected()?.0.id;
         self.shown.as_ref().filter(|shown| shown.id == id)
     }
+
+    /// The row of `entry`; `None` until a library track is looked up. One the store does not
+    /// know shows by the entry's own snapshot.
+    ///
+    /// Tracks of other providers always show by it: no ref may name one the history lists, and
+    /// looking it up would leave an empty row for every page once it is queued.
+    fn entry_row<'a>(&self, entry: &Entry, rows: &'a Rows) -> Option<Cow<'a, TrackRow>> {
+        if let Some(info) = &entry.info
+            && entry.track.provider != store::LOCAL_PROVIDER
+        {
+            let source = self.sources.get(entry.track.provider.as_str()).copied();
+            return Some(Cow::Owned(TrackRow { info: info.clone(), source, mark: None }));
+        }
+        let row = rows.get(&entry.track)?;
+        match &entry.info {
+            Some(info) if gone(entry, rows) => {
+                let mark = Some(Mark::Missing);
+                Some(Cow::Owned(TrackRow { info: info.clone(), source: row.source, mark }))
+            }
+            _ => Some(Cow::Borrowed(row)),
+        }
+    }
 }
 
 /// Opens the name prompt for a new list.
@@ -329,17 +355,6 @@ fn name(playlist: &Playlist) -> &str {
 fn gone(entry: &Entry, rows: &Rows) -> bool {
     entry.track.provider == store::LOCAL_PROVIDER
         && rows.get(&entry.track).is_some_and(|row| row.info.title.is_none())
-}
-
-/// The row of `entry` once looked up; a track the store does not know shows by the entry's
-/// own snapshot.
-fn entry_row<'a>(entry: &Entry, rows: &'a Rows) -> Option<Cow<'a, TrackRow>> {
-    let row = rows.get(&entry.track)?;
-    let Some(info) = entry.info.as_ref().filter(|_| row.info.title.is_none()) else {
-        return Some(Cow::Borrowed(row));
-    };
-    let mark = gone(entry, rows).then_some(Mark::Missing);
-    Some(Cow::Owned(TrackRow { info: info.clone(), source: row.source, mark }))
 }
 
 fn title(row: Option<&TrackRow>) -> String {

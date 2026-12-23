@@ -60,6 +60,7 @@ impl PlaylistsPage {
             .map(|p| Group { id: p.id(), name: p.name(), lists: vec![], status: Load::Stale })
             .collect();
         page.remote.sort_by_key(|g| g.id);
+        page.sources = provider::provider_names(providers);
         page
     }
 

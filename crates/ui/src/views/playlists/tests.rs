@@ -122,7 +122,25 @@ fn the_history_is_read_only_and_shows_gone_tracks_by_their_snapshot() {
     assert!(plays(page.key(Action::Confirm, &rows, now)));
 
     rows.insert(rows.generation(), vec![(entry.track.clone(), TrackRow::default())], vec![], now);
-    let row = entry_row(&entry, &rows).unwrap();
+    let row = page.entry_row(&entry, &rows).unwrap();
     assert_eq!((row.info.title.as_deref(), row.mark), (Some("T"), Some(Mark::Missing)));
-    assert!(matches!(page.key(Action::Confirm, &rows, now), Done::Refuse(_)));
+    for action in [Action::Confirm, Action::EntryAddTo] {
+        assert!(matches!(page.key(action, &rows, now), Done::Refuse(strings::TRACK_GONE)));
+    }
+    let keymap = crate::views::keys::Keymap::default();
+    let hints = page.row_hints(Pane::Entries, &rows, &keymap);
+    assert_eq!(hints.count(), 0, "no key does anything to it");
+}
+
+/// A row looked up while no ref names the track is cached empty, and the queue would show it.
+#[test]
+fn a_remote_entry_shows_its_snapshot_without_a_lookup() {
+    let mut page = PlaylistsPage::new();
+    page.sources.insert("remote", "Remote");
+    let track = provider::TrackRef { provider: "remote".into(), id: "1".into() };
+    let info = store::refs::TrackInfo { title: Some("T".into()), ..Default::default() };
+    let entry = Entry { id: EntryId(1), track, info: Some(info) };
+    let rows = Rows::default();
+    let row = page.entry_row(&entry, &rows).unwrap();
+    assert_eq!((row.info.title.as_deref(), row.source), (Some("T"), Some("Remote")));
 }

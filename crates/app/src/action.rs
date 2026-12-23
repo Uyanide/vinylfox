@@ -102,11 +102,12 @@ impl Job {
                 ));
             }
             Self::Play(id, start) => {
-                return Ok(Reply::Start(
-                    playlists::get(db, id)?,
-                    playlists::playable(db, id)?,
-                    start,
-                ));
+                let entries = playlists::playable(db, id)?;
+                // The queue would take the entries and stop, having nowhere to start.
+                if start.is_some_and(|start| entries.iter().all(|entry| entry.id != start)) {
+                    return Ok(Reply::Done(Feedback::StartGone));
+                }
+                return Ok(Reply::Start(playlists::get(db, id)?, entries, start));
             }
             Self::Create(name, filter) => {
                 let id = playlists::create(db, &name, filter.as_ref().map(|f| f.0.as_ref()))?;
@@ -547,6 +548,12 @@ mod tests {
         commands.cancel_start();
         finish(&mut commands, &mut session)?;
         assert!(session.bound().is_none());
+        commands.queue.extend([Job::Play(id, None), Job::Play(id, Some(EntryId(99)))]);
+        for _ in 0..2 {
+            commands.dispatch(&mut session, &handle, &tx, Instant::now());
+            finish(&mut commands, &mut session)?;
+        }
+        assert!(session.player().queue().current().is_some(), "a gone start leaves the queue");
         store.close();
         Ok(())
     }

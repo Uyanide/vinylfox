@@ -129,6 +129,8 @@ pub enum Feedback {
     Renamed(String),
     Deleted(String),
     HistoryCleared,
+    /// The entry to start a playlist from cannot be played any more; what plays goes on.
+    StartGone,
     /// What adding to the list named `name` did.
     Added {
         name: String,

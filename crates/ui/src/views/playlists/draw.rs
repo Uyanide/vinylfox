@@ -117,7 +117,12 @@ impl PlaylistsPage {
     }
 
     /// Keys for the row under `pane`'s cursor.
-    fn row_hints(&self, pane: Pane, known: &Rows, keymap: &Keymap) -> impl Iterator<Item = Hint> {
+    pub(super) fn row_hints(
+        &self,
+        pane: Pane,
+        known: &Rows,
+        keymap: &Keymap,
+    ) -> impl Iterator<Item = Hint> {
         let key = |action| keymap.keys(action).first().copied();
         let hint = |action, label| Hint::of(keymap, action, label);
         let mut hints = Vec::new();
@@ -149,6 +154,9 @@ impl PlaylistsPage {
                 else {
                     return hints.into_iter().flatten();
                 };
+                if gone(entry, known) {
+                    return hints.into_iter().flatten();
+                }
                 // What only this page does comes first: the line keeps what fits of them.
                 hints.push(hint(Action::Confirm, strings::ROW_PLAY));
                 if list {
@@ -162,7 +170,7 @@ impl PlaylistsPage {
                     }
                 }
                 hints.extend(track::hints(
-                    entry_row(entry, known).as_deref(),
+                    self.entry_row(entry, known).as_deref(),
                     keymap,
                     Action::PushEntry,
                     self.writable_targets(Some(playlist.id)).next().map(|_| Action::EntryAddTo),
@@ -301,7 +309,7 @@ impl PlaylistsPage {
         for (y, at) in (rows.y..rows.bottom()).zip(window) {
             targets.add(Rect { y, height: 1, ..rows }, Target::Row(mouse::Pane::Entries, at));
             let entry = &shown.entries[at];
-            let found = entry_row(entry, known);
+            let found = self.entry_row(entry, known);
             if found.is_none() {
                 wanted.push(entry.track.clone());
             }

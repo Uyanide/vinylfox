@@ -77,12 +77,16 @@ fn read(conn: &Connection, condition: &str) -> Result<Vec<Entry>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// How many tracks were played, and their length.
+/// How many tracks were played, and their length: a library track's by its tags, as its row
+/// shows it, else by the snapshot.
 pub(crate) fn measure(conn: &Connection) -> Result<(usize, Total)> {
     let (count, ms, known): (i64, i64, i64) = conn.query_row(
         &format!(
-            "SELECT count(*), coalesce(sum(duration_ms), 0), count(duration_ms) \
-             FROM history WHERE {LATEST}"
+            "SELECT count(*), coalesce(sum(d), 0), count(d) FROM (\
+             SELECT CASE WHEN t.id IS NULL THEN h.duration_ms ELSE t.duration_ms END AS d \
+             FROM (SELECT * FROM history WHERE {LATEST}) h \
+             LEFT JOIN tracks t ON h.provider = '{LOCAL_PROVIDER}' \
+             AND t.id = CAST(h.track_id AS INTEGER))"
         ),
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -90,7 +94,8 @@ pub(crate) fn measure(conn: &Connection) -> Result<(usize, Total)> {
     Ok((usize::try_from(count).unwrap_or(0), refs::total_of(ms, known)))
 }
 
-/// Points the plays of `from` at `to`, so they play again; what they show stays.
+/// Points the plays of `from` at `to`, so they play again. They keep their snapshots, which
+/// show only once `to` is gone too.
 pub(crate) fn retarget(tx: &Transaction<'_>, from: &TrackRef, to: &TrackRef) -> Result<()> {
     tx.execute(
         "UPDATE history SET provider = ?3, track_id = ?4 WHERE provider = ?1 AND track_id = ?2",
@@ -101,6 +106,8 @@ pub(crate) fn retarget(tx: &Transaction<'_>, from: &TrackRef, to: &TrackRef) -> 
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::playlists::{self, Kind, Refusal};
 
@@ -158,6 +165,9 @@ mod tests {
         conn.execute("UPDATE tracks SET lost = 1 WHERE id = 1", []).unwrap();
         assert!(crate::lost::relink(&mut conn, 1, 2).unwrap());
         assert_eq!(ids(playable(&conn).unwrap()), ["2"]);
+        conn.execute("UPDATE tracks SET duration_ms = 7000 WHERE id = 2", []).unwrap();
+        let (_, total) = measure(&conn).unwrap();
+        assert_eq!(total.duration, Duration::from_secs(7), "as the row shows the track");
         conn.execute("UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'history'", [HISTORY_LIMIT])
             .unwrap();
         play(&mut conn, 3);
