@@ -413,6 +413,23 @@ impl Picker {
         Outcome::Redraw
     }
 
+    /// Takes in the groups that answered; the cursor stays on its entry.
+    fn receive(&mut self) -> bool {
+        let mut dirty = false;
+        let on_entry = self.list.selected() < self.entries().count();
+        let mut first = self.switches.len();
+        for group in &mut self.groups {
+            if group.receive() {
+                if on_entry && self.list.selected() >= first {
+                    self.list.select(self.list.selected() + group.rows.len());
+                }
+                dirty = true;
+            }
+            first += group.rows.len();
+        }
+        dirty
+    }
+
     pub fn poll(&mut self, view: &View) -> Outcome {
         let current = view.session.and_then(|s| s.player().queue().current());
         if current.map(|p| &p.track) != Some(&self.track)
@@ -437,16 +454,7 @@ impl Picker {
             self.automatic(info);
             dirty = true;
         }
-        let mut first = self.switches.len();
-        for group in &mut self.groups {
-            if group.receive() {
-                if self.list.selected() >= first {
-                    self.list.select(self.list.selected() + group.rows.len());
-                }
-                dirty = true;
-            }
-            first += group.rows.len();
-        }
+        dirty |= self.receive();
         if let Some(reply) = self.fetching.as_ref().and_then(Task::poll) {
             self.fetching = None;
             if let Ok(Some(pin)) = reply {
@@ -877,5 +885,30 @@ mod tests {
             let full = range.end == sections.count() || sections.lines(&more, spacing) > 12;
             assert!(full, "{at}: {range:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_answer_moves_the_cursor_only_with_its_entry() {
+        let store = store::Store::spawn(store::open(":memory:".as_ref()).unwrap()).unwrap();
+        let config = config::Config::default();
+        let result = lookup::ResultSet { status: Status::Preparing, ..Default::default() };
+        let id = TrackRef { provider: "local".into(), id: "1".into() };
+        let chain = Chain::new(store.handle(), vec![]);
+        let mut picker = Picker::new(id, chain, Handle::current(), &view(&config, &result));
+        let source = Source::Audio(std::sync::Arc::new(library::local::LocalProvider::new(
+            store::open(":memory:".as_ref()).unwrap(),
+        )));
+        let answered = |rows: usize| {
+            let (tx, rx) = mpsc::channel();
+            tx.send(Ok((0..rows).map(|_| row(TrackInfo::default())).collect())).unwrap();
+            let task = Task { worker: tokio::spawn(async {}), rx };
+            Group::new(source.clone(), false, task)
+        };
+        picker.groups = vec![answered(3)];
+        assert!(picker.receive());
+        assert_eq!(picker.list.selected(), 0, "nothing was under the cursor");
+        picker.groups.insert(0, answered(2));
+        picker.receive();
+        assert_eq!(picker.list.selected(), 2);
     }
 }
