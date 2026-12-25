@@ -22,16 +22,17 @@ struct Latest {
     details: AtomicU64,
     next_details: AtomicU64,
     entries: AtomicU64,
+    candidates: AtomicU64,
     lists: AtomicU64,
     rows: AtomicU64,
     stopped: AtomicBool,
 }
 
 enum Read {
-    Details(u64, TrackRef),
+    Details(u64, Option<TrackRef>),
     NextDetails(u64, TrackRef),
     Rows(u64, Vec<TrackRef>),
-    Candidates(i64),
+    Candidates(ui::CandidateRequest),
     Playlists(u64),
     Entries(u64, PlaylistId),
     #[cfg(test)]
@@ -76,45 +77,38 @@ impl Lookup {
         Ok((lookup, worker))
     }
 
-    pub fn details(&self, seq: u64, track: Option<TrackRef>) -> impl FnOnce() + Send + 'static {
-        self.latest.details.store(seq, Ordering::Relaxed);
+    // Claim the generation before waiting for a write barrier. All row batches for
+    // the same generation are live together.
+    fn defer(&self, read: Read) -> impl FnOnce() + Send + 'static {
+        if let Some((latest, seq)) = read.version(&self.latest) {
+            latest.store(seq, Ordering::Relaxed);
+        }
         let jobs = self.jobs.clone();
         move || {
-            if let Some(track) = track {
-                let _ = jobs.send(Read::Details(seq, track));
-            }
+            let _ = jobs.send(read);
         }
     }
 
-    /// Reads the details of the track expected next, apart from the current one's requests.
+    pub fn details(&self, seq: u64, track: Option<TrackRef>) -> impl FnOnce() + Send + 'static {
+        self.defer(Read::Details(seq, track))
+    }
+
     pub fn next_details(&self, seq: u64, track: TrackRef) -> impl FnOnce() + Send + 'static {
-        self.latest.next_details.store(seq, Ordering::Relaxed);
-        let jobs = self.jobs.clone();
-        move || {
-            let _ = jobs.send(Read::NextDetails(seq, track));
-        }
+        self.defer(Read::NextDetails(seq, track))
     }
 
     pub fn rows(&self, generation: u64, tracks: Vec<TrackRef>) -> impl FnOnce() + Send + 'static {
-        self.latest.rows.store(generation, Ordering::Relaxed);
-        let jobs = self.jobs.clone();
-        move || {
-            let _ = jobs.send(Read::Rows(generation, tracks));
-        }
+        self.defer(Read::Rows(generation, tracks))
     }
 
-    pub fn candidates(&self, lost: i64) {
-        let _ = self.jobs.send(Read::Candidates(lost));
+    pub fn candidates(&self, request: ui::CandidateRequest) {
+        self.defer(Read::Candidates(request))();
     }
-
     pub fn playlists(&self, seq: u64) {
-        self.latest.lists.store(seq, Ordering::Relaxed);
-        let _ = self.jobs.send(Read::Playlists(seq));
+        self.defer(Read::Playlists(seq))();
     }
-
     pub fn entries(&self, seq: u64, id: PlaylistId) {
-        self.latest.entries.store(seq, Ordering::Relaxed);
-        let _ = self.jobs.send(Read::Entries(seq, id));
+        self.defer(Read::Entries(seq, id))();
     }
 
     pub fn devices(&self, seq: u64) {
@@ -150,17 +144,36 @@ fn read_details(conn: &Connection, track: &TrackRef) -> Option<Details> {
 }
 
 impl Read {
-    fn run(self, conn: &Connection, names: &ProviderNames, latest: &Latest) -> Option<AppEvent> {
+    fn version<'a>(&self, latest: &'a Latest) -> Option<(&'a AtomicU64, u64)> {
         Some(match self {
-            Self::Details(seq, track) if latest.details.load(Ordering::Relaxed) == seq => {
+            Self::Details(seq, _) => (&latest.details, *seq),
+            Self::NextDetails(seq, _) => (&latest.next_details, *seq),
+            Self::Rows(seq, _) => (&latest.rows, *seq),
+            Self::Candidates(request) => (&latest.candidates, request.seq),
+            Self::Playlists(seq) => (&latest.lists, *seq),
+            Self::Entries(seq, _) => (&latest.entries, *seq),
+            #[cfg(test)]
+            Self::Barrier(_) => return None,
+        })
+    }
+
+    fn run(self, conn: &Connection, names: &ProviderNames, latest: &Latest) -> Option<AppEvent> {
+        if let Some((slot, seq)) = self.version(latest)
+            && slot.load(Ordering::Relaxed) != seq
+        {
+            return None;
+        }
+        Some(match self {
+            Self::Details(seq, track) => {
+                let track = track?;
                 let details = read_details(conn, &track);
                 AppEvent::Details { seq, track, details }
             }
-            Self::NextDetails(seq, track) if latest.next_details.load(Ordering::Relaxed) == seq => {
+            Self::NextDetails(seq, track) => {
                 let details = read_details(conn, &track);
                 AppEvent::NextDetails { seq, track, details }
             }
-            Self::Rows(generation, tracks) if latest.rows.load(Ordering::Relaxed) == generation => {
+            Self::Rows(generation, tracks) => {
                 let mut failed = Vec::new();
                 let found = tracks
                     .into_iter()
@@ -178,21 +191,22 @@ impl Read {
                     .collect();
                 AppEvent::Rows { generation, found, failed }
             }
-            Self::Candidates(lost) => {
+            Self::Candidates(request) => {
+                let lost = request.lost;
                 let found = candidates(conn, lost)
                     .inspect_err(|err| {
                         tracing::warn!("cannot find relink candidates of {lost}: {err:#}");
                     })
                     .ok();
-                AppEvent::Candidates { lost, found }
+                AppEvent::Candidates { request, found }
             }
-            Self::Playlists(seq) if latest.lists.load(Ordering::Relaxed) == seq => {
+            Self::Playlists(seq) => {
                 let summaries = playlists::summaries(conn)
                     .inspect_err(|err| tracing::warn!("cannot read the playlists: {err:#}"))
                     .ok();
                 AppEvent::Playlists { seq, summaries }
             }
-            Self::Entries(seq, id) if latest.entries.load(Ordering::Relaxed) == seq => {
+            Self::Entries(seq, id) => {
                 let read = match entries(conn, id) {
                     Ok((entries, total)) => EntriesRead::Found(entries, total),
                     Err(err) if err.downcast_ref() == Some(&playlists::Refusal::NoSuchPlaylist) => {
@@ -210,7 +224,6 @@ impl Read {
                 let _ = rx.recv();
                 return None;
             }
-            _ => return None,
         })
     }
 }

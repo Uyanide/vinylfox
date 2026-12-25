@@ -1,6 +1,7 @@
 use super::Outcome;
 use super::window::{confirm_hint, dialog, dialog_hints, dialog_inner_width, hinted, wrapped_rows};
 use crate::action::Command;
+use crate::views::CandidateRequest;
 use crate::views::key::Key;
 use crate::views::keys::{Action, Keymap, Scope};
 use crate::views::list::List;
@@ -18,26 +19,39 @@ use store::read::Candidate;
 /// Chooses where a lost track's references move: a candidate, or a track picked from the
 /// list.
 pub struct Relink {
-    lost: i64,
+    request: CandidateRequest,
+    sent: bool,
     title: String,
     candidates: Result<Vec<Candidate>, &'static str>,
     list: List,
 }
 
 impl Relink {
-    pub fn new(lost: i64, title: String) -> Self {
-        Self { lost, title, candidates: Err(strings::LOOKING_UP), list: List::default() }
+    pub fn new(request: CandidateRequest, title: String) -> Self {
+        Self {
+            request,
+            sent: false,
+            title,
+            candidates: Err(strings::LOOKING_UP),
+            list: List::default(),
+        }
     }
 
     pub fn into_title(self) -> String {
         self.title
     }
 
-    pub fn lost(&self) -> i64 {
-        self.lost
+    pub fn take_request(&mut self) -> Option<CandidateRequest> {
+        (!std::mem::replace(&mut self.sent, true)).then_some(self.request)
     }
 
-    pub fn found(&mut self, candidates: Option<Vec<Candidate>>) {
+    pub fn receive(&mut self, request: CandidateRequest, candidates: Option<Vec<Candidate>>) {
+        if self.request == request {
+            self.found(candidates);
+        }
+    }
+
+    fn found(&mut self, candidates: Option<Vec<Candidate>>) {
         self.candidates = candidates.ok_or(strings::READ_FAILED);
         // The rows under the cursor changed: start at the first candidate, not at what took
         // the cursor's place.
@@ -82,9 +96,9 @@ impl Relink {
             let candidates = self.candidates.as_deref().unwrap_or_default();
             return match candidates.get(self.list.selected()) {
                 Some(candidate) => {
-                    Outcome::Run(Command::Relink { lost: self.lost, to: candidate.id })
+                    Outcome::Run(Command::Relink { lost: self.request.lost, to: candidate.id })
                 }
-                None => Outcome::PickTarget(self.lost),
+                None => Outcome::PickTarget(self.request.lost),
             };
         }
         if self.list.act(action, rows.len(), |at| rows[at].1) {
@@ -147,11 +161,15 @@ mod tests {
     #[test]
     fn relink_rows_map_to_their_targets() {
         let keymap = Keymap::default();
-        let mut relink = Relink::new(1, String::new());
+        let mut relink = Relink::new(CandidateRequest { lost: 1, seq: 1 }, String::new());
         let press = |relink: &mut Relink, key: &str| relink.key(key.parse().unwrap(), &keymap);
         // The note while looking up takes no cursor: picking from the list is the only row.
         assert!(matches!(press(&mut relink, "enter"), Outcome::PickTarget(1)));
-        relink.found(None);
+        let live = relink.take_request().unwrap();
+        assert!(relink.take_request().is_none());
+        relink.receive(CandidateRequest { seq: 0, ..live }, None);
+        assert_eq!(relink.candidates.as_ref().unwrap_err(), &strings::LOOKING_UP);
+        relink.receive(live, None);
         assert_eq!(relink.rows()[0].0, strings::READ_FAILED);
         relink.found(Some(Vec::new()));
         assert_eq!(relink.rows()[0].0, strings::NO_CANDIDATES);

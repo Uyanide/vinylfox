@@ -570,8 +570,8 @@ fn event_loop(
                 ui.entries_read(seq, id, read, now);
                 dirty = true;
             }
-            Ok(AppEvent::Candidates { lost, found }) => {
-                ui.candidates(lost, found);
+            Ok(AppEvent::Candidates { request, found }) => {
+                ui.candidates(request, found);
                 dirty = true;
             }
             Ok(AppEvent::Rows { generation, found, failed }) => {

@@ -85,6 +85,12 @@ pub use crate::views::play::{CellSize, CoverPlace, MAX_COVER_WIDTH};
 pub use crate::views::playlists::{EntriesRead, Request as PlaylistsRequest};
 pub use crate::views::theme::{Accent, Canvas, TerminalColors};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CandidateRequest {
+    pub lost: i64,
+    pub seq: u64,
+}
+
 /// What an input did: a key, a click, a paste.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {

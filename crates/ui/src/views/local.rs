@@ -47,8 +47,7 @@ pub struct LocalPage {
     anchor: Option<i64>,
     /// A lost track whose relink target is picked from the list, with its title.
     picking: Option<(i64, String)>,
-    /// A lost track whose candidates the relink dialog waits for.
-    candidates: Option<i64>,
+    relink_seq: u64,
     /// The library's roots as the last sync found them; `None` before the first one ends.
     roots: Option<Roots>,
     /// Tracks selected for adding to a playlist, all in the shown result.
@@ -100,11 +99,6 @@ impl LocalPage {
         self.stale = false;
         self.seq += 1;
         Some(Request { catalog, filter: self.filter.clone(), seq: self.seq })
-    }
-
-    /// The lost track whose relink candidates to look up, once.
-    pub fn take_candidates(&mut self) -> Option<i64> {
-        self.candidates.take()
     }
 
     /// Takes the result of request `seq` when it is the latest.
@@ -293,8 +287,11 @@ impl LocalPage {
             }
             Action::Relink => match track {
                 Some(id) if lost && !picking => {
-                    self.candidates = Some(id);
-                    Done::Open(Box::new(Overlay::Relink(Relink::new(id, title()))))
+                    self.relink_seq += 1;
+                    Done::Open(Box::new(Overlay::Relink(Relink::new(
+                        super::CandidateRequest { lost: id, seq: self.relink_seq },
+                        title(),
+                    ))))
                 }
                 _ => page(Outcome::Ignored),
             },

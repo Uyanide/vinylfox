@@ -76,9 +76,8 @@ pub enum AppEvent {
         seq: u64,
         filtered: Filtered,
     },
-    /// Present tracks the lost track `lost` may have become, with their paths.
     Candidates {
-        lost: i64,
+        request: ui::CandidateRequest,
         found: Option<Vec<Candidate>>,
     },
     /// Every playlist with its track count, read for the `seq`-th request.

@@ -114,16 +114,17 @@ impl Ui {
     }
 
     /// The lost track whose relink candidates to look up, once.
-    pub fn take_candidates_request(&mut self) -> Option<i64> {
-        self.local.take_candidates()
+    pub fn take_candidates_request(&mut self) -> Option<CandidateRequest> {
+        let Some(Overlay::Relink(dialog)) = &mut self.overlay else {
+            return None;
+        };
+        dialog.take_request()
     }
 
     /// Hands found relink candidates to the dialog waiting for them.
-    pub fn candidates(&mut self, lost: i64, found: Option<Vec<Candidate>>) {
-        if let Some(Overlay::Relink(relink)) = &mut self.overlay
-            && relink.lost() == lost
-        {
-            relink.found(found);
+    pub fn candidates(&mut self, request: CandidateRequest, found: Option<Vec<Candidate>>) {
+        if let Some(Overlay::Relink(relink)) = &mut self.overlay {
+            relink.receive(request, found);
         }
     }
 
