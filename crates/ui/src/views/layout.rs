@@ -78,6 +78,8 @@ pub struct Plan {
 
 /// The columns of a list that may hold tracks of any provider: each row names its source,
 /// whatever the rows on screen happen to share.
+///
+/// No column for quality: a listing cannot tell it for a remote track.
 pub const TRACK_TABLE: [Column; 5] =
     [Column::Title, Column::Artist, Column::Album, Column::Duration, Column::Source];
 /// The columns of a list that holds tracks of one source named elsewhere.

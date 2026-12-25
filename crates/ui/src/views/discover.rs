@@ -28,6 +28,8 @@ use std::{
 };
 use store::LOCAL_PROVIDER;
 
+/// How long the cursor rests on a list before its tracks load beside it: one playlist can take
+/// several requests.
 const PREVIEW_DELAY: Duration = Duration::from_millis(150);
 const KEPT_COLLECTIONS: usize = 8;
 

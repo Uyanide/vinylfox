@@ -1,4 +1,7 @@
 //! Every string the UI shows; Simplified Chinese.
+//!
+//! Controls are words, not icons: terminal fonts draw media symbols and emoji unevenly, and a
+//! Nerd Font cannot be required.
 
 mod catalog;
 mod dialog;

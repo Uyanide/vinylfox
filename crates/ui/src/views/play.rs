@@ -62,6 +62,9 @@ fn scale(cells: u16, from: u16, to: u16) -> u16 {
 }
 
 /// Where a frame places the cover image; `None` when the layout has no cover square.
+///
+/// A square whatever the artwork's shape, so every track lays out alike; other shapes leave slack
+/// around them rather than being cropped.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CoverPlace {
     pub at: Option<Rect>,

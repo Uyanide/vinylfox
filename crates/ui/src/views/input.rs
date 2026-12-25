@@ -11,11 +11,10 @@ use crate::views::mouse::Targets;
 use crate::views::text;
 use crate::views::theme::Theme;
 
-/// The fixed editing keys with what they do, as the help lists them.
 /// The key that submits, as [`EDIT_KEYS`] spells it.
 pub const SUBMIT_KEY: &str = "enter";
-
 pub const LEAVE_KEY: &str = "esc";
+/// The fixed editing keys with what they do, as the help lists them.
 pub const EDIT_KEYS: &[(&str, Edit)] = &[
     ("left", Edit::Left),
     ("right", Edit::Right),

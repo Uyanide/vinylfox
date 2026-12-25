@@ -5,6 +5,7 @@ use crate::views::{
 };
 use provider::SearchKind as Kind;
 
+/// Empty pages followed in a row: a broken endpoint can keep handing out fresh tokens.
 pub(super) const MAX_EMPTY_HOPS: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

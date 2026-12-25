@@ -73,6 +73,8 @@ impl Search {
         }
     }
 
+    /// Leaves the input unfocused even when it is empty: switching through the pages by their keys
+    /// would type the next one into it.
     pub fn show(&mut self) {
         self.focused = false;
         if self.active == 0 {
@@ -128,6 +130,7 @@ impl Search {
                 if self.active == 0 {
                     self.flush_local();
                 } else {
+                    // Only on submit, not while typing: a query costs a request per kind.
                     let query = self.input.text().trim();
                     if self.sources[self.active].should_submit(query) {
                         self.sources[self.active].submit(query.to_owned());
