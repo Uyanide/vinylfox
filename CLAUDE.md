@@ -1,15 +1,10 @@
-## Scope
-
-- A terminal music player for local files and streaming, for general users, not for the author's setup. Linux first, then macOS and Windows.
-- One instance per data directory; a second one exits with an error rather than forwarding commands.
-- Not wanted: themes, desktop notifications, track downloading, AB loop, crossfade, scrobbling, i18n, plugins, falling back to another provider's audio, an ffmpeg or libmpv decoder for formats symphonia lacks, context menus, drag reordering.
-- The play history stays local and plain: no statistics, no filtering by plays, no reports to a platform, no setting to turn it off.
-- Remote platforms are for listening: playback, search, the user's playlists and likes, recommendations, stations, lyrics, covers. No check-in, comments, social features, podcasts or videos. Nothing is written to a platform.
-
 ## Working style
 
 - Before researching, designing or editing, read `ARCHITECTURE.md`, then the header of each module you touch.
 - Evidence before conclusions: read the relevant source code (dependencies, reference projects) and write small probes to measure when needed. Back every conclusion with its source (file:line, issue, measurement) and say whether it comes from reading code or from running it. Answer what the material can answer yourself; bring the user only decisions that are genuinely theirs.
+- Consider Linux, macOS and Windows in every design.
+- Tests that run by default depend on nothing outside the repository. They build what they need in temporary directories from committed fixtures.
+- Environment provided by this machine is one sample. Alone it justifies no default, limit or dropped case; look for upstream documentation, source code or varied inputs.
 - Keep abstraction levels apart: NetEase is one provider among others. Describe general mechanisms (queue, cache, ReplayGain, playlist sync, ...) in provider-neutral terms; NetEase-specific details belong to the NetEase provider only. Judge an abstract interface by whether the abstraction is sound, independent of whether any provider uses it today.
 
 ## Changing behavior and structure
