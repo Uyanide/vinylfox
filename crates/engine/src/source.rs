@@ -64,9 +64,6 @@ pub struct Window {
     preroll: u64,
 }
 
-/// What these play wrong or not at all: `symphonia` 0.6.1 leaves AAC's encoder padding in (about
-/// 80 ms a track), WebM Opus's end padding too, and rejects HE-AAC; `symphonia-adapter-libopus`
-/// 0.3 rejects more than two channels.
 fn codecs() -> &'static CodecRegistry {
     static REGISTRY: OnceLock<CodecRegistry> = OnceLock::new();
     REGISTRY.get_or_init(|| {

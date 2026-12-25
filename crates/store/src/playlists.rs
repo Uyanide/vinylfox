@@ -24,7 +24,6 @@ pub enum Kind {
     /// The tracks played, the latest first.
     History,
     Normal,
-    /// The filter never changes once saved; another filter is another playlist.
     Smart(FilterSet),
     /// The stored filter cannot be decoded or evaluated. Its name and id still allow removal.
     Unavailable,
