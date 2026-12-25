@@ -55,7 +55,7 @@ pub struct Session {
     dirty: bool,
     /// Counts the writes that carried the source's entries; the restored ones count as one.
     source_writes: u64,
-    protect_unread: bool,
+    while_unread: Option<Snapshots>,
     saves: SaveStatus,
 }
 
@@ -85,7 +85,7 @@ impl Session {
             dirty: false,
             saves: SaveStatus::default(),
             source_writes: 1,
-            protect_unread: matches!(recovery, Recovery::Unread),
+            while_unread: matches!(recovery, Recovery::Unread).then(Snapshots::new),
         }
     }
 
@@ -376,7 +376,7 @@ impl Session {
     }
 
     pub fn protects_unread_queue(&self) -> bool {
-        self.protect_unread
+        self.while_unread.is_some()
     }
 
     /// Store::close drains this final write before releasing the connection.

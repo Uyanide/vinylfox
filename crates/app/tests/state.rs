@@ -414,9 +414,14 @@ fn an_unread_queue_survives_scalar_changes_until_explicit_replacement() {
     let saved = || lib.store().call(|db| state::load(db).unwrap().queue.entries).unwrap();
     assert_eq!(saved().len(), 2);
     let mut rig = unread();
+    let track = TrackRef { provider: "remote".into(), id: "next".into() };
+    let info = provider::TrackInfo { title: Some("Next".into()), ..Default::default() };
+    rig.player.push_next(track.clone(), Some(info.clone()));
     rig.player.play_snapshot(snapshot(list[1..].to_vec()), None);
     quit(rig);
     assert_eq!(saved()[0].track, list[1]);
+    let tags = lib.store().call(move |db| store::refs::tags(db, &track).unwrap()).unwrap();
+    assert_eq!(tags, Some(info));
 }
 
 #[test]

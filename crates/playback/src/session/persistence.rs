@@ -144,7 +144,7 @@ impl Session {
     /// write made so far.
     pub fn total(&self, done: impl FnOnce(Option<refs::Total>) + Send + 'static) -> Result<()> {
         let status = self.saves.clone();
-        let unread = self.protect_unread;
+        let unread = self.protects_unread_queue();
         self.store.submit(move |conn| {
             if unread || status.failed() {
                 return done(None);
@@ -195,14 +195,16 @@ impl Session {
         playlist: Option<PlaylistId>,
     ) {
         // A failed read gives scalar changes and idle shutdown no authority to erase a queue.
-        if self.protect_unread {
+        if let Some(held) = &mut self.while_unread {
+            // Replacing the source keeps the stack, including remote tracks added during recovery.
+            held.extend(snapshots.clone());
             if !self.player.peek_changes().entries {
                 return;
             }
-            self.protect_unread = false;
             self.player.mark_all_changed();
         }
-        let write = self.build(snapshots, position, playlist.is_some());
+        let held = self.while_unread.take();
+        let write = self.build(held.as_ref().unwrap_or(snapshots), position, playlist.is_some());
         let status = self.saves.clone();
         if let Err(err) = self.store.submit(move |conn| status.commit(conn, write, playlist)) {
             self.saves.0.unrecoverable.store(true, Ordering::Release);
