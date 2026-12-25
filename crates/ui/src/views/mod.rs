@@ -131,6 +131,8 @@ struct AccountState {
     auth_seq: u64,
 }
 
+/// One struct for every page, its methods split by what comes in (keys, pointer, results):
+/// overlays, click targets and the queued move are state all pages share.
 pub struct Ui {
     lyric_services: Option<(lyrics::lookup::Chain, tokio::runtime::Handle)>,
     page: Page,

@@ -328,6 +328,8 @@ fn thumbnail(path: &Path) -> anyhow::Result<RandomAccessStreamReference> {
     Ok(RandomAccessStreamReference::CreateFromStream(&stream)?)
 }
 
+/// Sent on changes only: Windows 11's flyout shows no timeline for any app, and other readers
+/// extrapolate from the time of the last update.
 fn timeline(
     snapshot: &Snapshot,
 ) -> windows::core::Result<SystemMediaTransportControlsTimelineProperties> {

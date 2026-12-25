@@ -4,6 +4,9 @@
 //! The engine plays one track at a time, followed without a gap by the next track if the
 //! caller set one; the queue beyond that is the caller's business.
 //!
+//! Built on symphonia and cpal: libmpv hands out no samples for the spectrum, and rodio decodes
+//! in the audio callback, where a network read would stall the output.
+//!
 //! Commands take effect asynchronously, within milliseconds; events report what was heard.
 
 mod consts;

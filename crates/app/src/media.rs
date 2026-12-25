@@ -1,7 +1,9 @@
 //! What is told about playback outside the app: the OS's media controls, which also ask for
 //! changes, and Discord.
 //!
-//! A platform backend only translates [`Snapshot`]s out and [`Request`]s in.
+//! A platform backend only translates [`Snapshot`]s out and [`Request`]s in. Each is written
+//! here: souvlaki 0.9 has no shuffle or repeat, and on Linux a missing session bus panics its
+//! thread, which ends this app.
 // Until every platform has a backend, the parts only a backend reads are unused elsewhere.
 #![cfg_attr(
     not(any(target_os = "linux", target_os = "macos", windows)),

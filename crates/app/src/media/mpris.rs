@@ -24,6 +24,7 @@ use zbus::{
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const RATE: f64 = 1.0;
 
+/// Per process, as players on separate data directories share the session bus.
 fn bus_name(instance: u32) -> String {
     format!("org.mpris.MediaPlayer2.{APP_NAME}.instance{instance}")
 }

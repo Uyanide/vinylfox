@@ -6,6 +6,7 @@ default-members = ["crates/app"]
 [workspace.package]
 version = "0.1.4"
 edition = "2024"
+# What `notify` needs; CI builds with stable only.
 rust-version = "1.91"
 license = "Apache-2.0"
 publish = false
@@ -51,8 +52,8 @@ objc2-media-player = { version = "0.3.2", default-features = false, features = [
     "std", "block2", "objc2-app-kit", "objc2-core-foundation", "MPMediaItem", "MPNowPlayingInfoCenter",
     "MPRemoteCommand", "MPRemoteCommandCenter", "MPRemoteCommandEvent",
 ] }
-# Plain readings with every heteronym; tone styles are not needed.
 realfft = "3.5.1"
+# Plain readings with every heteronym; tone styles are not needed.
 pinyin = { version = "0.11.0", default-features = false, features = ["plain", "heteronym"] }
 qrcode = { version = "0.15.0", default-features = false }
 ratatui = "0.30.2"

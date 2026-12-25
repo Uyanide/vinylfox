@@ -24,7 +24,8 @@ use tokio::{
 
 /// Wait before looking for a client again.
 const RETRY: Duration = Duration::from_secs(15);
-/// Shortest time between two updates; the latest state waits out the rest.
+/// Shortest time between two updates; the latest state waits out the rest. Discord documents no
+/// limit; quick skipping at this pace was not refused.
 const UPDATE_GAP: Duration = Duration::from_secs(4);
 /// An activity waits this long for its cover, then shows the app's icon.
 const COVER_WAIT: Duration = Duration::from_secs(3);
@@ -122,6 +123,7 @@ impl Activity {
     }
 
     fn json(&self) -> Value {
+        // Clients take seconds here, though Discord's table of the fields says milliseconds.
         let mut timestamps = json!({ "start": self.start });
         if let Some(duration) = self.duration {
             timestamps["end"] = json!(self.start + duration);
@@ -184,6 +186,8 @@ impl Cover {
         }
         *self = Self { track: Some(track.clone()), ..Self::default() };
         let Some(provider) = providers.get(track.provider.as_str()).cloned() else { return };
+        // Discord loads images by public address only. A local cover is neither uploaded nor
+        // matched online, which could show a wrong one.
         if !provider.artwork().is_some_and(|art| art.public(&track.id)) {
             return;
         }
