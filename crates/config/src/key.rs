@@ -150,6 +150,9 @@ fn parse_code(name: &str) -> Result<KeyCode, String> {
 
 /// Refuses keys a terminal in its legacy encoding cannot send apart from others
 /// [code: crossterm-0.29.0/src/event/sys/unix/parse.rs:92-133].
+///
+/// The kitty keyboard protocol, which could, stays off: a config would then work on some
+/// terminals only.
 fn reachable(code: KeyCode, mods: KeyModifiers) -> Result<(), String> {
     let ctrl = mods.contains(KeyModifiers::CONTROL);
     let shift = mods.contains(KeyModifiers::SHIFT);

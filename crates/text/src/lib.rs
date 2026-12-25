@@ -25,6 +25,9 @@ const TS_CHARACTERS: &str = include_str!("../data/TSCharacters.txt");
 const DIACRITICS: std::ops::RangeInclusive<char> = '\u{300}'..='\u{36f}';
 
 /// The words of `text` after folding; punctuation, symbols and spaces only separate words.
+///
+/// Hiragana and katakana stay apart here, as lyrics are matched by comparing these words; only
+/// the matcher takes them as equal.
 pub fn words(text: &str) -> Vec<String> {
     let folded: String = if text.is_ascii() {
         text.to_ascii_lowercase()

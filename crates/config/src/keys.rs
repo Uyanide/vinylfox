@@ -2,6 +2,8 @@
 //!
 //! Each action belongs to one scope, which is also its config table
 //! (`[keybindings.<scope>]`); an override replaces all default keys of its action.
+//!
+//! A binding is one key, never a sequence such as `gg`, which would need a timeout.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -84,6 +86,7 @@ table! {
         redraw: Redraw ["ctrl+l"],
         help: Help ["?"],
         settings: Settings [","],
+        // Not `space`, which selects in lists and dialogs.
         play_pause: PlayPause ["p"],
         reload_audio: ReloadAudio ["ctrl+r"],
         next: Next [">"],
