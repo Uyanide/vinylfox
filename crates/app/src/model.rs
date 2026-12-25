@@ -1,9 +1,13 @@
+//! Read models follow the current and next resources selected by playback.
+
+mod targets;
 use crate::{event::AppEvent, reader::Lookup};
 use config::Config;
 use playback::session::Session;
 use provider::TrackRef;
 use std::{path::Path, sync::mpsc::Sender, time::Instant};
 use store::{read::Details, refs::Total};
+pub(crate) use targets::{Target, Targets};
 use ui::{
     View,
     rows::{ROW_RETRY_DELAY, Rows},
@@ -19,10 +23,10 @@ pub struct Model {
     details_seq: u64,
     details: Option<(TrackRef, Details)>,
     details_retry: Option<Instant>,
-    asked_next: Option<TrackRef>,
-    next_seq: u64,
+    targets: Targets,
+    asked_next: Option<u64>,
     /// Shown as soon as the track is current, until the read made then replaces them.
-    next_details: Option<(TrackRef, Details)>,
+    next_details: Option<Details>,
     asked_total: Option<u64>,
     total: Option<(u64, Total)>,
     total_retry: Option<Instant>,
@@ -39,11 +43,13 @@ impl Model {
 
     pub fn invalidate_details(&mut self) {
         self.asked = None;
+        self.targets.next = None;
         self.asked_next = None;
         self.next_details = None;
     }
 
     pub fn library_changed(&mut self) {
+        self.targets.invalidate(true);
         self.invalidate_details();
         self.lyrics.forget_next();
         self.asked_total = None;
@@ -55,6 +61,7 @@ impl Model {
             return false;
         }
         self.snapshots = revision;
+        self.targets.invalidate(false);
         self.rows.snapshots_changed();
         self.invalidate_details();
         self.lyrics.forget_next();
@@ -103,9 +110,10 @@ impl Model {
         }
         let current = session.player().queue().current();
         let current = current.map(|pick| &pick.track);
-        let next = session.player().lined_up().filter(|next| Some(*next) != current);
-        self.lyrics.refresh(current, next, tx);
-        cover.refresh(current, next);
+        let next = session.player().lined_up().filter(|_| !session.relinking());
+        self.targets.follow(current, next);
+        self.lyrics.refresh(&self.targets, tx);
+        cover.follow(&self.targets);
         let snapshot = current.is_some_and(|track| track.provider != store::LOCAL_PROVIDER);
         if current != self.asked.as_ref() && !(snapshot && session.relinking()) {
             self.details_retry = None;
@@ -135,16 +143,19 @@ impl Model {
         if self.details.as_ref().is_some_and(|(track, _)| Some(track) != current) {
             self.details = None;
         }
-        if self.details.is_none() {
-            self.details = self.next_details.take_if(|(track, _)| Some(&*track) == current);
+        if self.details.is_none()
+            && let Some(target) = &self.targets.current
+            && self.asked_next == Some(target.seq)
+        {
+            self.details = self.next_details.take().map(|info| (target.track.clone(), info));
         }
-        if self.asked_next.as_ref() != next && !session.relinking() {
-            self.asked_next = next.cloned();
+        let next = self.targets.next.as_ref();
+        if self.asked_next != next.map(|t| t.seq) {
+            self.asked_next = next.map(|t| t.seq);
             self.next_details = None;
-            self.next_seq += 1;
-            if let Some(track) = next
+            if let Some(target) = next
                 && let Err(err) =
-                    session.after_writes(lookup.next_details(self.next_seq, track.clone()))
+                    session.after_writes(lookup.next_details(target.seq, target.track.clone()))
             {
                 tracing::warn!(%err, "cannot schedule the next track's details");
             }
@@ -152,8 +163,10 @@ impl Model {
     }
 
     pub fn next_details_read(&mut self, seq: u64, track: TrackRef, found: Option<Details>) {
-        if seq == self.next_seq && self.asked_next.as_ref() == Some(&track) {
-            self.next_details = found.map(|found| (track, found));
+        if self.asked_next == Some(seq)
+            && self.targets.next.as_ref().is_some_and(|t| t.track == track)
+        {
+            self.next_details = found;
         }
     }
 
@@ -237,14 +250,14 @@ mod tests {
     fn a_change_drops_the_next_details_read_before_it() {
         let track = store::refs::local(1);
         let found = || Some(Details::default());
-        let mut model = Model { asked_next: Some(track.clone()), next_seq: 1, ..Model::default() };
+        let mut model = Model { asked_next: Some(1), ..Model::default() };
+        model.targets.follow(None, Some(&track));
         model.next_details_read(1, track.clone(), found());
         assert!(model.next_details.is_some());
         model.invalidate_details();
         assert!(model.next_details.is_none());
         // Asked again while the old answer is under way.
-        model.asked_next = Some(track.clone());
-        model.next_seq = 2;
+        model.asked_next = Some(2);
         model.next_details_read(1, track, found());
         assert!(model.next_details.is_none());
     }

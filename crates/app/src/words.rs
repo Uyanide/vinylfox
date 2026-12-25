@@ -1,7 +1,11 @@
 //! Follow the committed pick and cancel work that cannot update it. The track expected next
 //! is looked up once the current one has its answer.
 
-use crate::{action::Commands, event::AppEvent};
+use crate::{
+    action::Commands,
+    event::AppEvent,
+    model::{Target, Targets},
+};
 use lyrics::{
     Cursor, Timeline,
     lookup::{Cancellation, Chain, Prepared, ResultSet, State, Status},
@@ -33,7 +37,7 @@ pub struct Lyrics {
 
 /// The lookup for the track expected next, taken over when that track becomes current.
 struct Ahead {
-    track: TrackRef,
+    target: Target,
     seq: u64,
     task: JoinHandle<()>,
     cancel: Cancellation,
@@ -122,7 +126,7 @@ impl Lyrics {
             self.current = None;
             self.reload = false;
             self.request();
-            if let Some(ahead) = self.ahead.take_if(|ahead| Some(&ahead.track) == current) {
+            if let Some(ahead) = self.ahead.take_if(|ahead| Some(&ahead.target.track) == current) {
                 self.adopt(ahead);
             }
         }
@@ -149,13 +153,14 @@ impl Lyrics {
         }
     }
 
-    pub fn refresh(
-        &mut self,
-        current: Option<&TrackRef>,
-        next: Option<&TrackRef>,
-        tx: &Sender<AppEvent>,
-    ) {
-        self.follow(current);
+    pub fn refresh(&mut self, targets: &Targets, tx: &Sender<AppEvent>) {
+        if let Some(ahead) = &self.ahead
+            && Some(&ahead.target) != targets.current.as_ref()
+            && Some(&ahead.target) != targets.next.as_ref()
+        {
+            self.forget_next();
+        }
+        self.follow(targets.current.as_ref().map(|t| &t.track));
         if std::mem::take(&mut self.pending)
             && let Some(track) = self.track.clone()
         {
@@ -165,23 +170,21 @@ impl Lyrics {
                 self.cancel = cancel;
             }
         }
-        let next = next.filter(|next| self.config.enabled && Some(*next) != current);
-        if self.ahead.as_ref().map(|ahead| &ahead.track) == next {
-            return;
-        }
-        self.forget_next();
-        if let Some(track) = next
+        if let Some(target) = &targets.next
+            && self.config.enabled
+            && self.ahead.is_none()
             && !matches!(self.result.status, Status::Preparing | Status::Loading)
         {
-            let (track, seq) = (track.clone(), self.new_seq());
-            self.ahead = self.look_up(track.clone(), seq, false, tx).map(|(task, cancel)| Ahead {
-                track,
-                seq,
-                task,
-                cancel,
-                prepared: None,
-                result: None,
-            });
+            let seq = self.new_seq();
+            self.ahead =
+                self.look_up(target.track.clone(), seq, false, tx).map(|(task, cancel)| Ahead {
+                    target: target.clone(),
+                    seq,
+                    task,
+                    cancel,
+                    prepared: None,
+                    result: None,
+                });
         }
     }
 
@@ -245,7 +248,7 @@ impl Lyrics {
     }
 
     pub fn saved(&mut self, track: TrackRef, settings: store::lyrics::Override) {
-        if self.ahead.as_ref().is_some_and(|ahead| ahead.track == track) {
+        if self.ahead.as_ref().is_some_and(|ahead| ahead.target.track == track) {
             self.forget_next();
         }
         if self.track.as_ref() != Some(&track) {
@@ -265,7 +268,7 @@ impl Lyrics {
 
     /// `track` took over another's stored choice; what was read of its own may be replaced.
     pub fn relinked(&mut self, track: &TrackRef) {
-        if self.ahead.as_ref().is_some_and(|ahead| ahead.track == *track) {
+        if self.ahead.as_ref().is_some_and(|ahead| ahead.target.track == *track) {
             self.forget_next();
         }
         if self.track.as_ref() == Some(track) {
@@ -393,7 +396,7 @@ mod tests {
             state.follow(Some(&a));
             let seq = state.new_seq();
             state.ahead = Some(Ahead {
-                track: b.clone(),
+                target: Target { track: b.clone(), seq },
                 seq,
                 task: runtime.spawn(std::future::pending()),
                 cancel: Cancellation::default(),

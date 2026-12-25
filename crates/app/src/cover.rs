@@ -34,6 +34,7 @@ use ui::{Accent, CoverArt, CoverPlace};
 use crate::{
     consts::COVER_DIR_NAME,
     event::AppEvent,
+    model::{Target, Targets},
     terminal::probe::{Capabilities, CellTracker, ColorDepth},
     worker::Worker,
 };
@@ -45,10 +46,7 @@ const KEPT_SLOTS: usize = 2;
 #[derive(Clone, Default)]
 struct Request {
     seq: u64,
-    track_seq: u64,
-    track: Option<TrackRef>,
-    /// The track to have ready next; never the current one.
-    next: Option<TrackRef>,
+    targets: Targets,
     size: Option<Size>,
     /// The cell to encode for, once the terminal resized.
     cell: Option<FontSize>,
@@ -57,7 +55,7 @@ struct Request {
 /// The artwork of the track expected next, encoded for the slots in use.
 #[derive(Debug)]
 pub struct Ready {
-    track: TrackRef,
+    target: Target,
     source: u64,
     images: Vec<Arc<Encoded>>,
     accent: Option<Accent>,
@@ -180,7 +178,7 @@ async fn artwork(
 
 /// The next track's artwork on its way.
 struct Ahead {
-    track: TrackRef,
+    target: Target,
     stage: Stage,
 }
 
@@ -213,11 +211,48 @@ struct Artist {
     slots: Vec<Size>,
 }
 
+enum Control {
+    Ready,
+    Replaced,
+    Closed,
+}
+
 impl Artist {
+    fn load_current(&mut self, targets: &Targets, runtime: &Handle) -> Control {
+        if let Some(export) = &mut self.export {
+            export.clear();
+        }
+        let ahead = self.ahead.take_if(|a| Some(&a.target) == targets.current.as_ref());
+        let mut fetch = match ahead.map(|ahead| ahead.stage) {
+            Some(Stage::Loaded(cache)) => {
+                self.current = cache;
+                return Control::Ready;
+            }
+            Some(Stage::Fetching(fetch)) => fetch,
+            Some(Stage::Missing) | None => targets
+                .current
+                .as_ref()
+                .map_or_else(Fetch::new, |target| self.fetcher.fetch(&target.track)),
+        };
+        runtime.block_on(async {
+            tokio::select! {
+                biased;
+                newer = self.requests.wait_for(|r| r.targets.current != targets.current) => {
+                    if newer.is_ok() { Control::Replaced } else { Control::Closed }
+                }
+                bytes = fetched(&mut fetch) => {
+                    self.current.replace(bytes, &self.caps);
+                    Control::Ready
+                }
+            }
+        })
+    }
+
     /// Returns once the main thread is gone.
     fn run(mut self) {
         let runtime = self.fetcher.runtime.clone();
-        let (mut seq, mut track_seq) = (0, 0);
+        let mut seq = 0;
+        let mut current = None;
         let mut location = None;
         loop {
             let request = runtime.block_on(async {
@@ -254,43 +289,18 @@ impl Artist {
                     cache.refit(&self.caps);
                 }
             }
-            if track_seq != request.track_seq {
-                if let Some(export) = &mut self.export {
-                    export.clear();
+            if current != request.targets.current {
+                match self.load_current(&request.targets, &runtime) {
+                    Control::Ready => (),
+                    Control::Replaced => continue,
+                    Control::Closed => return,
                 }
-                let ahead = self.ahead.take_if(|a| Some(&a.track) == request.track.as_ref());
-                let fetch = match ahead.map(|ahead| ahead.stage) {
-                    Some(Stage::Loaded(cache)) => {
-                        self.current = cache;
-                        None
-                    }
-                    Some(Stage::Fetching(fetch)) => Some(fetch),
-                    Some(Stage::Missing) | None => Some(
-                        request
-                            .track
-                            .as_ref()
-                            .map_or_else(Fetch::new, |track| self.fetcher.fetch(track)),
-                    ),
-                };
-                if let Some(mut fetch) = fetch {
-                    let bytes = runtime.block_on(async {
-                        tokio::select! {
-                            biased;
-                            newer = self.requests.wait_for(|r| r.track_seq != request.track_seq) => {
-                                Err(newer.is_ok())
-                            }
-                            bytes = fetched(&mut fetch) => Ok(bytes),
-                        }
-                    });
-                    match bytes {
-                        Ok(bytes) => self.current.replace(bytes, &self.caps),
-                        Err(true) => continue,
-                        Err(false) => return,
-                    }
-                }
-                track_seq = request.track_seq;
-                let bytes = self.current.bytes.as_deref();
-                location = bytes.and_then(|bytes| self.export.as_mut()?.write(bytes));
+                current = request.targets.current.clone();
+                location = self
+                    .current
+                    .bytes
+                    .as_deref()
+                    .and_then(|bytes| self.export.as_mut()?.write(bytes));
             }
             if let Some(size) = request.size {
                 self.slots.retain(|slot| *slot != size);
@@ -307,10 +317,10 @@ impl Artist {
             if self.tx.send(AppEvent::Cover(reply)).is_err() {
                 return;
             }
-            if self.ahead.as_ref().map(|ahead| &ahead.track) != request.next.as_ref() {
-                self.ahead = request.next.map(|track| {
-                    let stage = Stage::Fetching(self.fetcher.fetch(&track));
-                    Ahead { track, stage }
+            if self.ahead.as_ref().map(|ahead| &ahead.target) != request.targets.next.as_ref() {
+                self.ahead = request.targets.next.map(|target| {
+                    let stage = Stage::Fetching(self.fetcher.fetch(&target.track));
+                    Ahead { target, stage }
                 });
             }
             if !self.prepare(seq) {
@@ -322,7 +332,7 @@ impl Artist {
     /// Encodes the next track's loaded artwork for the slots in use and hands it over, giving
     /// way to a request newer than `seq`. `false` once the main thread is gone.
     fn prepare(&mut self, seq: u64) -> bool {
-        let Some(Ahead { track, stage: Stage::Loaded(cache) }) = &mut self.ahead else {
+        let Some(Ahead { target, stage: Stage::Loaded(cache) }) = &mut self.ahead else {
             return true;
         };
         if cache.generation == self.current.generation {
@@ -335,7 +345,7 @@ impl Artist {
             cache.encode(*slot, &self.caps);
         }
         let ready = Ready {
-            track: track.clone(),
+            target: target.clone(),
             source: cache.generation,
             images: cache.encoded.clone(),
             accent: cache.accent,
@@ -389,14 +399,18 @@ impl Cover {
         Some(cell)
     }
 
-    /// Follows the current track, and the one expected after it, which is made ready.
-    pub fn refresh(&mut self, current: Option<&TrackRef>, next: Option<&TrackRef>) {
-        let changed = self.wanted.track.as_ref() != current;
+    #[cfg(test)]
+    fn refresh(&mut self, current: Option<&TrackRef>, next: Option<&TrackRef>) {
+        let mut targets = self.wanted.targets.clone();
+        targets.follow(current, next);
+        self.follow(&targets);
+    }
+
+    pub fn follow(&mut self, targets: &Targets) {
+        let changed = self.wanted.targets.current != targets.current;
         if changed {
             self.location = None;
-            self.wanted.track_seq += 1;
-            self.wanted.track = current.cloned();
-            let ready = self.next.take().filter(|ready| Some(&ready.track) == current);
+            let ready = self.next.take_if(|ready| Some(&ready.target) == targets.current.as_ref());
             self.accent = ready.as_ref().and_then(|ready| ready.accent);
             match ready {
                 // The same artwork stays on screen as it is.
@@ -410,20 +424,19 @@ impl Cover {
                 None => self.drop_images(0),
             }
         }
-        let next = next.filter(|next| Some(*next) != current);
-        let ahead = self.wanted.next.as_ref() != next;
+        let ahead = self.wanted.targets.next != targets.next;
         if ahead {
-            self.wanted.next = next.cloned();
             self.next = None;
         }
         if changed || ahead {
+            self.wanted.targets = targets.clone();
             self.request();
         }
     }
 
     /// Takes the next track's artwork, unless another track follows by now.
     pub fn receive_next(&mut self, ready: Ready) {
-        if self.wanted.next.as_ref() == Some(&ready.track) {
+        if self.wanted.targets.next.as_ref() == Some(&ready.target) {
             self.next = Some(ready);
         }
     }
@@ -497,7 +510,7 @@ impl Cover {
             && self.wanted.size != Some(size)
         {
             self.wanted.size = Some(size);
-            if self.wanted.track.is_some() {
+            if self.wanted.targets.current.is_some() {
                 self.request();
             }
         }
@@ -997,7 +1010,7 @@ mod tests {
             cover.refresh(None, Some(&next));
             cache.encode(SLOT.as_size(), &caps);
             cover.receive_next(Ready {
-                track: next.clone(),
+                target: cover.wanted.targets.next.clone().unwrap(),
                 source: cache.generation,
                 images: cache.encoded.clone(),
                 accent: None,
