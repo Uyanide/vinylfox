@@ -392,3 +392,29 @@ fn reorder_benchmark() {
         }
     }
 }
+
+#[test]
+fn an_unread_queue_survives_scalar_changes_until_explicit_replacement() {
+    let lib = library();
+    let mut rig = session(&lib);
+    let list = tracks(&lib, &["1.flac", "2.flac"]);
+    rig.player.play_snapshot(snapshot(list.clone()), None);
+    quit(rig);
+    let unread = || {
+        lib.store()
+            .call(|db| db.execute_batch("CREATE TEMP TABLE queue_entries (dummy INT)").unwrap())
+            .unwrap();
+        let rig = session(&lib);
+        lib.store().call(|db| db.execute_batch("DROP TABLE temp.queue_entries").unwrap()).unwrap();
+        rig
+    };
+    let mut rig = unread();
+    rig.player.set_volume(0.25);
+    quit(rig);
+    let saved = || lib.store().call(|db| state::load(db).unwrap().queue.entries).unwrap();
+    assert_eq!(saved().len(), 2);
+    let mut rig = unread();
+    rig.player.play_snapshot(snapshot(list[1..].to_vec()), None);
+    quit(rig);
+    assert_eq!(saved()[0].track, list[1]);
+}

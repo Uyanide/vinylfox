@@ -30,16 +30,29 @@ type Snapshots = HashMap<TrackRef, TrackInfo>;
 
 pub struct Restore {
     saved: Saved,
-    unreadable: bool,
+    recovery: Recovery,
+}
+
+enum Recovery {
+    Loaded,
+    Invalid,
+    Unread,
 }
 
 impl Restore {
     pub fn load(conn: &Connection) -> Self {
         match Self::read(conn) {
-            Ok(saved) => Self { saved, unreadable: false },
+            Ok(saved) => Self { saved, recovery: Recovery::Loaded },
             Err(err) => {
                 tracing::warn!("cannot read the saved playback state, starting afresh: {err:#}");
-                Self { saved: Saved::default(), unreadable: true }
+                let recovery = match err.downcast_ref::<rusqlite::Error>() {
+                    Some(
+                        rusqlite::Error::InvalidColumnType(..)
+                        | rusqlite::Error::IntegralValueOutOfRange(..),
+                    ) => Recovery::Invalid,
+                    _ => Recovery::Unread,
+                };
+                Self { saved: Saved::default(), recovery }
             }
         }
     }
@@ -81,17 +94,18 @@ pub struct Session {
     dirty: bool,
     /// Counts the writes that carried the source's entries; the restored ones count as one.
     source_writes: u64,
+    protect_unread: bool,
 }
 
 impl Session {
     pub fn from_saved(mut player: Player, store: StoreHandle, data: Restore) -> Self {
-        let Restore { saved, unreadable } = data;
+        let Restore { saved, recovery } = data;
         if let Some(engine) = player.engine() {
             engine.set_volume(saved.volume);
         }
         let mut queue = Queue::restore(saved.queue, fastrand::Rng::new());
         // The next save must replace the unread lists, or a later load brings them back.
-        if unreadable {
+        if matches!(recovery, Recovery::Invalid) {
             queue.mark_all_changed();
         }
         queue.set_streaming(matches!(saved.source, Some(Source::Station { .. })));
@@ -108,6 +122,7 @@ impl Session {
             flushed: Instant::now(),
             dirty: false,
             source_writes: 1,
+            protect_unread: matches!(recovery, Recovery::Unread),
         }
     }
 
@@ -474,6 +489,14 @@ impl Session {
         position: Option<Duration>,
         playlist: Option<PlaylistId>,
     ) {
+        // A failed read gives scalar changes and idle shutdown no authority to erase a queue.
+        if self.protect_unread {
+            if !self.player.peek_changes().entries {
+                return;
+            }
+            self.protect_unread = false;
+            self.player.mark_all_changed();
+        }
         let write = self.build(snapshots, position, playlist.is_some());
         let submitted = self.store.submit(move |conn| {
             if let Err(err) = state::persist(conn, &write, playlist) {

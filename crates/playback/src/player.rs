@@ -432,6 +432,10 @@ impl Player {
         self.queue.take_changes()
     }
 
+    pub(crate) fn mark_all_changed(&mut self) {
+        self.queue.mark_all_changed();
+    }
+
     pub fn peek_changes(&self) -> Changes {
         self.queue.peek_changes()
     }
