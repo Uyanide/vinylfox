@@ -12,6 +12,15 @@
 - Evidence before conclusions: read the relevant source code (dependencies, reference projects) and write small probes to measure when needed. Back every conclusion with its source (file:line, issue, measurement) and say whether it comes from reading code or from running it. Answer what the material can answer yourself; bring the user only decisions that are genuinely theirs.
 - Keep abstraction levels apart: NetEase is one provider among others. Describe general mechanisms (queue, cache, ReplayGain, playlist sync, ...) in provider-neutral terms; NetEase-specific details belong to the NetEase provider only. Judge an abstract interface by whether the abstraction is sound, independent of whether any provider uses it today.
 
+## Changing behavior and structure
+
+- For a fix, show a reachable trigger, the broken promise, who is affected and how they recover. Separate observed harm from possible harm. Reproduce the smallest case where practical. Check saved data after restart. Rare irreversible loss can outweigh frequent inconvenience.
+- For a refactor, trace one real change across all implementations. Compare keeping them, a local edit and sharing a mechanism. Show which decisions or ordering rules callers can stop coordinating, what must survive and what new concepts they must learn. Keep the simpler option if only file length improves.
+- Check every entry point, including advertised actions, against one authority for the decision. Compare start, replacement, cancellation, failure and completion across similar workflows. Share transitions that must change together and keep independent policies local.
+- Identify who owns each resource and what identifies a live request. Check whether registration displaces another consumer. Distinguish an accepted edit from a committed one. Exercise the boundary at risk, such as a late reply on reopening the same item or a failed write followed by quit.
+- Keep page scheduling in the UI. Before adding another main-loop handoff, show which ordering the existing paths cannot express. Check what must progress while drawing stalls and what requires a completed frame.
+- Review the diff against the same change. Explain what prevents recurrence and which coordination remains. Drop abstractions that leave callers enforcing the same rules.
+
 ## Rules
 
 - VCS is jj (colocated with git); git commands are fine. A detached HEAD in git is the normal state under jj: expected, not something to report or fix.
