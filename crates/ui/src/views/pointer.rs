@@ -39,7 +39,7 @@ impl Ui {
                 let Some(held) = self.targets.release() else { return unchanged };
                 let seeking = self.seeking.take();
                 let done = match held {
-                    (area, Target::Seek) if seeking.as_ref() == current(view) => {
+                    (area, Target::Seek) if seeking.is_some() && seeking == current(view) => {
                         seek(area, at, view)
                     }
                     (area, Target::Volume) => set_volume(area, at, view),
@@ -73,7 +73,7 @@ impl Ui {
     /// A bar is held until the release:
     /// - the volume follows the pointer;
     /// - the seek waits for the release, as each seek drops what is buffered, and is dropped
-    ///   when another track plays by then.
+    ///   when another entry plays by then.
     fn click(
         &mut self,
         area: Rect,
@@ -92,7 +92,7 @@ impl Ui {
                     return Outcome::Ignored;
                 }
                 self.targets.grab(target);
-                self.seeking = current(view).cloned();
+                self.seeking = current(view);
                 Outcome::Redraw
             }
             Target::Volume => {
@@ -175,9 +175,8 @@ impl Ui {
     }
 }
 
-/// The track playing.
-fn current<'a>(view: &View<'a>) -> Option<&'a TrackRef> {
-    view.session.and_then(|session| session.player().queue().current()).map(|pick| &pick.track)
+fn current(view: &View) -> Option<::queue::ItemId> {
+    view.session?.player().queue().current_id()
 }
 
 /// The seek to where `at` falls along the progress bar drawn in `area`; `None` without a
@@ -260,5 +259,47 @@ mod tests {
                 assert_eq!(result, Outcome::Redraw);
             }
         }
+    }
+    #[test]
+    fn seek_release_does_not_cross_duplicate_entries() {
+        let mut f = fixture::Fixture::new(false);
+        let (e, _out) = engine::Engine::with_test_output(44100, |_| {}).unwrap();
+        let p = playback::player::Player::new(
+            e,
+            f.providers.clone(),
+            f.runtime.handle().clone(),
+            std::sync::Arc::new(|_| {}),
+            fastrand::Rng::new(),
+        );
+        let mut s = Session::restore(p, f.store.handle()).unwrap();
+        let tracks = vec![fixture::track(1), fixture::track(1)];
+        s.play_search(tracks, 0, playback::Source::Search { name: "s".into() });
+        let details = Details {
+            info: Some(provider::TrackInfo {
+                duration: Some(std::time::Duration::from_secs(60)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let ev = |kind| MouseEvent {
+            kind,
+            column: 5,
+            row: 0,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        f.ui.targets.add(Rect::new(0, 0, 11, 1), Target::Seek);
+        let mut mouse = |session: &Session, kind| {
+            let v = View {
+                session: Some(session),
+                details: Some(&details),
+                ..fixture::empty(&f.config)
+            };
+            f.ui.mouse(ev(kind), &v, f.now)
+        };
+        mouse(&s, MouseEventKind::Down(MouseButton::Left));
+        let before = s.player().queue().current_id();
+        s.next();
+        assert_ne!(before, s.player().queue().current_id());
+        assert_eq!(mouse(&s, MouseEventKind::Up(MouseButton::Left)), Outcome::Redraw);
     }
 }

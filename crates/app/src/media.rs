@@ -78,7 +78,7 @@ impl Request {
         match action {
             Playback::Play if player.is_running() => None,
             Playback::Pause if !player.is_running() => None,
-            Playback::Next if !player.queue().can_advance() => None,
+            Playback::Next if !player.can_next() => None,
             _ => Some(action),
         }
     }

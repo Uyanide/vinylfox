@@ -145,8 +145,8 @@ pub struct Ui {
     /// What the last frame drew that a click acts on.
     targets: Targets,
     clicks: Clicks,
-    /// The track playing when the progress bar was pressed; the seek on release is for it.
-    seeking: Option<TrackRef>,
+    /// The same track may follow itself as a different entry.
+    seeking: Option<::queue::ItemId>,
     cover: CoverPlace,
     live_bitrate: LiveBitrate,
     queue: QueuePage,
