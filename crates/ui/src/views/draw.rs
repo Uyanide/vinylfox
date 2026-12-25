@@ -53,17 +53,7 @@ impl Ui {
         self.live_bitrate.apply(&mut playing);
         let page_area = if self.page == Page::Play {
             let page_area = chrome::play(frame, area, view.config, theme, &mut self.targets);
-            let block = Block { now: &playing, keys: Some(&view.config.keymap), theme };
-            let areas = play::layout(
-                page_area,
-                self.cell,
-                view.config.lyrics.enabled,
-                view.config.ui.cover,
-                |w| block.rows(w),
-            );
-            self.cover = areas.cover;
-            block.draw(frame, areas.block, &mut self.targets);
-            fill(frame, &areas, view, theme);
+            self.draw_playback(frame, page_area, &playing, view, theme);
             page_area
         } else {
             let list_pane = self.page == Page::Playlists
@@ -79,136 +69,29 @@ impl Ui {
                     Layout::horizontal([Constraint::Length(CARD_WIDTH), Constraint::Fill(1)])
                         .areas(area);
                 let inner = chrome::card(frame, card, theme);
-                let block = Block { now: &playing, keys: None, theme };
-                let inner = inner.inner(Margin::new(CONTENT_INSET, 0));
-                let areas = play::card(
-                    inner,
-                    self.cell,
-                    view.config.lyrics.enabled,
-                    view.config.ui.cover,
-                    |w| block.rows(w),
+                self.draw_playback(
+                    frame,
+                    inner.inner(Margin::new(CONTENT_INSET, 0)),
+                    &playing,
+                    view,
+                    theme,
                 );
-                self.cover = areas.cover;
-                block.draw(frame, areas.block, &mut self.targets);
-                fill(frame, &areas, view, theme);
                 rest
             } else {
                 area
             };
-            let listed = match self.page {
-                Page::Queue => queue::listed(view.session),
-                Page::Local => self.local.listed(),
-                _ => true,
-            };
-            let counts = match self.page {
-                Page::Local => self.local.counts(),
-                Page::Playlists => self.playlists.counts(),
-                Page::Queue => view.session.filter(|_| listed).map(|session| {
-                    let queue = session.player().queue();
-                    strings::list_counts(queue.entries().len(), view.total)
-                }),
-                _ => None,
-            };
-            let mut hints = if self.page == Page::Discover {
-                self.discover.hints(&view.config.keymap)
-            } else if self.page == Page::Search {
-                self.search.prepare(page_area.height - 2, &view.config.keymap)
-            } else {
-                chrome::hints(self.page, listed, self.local.scannable(), view.config)
-            };
-            if self.page == Page::Queue
-                && matches!(
-                    view.session.and_then(|s| s.source()),
-                    Some(playback::Source::Station { .. })
-                )
-                && let Some(h) = chrome::Hint::of(
-                    &view.config.keymap,
-                    Action::LeaveStation,
-                    strings::action(Action::LeaveStation),
-                )
-            {
-                hints.insert(0, h);
-            }
-            if self.page == Page::Playlists
-                && self.playlists.has_remote()
-                && let Some(h) = chrome::Hint::of(
-                    &view.config.keymap,
-                    Action::RefreshLibrary,
-                    strings::action(Action::RefreshLibrary),
-                )
-            {
-                hints.insert(0, h);
-            }
+            let footer = self.footer(view, page_area.height);
             let inner = chrome::page_box(
                 frame,
                 page_area,
                 self.page,
                 &view.config.keymap,
                 theme,
-                chrome::Footer { hints, counts },
+                footer,
                 &mut self.targets,
             );
             let content = inner.inner(Margin::new(CONTENT_INSET, 0));
-            if self.page == Page::Queue {
-                let rows = view.rows.unwrap_or(&NO_ROWS);
-                let (session, keymap) = (view.session, &view.config.keymap);
-                let columns = &plan.columns;
-                let wanted = &mut self.wanted;
-                let targets = &mut self.targets;
-                let queue = &mut self.queue;
-                queue.draw(frame, content, columns, session, rows, keymap, theme, wanted, targets);
-            } else if self.page == Page::Playlists {
-                let rows = view.rows.unwrap_or(&NO_ROWS);
-                let (keymap, wanted) = (&view.config.keymap, &mut self.wanted);
-                self.playlists.draw(
-                    frame,
-                    content,
-                    &plan.columns,
-                    plan.list_pane,
-                    view.session,
-                    rows,
-                    keymap,
-                    theme,
-                    wanted,
-                    &mut self.targets,
-                );
-            } else if self.page == Page::Discover {
-                self.discover.draw(
-                    frame,
-                    content,
-                    &plan,
-                    view,
-                    theme,
-                    &mut self.wanted,
-                    &mut self.targets,
-                );
-            } else if self.page == Page::Search {
-                self.search.draw(
-                    frame,
-                    content,
-                    &plan.columns,
-                    view,
-                    &view.config.keymap,
-                    theme,
-                    &mut self.wanted,
-                    &mut self.targets,
-                );
-            } else if self.page == Page::Local {
-                let rows = view.rows.unwrap_or(&NO_ROWS);
-                let current = view.session.and_then(|s| s.player().queue().current());
-                let current = current.map(|pick| &pick.track);
-                self.local.draw(
-                    frame,
-                    content,
-                    &plan.columns,
-                    current,
-                    rows,
-                    view.config,
-                    theme,
-                    &mut self.wanted,
-                    &mut self.targets,
-                );
-            }
+            self.draw_content(frame, content, &plan, view, theme);
             page_area
         };
         // Only what the overlay draws takes the pointer, as only its keys act.
@@ -248,6 +131,135 @@ impl Ui {
         self.notices.draw(frame, page_area, theme, &mut self.targets);
         if self.page == Page::Play {
             self.draw_field(frame.buffer_mut(), page_area, view, theme);
+        }
+    }
+
+    fn draw_playback(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        playing: &Now,
+        view: &View,
+        theme: Theme,
+    ) {
+        let full = self.page == Page::Play;
+        let block = Block { now: playing, keys: full.then_some(&view.config.keymap), theme };
+        let rows = |w| block.rows(w);
+        let layout = if full { play::layout } else { play::card };
+        let areas = layout(area, self.cell, view.config.lyrics.enabled, view.config.ui.cover, rows);
+        self.cover = areas.cover;
+        block.draw(frame, areas.block, &mut self.targets);
+        fill(frame, &areas, view, theme);
+    }
+
+    fn footer(&mut self, view: &View, height: u16) -> chrome::Footer {
+        let listed = match self.page {
+            Page::Queue => queue::listed(view.session),
+            Page::Local => self.local.listed(),
+            _ => true,
+        };
+        let counts = match self.page {
+            Page::Local => self.local.counts(),
+            Page::Playlists => self.playlists.counts(),
+            Page::Queue => view.session.filter(|_| listed).map(|session| {
+                let queue = session.player().queue();
+                strings::list_counts(queue.entries().len(), view.total)
+            }),
+            _ => None,
+        };
+        let mut hints = if self.page == Page::Discover {
+            self.discover.hints(&view.config.keymap)
+        } else if self.page == Page::Search {
+            self.search.prepare(height - 2, &view.config.keymap)
+        } else {
+            chrome::hints(self.page, listed, self.local.scannable(), view.config)
+        };
+        if self.page == Page::Queue
+            && matches!(
+                view.session.and_then(|s| s.source()),
+                Some(playback::Source::Station { .. })
+            )
+            && let Some(h) = chrome::Hint::of(
+                &view.config.keymap,
+                Action::LeaveStation,
+                strings::action(Action::LeaveStation),
+            )
+        {
+            hints.insert(0, h);
+        }
+        if self.page == Page::Playlists
+            && self.playlists.has_remote()
+            && let Some(h) = chrome::Hint::of(
+                &view.config.keymap,
+                Action::RefreshLibrary,
+                strings::action(Action::RefreshLibrary),
+            )
+        {
+            hints.insert(0, h);
+        }
+
+        chrome::Footer { hints, counts }
+    }
+
+    fn draw_content(
+        &mut self,
+        frame: &mut Frame,
+        content: Rect,
+        plan: &layout::Plan,
+        view: &View,
+        theme: Theme,
+    ) {
+        let rows = view.rows.unwrap_or(&NO_ROWS);
+        let keys = &view.config.keymap;
+        let wanted = &mut self.wanted;
+        let targets = &mut self.targets;
+        let columns = &plan.columns;
+        match self.page {
+            Page::Queue => self.queue.draw(
+                frame,
+                content,
+                columns,
+                view.session,
+                rows,
+                keys,
+                theme,
+                wanted,
+                targets,
+            ),
+            Page::Playlists => self.playlists.draw(
+                frame,
+                content,
+                columns,
+                plan.list_pane,
+                view.session,
+                rows,
+                keys,
+                theme,
+                wanted,
+                targets,
+            ),
+            Page::Discover => {
+                self.discover.draw(frame, content, plan, view, theme, wanted, targets)
+            }
+            Page::Search => {
+                self.search.draw(frame, content, columns, view, keys, theme, wanted, targets)
+            }
+            Page::Local => {
+                let current =
+                    view.session.and_then(|s| s.player().queue().current()).map(|pick| &pick.track);
+                self.local.draw(
+                    frame,
+                    content,
+                    columns,
+                    current,
+                    rows,
+                    view.config,
+                    theme,
+                    wanted,
+                    targets,
+                );
+            }
+            Page::Play => unreachable!("Play has its own layout"),
         }
     }
 

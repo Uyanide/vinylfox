@@ -10,7 +10,7 @@ pub(super) fn event_loop(
     (tx, rx): (&Sender<AppEvent>, &Receiver<AppEvent>),
     session: &mut Session,
     (library, store, commands): (&Library, &StoreHandle, &mut Commands),
-    (lookup, lyrics, cover, mut media): (
+    (lookup, lyrics, cover, media): (
         &Lookup,
         Option<(Chain, Handle)>,
         Cover,
@@ -35,7 +35,7 @@ pub(super) fn event_loop(
         commands,
         lookup,
         cover,
-        media: media.as_deref_mut(),
+        media,
         model,
         dirty: true,
         repaint: false,

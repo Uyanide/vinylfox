@@ -217,41 +217,14 @@ impl FilterDialog {
         chosen
     }
 
-    pub fn draw(
+    fn draw_dimensions(
         &mut self,
         frame: &mut Frame,
-        area: Rect,
+        inner: Rect,
         local: &LocalPage,
-        keymap: &Keymap,
         theme: Theme,
         pointer: &mut Targets,
-    ) {
-        self.pin(local);
-        let excluded = local.filter().is_excluded(self.dimension());
-        // While the query takes keys, they type: the dialog's own keys are not hinted.
-        let actions = if self.typing { &[][..] } else { &HINTED[..] };
-        let leave = match (self.typing, self.focus) {
-            (true, _) => strings::END_INPUT,
-            (_, Pane::Values) => strings::BACK,
-            (_, Pane::Dimensions) => strings::CLOSE,
-        };
-        let hints = actions
-            .iter()
-            .filter_map(|&action| Hint::of(keymap, action, strings::filter_hint(action, excluded)));
-        let title = strings::FILTER_TITLE;
-        let inner = overlay::hinted_window(
-            frame,
-            overlay::page_window(area, frame.area().height),
-            title,
-            hints,
-            leave,
-            theme,
-            pointer,
-        );
-        if inner.height == 0 {
-            return;
-        }
-
+    ) -> u16 {
         // Dimensions, each with its chosen count at the column's right edge, so the ones
         // with a selection stand out.
         //
@@ -303,6 +276,45 @@ impl FilterDialog {
                 Rect { x: row.right().saturating_sub(count_width), width: count_width, ..row };
             frame.render_widget(Line::styled(count.clone(), count_style), count_at);
         }
+        left_width
+    }
+
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        local: &LocalPage,
+        keymap: &Keymap,
+        theme: Theme,
+        pointer: &mut Targets,
+    ) {
+        self.pin(local);
+        let excluded = local.filter().is_excluded(self.dimension());
+        // While the query takes keys, they type: the dialog's own keys are not hinted.
+        let actions = if self.typing { &[][..] } else { &HINTED[..] };
+        let leave = match (self.typing, self.focus) {
+            (true, _) => strings::END_INPUT,
+            (_, Pane::Values) => strings::BACK,
+            (_, Pane::Dimensions) => strings::CLOSE,
+        };
+        let hints = actions
+            .iter()
+            .filter_map(|&action| Hint::of(keymap, action, strings::filter_hint(action, excluded)));
+        let title = strings::FILTER_TITLE;
+        let inner = overlay::hinted_window(
+            frame,
+            overlay::page_window(area, frame.area().height),
+            title,
+            hints,
+            leave,
+            theme,
+            pointer,
+        );
+        if inner.height == 0 {
+            return;
+        }
+
+        let left_width = self.draw_dimensions(frame, inner, local, theme, pointer);
         let mut right = overlay::right_pane(frame, inner, left_width, theme);
         if self.typing || !self.query.text().is_empty() {
             let (row, rest) = overlay::top_row(right);

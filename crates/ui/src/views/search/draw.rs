@@ -120,6 +120,60 @@ impl Search {
         wanted: &mut Vec<TrackRef>,
         targets: &mut Targets,
     ) {
+        let input = self.draw_query(frame, area, keys, theme, targets);
+        let b = &mut self.sources[self.active];
+        let shared = b.shared_border(usize::from(area.height - input.height));
+        let y = input.bottom() - u16::from(shared);
+        let mut ctx = Context {
+            area,
+            columns,
+            keys,
+            theme,
+            wanted,
+            rows: view.rows.unwrap_or(&NO_ROWS),
+            current: view.session.and_then(|s| s.player().queue().current()).map(|p| &p.track),
+            focused: !self.focused,
+        };
+        if let Some(sub) = &mut b.sub {
+            return ctx.subpage(frame, sub, y, targets);
+        }
+        let rest = Rect { y, height: area.bottom() - y, ..area };
+        if b.groups.is_empty() {
+            let search_key = keys.keys(Action::Search).first().copied();
+            let query = self.input.text().trim();
+            let (message, guide) = if b.query.is_empty() {
+                let guide = if !self.focused {
+                    strings::start_search(search_key)
+                } else if self.active != 0 {
+                    strings::remote_search(!query.is_empty())
+                } else {
+                    Vec::new()
+                };
+                (strings::SEARCH_EMPTY, guide)
+            } else {
+                let guide = if !self.focused {
+                    strings::edit_search(search_key)
+                } else if self.active != 0 && !query.is_empty() && b.should_submit(query) {
+                    strings::remote_search(true)
+                } else {
+                    Vec::new()
+                };
+                (strings::NO_HITS, guide)
+            };
+            chrome::empty(frame, rest, message, &guide, theme, targets);
+            return;
+        }
+        ctx.groups(frame, b, y, targets);
+    }
+
+    fn draw_query(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        keys: &Keymap,
+        theme: Theme,
+        targets: &mut Targets,
+    ) -> Rect {
         let input = Rect { height: INPUT_HEIGHT as u16, ..area };
         {
             targets.add(input, Target::Action(Action::Search));
@@ -163,83 +217,60 @@ impl Search {
             let hints_x = x + LABEL_PADDING + chrome::width(&Line::from(name)) + GAP;
             hints.take_pointer(frame, (hints_x, border_y), None, theme, targets);
         }
-        let shared = b.shared_border(usize::from(area.height - input.height));
-        let mut y = input.bottom() - u16::from(shared);
-        let mut ctx = Context {
-            area,
-            columns,
-            keys,
-            theme,
-            wanted,
-            rows: view.rows.unwrap_or(&NO_ROWS),
-            current: view.session.and_then(|s| s.player().queue().current()).map(|p| &p.track),
-            focused: !self.focused,
+        input
+    }
+}
+
+impl Context<'_> {
+    fn subpage(
+        &mut self,
+        frame: &mut Frame,
+        sub: &mut super::model::Subpage,
+        mut y: u16,
+        targets: &mut Targets,
+    ) {
+        let (area, theme, columns, keys) = (self.area, self.theme, self.columns, self.keys);
+
+        let pane = Rect { y, height: area.bottom() - y, ..area };
+        targets.add(pane, Target::Pane(Pane::SearchList));
+        let title = chrome::Title {
+            name: strings::source(Some(&sub.source)),
+            state: String::new(),
+            focused: self.focused,
+            pane: Pane::SearchList,
         };
-        if let Some(sub) = &mut b.sub {
-            let pane = Rect { y, height: area.bottom() - y, ..area };
-            targets.add(pane, Target::Pane(Pane::SearchList));
-            let title = chrome::Title {
-                name: strings::source(Some(&sub.source)),
-                state: String::new(),
-                focused: ctx.focused,
-                pane: Pane::SearchList,
-            };
-            let hints = ctx.row_hints(Kind::Tracks, true, sub.tracks.get(sub.list.selected()));
-            title.draw(frame, area, y, hints.into_iter(), theme, targets);
+        let hints = self.row_hints(Kind::Tracks, true, sub.tracks.get(sub.list.selected()));
+        title.draw(frame, area, y, hints.into_iter(), theme, targets);
+        y += 1;
+        if !sub.tracks.is_empty() {
+            table::header(frame, area, y, columns, theme);
             y += 1;
-            if !sub.tracks.is_empty() {
-                table::header(frame, area, y, columns, theme);
-                y += 1;
-                let range = sub.list.window(sub.tracks.len(), usize::from(area.bottom() - y));
-                for (y, i) in (y..).zip(range) {
-                    targets.add(Rect { y, height: 1, ..area }, Target::Row(Pane::SearchList, i));
-                    ctx.track(frame, y, &sub.tracks[i], ctx.focused && sub.list.selected() == i);
-                }
-                return;
+            let range = sub.list.window(sub.tracks.len(), usize::from(area.bottom() - y));
+            for (y, i) in (y..).zip(range) {
+                targets.add(Rect { y, height: 1, ..area }, Target::Row(Pane::SearchList, i));
+                self.track(frame, y, &sub.tracks[i], self.focused && sub.list.selected() == i);
             }
+            return;
         }
         let rest = Rect { y, height: area.bottom() - y, ..area };
-        if let Some(sub) = &b.sub {
-            match &sub.status {
-                Status::Failed(message) => {
-                    let guide = chrome::retry_guide(keys, ctx.focused);
-                    chrome::empty(frame, rest, message, &guide, theme, targets);
-                    return;
-                }
-                Status::Pending | Status::Loading(_) => {
-                    chrome::empty(frame, rest, strings::LOADING, &[], theme, targets);
-                    return;
-                }
-                _ => {}
+
+        match &sub.status {
+            Status::Failed(message) => {
+                let guide = chrome::retry_guide(keys, self.focused);
+                chrome::empty(frame, rest, message, &guide, theme, targets);
+                return;
             }
-            chrome::empty(frame, rest, strings::SOURCE_EMPTY, &[], theme, targets);
-            return;
+            Status::Pending | Status::Loading(_) => {
+                chrome::empty(frame, rest, strings::LOADING, &[], theme, targets);
+                return;
+            }
+            _ => {}
         }
-        if b.groups.is_empty() {
-            let search_key = keys.keys(Action::Search).first().copied();
-            let query = self.input.text().trim();
-            let (message, guide) = if b.query.is_empty() {
-                let guide = if !self.focused {
-                    strings::start_search(search_key)
-                } else if self.active != 0 {
-                    strings::remote_search(!query.is_empty())
-                } else {
-                    Vec::new()
-                };
-                (strings::SEARCH_EMPTY, guide)
-            } else {
-                let guide = if !self.focused {
-                    strings::edit_search(search_key)
-                } else if self.active != 0 && !query.is_empty() && b.should_submit(query) {
-                    strings::remote_search(true)
-                } else {
-                    Vec::new()
-                };
-                (strings::NO_HITS, guide)
-            };
-            chrome::empty(frame, rest, message, &guide, theme, targets);
-            return;
-        }
+        chrome::empty(frame, rest, strings::SOURCE_EMPTY, &[], theme, targets);
+    }
+
+    fn groups(&mut self, frame: &mut Frame, b: &mut Browser, mut y: u16, targets: &mut Targets) {
+        let (area, theme, columns) = (self.area, self.theme, self.columns);
         let full = b.full();
         for i in 0..b.groups.len() {
             let g = &mut b.groups[i];
@@ -250,7 +281,7 @@ impl Search {
                 String::new()
             } else if !full && let Status::Failed(message) = g.status {
                 message.to_owned()
-            } else if b.before.is_some() || (full && ctx.focused && g.truncated()) {
+            } else if b.before.is_some() || (full && self.focused && g.truncated()) {
                 strings::list_position(g.list.selected() + 1, g.total)
             } else if g.truncated() {
                 strings::search_shown(g.height.min(g.len()), g.total)
@@ -264,14 +295,14 @@ impl Search {
             let title = chrome::Title {
                 name: strings::search_group(g.kind).into(),
                 state,
-                focused: selected && ctx.focused,
+                focused: selected && self.focused,
                 pane: Pane::SearchGroup(i),
             };
             let item = match &g.rows {
                 Items::Tracks(tracks) => tracks.get(g.list.selected()),
                 Items::Named(_) => None,
             };
-            let hints = ctx.row_hints(g.kind, selected && g.len() > 0, item).into_iter();
+            let hints = self.row_hints(g.kind, selected && g.len() > 0, item).into_iter();
             title.draw(frame, area, y, hints, theme, targets);
             y += 1;
             if g.height == 0 {
@@ -291,7 +322,7 @@ impl Search {
                 targets.add(Rect { y, height: 1, ..area }, Target::Row(Pane::SearchGroup(i), at));
                 let selected = title.focused && g.list.selected() == at;
                 match &g.rows {
-                    Items::Tracks(tracks) => ctx.track(frame, y, &tracks[at], selected),
+                    Items::Tracks(tracks) => self.track(frame, y, &tracks[at], selected),
                     Items::Named(items) => {
                         let item = &items[at];
                         let count = item.count.map(|v| v.to_string()).unwrap_or_default();
@@ -310,7 +341,7 @@ impl Search {
             }
             y += g.height as u16;
             if tail {
-                ctx.page_status(
+                self.page_status(
                     frame,
                     y - 1,
                     &g.status,
@@ -321,9 +352,7 @@ impl Search {
             }
         }
     }
-}
 
-impl Context<'_> {
     fn row_hints(&self, kind: Kind, selected: bool, item: Option<&SearchTrack>) -> Vec<Hint> {
         if !self.focused || !selected {
             return Vec::new();

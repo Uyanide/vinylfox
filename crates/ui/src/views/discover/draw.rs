@@ -111,30 +111,18 @@ impl Tree {
 }
 
 impl Context<'_> {
-    fn browse(
-        &mut self,
+    fn browse_title(
+        &self,
         frame: &mut Frame,
-        node: &mut Node,
+        g: &Section,
         name: &str,
         pane: Pane,
+        capacity: usize,
         targets: &mut Targets,
     ) {
-        let area = self.area;
-        let theme = self.theme;
-        let g = &mut node.section;
-        let left = pane == Pane::Directory;
-        let len = g.len();
+        let (area, theme) = (self.area, self.theme);
+        let (len, at, left) = (g.len(), g.list.selected(), pane == Pane::Directory);
         let top = Rect { height: 1, ..area };
-        targets.add(area, mouse::Target::Pane(pane));
-        let body = Rect { y: area.y + 2, height: area.height - 2, ..area };
-        let at = g.list.selected();
-        let header = match g.kind {
-            RowsKind::Catalog(kind) if !left => Some(kind),
-            _ => None,
-        };
-        let capacity = usize::from(body.height)
-            - usize::from(header.is_some())
-            - usize::from(!matches!(g.status, Status::Ready));
         let mut hints = Vec::new();
         if !left && len > 0 {
             let play = matches!(g.kind, RowsKind::Stations | RowsKind::Catalog(Kind::Tracks));
@@ -183,6 +171,32 @@ impl Context<'_> {
         let x = area.right() - hints.width();
         frame.render_widget(hints.line(), Rect { x, width: hints.width(), ..top });
         hints.take_pointer(frame, (x, area.y), Some(pane), theme, targets);
+    }
+
+    fn browse(
+        &mut self,
+        frame: &mut Frame,
+        node: &mut Node,
+        name: &str,
+        pane: Pane,
+        targets: &mut Targets,
+    ) {
+        let area = self.area;
+        let theme = self.theme;
+        let g = &mut node.section;
+        let left = pane == Pane::Directory;
+        let len = g.len();
+        targets.add(area, mouse::Target::Pane(pane));
+        let body = Rect { y: area.y + 2, height: area.height - 2, ..area };
+        let at = g.list.selected();
+        let header = match g.kind {
+            RowsKind::Catalog(kind) if !left => Some(kind),
+            _ => None,
+        };
+        let capacity = usize::from(body.height)
+            - usize::from(header.is_some())
+            - usize::from(!matches!(g.status, Status::Ready));
+        self.browse_title(frame, g, name, pane, capacity, targets);
         if len == 0 {
             let (message, guide) = match &g.status {
                 Status::Failed(message) => (*message, chrome::retry_guide(self.keys, true)),

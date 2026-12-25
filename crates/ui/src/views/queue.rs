@@ -373,6 +373,20 @@ impl QueuePage {
             chrome::empty(frame, queue_area, strings::SOURCE_EMPTY, &[], theme, targets);
         }
 
+        let selected = next.at(self.next_up.selected());
+        let titles = self.titles(session, selected, keymap);
+        for ((title, hints), y) in titles.into_iter().zip([next_title, queue_title]) {
+            title.draw(frame, area, y, hints.into_iter().flatten(), theme, targets);
+        }
+    }
+
+    fn titles(
+        &self,
+        session: &Session,
+        selected: Option<Row>,
+        keymap: &Keymap,
+    ) -> [(Title, [Option<Hint>; 3]); 2] {
+        let queue = session.player().queue();
         let hint = |action, label| Hint::of(keymap, action, label);
         let mut state = Vec::new();
         if queue.shuffle() {
@@ -380,7 +394,7 @@ impl QueuePage {
         }
         state.extend(strings::repeat_state(queue.repeat()));
         let add_to = hint(Action::QueueAddTo, strings::ADD_TO_PLAYLIST);
-        let hints = match next.at(self.next_up.selected()) {
+        let hints = match selected {
             Some(Row::Stack(_)) => [
                 hint(Action::Confirm, strings::ROW_PLAY),
                 hint(Action::RemoveNext, strings::ROW_REMOVE),
@@ -403,7 +417,7 @@ impl QueuePage {
             focused: self.focus == Pane::NextUp,
             pane: mouse::Pane::NextUp,
         };
-        title.draw(frame, area, next_title, hints.into_iter().flatten(), theme, targets);
+        let next = (title, hints);
 
         let mut state = Vec::new();
         match session.source() {
@@ -411,7 +425,7 @@ impl QueuePage {
             Some(Source::Deleted { .. }) => state.push(strings::DELETED),
             _ => {}
         }
-        let hints = match entries.is_empty() {
+        let hints = match queue.entries().is_empty() {
             true => [None, None, None],
             false => [
                 hint(Action::Confirm, strings::ROW_PLAY),
@@ -426,7 +440,7 @@ impl QueuePage {
             focused: self.focus == Pane::Queue,
             pane: mouse::Pane::Queue,
         };
-        title.draw(frame, area, queue_title, hints.into_iter().flatten(), theme, targets);
+        [next, (title, hints)]
     }
 
     /// 待播's rows, with the cursors back on their anchors, or on the current track when

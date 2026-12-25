@@ -470,17 +470,7 @@ impl Picker {
         if dirty { Outcome::Redraw } else { Outcome::Ignored }
     }
 
-    pub fn draw(
-        &mut self,
-        frame: &mut Frame,
-        area: Rect,
-        view: &View,
-        theme: Theme,
-        targets: &mut Targets,
-    ) {
-        let keys = &view.config.keymap;
-        let Some(state) = view.lyric_state else { return };
-        let result = state.result;
+    fn hints(&self, keys: &Keymap) -> Vec<Hint> {
         let mut hints = Vec::new();
         if self.editing {
             hints.push(Hint::new(input::fixed_key(input::SUBMIT_KEY), strings::SUBMIT_SEARCH));
@@ -514,6 +504,21 @@ impl Picker {
                 }
             }
         }
+        hints
+    }
+
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        view: &View,
+        theme: Theme,
+        targets: &mut Targets,
+    ) {
+        let keys = &view.config.keymap;
+        let Some(state) = view.lyric_state else { return };
+        let result = state.result;
+        let hints = self.hints(keys);
         let fallback = TrackInfo::default();
         let prepared = state.prepared.map(|p| &p.info);
         let info = view.details.and_then(|d| d.info.as_ref()).or(prepared).unwrap_or(&fallback);
@@ -593,6 +598,19 @@ impl Picker {
         if let Some(note) = self.note {
             line(Line::styled(note, theme.text()));
         }
+        self.draw_choices(frame, inner, theme, targets, duration, (sections, notes));
+    }
+
+    fn draw_choices(
+        &mut self,
+        frame: &mut Frame,
+        inner: Rect,
+        theme: Theme,
+        targets: &mut Targets,
+        duration: Option<std::time::Duration>,
+        (sections, notes): (Sections, Vec<String>),
+    ) {
+        let width = inner.width;
         targets.add(inner, Target::Pane(Pane::Lyrics));
         let height = usize::from(inner.height);
         let (range, spacing) = sections.window(&mut self.list, height);
