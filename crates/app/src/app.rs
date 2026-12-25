@@ -130,15 +130,46 @@ pub fn run(
         .build()?;
     let saved = Restore::load(&conn);
     let (store, library, thread) = start_library(conn, db, &config.library, tx.clone())?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let mut commands = Commands::default();
-    let mut session = None;
-    let mut input = None;
-    let mut reader = None;
-    let mut artwork = None;
-    let mut media = None;
-    let mut screen = None;
-    let result = (|| {
+    let mut app = Application {
+        runtime,
+        tx,
+        rx,
+        library,
+        workers: vec![thread],
+        store,
+        stop: Arc::default(),
+        commands: Commands::default(),
+        session: None,
+        media: None,
+        screen: None,
+    };
+    let result = app.open(db, config, config_file, saved);
+    app.shutdown(result)
+}
+
+// Record each worker as it starts so a later startup error takes the same shutdown path.
+struct Application {
+    runtime: Runtime,
+    tx: Sender<AppEvent>,
+    rx: Receiver<AppEvent>,
+    library: Library,
+    workers: Vec<crate::worker::Worker>,
+    store: Store,
+    stop: Arc<AtomicBool>,
+    commands: Commands,
+    session: Option<Session>,
+    media: Option<crate::media::Publisher>,
+    screen: Option<terminal::Screen>,
+}
+
+impl Application {
+    fn open(
+        &mut self,
+        db: &Path,
+        config: Config,
+        config_file: &Path,
+        saved: Restore,
+    ) -> Result<QuitReason> {
         let (providers, warnings) = audio_providers(db, &config)?;
         let names = provider::provider_names(&providers);
         let cache = crate::http::streaming()
@@ -151,26 +182,26 @@ pub fn run(
                     client,
                 );
                 let cleanup = cache.clone();
-                runtime.spawn_blocking(move || cleanup.clean());
+                self.runtime.spawn_blocking(move || cleanup.clean());
                 cache
             });
-        let active = session.insert(start_playback(
+        let active = self.session.insert(start_playback(
             cache.clone(),
-            &store,
+            &self.store,
             saved,
             providers.clone(),
             &config.playback,
-            &runtime,
-            &tx,
+            &self.runtime,
+            &self.tx,
         ));
 
-        event::spawn_signals(&runtime, tx.clone())?;
+        event::spawn_signals(&self.runtime, self.tx.clone())?;
         terminal::enter()?;
         let capabilities = terminal::probe::run(&config.terminal);
-        let screen = screen.insert(terminal::Screen::start(tx.clone())?);
-        input = Some(event::spawn_input(
-            tx.clone(),
-            Arc::clone(&stop),
+        let screen = self.screen.insert(terminal::Screen::start(self.tx.clone())?);
+        self.workers.push(event::spawn_input(
+            self.tx.clone(),
+            Arc::clone(&self.stop),
             terminal::probe::LateReplies::new(&capabilities.picker),
         )?);
         let mut ui = Ui::new(
@@ -195,30 +226,34 @@ pub fn run(
         ui.set_terminal(canvas, crate::cover::dark(canvas.rgb()));
         ui.set_cell(ui::CellSize::new(cell.width, cell.height));
 
-        let (lookup, worker) =
-            Lookup::spawn(store::open_reader(db)?, names, runtime.handle().clone(), tx.clone())?;
-        let lyrics = (lyric_chain(store.handle(), &providers)?, runtime.handle().clone());
-        reader = Some(worker);
-        let handle = store.handle();
-        let media = media.insert(crate::media::Publisher::start(
+        let (lookup, worker) = Lookup::spawn(
+            store::open_reader(db)?,
+            names,
+            self.runtime.handle().clone(),
+            self.tx.clone(),
+        )?;
+        self.workers.push(worker);
+        let lyrics = (lyric_chain(self.store.handle(), &providers)?, self.runtime.handle().clone());
+        let handle = self.store.handle();
+        let media = self.media.insert(crate::media::Publisher::start(
             config.playback.media_controls.then(std::process::id),
             providers.clone(),
-            runtime.handle(),
-            tx.clone(),
+            self.runtime.handle(),
+            self.tx.clone(),
         ));
         let (cover, worker) = Cover::spawn(
             db.parent().filter(|_| media.reads_cover_file()),
             cache,
             capabilities,
             providers,
-            runtime.handle().clone(),
-            tx.clone(),
+            self.runtime.handle().clone(),
+            self.tx.clone(),
         )?;
-        artwork = Some(worker);
+        self.workers.push(worker);
         event_loop(
             |ui, view, cover, repaint| {
                 screen.draw(repaint, |frame| {
-                    // Only once the frame that clears the screen is drawn: images marked unsent
+                    // Only once the frame that clears the self.screen is drawn: images marked unsent
                     // before it could be dropped without being freed.
                     if repaint {
                         cover.repaint();
@@ -228,81 +263,77 @@ pub fn run(
             },
             &mut ui,
             (config, config_file),
-            (&tx, &rx),
+            (&self.tx, &self.rx),
             active,
-            (&library, &handle, &mut commands),
+            (&self.library, &handle, &mut self.commands),
             (&lookup, Some(lyrics), cover, Some(media)),
         )
-    })();
-    let quitting = Instant::now();
-    stop.store(true, Ordering::SeqCst);
-    library.stop();
-    if let Some(media) = &mut media {
-        media.stop();
     }
-    let output = screen.map(terminal::Screen::close);
-    terminal::restore();
-    let stopping = Instant::now();
-    if let Some(active) = &mut session {
-        drain(&mut commands, active, &store.handle(), &tx, &rx);
+
+    fn shutdown(mut self, result: Result<QuitReason>) -> Result<()> {
+        let quitting = Instant::now();
+        self.stop.store(true, Ordering::SeqCst);
+        self.library.stop();
+        if let Some(media) = &mut self.media {
+            media.stop();
+        }
+        let output = self.screen.map(terminal::Screen::close);
+        terminal::restore();
+        let stopping = Instant::now();
+        if let Some(active) = &mut self.session {
+            drain(&mut self.commands, active, &self.store.handle(), &self.tx, &self.rx);
+        }
+        let drained = Instant::now();
+        let deadline = drained + THREAD_JOIN_TIMEOUT;
+        for worker in self.workers {
+            worker.finish(deadline);
+        }
+        if let Some(media) = self.media {
+            media.finish(deadline);
+        }
+        let joined = Instant::now();
+        // Dropping the player stops the engine.
+        let save = self.session.as_ref().map(Session::save_status);
+        drop(self.session.map(Session::shutdown));
+        let stopped = Instant::now();
+        self.runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
+        let settled = Instant::now();
+        self.store.close();
+        let closed = Instant::now();
+        // Last, so a terminal that reads slowly or not at all delays no save.
+        let deadline = quitting + terminal::RESTORE_TIMEOUT;
+        if !terminal::await_restored(deadline) {
+            tracing::warn!("the terminal did not take its restoration in time");
+        }
+        if let Some(output) = output {
+            output.finish(deadline);
+        }
+        let restored = Instant::now();
+        let elapsed = restored - quitting;
+        let phases = [
+            ("stop", stopping - quitting),
+            ("drain", drained - stopping),
+            ("join", joined - drained),
+            ("session", stopped - joined),
+            ("runtime", settled - stopped),
+            ("store_close", closed - settled),
+            ("restore", restored - closed),
+        ];
+        if elapsed > crate::consts::QUIT_BUDGET {
+            tracing::warn!(?elapsed, ?phases, "shutdown exceeded its budget");
+        } else {
+            tracing::info!(?elapsed, ?phases, "shutdown complete");
+        }
+        match &result {
+            Ok(reason) => tracing::info!("quit: {reason}"),
+            Err(err) => tracing::error!("{err:#}"),
+        }
+        #[cfg(all(debug_assertions, target_os = "linux"))]
+        log_thread_count();
+        result?;
+        anyhow::ensure!(!save.is_some_and(|s| s.failed()), ui::strings::QUEUE_SAVE_FAILED);
+        Ok(())
     }
-    let drained = Instant::now();
-    let deadline = drained + THREAD_JOIN_TIMEOUT;
-    if let Some(input) = input {
-        input.finish(deadline);
-    }
-    thread.finish(deadline);
-    if let Some(reader) = reader {
-        reader.finish(deadline);
-    }
-    if let Some(worker) = artwork {
-        worker.finish(deadline);
-    }
-    if let Some(media) = media {
-        media.finish(deadline);
-    }
-    let joined = Instant::now();
-    // Dropping the player stops the engine.
-    let save = session.as_ref().map(Session::save_status);
-    drop(session.map(Session::shutdown));
-    let stopped = Instant::now();
-    runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
-    let settled = Instant::now();
-    store.close();
-    let closed = Instant::now();
-    // Last, so a terminal that reads slowly or not at all delays no save.
-    let deadline = quitting + terminal::RESTORE_TIMEOUT;
-    if !terminal::await_restored(deadline) {
-        tracing::warn!("the terminal did not take its restoration in time");
-    }
-    if let Some(output) = output {
-        output.finish(deadline);
-    }
-    let restored = Instant::now();
-    let elapsed = restored - quitting;
-    let phases = [
-        ("stop", stopping - quitting),
-        ("drain", drained - stopping),
-        ("join", joined - drained),
-        ("session", stopped - joined),
-        ("runtime", settled - stopped),
-        ("store_close", closed - settled),
-        ("restore", restored - closed),
-    ];
-    if elapsed > crate::consts::QUIT_BUDGET {
-        tracing::warn!(?elapsed, ?phases, "shutdown exceeded its budget");
-    } else {
-        tracing::info!(?elapsed, ?phases, "shutdown complete");
-    }
-    match &result {
-        Ok(reason) => tracing::info!("quit: {reason}"),
-        Err(err) => tracing::error!("{err:#}"),
-    }
-    #[cfg(all(debug_assertions, target_os = "linux"))]
-    log_thread_count();
-    result?;
-    anyhow::ensure!(!save.is_some_and(|s| s.failed()), ui::strings::QUEUE_SAVE_FAILED);
-    Ok(())
 }
 
 fn start_playback(
