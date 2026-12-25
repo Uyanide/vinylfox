@@ -84,7 +84,7 @@ impl Lyrics {
     }
 
     /// Drops what was looked up for the next track: its tags, choice or sources may differ now.
-    pub fn forget_next(&mut self) {
+    fn forget_next(&mut self) {
         if let Some(ahead) = self.ahead.take() {
             ahead.cancel.cancel();
             ahead.task.abort();

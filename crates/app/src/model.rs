@@ -25,6 +25,8 @@ pub struct Model {
     details_retry: Option<Instant>,
     targets: Targets,
     asked_next: Option<u64>,
+    // A favorite edit needs a fresh read of the same target without cancelling other resources.
+    next_read: u64,
     /// Shown as soon as the track is current, until the read made then replaces them.
     next_details: Option<Details>,
     asked_total: Option<u64>,
@@ -43,7 +45,6 @@ impl Model {
 
     pub fn invalidate_details(&mut self) {
         self.asked = None;
-        self.targets.next = None;
         self.asked_next = None;
         self.next_details = None;
     }
@@ -51,7 +52,6 @@ impl Model {
     pub fn library_changed(&mut self) {
         self.targets.invalidate(true);
         self.invalidate_details();
-        self.lyrics.forget_next();
         self.asked_total = None;
         self.rows.clear();
     }
@@ -64,7 +64,6 @@ impl Model {
         self.targets.invalidate(false);
         self.rows.snapshots_changed();
         self.invalidate_details();
-        self.lyrics.forget_next();
         self.asked_total = None;
         true
     }
@@ -149,22 +148,33 @@ impl Model {
         {
             self.details = self.next_details.take().map(|info| (target.track.clone(), info));
         }
-        let next = self.targets.next.as_ref();
-        if self.asked_next != next.map(|t| t.seq) {
-            self.asked_next = next.map(|t| t.seq);
-            self.next_details = None;
-            if let Some(target) = next
-                && let Err(err) =
-                    session.after_writes(lookup.next_details(target.seq, target.track.clone()))
-            {
-                tracing::warn!(%err, "cannot schedule the next track's details");
-            }
+        if let Some((seq, track)) = self.request_next_details()
+            && let Err(err) = session.after_writes(lookup.next_details(seq, track))
+        {
+            tracing::warn!(%err,"cannot schedule the next track's details");
         }
     }
 
+    fn request_next_details(&mut self) -> Option<(u64, TrackRef)> {
+        let next = self.targets.next.as_ref();
+        let target = next.map(|t| t.seq);
+        if self.asked_next == target {
+            return None;
+        }
+        self.asked_next = target;
+        self.next_details = None;
+        let next = next?;
+        self.next_read += 1;
+        Some((self.next_read, next.track.clone()))
+    }
+
     pub fn next_details_read(&mut self, seq: u64, track: TrackRef, found: Option<Details>) {
-        if self.asked_next == Some(seq)
-            && self.targets.next.as_ref().is_some_and(|t| t.track == track)
+        if self.next_read == seq
+            && self
+                .targets
+                .next
+                .as_ref()
+                .is_some_and(|t| self.asked_next == Some(t.seq) && t.track == track)
         {
             self.next_details = found;
         }
@@ -250,16 +260,21 @@ mod tests {
     fn a_change_drops_the_next_details_read_before_it() {
         let track = store::refs::local(1);
         let found = || Some(Details::default());
-        let mut model = Model { asked_next: Some(1), ..Model::default() };
+        let mut model = Model::default();
         model.targets.follow(None, Some(&track));
-        model.next_details_read(1, track.clone(), found());
+        let target = model.targets.next.clone();
+        let (first, _) = model.request_next_details().unwrap();
+        model.next_details_read(first, track.clone(), found());
         assert!(model.next_details.is_some());
         model.invalidate_details();
         assert!(model.next_details.is_none());
         // Asked again while the old answer is under way.
-        model.asked_next = Some(2);
-        model.next_details_read(1, track, found());
+        assert_eq!(model.targets.next, target);
+        let (second, _) = model.request_next_details().unwrap();
+        model.next_details_read(first, track.clone(), found());
         assert!(model.next_details.is_none());
+        model.next_details_read(second, track, found());
+        assert!(model.next_details.is_some());
     }
 
     #[test]
