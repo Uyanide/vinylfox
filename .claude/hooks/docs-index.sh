@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SessionStart: lists docs/*.md and their top headings as additionalContext, since docs/ is
+# SessionStart: gives docs/README.md, then the other files with their headings, as docs/ is
 # gitignored and skipped by default file search.
 set -euo pipefail
 
@@ -10,8 +10,11 @@ shopt -s nullglob
 files=("$docs"/*.md)
 ((${#files[@]} > 0)) || exit 0
 
-index="Working memory in docs/ (gitignored; read relevant files before researching, designing or editing):"
+index=""
+[[ ! -f $docs/README.md ]] || index="$(<"$docs/README.md")"$'\n\n'
+index+="Files in docs/ (gitignored):"
 for file in "${files[@]}"; do
+    [[ $file != "$docs/README.md" ]] || continue
     name=${file#"$CLAUDE_PROJECT_DIR/"}
     summary=$(awk '
         /^```/ { fence = !fence; next }
