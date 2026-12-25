@@ -34,7 +34,8 @@ pub enum LibraryEvent {
 enum Request {
     Configure(Settings),
     Rescan,
-    /// Something under a watched root changed.
+    /// Something under a watched root changed. Everything is synced, not only that place: a move
+    /// spans two, and a partial walk could index a second path to a file it does not see.
     Changed,
     /// A track row was deleted: by a sync, or a lost one with its last reference.
     Deleted,
@@ -284,6 +285,9 @@ fn relevant(event: &notify::Event) -> bool {
 
 /// Registers every online root again: a root replaced, moved back or remounted since the
 /// last sync has lost its watch, and the walk that follows covers any gap.
+///
+/// Until the next sync nothing reports a root coming online, nor, as inotify watches
+/// directories, edits to a file outside the roots that a link leads to.
 fn watch_roots(watcher: &mut RecommendedWatcher, roots: &[PathBuf]) {
     for root in roots.iter().filter(|root| root.is_dir()) {
         if let Err(err) = watcher.watch(root, RecursiveMode::Recursive) {

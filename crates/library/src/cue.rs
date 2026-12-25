@@ -1,4 +1,7 @@
 //! CUE sheets: decoding, parsing, and splitting the audio files they reference.
+//!
+//! The parser is our own as `cue-rw` 0.2 refuses unknown commands, other indents and sheets
+//! without a title or performer, all common in rips.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -56,7 +59,8 @@ pub struct Claim {
 pub struct Virtual {
     pub number: u32,
     pub start_ms: u64,
-    /// `None` runs to the end of the file.
+    /// `None` runs to the end of the file; the length its tags give can be an estimate, and
+    /// ending there could drop the tail.
     pub end_ms: Option<u64>,
     pub meta: Result<TrackMeta, String>,
 }
@@ -234,7 +238,8 @@ fn parse_time(time: &str) -> Result<u64> {
 }
 
 /// Reads every sheet and claims the walked audio files it references, keyed by index in
-/// `files`; a file already claimed by an earlier sheet stays with that one.
+/// `files`; a file already claimed by an earlier sheet stays with that one, as rips often ship
+/// the same sheet in two encodings.
 pub fn claim(sheets: &[SheetFile], files: &[(Vec<u8>, FoundFile)]) -> HashMap<usize, Claim> {
     let names = Names::new(files);
     let mut claims = HashMap::new();
@@ -301,6 +306,9 @@ impl<'a> Names<'a> {
     ///
     /// Files copied from macOS often have decomposed names (NFD), while sheets are written in
     /// NFC. The exact path goes first, as most file systems allow both spellings side by side.
+    ///
+    /// A name with `..` matches nothing: folding it here could name another file than the system
+    /// reaches through a linked directory.
     fn resolve(&self, sheet: &Path, name: &str) -> Option<usize> {
         // Sheets written on Windows separate directories with backslashes.
         let name = if cfg!(unix) { name.replace('\\', "/") } else { name.to_owned() };

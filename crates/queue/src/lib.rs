@@ -516,6 +516,8 @@ impl Queue {
             let current = self.cursor.filter(|_| !self.detached).map(|at| self.entries[at].id);
             Deck::new(self.ids(), current, true, &mut self.rng)
         });
+        // Played entries are known only by the cursor, which the other order cannot carry over;
+        // skipped ones start over with them.
         self.clear_left_out();
         self.deal_ahead();
     }

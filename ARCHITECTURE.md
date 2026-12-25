@@ -26,3 +26,5 @@ How the crates fit together and what holds across them. What one module does is 
 - A reply can arrive after what it was asked for is gone. It carries what identifies its request, and the receiver drops it when that no longer matches.
 - One connection writes the database, on the store thread. Everything else submits jobs to `StoreHandle` or reads through `store::open_reader`; a second writer would make the main loop's edits wait on a scan.
 - Unless a panic ends the process, edits the user made are written before it exits, even past `QUIT_BUDGET`. Nothing that can stall, the terminal included, may come before the final save.
+- A setting lives only in the config file, never also in the database, so no value has two sources.
+- Nothing writes below a library root: the watcher would take it for a change and sync again.

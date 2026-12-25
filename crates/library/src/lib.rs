@@ -203,6 +203,7 @@ pub fn sync(
 /// Gives a vanished track's id to the only new file with its size and match key, unless
 /// that file also matches another vanished track.
 ///
+/// `held` has no file indexed before, so a vanished track never takes over a copy that was.
 /// A broken track never moves here; the user relinks it.
 fn relocate(held: &mut [Scanned], vanished: &[&Known]) -> Vanished {
     let mut new_files: HashMap<(u64, Vec<u8>), Vec<usize>> = HashMap::new();

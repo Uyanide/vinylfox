@@ -380,7 +380,8 @@ impl Session {
     }
 
     /// The heard track, once per load, when enough of it was listened to that it counts as
-    /// played. Listening is measured between calls, so call this on every tick.
+    /// played. Listening is measured between calls, so call this on every tick; `Started` alone
+    /// says nothing, as it also fires for a track restored paused.
     pub fn take_played(&mut self) -> Option<TrackRef> {
         let token = self.player.heard_token()?;
         let at = self.player.position()?;

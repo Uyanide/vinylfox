@@ -32,7 +32,8 @@ pub struct FilterSet {
     pub formats: Vec<String>,
     pub qualities: Vec<Quality>,
     pub states: Vec<State>,
-    /// Dimensions whose values are excluded; one without values excludes nothing.
+    /// Dimensions whose values are excluded; one without values excludes nothing. Choosing all
+    /// the other values instead would miss those that appear after the filter is saved.
     pub excluded: Vec<Dimension>,
 }
 

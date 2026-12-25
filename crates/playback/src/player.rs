@@ -833,6 +833,9 @@ impl Player {
 
     /// Lines up what follows the heard track, replacing a stale choice; a pending load lines
     /// up once it starts.
+    ///
+    /// Under repeat-one that is the same track again, and a manual next loads afresh: readying
+    /// a second track would mostly download what is never heard.
     pub(crate) fn line_up(&mut self) {
         let Current::Running(Running { heard: Some(_), .. }) = self.current else { return };
         let want = self.queue.upcoming();

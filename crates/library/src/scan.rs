@@ -64,6 +64,8 @@ pub fn walk(roots: &[PathBuf], stop: &AtomicBool) -> Result<Walk, Stopped> {
         if stop.load(Ordering::Relaxed) {
             return Err(Stopped);
         }
+        // The empty mount point of an unplugged drive counts as an emptied root: only references
+        // keep the tracks below it.
         if !root.is_dir() {
             tracing::warn!("library root offline: {}", root.display());
             walk.unreachable.push(root.clone());
