@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyEvent, MouseEvent};
+use crossterm::event::{self, Event};
 use provider::TrackRef;
 use tokio::runtime::Runtime;
 
@@ -31,11 +31,7 @@ pub enum AppEvent {
         expect(dead_code, reason = "no media control backend on this platform yet")
     )]
     Media(crate::media::Request),
-    Key(KeyEvent),
-    /// Pointer moves and clicks; motion arrives without a button held too.
-    Mouse(MouseEvent),
-    /// Text pasted at once (bracketed paste), apart from keys.
-    Paste(String),
+    Input(ui::Input),
     /// Size is read at draw time.
     Resize,
     /// The terminal took the frame that kept the loop from drawing, or the write failed.
@@ -140,9 +136,9 @@ pub fn spawn_input(
             };
             let app_event = match event {
                 Ok(Event::Key(key)) if replies.consumes(key) => continue,
-                Ok(Event::Key(key)) => AppEvent::Key(key),
-                Ok(Event::Paste(text)) => AppEvent::Paste(text),
-                Ok(Event::Mouse(mouse)) => AppEvent::Mouse(mouse),
+                Ok(Event::Key(key)) => AppEvent::Input(ui::Input::Key(key)),
+                Ok(Event::Paste(text)) => AppEvent::Input(ui::Input::Paste(text)),
+                Ok(Event::Mouse(mouse)) => AppEvent::Input(ui::Input::Mouse(mouse)),
                 Ok(Event::Resize(..)) => AppEvent::Resize,
                 Ok(_) => continue,
                 Err(err) => {

@@ -12,7 +12,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 use std::time::{Duration, Instant};
-use ui::{Outcome, Ui, View, action::Command};
+use ui::{Effect, Input, Outcome, Step, Ui, View, action::Command};
 
 #[derive(Default)]
 struct Service {
@@ -121,11 +121,24 @@ fn choose_adjust_restore_offline_and_reload() {
         position: rig.player.player().position(),
         cover: Default::default(),
     };
-    let key = |ui: &mut Ui, code: KeyCode| ui.key(code.into(), &view, Instant::now());
+    let update = |ui: &mut Ui, step: Step, view: &View| {
+        ui.update(step, view, Instant::now())
+            .into_iter()
+            .rev()
+            .find_map(|effect| match effect {
+                Effect::Input(outcome) => Some(outcome),
+                _ => None,
+            })
+            .unwrap_or(Outcome::Ignored)
+    };
+    let press = |ui: &mut Ui, code: KeyCode, view: &View| {
+        update(ui, Step::Input(Input::Key(code.into())), view)
+    };
+    let key = |ui: &mut Ui, code: KeyCode| press(ui, code, &view);
     let wait = |ui: &mut Ui| {
         let start = Instant::now();
         loop {
-            let outcome = ui.poll_lyrics(&view);
+            let outcome = update(ui, Step::Poll, &view);
             if outcome != Outcome::Ignored {
                 return outcome;
             }
@@ -150,7 +163,7 @@ fn choose_adjust_restore_offline_and_reload() {
     key(&mut ui, KeyCode::Char('y'));
     wait(&mut ui);
     key(&mut ui, KeyCode::Char('/'));
-    ui.paste(" stall");
+    update(&mut ui, Step::Input(Input::Paste(" stall".into())), &view);
     key(&mut ui, KeyCode::Enter);
     wait_for(1);
     key(&mut ui, KeyCode::Esc);
@@ -191,8 +204,8 @@ fn choose_adjust_restore_offline_and_reload() {
         let offset = prepared.settings.offset;
         let state = State { result, prepared: Some(prepared), offset };
         let current = View { lyric_state: Some(state), ..view };
-        ui.key(KeyCode::Char('y').into(), &current, Instant::now());
-        save(ui.key(KeyCode::Enter.into(), &current, Instant::now()))
+        press(ui, KeyCode::Char('y'), &current);
+        save(press(ui, KeyCode::Enter, &current))
     };
     let cleared = restore(&mut ui, &(stored, restored));
     assert_eq!(cleared, Default::default());

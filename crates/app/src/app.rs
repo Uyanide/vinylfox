@@ -253,7 +253,7 @@ impl Application {
         event_loop(
             |ui, view, cover, repaint| {
                 screen.draw(repaint, |frame| {
-                    // Only once the frame that clears the self.screen is drawn: images marked unsent
+                    // Only once the frame that clears the screen is drawn: images marked unsent
                     // before it could be dropped without being freed.
                     if repaint {
                         cover.repaint();
@@ -560,7 +560,7 @@ mod tests {
         let mut session = Session::restore(player, store.handle())?;
         let volume = session.volume();
         tx.send(AppEvent::Resize).unwrap();
-        tx.send(AppEvent::Key(KeyCode::Char('-').into())).unwrap();
+        tx.send(AppEvent::Input(ui::Input::Key(KeyCode::Char('-').into()))).unwrap();
         let started = Instant::now();
         let (mut held, mut repainted) = (false, false);
         let result = event_loop(
@@ -707,7 +707,7 @@ mod tests {
             KeyCode::Down.into(),
             KeyEvent::new(KeyCode::Char('K'), KeyModifiers::SHIFT),
         ] {
-            tx.send(AppEvent::Key(key)).unwrap();
+            tx.send(AppEvent::Input(ui::Input::Key(key))).unwrap();
         }
         tx.send(AppEvent::Quit(QuitReason::Signal("test"))).unwrap();
         let (store, library, thread) = start_library(conn, &db, &config.library, tx.clone())?;
@@ -744,7 +744,7 @@ mod tests {
                 Ok(true)
             },
             &mut ui,
-            (config, dir.path()),
+            (Config::default(), dir.path()),
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut commands),
@@ -752,7 +752,9 @@ mod tests {
         );
         assert!(commands.busy());
         assert!(draws >= 6);
-        assert!(!ui.tick(Instant::now()));
+        let model = crate::model::Model::default();
+        let view = model.view(&config, dir.path(), &session, &Cover::default());
+        assert!(ui.update(ui::Step::Input(ui::Input::Tick), &view, Instant::now()).is_empty());
         release.send(())?;
         library.stop();
         drop(lookup);

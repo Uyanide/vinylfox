@@ -187,7 +187,7 @@ impl Ui {
         self.lyric_services = Some((chain, handle));
     }
 
-    pub fn poll_lyrics(&mut self, view: &View) -> Outcome {
+    fn poll_lyrics(&mut self, view: &View) -> Outcome {
         let Some(Overlay::Lyrics(picker)) = &mut self.overlay else { return Outcome::Ignored };
         let outcome = picker.poll(view);
         self.overlay_outcome(outcome)

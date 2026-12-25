@@ -115,7 +115,7 @@ impl Lookup {
     fn candidates(&self, request: ui::CandidateRequest) {
         self.defer(Read::Candidates(request))();
     }
-    pub(crate) fn playlists(&self, seq: u64) {
+    fn playlists(&self, seq: u64) {
         self.defer(Read::Playlists(seq))();
     }
     fn entries(&self, seq: u64, id: PlaylistId) {

@@ -5,7 +5,7 @@ use super::*;
 impl Ui {
     /// Hovering marks what a click would act on; a left click acts on it. While an overlay
     /// is open, only what it draws takes or shows the pointer, as only its own keys act.
-    pub fn mouse(&mut self, event: MouseEvent, view: &View, now: Instant) -> Outcome {
+    pub(super) fn mouse(&mut self, event: MouseEvent, view: &View, now: Instant) -> Outcome {
         let at = Position::new(event.column, event.row);
         // Every report says where the pointer is, a drag's and a release's included.
         let moved = self.targets.point(Some(at));

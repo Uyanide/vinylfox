@@ -8,7 +8,7 @@ const LYRICS_OFFSET_RANGE: std::ops::RangeInclusive<i64> = -60_000..=60_000;
 impl Ui {
     /// Any key press clears the hover: the keyboard is in use, and a hover left from the
     /// mouse would mark a stale target.
-    pub fn key(&mut self, event: KeyEvent, view: &View, now: Instant) -> Outcome {
+    pub(super) fn key(&mut self, event: KeyEvent, view: &View, now: Instant) -> Outcome {
         let key = match (event.kind, Key::from_event(event)) {
             (KeyEventKind::Press, Some(key)) => key,
             _ => return Outcome::Ignored,
@@ -312,7 +312,7 @@ impl Ui {
 
     /// Pasted text goes to a focused input; elsewhere it is dropped, so it never fires
     /// actions.
-    pub fn paste(&mut self, text: &str) -> Outcome {
+    pub(super) fn paste(&mut self, text: &str) -> Outcome {
         let pasted = match &mut self.overlay {
             None if self.page == Page::Search => self.search.paste(text),
             Some(Overlay::Lyrics(picker)) => picker.paste(text),

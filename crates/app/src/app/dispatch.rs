@@ -126,6 +126,7 @@ impl MainLoop<'_> {
             }
         }
     }
+
     fn advance(&mut self, now: Instant) {
         self.commands.dispatch(self.session, self.store, self.tx, now);
         if self.model.snapshots_changed(self.store.snapshot_revision()) {
@@ -149,6 +150,7 @@ impl MainLoop<'_> {
 
         self.update(ui::Step::Poll, now);
     }
+
     fn update(&mut self, step: ui::Step, now: Instant) {
         let view = self.model.view(&self.config, self.config_file, self.session, &self.cover);
         for effect in self.ui.update(step, &view, now) {
@@ -161,6 +163,7 @@ impl MainLoop<'_> {
             }
         }
     }
+
     fn apply(&mut self, outcome: Outcome, now: Instant) {
         match outcome {
             Outcome::ReloadLyrics => self.model.lyrics.reload(),
@@ -190,14 +193,40 @@ impl MainLoop<'_> {
         }
         self.dirty = true;
     }
+
+    fn stored(&mut self, reply: Result<crate::action::Reply>, now: Instant) {
+        match self.commands.complete(reply, self.session, Some(self.ui), now) {
+            Ok(effects) => {
+                if let Some((track, settings)) = effects.lyrics {
+                    self.model.lyrics.saved(track, settings);
+                }
+                if let Some(feedback) = effects.feedback {
+                    self.ui.feedback(feedback, now);
+                }
+                if effects.playlists_changed {
+                    self.ui.playlists_changed();
+                }
+                if let Some(track) = effects.relinked {
+                    self.model.lyrics.relinked(&track);
+                }
+                if effects.details_changed {
+                    self.model.invalidate_details();
+                }
+            }
+            Err(err) => {
+                tracing::warn!("store command failed: {err:#}");
+                self.ui.notify(ui::strings::COMMAND_FAILED.to_owned(), Tone::Attention, now);
+            }
+        }
+        self.dirty = true;
+    }
+
     fn event(&mut self, event: AppEvent, now: Instant) -> Result<()> {
-        if !matches!(event, AppEvent::Key(_) | AppEvent::Mouse(_) | AppEvent::Paste(_)) {
+        if !matches!(event, AppEvent::Input(_)) {
             self.update(ui::Step::Input(ui::Input::Tick), now);
         }
         match event {
-            AppEvent::Key(key) => self.update(ui::Step::Input(ui::Input::Key(key)), now),
-            AppEvent::Mouse(mouse) => self.update(ui::Step::Input(ui::Input::Mouse(mouse)), now),
-            AppEvent::Paste(text) => self.update(ui::Step::Input(ui::Input::Paste(text)), now),
+            AppEvent::Input(input) => self.update(ui::Step::Input(input), now),
             AppEvent::Quit(reason) => self.quit = Some(reason),
             AppEvent::Media(request) => {
                 if let Some(action) = request.action(self.session, self.model.details(self.session))
@@ -223,36 +252,7 @@ impl MainLoop<'_> {
             }
             AppEvent::Cover(reply) => self.dirty |= self.cover.receive(reply),
             AppEvent::NextCover(ready) => self.cover.receive_next(ready),
-            AppEvent::Stored(reply) => {
-                match self.commands.complete(*reply, self.session, Some(self.ui), now) {
-                    Ok(effects) => {
-                        if let Some((track, settings)) = effects.lyrics {
-                            self.model.lyrics.saved(track, settings);
-                        }
-                        if let Some(feedback) = effects.feedback {
-                            self.ui.feedback(feedback, now);
-                        }
-                        if effects.playlists_changed {
-                            self.ui.playlists_changed();
-                        }
-                        if let Some(track) = effects.relinked {
-                            self.model.lyrics.relinked(&track);
-                        }
-                        if effects.details_changed {
-                            self.model.invalidate_details();
-                        }
-                    }
-                    Err(err) => {
-                        tracing::warn!("self.store command failed: {err:#}");
-                        self.ui.notify(
-                            ui::strings::COMMAND_FAILED.to_owned(),
-                            Tone::Attention,
-                            now,
-                        );
-                    }
-                }
-                self.dirty = true;
-            }
+            AppEvent::Stored(reply) => self.stored(*reply, now),
             AppEvent::Devices(seq, devices) => {
                 if seq == self.device_seq {
                     self.listing = false;
@@ -274,7 +274,7 @@ impl MainLoop<'_> {
             AppEvent::LibraryChanged { catalog, index } => {
                 self.ui.set_index(index);
                 self.ui.set_catalog(catalog);
-                // Smart playlists follow the self.library; lost tracks change their marks.
+                // Smart playlists follow the library; lost tracks change their marks.
                 self.ui.playlists_changed();
                 self.model.library_changed();
                 self.dirty = true;

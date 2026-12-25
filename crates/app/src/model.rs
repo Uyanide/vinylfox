@@ -325,7 +325,7 @@ mod tests {
             };
             request(&session);
             // A reader barrier would arrive after either premature lookup.
-            lookup.playlists(1);
+            lookup.request(ui::Query::Playlists(ui::PlaylistsRequest::List { seq: 1 }));
             assert!(matches!(rx.recv_timeout(wait)?, AppEvent::Playlists { .. }));
             if session.relinking() {
                 session.finish_relink(None);

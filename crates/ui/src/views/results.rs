@@ -220,7 +220,7 @@ impl Ui {
     }
 
     /// True when something changed on its own, e.g. a notice expired or a search settled.
-    pub fn tick(&mut self, now: Instant) -> bool {
+    pub(super) fn tick(&mut self, now: Instant) -> bool {
         let changed = self.accounts_changed();
         let account = if let Some(Overlay::Settings(s)) = &mut self.overlay {
             s.account_changed()

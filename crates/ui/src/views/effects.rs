@@ -11,6 +11,7 @@ pub enum Step {
     Closing,
 }
 
+#[derive(Debug)]
 pub enum Input {
     Tick,
     Key(KeyEvent),
