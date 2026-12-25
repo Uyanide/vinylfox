@@ -110,7 +110,7 @@ pub fn ensure(
         let artists = join_artists(&info.artists);
         tx.execute(
             "UPDATE track_refs SET title = ?2, artists = ?3, album = ?4, duration_ms = ?5 \
-             WHERE id = ?1",
+             WHERE id = ?1 AND (title IS NOT ?2 OR artists IS NOT ?3 OR album IS NOT ?4 OR duration_ms IS NOT ?5)",
             params![id, info.title, artists, info.album, duration],
         )?;
     }

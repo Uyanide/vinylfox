@@ -76,6 +76,13 @@ impl Rows {
         }
     }
 
+    pub fn snapshots_changed(&mut self) {
+        self.known.retain(|track, _| track.provider == store::LOCAL_PROVIDER);
+        self.failed.retain(|track, _| track.provider == store::LOCAL_PROVIDER);
+        self.asked.clear();
+        self.generation += 1;
+    }
+
     /// Forgets every row, e.g. when the library changed under them.
     pub fn clear(&mut self) {
         self.known.clear();

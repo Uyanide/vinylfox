@@ -34,13 +34,14 @@ const LOOP_TICK: Duration = Duration::from_millis(50);
 const RUNTIME_WORKERS: usize = 2;
 
 fn start_library(
-    mut conn: rusqlite::Connection,
+    conn: rusqlite::Connection,
     db: &Path,
     config: &config::LibraryConfig,
     tx: Sender<AppEvent>,
 ) -> Result<(Store, Library, crate::worker::Worker)> {
+    let store = Store::spawn(conn)?;
     let (library, task) = Library::prepare(
-        &mut conn,
+        &store.handle(),
         db,
         &crate::settings::library_settings(config),
         move |event| {
@@ -53,9 +54,7 @@ fn start_library(
             .is_ok()
         },
     )?;
-    let store = Store::spawn(conn)?;
-    let handle = store.handle();
-    Ok((store, library, crate::worker::Worker::spawn("library", move || task(handle))?))
+    Ok((store, library, crate::worker::Worker::spawn("library", task)?))
 }
 
 struct OptionalProvider<'a> {
@@ -393,6 +392,10 @@ fn event_loop(
     let result = loop {
         let now = Instant::now();
         commands.dispatch(session, store, tx, now);
+        if model.snapshots_changed(store.snapshot_revision()) {
+            ui.playlists_changed();
+            dirty = true;
+        }
         dirty |= model.rows.retry_due(now);
         model.lyrics.configure(&config.lyrics);
         model.refresh(session, lookup, &mut cover, tx, now);

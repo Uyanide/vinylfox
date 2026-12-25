@@ -108,15 +108,14 @@ fn mpris_round_trip() -> Result<()> {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../engine/tests/fixtures/cover.mp3"),
         root.join("song.mp3"),
     )?;
-    let mut conn = store::open(&db)?;
+    let store = Store::spawn(store::open(&db)?)?;
     let config = Config::default();
     let (library, _task) = Library::prepare(
-        &mut conn,
+        &store.handle(),
         &db,
         &crate::settings::library_settings(&config.library),
         |_| true,
     )?;
-    let store = Store::spawn(conn)?;
     library::sync(&store.handle(), &[root], &[], &AtomicBool::new(false))?;
     let id = store
         .handle()

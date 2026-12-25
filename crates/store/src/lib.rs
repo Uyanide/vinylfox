@@ -1,6 +1,7 @@
 //! SQLite store: one write connection, schema migrations keyed by `user_version`.
 
 pub mod browse;
+mod changes;
 pub mod filter;
 pub mod history;
 pub mod index;
@@ -17,6 +18,10 @@ pub use release::release;
 pub const LOCAL_PROVIDER: &str = "local";
 use std::path::Path;
 use std::sync::mpsc::{self, Sender};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -88,6 +93,7 @@ type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
 enum Message {
     Run(Job),
+    OnDeletion(Box<dyn FnMut() -> bool + Send>),
     /// Ends the thread even while other handles are alive; their later calls fail.
     Stop,
 }
@@ -102,23 +108,33 @@ pub struct Store {
 #[derive(Clone)]
 pub struct StoreHandle {
     tx: Sender<Message>,
+    snapshots: Arc<AtomicU64>,
 }
 
 impl Store {
     pub fn spawn(mut conn: Connection) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
+        let mut changes = changes::Changes::install(&mut conn)?;
+        let snapshots = Arc::new(AtomicU64::default());
+        let revision = snapshots.clone();
         let thread = thread::Builder::new()
             .name("store".into())
             .spawn(move || {
                 for message in rx {
                     match message {
-                        Message::Run(job) => job(&mut conn),
+                        Message::Run(job) => {
+                            job(&mut conn);
+                            if conn.is_autocommit() {
+                                changes.publish(&revision);
+                            }
+                        }
+                        Message::OnDeletion(notify) => changes.listeners.push(notify),
                         Message::Stop => break,
                     }
                 }
             })
             .context("cannot start the store thread")?;
-        Ok(Self { handle: StoreHandle { tx }, thread })
+        Ok(Self { handle: StoreHandle { tx, snapshots }, thread })
     }
 
     pub fn handle(&self) -> StoreHandle {
@@ -136,6 +152,17 @@ impl Store {
 }
 
 impl StoreHandle {
+    /// Called on the writer after a job that may have removed tracks. Return false to unsubscribe.
+    pub fn on_tracks_deleted(&self, notify: impl FnMut() -> bool + Send + 'static) -> Result<()> {
+        self.tx
+            .send(Message::OnDeletion(Box::new(notify)))
+            .map_err(|_| anyhow!("store thread stopped"))
+    }
+
+    pub fn snapshot_revision(&self) -> u64 {
+        self.snapshots.load(Ordering::Acquire)
+    }
+
     /// Queues `job` without waiting for it; a failure inside is the job's to report.
     pub fn submit(&self, job: impl FnOnce(&mut Connection) + Send + 'static) -> Result<()> {
         self.tx.send(Message::Run(Box::new(job))).map_err(|_| anyhow!("store thread stopped"))
@@ -230,6 +257,26 @@ mod tests {
         migrate(&mut conn, &["CREATE TABLE a(x)", "INVALID SQL"]).unwrap_err();
         assert_eq!(version(&conn), 1);
         assert!(has_table(&conn, "a"));
+    }
+    #[test]
+    fn track_deletions_notify_all_live_consumers_after_commit() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE tracks(id INTEGER PRIMARY KEY); INSERT INTO tracks VALUES (1),(2),(3);",
+        )?;
+        let store = Store::spawn(db)?;
+        let handle = store.handle();
+        let (tx, rx) = mpsc::channel();
+        for keep in [false, true] {
+            let tx = tx.clone();
+            handle.on_tracks_deleted(move || tx.send(keep).is_ok() && keep)?;
+        }
+        handle.call(|db| db.execute_batch("BEGIN; DELETE FROM tracks WHERE id=1; ROLLBACK;"))??;
+        handle.call(|db| db.execute_batch("DELETE FROM tracks WHERE id<3"))??;
+        handle.call(|db| db.execute_batch("DELETE FROM tracks WHERE id=3"))??;
+        store.close();
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [false, true, true]);
+        Ok(())
     }
 }
 

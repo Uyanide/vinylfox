@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use notify::event::ModifyKind;
 use notify::{EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
-use rusqlite::hooks::Action;
 
 use super::catalog::Catalog;
 use super::search::SearchIndex;
@@ -62,21 +61,26 @@ impl Library {
     /// A fresh search index and catalog go to `events` at start, after every sync that
     /// changed rows and after track rows were deleted; every sync's report follows them.
     pub fn prepare<F: Fn(LibraryEvent) -> bool + Send + 'static>(
-        conn: &mut rusqlite::Connection,
+        handle: &StoreHandle,
         db: &Path,
         config: &Settings,
         events: F,
-    ) -> Result<(Self, impl FnOnce(StoreHandle) + Send + 'static + use<F>)> {
+    ) -> Result<(Self, impl FnOnce() + Send + 'static + use<F>)> {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let deleted = Arc::new(AtomicBool::new(false));
-        watch_deletions(conn, Arc::clone(&deleted), tx.clone())?;
+        let flag = deleted.clone();
+        let notify = tx.clone();
+        handle.on_tracks_deleted(move || {
+            flag.swap(true, Ordering::Relaxed) || notify.send(Request::Deleted).is_ok()
+        })?;
         let db = db.to_owned();
         let roots = config.roots.clone();
         let separators = config.separators.clone();
         let watcher_tx = tx.clone();
         let library = Self { tx, stop: stop.clone() };
-        Ok((library, move |store| {
+        let store = handle.clone();
+        Ok((library, move || {
             let watch = || {
                 new_watcher(watcher_tx.clone())
                     .inspect_err(|err| tracing::warn!("library changes are not watched: {err}"))
@@ -195,8 +199,6 @@ impl LibraryThread {
             }
             // Cleared before the index is read, so a deletion after that flags the next one.
             if self.deleted.swap(false, Ordering::Relaxed) {
-                // The deleting transaction may still be open; a job queued now runs after it.
-                let _ = self.store.call(|_| ());
                 publish_due = true;
             }
             if publish_due {
@@ -296,25 +298,6 @@ fn watch_roots(watcher: &mut RecommendedWatcher, roots: &[PathBuf]) {
     }
 }
 
-/// A deletion can roll back, so the notification only prompts a fresh read.
-fn watch_deletions(
-    conn: &mut rusqlite::Connection,
-    deleted: Arc<AtomicBool>,
-    tx: Sender<Request>,
-) -> Result<()> {
-    #[expect(clippy::disallowed_methods, reason = "the writer's single update hook")]
-    conn.update_hook(Some(move |action, _: &str, table: &str, _| {
-        // One request until the thread clears the flag, however many rows go.
-        if action == Action::SQLITE_DELETE
-            && table == "tracks"
-            && !deleted.swap(true, Ordering::Relaxed)
-        {
-            let _ = tx.send(Request::Deleted);
-        }
-    }))?;
-    Ok(())
-}
-
 /// Blocks until a sync is due (on request, or once changes settle) or, on a deletion, an
 /// index rebuild; `None` on stop.
 ///
@@ -385,15 +368,10 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let db = dir.join("store.db");
         let settings = config(root);
-        let (library, task) = store
-            .handle()
-            .call(move |conn| {
-                Library::prepare(conn, &db, &settings, move |event| tx.send(event).is_ok())
-            })
-            .unwrap()
-            .unwrap();
-        let handle = store.handle();
-        (library, std::thread::spawn(move || task(handle)), rx)
+        let (library, task) =
+            Library::prepare(&store.handle(), &db, &settings, move |event| tx.send(event).is_ok())
+                .unwrap();
+        (library, std::thread::spawn(task), rx)
     }
 
     /// Polls `done` until it holds; panics after `timeout`.

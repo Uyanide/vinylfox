@@ -566,9 +566,9 @@ mod tests {
         store::migrate(&mut db, store::MIGRATIONS)?;
         let id = playlists::favorites(&db)?;
         let settings = library::Settings { roots: vec![], separators: vec![] };
-        let (library, _task) =
-            Library::prepare(&mut db, std::path::Path::new(""), &settings, |_| true)?;
         let store = store::Store::spawn(db)?;
+        let (library, _task) =
+            Library::prepare(&store.handle(), std::path::Path::new(""), &settings, |_| true)?;
         let handle = store.handle();
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         let player = Player::new(

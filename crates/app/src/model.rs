@@ -12,6 +12,7 @@ use ui::{
 #[derive(Default)]
 pub struct Model {
     pub rows: Rows,
+    snapshots: u64,
     pub lyrics: crate::words::Lyrics,
     pub position: Option<std::time::Duration>,
     asked: Option<TrackRef>,
@@ -47,6 +48,18 @@ impl Model {
         self.lyrics.forget_next();
         self.asked_total = None;
         self.rows.clear();
+    }
+
+    pub fn snapshots_changed(&mut self, revision: u64) -> bool {
+        if self.snapshots == revision {
+            return false;
+        }
+        self.snapshots = revision;
+        self.rows.snapshots_changed();
+        self.invalidate_details();
+        self.lyrics.forget_next();
+        self.asked_total = None;
+        true
     }
 
     pub fn request_rows(
@@ -262,7 +275,7 @@ mod tests {
             store.handle().submit(move |_| {
                 let _ = gate.recv_timeout(wait);
             })?;
-            let track = TrackRef { provider: "remote".into(), id: id.into() };
+            let track = TrackRef { provider: "remote".into(), id: "same".into() };
             let info = provider::TrackInfo { title: Some(id.into()), ..Default::default() };
             if id == "deferred" {
                 session.begin_relink();
@@ -276,6 +289,7 @@ mod tests {
                 0,
                 playback::Source::Search { name: id.into() },
             );
+            model.snapshots_changed(store.handle().snapshot_revision());
             let mut request = |session: &Session| {
                 let now = Instant::now();
                 model.refresh(session, &lookup, &mut cover, &tx, now);
@@ -293,12 +307,14 @@ mod tests {
             let (mut details, mut rows, mut total) = (false, false, false);
             while !(details && rows && total) {
                 match rx.recv_timeout(wait)? {
-                    AppEvent::Details { details: Some(d), .. } => {
+                    AppEvent::Details { seq, track, details: Some(d) } => {
                         assert_eq!(d.info.as_ref(), Some(&info));
+                        assert!(model.details_read(seq, track, Some(d), Instant::now()));
                         details = true;
                     }
-                    AppEvent::Rows { found, .. } => {
+                    AppEvent::Rows { generation, found, failed } => {
                         assert_eq!(found[0].1.info, info);
+                        model.rows.insert(generation, found, failed, Instant::now());
                         rows = true;
                     }
                     AppEvent::SourceTotal { .. } => total = true,
