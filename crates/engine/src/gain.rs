@@ -29,6 +29,9 @@ pub struct ReplayGainSettings {
 
 impl ReplayGainSettings {
     /// Linear factor for a track tagged with `gain`; always finite and non-negative.
+    ///
+    /// Playback can still clip where the resampler overshoots or a boosted track states no peak;
+    /// accepted over a limiter.
     pub fn factor(&self, gain: &ReplayGain) -> f32 {
         // Providers are not trusted: a NaN would spread through the resampler into later
         // tracks, a negative peak would invert the phase.

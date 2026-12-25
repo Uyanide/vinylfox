@@ -64,6 +64,9 @@ pub struct Window {
     preroll: u64,
 }
 
+/// What these play wrong or not at all: `symphonia` 0.6.1 leaves AAC's encoder padding in (about
+/// 80 ms a track), WebM Opus's end padding too, and rejects HE-AAC; `symphonia-adapter-libopus`
+/// 0.3 rejects more than two channels.
 fn codecs() -> &'static CodecRegistry {
     static REGISTRY: OnceLock<CodecRegistry> = OnceLock::new();
     REGISTRY.get_or_init(|| {
@@ -220,7 +223,8 @@ impl Window {
     /// The frames to play of `frames` decoded from `packet`, and whether the track ends there.
     ///
     /// Decoded frames start at the packet's timestamp plus its trim; streams without a time
-    /// base play whole.
+    /// base play whole. Counting from where the seek landed would be a block late for Vorbis,
+    /// which decodes nothing from the first packet after a reset.
     pub fn keep(&self, packet: &Packet, frames: usize) -> (Range<usize>, bool) {
         let first =
             self.time_base.zip(packet.pts.checked_add(packet.trim_start)).map(|(base, ts)| {

@@ -1,4 +1,7 @@
 //! Maps any supported channel layout onto the stereo output by speaker position.
+//!
+//! The output stays stereo as cpal 0.18 cannot say where a stream's speakers are; hosts would
+//! each guess from the channel count.
 
 use std::f32::consts::FRAC_1_SQRT_2;
 

@@ -36,6 +36,8 @@ pub enum Command {
 }
 
 impl Command {
+    /// Whether a read under way is given up for it: only when it replaces the decode position,
+    /// as the others go on with the demuxer, which a failed read can break.
     pub fn interrupts(&self) -> bool {
         matches!(self, Self::Load(..) | Self::SkipTo(_) | Self::Seek(_) | Self::Stop | Self::Quit)
     }
@@ -457,6 +459,7 @@ impl Decoder {
         buffer.copy_to_slice_interleaved(&mut self.decoded);
         let downmix = track.downmix.as_ref().expect("set above");
         downmix.apply(&self.decoded[keep.start * channels..keep.end * channels], &mut self.mixed);
+        // Before the resampler: after it, samples near a join mix both tracks.
         current.level.apply(&mut self.mixed);
         match &mut self.resampler {
             Some(resampler) => resampler.push(&self.mixed, &mut self.out),

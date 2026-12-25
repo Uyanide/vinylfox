@@ -33,7 +33,8 @@ anyhow = "1.0.105"
 block2 = "0.6.2"
 crossterm = "0.29.0"
 clap = { version = "4.6.10", features = ["derive"] }
-# Linux: PipeWire first, then PulseAudio, then ALSA (cpal `default_host` order).
+# Linux: PipeWire first, then PulseAudio, then ALSA (cpal `default_host` order). Only PipeWire
+# reports a lost device; the others move the stream silently.
 cpal = { version = "0.18.2", features = ["pipewire", "pulseaudio"] }
 dirs = "7.0.0"
 encoding_rs = "0.8.44"

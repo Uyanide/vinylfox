@@ -27,8 +27,10 @@ pub struct Shared {
     pub consumed: AtomicU64,
     /// The decode thread will deliver more audio for the current track.
     pub playing: AtomicBool,
-    /// Commands sent to the decode thread and not yet handled.
+    /// Commands sent and not yet handled that interrupt a read. A count, not a wakeup, which a
+    /// read about to start would miss.
     pub interrupts: Arc<AtomicU64>,
+    /// Commands sent to the decode thread and not yet handled.
     pub backlog: AtomicU64,
     pub underrun_frames: AtomicU64,
     pub timeline: Mutex<Timeline>,

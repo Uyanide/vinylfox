@@ -87,6 +87,8 @@ pub struct Target {
     pub host: Option<String>,
     /// `None` follows the host's default device.
     pub device: Option<String>,
+    /// Kept when the stream is rebuilt, as the ring and the resampler are sized for it; the host
+    /// converts for a device at another rate.
     pub rate: u32,
 }
 

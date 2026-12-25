@@ -1,4 +1,8 @@
 //! One range request feeds a seekable reader. Only reads in holes wait.
+//!
+//! Seeks never wait, as demuxers seek to the end and back while opening. The stream-download
+//! crate (0.25) waits there for the whole file, and its waiting reads cannot be interrupted.
+
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;

@@ -76,6 +76,7 @@ impl Resolution {
         if self.stream.failed() { Err(cancelled()) } else { Ok(()) }
     }
 
+    /// Marks a cache hit as used, only now: a track lined up can still be withdrawn unheard.
     pub fn started(&self, runtime: &tokio::runtime::Handle) {
         if let Some(path) = self.hit.get().cloned() {
             runtime.spawn_blocking(move || touch(&path));
