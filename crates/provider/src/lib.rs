@@ -296,7 +296,9 @@ pub struct Playlist {
 #[derive(Debug)]
 pub struct SearchPage {
     pub items: SearchItems,
+    /// Hits of this kind in all, for display.
     pub total: usize,
+    /// Alone says whether to go on: a page can come short before the end.
     pub more: bool,
 }
 
@@ -314,6 +316,7 @@ pub trait Search: Send + Sync {
         limit: usize,
     ) -> BoxFuture<'a, Result<SearchPage, Error>>;
 
+    /// What the provider offers of `list`, which can be a selection: an artist's hot tracks.
     fn tracks<'a>(&'a self, list: &'a Collection)
     -> BoxFuture<'a, Result<Vec<SearchTrack>, Error>>;
 }
@@ -461,6 +464,8 @@ pub enum Input {
 #[derive(Debug, Clone)]
 pub struct HttpInput {
     pub url: String,
+    /// Sent on when a redirect leads to another host, except the standard credential headers, so
+    /// nothing else here may be secret.
     pub headers: Vec<(String, String)>,
     /// File extension hint for format probing, e.g. `flac`.
     pub format: Option<String>,

@@ -102,6 +102,7 @@ pub(super) fn enhanced_lrc(yrc: &str) -> Option<String> {
     Some(out).filter(|s| usable(s))
 }
 
+/// Word starts are absolute; durations can be zero, so only the starts count.
 fn convert_yrc(yrc: &str, include_words: bool) -> String {
     let mut out = String::new();
     for row in yrc.lines() {

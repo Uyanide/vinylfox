@@ -82,6 +82,8 @@ pub(super) fn quality(level: &str) -> Option<crate::NcmQuality> {
 }
 
 impl Ncm {
+    /// The best level this account gets for the song. Asked on every resolve, as a saved queue
+    /// outlives both the listing it came from and the account.
     pub(super) async fn ceiling(
         &self,
         epoch: u64,

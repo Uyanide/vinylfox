@@ -103,6 +103,7 @@ impl Item {
             size: self.size.filter(|n| *n > 0),
             quality_key: self.level.filter(|l| !l.is_empty()).unwrap_or_else(|| UNRATED.into()),
         };
+        // Relative to -18 LUFS already.
         let track = self
             .gain
             .filter(|v| v.is_finite())

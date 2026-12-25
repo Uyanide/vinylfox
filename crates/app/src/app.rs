@@ -80,6 +80,8 @@ fn registry<'a>(
     for OptionalProvider { id, name, open } in optional {
         anyhow::ensure!(ids.insert(id), "duplicate provider {id}");
         let instance = open().map_err(|e| ("initialize", e)).and_then(|p| {
+            // Left out when this fails: signed out, it could overwrite a session that is still
+            // there to read next time.
             crate::credentials::restore(db, p.as_ref()).map_err(|e| ("restore credentials", e))?;
             Ok(p)
         });

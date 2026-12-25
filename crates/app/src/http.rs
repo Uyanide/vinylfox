@@ -18,6 +18,7 @@ fn media_builder() -> reqwest::ClientBuilder {
     builder()
         .redirect(reqwest::redirect::Policy::limited(MEDIA_REDIRECTS))
         .referer(false)
+        // A limit on the whole request would cut off a long download.
         .read_timeout(REQUEST_TIMEOUT)
 }
 
