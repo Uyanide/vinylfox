@@ -19,37 +19,7 @@ pub(super) struct Saved {
     pub cursor: List,
 }
 
-#[derive(Debug, Default)]
-pub(super) enum Load {
-    #[default]
-    Stale,
-    Pending(u64),
-    Ready,
-    Failed(&'static str),
-}
-
-impl Load {
-    fn send(
-        &mut self,
-        seq: &mut u64,
-        providers: &Providers,
-        id: &str,
-        job: Job,
-        out: &mut Vec<Request>,
-    ) {
-        *seq += 1;
-        *self = Self::Pending(*seq);
-        out.push(Request::Remote { provider: providers[id].clone(), seq: *seq, job });
-    }
-
-    pub fn message(&self) -> &'static str {
-        match self {
-            Self::Ready => strings::NO_CONTENT,
-            Self::Failed(message) => message,
-            _ => strings::LOADING,
-        }
-    }
-}
+pub(super) use crate::views::catalog::Status as Load;
 
 impl PlaylistsPage {
     pub fn with_providers(providers: &Providers) -> Self {
@@ -57,7 +27,7 @@ impl PlaylistsPage {
         page.remote = providers
             .values()
             .filter(|p| p.library().is_some())
-            .map(|p| Group { id: p.id(), name: p.name(), lists: vec![], status: Load::Stale })
+            .map(|p| Group { id: p.id(), name: p.name(), lists: vec![], status: Load::Pending })
             .collect();
         page.remote.sort_by_key(|g| g.id);
         page.sources = provider::provider_names(providers);
@@ -70,7 +40,7 @@ impl PlaylistsPage {
 
     pub fn refresh(&mut self) {
         for group in &mut self.remote {
-            group.status = Load::Stale;
+            group.status = Load::Pending;
         }
     }
 
@@ -78,7 +48,7 @@ impl PlaylistsPage {
         let anchor = self.remote_anchor();
         if let Some(group) = self.remote.iter_mut().find(|g| g.id == id) {
             group.lists.clear();
-            group.status = Load::Stale;
+            group.status = Load::Pending;
             self.settle_list(anchor);
         }
     }
@@ -118,20 +88,16 @@ impl PlaylistsPage {
     pub fn remote_requests(&mut self, providers: &Providers, out: &mut Vec<Request>) {
         let selected = self.remote_row();
         for (index, g) in self.remote.iter_mut().enumerate() {
-            if matches!(g.status, Load::Stale) {
-                g.status.send(&mut self.remote_seq, providers, g.id, Job::Library, out);
-            }
+            g.status.send(&mut self.remote_seq, &providers[g.id], || Job::Library, out);
             if let Some((at, i)) = selected
                 && at == index
                 && matches!(g.status, Load::Ready | Load::Failed(_))
                 && let Some(s) = g.lists.get_mut(i)
-                && matches!(s.status, Load::Stale)
             {
                 s.status.send(
                     &mut self.remote_seq,
-                    providers,
-                    g.id,
-                    Job::SavedTracks(s.list.collection.clone()),
+                    &providers[g.id],
+                    || Job::SavedTracks(s.list.collection.clone()),
                     out,
                 );
             }
@@ -146,8 +112,7 @@ impl PlaylistsPage {
     ) -> Option<&'static str> {
         let anchor = self.remote_anchor();
         let group = self.remote.iter_mut().find(|g| g.id == id)?;
-        let owns = |status: &Load| matches!(status,Load::Pending(n) if *n==seq);
-        if owns(&group.status) {
+        if group.status.accept(seq) {
             match result {
                 Ok(Response::Library(mut lists)) => {
                     lists.sort_by_key(|l| !l.liked);
@@ -157,25 +122,26 @@ impl PlaylistsPage {
                             list,
                             tracks: Vec::new(),
                             cursor: List::default(),
-                            status: Load::Stale,
+                            status: Load::Pending,
                         })
                         .collect();
-                    group.status = Load::Ready;
+
                     self.settle_list(anchor);
                 }
                 Err(provider::Error::SignInRequired) => {
                     group.status = Load::Failed(strings::SIGN_IN_REQUIRED)
                 }
-                Err(err) => return fail(&mut group.status, err),
+                Err(err) => return group.status.fail(strings::content_failure(&err)),
                 _ => unreachable!(),
             }
-        } else if let Some(s) = group.lists.iter_mut().find(|s| owns(&s.status)) {
+        } else if let Some(s) =
+            group.lists.iter_mut().find_map(|s| s.status.accept(seq).then_some(s))
+        {
             match result {
                 Ok(Response::Tracks(tracks)) => {
                     s.tracks = tracks;
-                    s.status = Load::Ready;
                 }
-                Err(err) => return fail(&mut s.status, err),
+                Err(err) => return s.status.fail(strings::content_failure(&err)),
                 _ => unreachable!(),
             }
         }
@@ -184,8 +150,7 @@ impl PlaylistsPage {
 
     pub(super) fn remote_key(&mut self, g: usize, i: usize, action: Action, rows: &Rows) -> Done {
         let saved = &mut self.remote[g].lists[i];
-        if action == Action::Confirm && matches!(saved.status, Load::Failed(_)) {
-            saved.status = Load::Stale;
+        if saved.status.retry_on(action, 0, 0) {
             return Done::Page(Outcome::Redraw);
         }
         if saved.cursor.act(action, saved.tracks.len(), |_| true) {
@@ -205,10 +170,4 @@ impl PlaylistsPage {
             rows,
         )
     }
-}
-
-fn fail(status: &mut Load, err: provider::Error) -> Option<&'static str> {
-    let message = strings::content_failure(&err);
-    *status = Load::Failed(message);
-    Some(message)
 }

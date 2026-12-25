@@ -21,6 +21,7 @@ use ratatui::{
     text::{Line, Span},
 };
 
+#[derive(Debug)]
 pub(super) enum Status {
     Ready,
     Pending,
@@ -111,6 +112,65 @@ pub(super) fn track_action(
 }
 
 impl Status {
+    pub(super) fn send(
+        &mut self,
+        seq: &mut u64,
+        provider: &std::sync::Arc<dyn provider::Provider>,
+        job: impl FnOnce() -> crate::search::Job,
+        out: &mut Vec<crate::search::Request>,
+    ) {
+        if !matches!(self, Self::Pending) {
+            return;
+        }
+        *seq += 1;
+        *self = Self::Loading(*seq);
+        out.push(crate::search::Request::Remote {
+            provider: provider.clone(),
+            seq: *seq,
+            job: job(),
+        });
+    }
+
+    /// Consume the request once. A replacement page cannot inherit a late reply.
+    pub(super) fn accept(&mut self, seq: u64) -> bool {
+        if !matches!(self, Self::Loading(id) if *id == seq) {
+            return false;
+        }
+        *self = Self::Ready;
+        true
+    }
+
+    pub(super) fn fail(&mut self, message: &'static str) -> Option<&'static str> {
+        *self = Self::Failed(message);
+        Some(message)
+    }
+
+    pub(super) fn message(&self) -> &'static str {
+        match self {
+            Self::Ready => strings::NO_CONTENT,
+            Self::Failed(message) => message,
+            _ => strings::LOADING,
+        }
+    }
+
+    pub(super) fn more(&mut self, more: bool, at: usize, len: usize) {
+        if matches!(self, Self::Ready) && more && at + 1 == len {
+            *self = Self::Pending;
+        }
+    }
+
+    pub(super) fn retry_on(&mut self, action: Action, at: usize, len: usize) -> bool {
+        let action = match action {
+            Action::PageDown | Action::Last => Action::Down,
+            other => other,
+        };
+        if self.retry(true, at, len) != Some(action) {
+            return false;
+        }
+        *self = Self::Pending;
+        true
+    }
+
     pub(super) fn retry(&self, focused: bool, at: usize, len: usize) -> Option<Action> {
         if !focused || !matches!(self, Self::Failed(_)) {
             return None;

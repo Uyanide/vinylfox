@@ -2,6 +2,7 @@ use super::model::{Group, Item, Subpage, Target};
 use crate::rows::Rows;
 use crate::search::{Job, Request, Response};
 use crate::views::catalog::{Items, Status, collection_source, track_action};
+use crate::views::strings;
 use crate::views::{Done, Outcome, keys::Action, list::List, mouse};
 use library::search::Hits;
 use playback::state::Source;
@@ -117,21 +118,22 @@ impl Browser {
     }
 
     pub(super) fn requests(&mut self, requests: &mut Vec<Request>) {
-        let mut send = |status: &mut Status, job| {
-            self.seq += 1;
-            *status = Status::Loading(self.seq);
-            requests.push(Request::Remote { provider: self.provider.clone(), seq: self.seq, job });
-        };
         for g in &mut self.groups {
-            if matches!(g.status, Status::Pending) {
-                let job = Job::Page { query: self.query.clone(), kind: g.kind, offset: g.len() };
-                send(&mut g.status, job);
-            }
+            let offset = g.len();
+            g.status.send(
+                &mut self.seq,
+                &self.provider,
+                || Job::Page { query: self.query.clone(), kind: g.kind, offset },
+                requests,
+            );
         }
-        if let Some(sub) = &mut self.sub
-            && matches!(sub.status, Status::Pending)
-        {
-            send(&mut sub.status, Job::Open(sub.collection.clone()));
+        if let Some(sub) = &mut self.sub {
+            sub.status.send(
+                &mut self.seq,
+                &self.provider,
+                || Job::Open(sub.collection.clone()),
+                requests,
+            );
         }
     }
 
@@ -140,24 +142,22 @@ impl Browser {
         seq: u64,
         result: Result<Response, provider::Error>,
     ) -> Option<&'static str> {
-        // Only a live request owns its sequence, even across resubmits and closed lists.
-        let owns = |status: &Status| matches!(status, Status::Loading(id) if *id == seq);
-        if let Some(sub) = self.sub.as_mut().filter(|s| owns(&s.status)) {
+        if let Some(sub) = &mut self.sub
+            && sub.status.accept(seq)
+        {
             match result {
                 Ok(Response::Tracks(tracks)) => {
                     sub.tracks = tracks;
-                    sub.status = Status::Ready;
                 }
-                Err(err) => return sub.status.fail(err),
+                Err(err) => return sub.status.fail(strings::search_failure(&err)),
                 _ => unreachable!(),
             }
             return None;
         }
-        let i = self.groups.iter().position(|g| owns(&g.status))?;
+        let i = self.groups.iter_mut().position(|g| g.status.accept(seq))?;
         let g = &mut self.groups[i];
         match result {
             Ok(Response::Page(page)) => {
-                g.status = Status::Ready;
                 g.append(page);
                 if g.len() == 0 {
                     self.groups.remove(i);
@@ -169,7 +169,7 @@ impl Browser {
                     }
                 }
             }
-            Err(err) => return g.status.fail(err),
+            Err(err) => return g.status.fail(strings::search_failure(&err)),
             _ => unreachable!(),
         }
         None
@@ -204,11 +204,8 @@ impl Browser {
     fn more(&mut self) {
         if self.full()
             && let Some(g) = self.groups.get_mut(self.selected)
-            && matches!(g.status, Status::Ready)
-            && g.more
-            && g.list.selected() + 1 == g.len()
         {
-            g.status = Status::Pending;
+            g.status.more(g.more, g.list.selected(), g.len());
         }
     }
 
@@ -247,8 +244,7 @@ impl Browser {
         let redraw = Done::Page(Outcome::Redraw);
         let ignored = Done::Page(Outcome::Ignored);
         if let Some(sub) = &mut self.sub {
-            if action == Action::Confirm && matches!(sub.status, Status::Failed(_)) {
-                sub.status = Status::Pending;
+            if sub.status.retry_on(action, 0, 0) {
                 return redraw;
             }
             if sub.list.act(action, sub.tracks.len(), |_| true) {
@@ -267,17 +263,8 @@ impl Browser {
         }
         let full = self.full();
         let g = &mut self.groups[self.selected];
-        if matches!(g.status, Status::Failed(_)) {
-            let retry = if g.len() == 0 {
-                action == Action::Confirm
-            } else {
-                full && g.list.selected() + 1 == g.len()
-                    && matches!(action, Action::Down | Action::PageDown | Action::Last)
-            };
-            if retry {
-                g.status = Status::Pending;
-                return redraw;
-            }
+        if (full || g.len() == 0) && g.status.retry_on(action, g.list.selected(), g.len()) {
+            return redraw;
         }
         if action == Action::Expand {
             if self.collapse() {

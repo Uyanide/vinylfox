@@ -136,7 +136,6 @@ impl Node {
     fn received(&mut self, response: Response) -> Result<(), provider::Error> {
         let initial = self.refresh.is_none();
         let g = self.refresh.as_mut().map_or(&mut self.section, |r| &mut r.fresh);
-        g.status = Status::Ready;
         match response {
             Response::Sections(mut sections) => {
                 if initial && sections.len() == 1 && self.parent.is_some() {
@@ -183,12 +182,7 @@ impl Node {
 
     fn more(&mut self) {
         let g = &mut self.section;
-        if g.next.is_some()
-            && g.list.selected() + 1 == g.len()
-            && !matches!(g.status, Status::Loading(_))
-        {
-            g.status = Status::Pending;
-        }
+        g.status.more(g.next.is_some(), g.list.selected(), g.len());
     }
 }
 
@@ -288,12 +282,14 @@ impl Tree {
         let id = self.focused_node();
         let node = self.nodes.get_mut(&id).unwrap();
         let g = &mut node.section;
-        if g.list.act(action, g.len(), |_| true) {
-            node.more();
+        if g.status.retry_on(action, g.list.selected(), g.len()) {
+            if g.len() == 0 {
+                *g = Section::new();
+            }
             return redraw;
         }
-        if action == Action::Confirm && g.len() == 0 && matches!(g.status, Status::Failed(_)) {
-            *g = Section::new();
+        if g.list.act(action, g.len(), |_| true) {
+            node.more();
             return redraw;
         }
         if self.focus == Focus::Directory {
@@ -385,16 +381,17 @@ impl Tree {
     fn send(&mut self, id: usize, out: &mut Vec<Request>) {
         let node = self.nodes.get_mut(&id).unwrap();
         let loading = node.refresh.as_mut().map_or(&mut node.section, |r| &mut r.fresh);
-        if !matches!(loading.status, Status::Pending) {
-            return;
-        }
-        let job = loading
-            .next
-            .as_ref()
-            .map_or_else(|| node.job.clone(), |page| Job::Section(page.clone()));
-        self.seq += 1;
-        loading.status = Status::Loading(self.seq);
-        out.push(Request::Remote { provider: self.provider.clone(), seq: self.seq, job });
+        loading.status.send(
+            &mut self.seq,
+            &self.provider,
+            || {
+                loading
+                    .next
+                    .as_ref()
+                    .map_or_else(|| node.job.clone(), |page| Job::Section(page.clone()))
+            },
+            out,
+        );
     }
 
     fn requests(&mut self, now: Instant, out: &mut Vec<Request>) {
@@ -464,8 +461,9 @@ impl Discover {
     pub fn received(&mut self, reply: Reply) -> Option<&'static str> {
         let Reply::Remote { provider, seq, result, .. } = reply else { return None };
         let tree = self.sources.iter_mut().find(|t| t.provider.id() == provider)?;
-        let id = tree.nodes.iter().find_map(|(&id, node)| {
-            matches!(node.loading().status, Status::Loading(n) if n == seq).then_some(id)
+        let id = tree.nodes.iter_mut().find_map(|(&id, node)| {
+            let loading = node.refresh.as_mut().map_or(&mut node.section, |r| &mut r.fresh);
+            loading.status.accept(seq).then_some(id)
         })?;
         let node = tree.nodes.get_mut(&id).unwrap();
         if let Err(err) = result.and_then(|r| node.received(r)) {
@@ -474,7 +472,7 @@ impl Discover {
                 node.section = refresh.previous;
                 Some(failure)
             } else {
-                node.section.status = Status::Failed(failure);
+                node.section.status.fail(failure);
                 None
             };
             if tree.child() == Some(id) && tree.focus == Focus::Entering {

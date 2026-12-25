@@ -24,14 +24,6 @@ pub(super) struct Subpage {
     pub(super) list: List,
 }
 
-impl Status {
-    pub(super) fn fail(&mut self, err: provider::Error) -> Option<&'static str> {
-        let message = strings::search_failure(&err);
-        *self = Self::Failed(message);
-        Some(message)
-    }
-}
-
 pub(super) struct Group {
     pub(super) status: Status,
     pub(super) kind: Kind,
