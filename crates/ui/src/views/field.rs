@@ -91,6 +91,8 @@ pub struct Tuning {
     pub fade: f32,
 }
 
+/// Set by eye. Inertia is balanced against the fall, the easing and the rise thresholds, and depth
+/// overlaps `ui.spectrum_gain`, so neither is a setting.
 pub const TUNING: Tuning = Tuning { inertia: 0.5, depth: 0.3, speed: 0.8, glow: 0.55, fade: 4.0 };
 
 impl Default for Tuning {
@@ -156,6 +158,8 @@ pub struct Field {
 
 impl Field {
     /// Follows what `engine` heard, or lets the field decay when it is `None`.
+    ///
+    /// Never reads ahead of what is heard: that would hide the lag rather than shorten it.
     pub fn advance(&mut self, engine: Option<&engine::Engine>, now: Instant) {
         if let Some(engine) = engine
             && self.analysis.as_ref().is_none_or(|[left, _]| left.rate() != engine.output_rate())

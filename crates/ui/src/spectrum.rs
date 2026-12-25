@@ -31,7 +31,8 @@ const EQ_EXPONENT: f32 = 0.70;
 /// Weighted amplitude subtracted before the power curve, so quiet bands drop to the floor
 /// despite the steep slope near zero; calibrated to the -18 LUFS ReplayGain target.
 const NOISE_FLOOR: f32 = 0.0075;
-/// Fixed gain and power exponent mapping weighted amplitude to a level at -18 LUFS.
+/// Fixed gain and power exponent mapping weighted amplitude to a level at -18 LUFS. A gain that
+/// adapts, as cava's, pins single bands at the ceiling and inflates quiet passages.
 const GAIN: f32 = 3.3;
 const POWER: f32 = 0.55;
 

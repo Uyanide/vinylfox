@@ -11,9 +11,11 @@ use crate::terminal::probe::ColorDepth;
 const EDGE: u32 = 64;
 const HUE_BINS: usize = 24;
 const MIN_ALPHA: u8 = 128;
+// Lower finds few more accents and changes most of the others.
 const MIN_CHROMA: f64 = 0.04;
 const LIGHTNESS: std::ops::RangeInclusive<f64> = 0.2..=0.92;
-// A patch at chroma 0.1 needs 0.5% of the thumbnail to carry a gray cover.
+// A patch at chroma 0.1 needs 0.5% of the thumbnail to carry a gray cover. At ten times this, a
+// third of 1,252 real covers got no accent, most of them visibly colored.
 const MIN_MEAN_WEIGHT: f64 = 0.00005;
 const ACCENT_CHROMA: (f64, f64) = (0.10, 0.18);
 const ACCENT_CONTRAST: f64 = 4.5;
