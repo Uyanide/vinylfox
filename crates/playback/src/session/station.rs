@@ -9,7 +9,6 @@ const RETRY: Duration = Duration::from_secs(30);
 pub(super) struct Feed {
     // The playing source keeps its own refill until the first new batch succeeds.
     start: Option<(RequestId, Source)>,
-    pending: Option<RequestId>,
     retry: Option<(Instant, u64)>,
     warned: Option<u64>,
 }
@@ -78,14 +77,11 @@ impl Session {
             self.player.update_source(q.entries()[drop..].to_vec());
         }
         let q = self.player.queue();
-        if self.station.pending.is_some()
-            || q.ahead(STATION_LOW_WATER + 1).this_pass.len() > STATION_LOW_WATER
-        {
+        if q.ahead(STATION_LOW_WATER + 1).this_pass.len() > STATION_LOW_WATER {
             return;
         }
         let seed = seed.clone().or_else(|| q.entries().last().map(|e| e.track.clone()));
-        self.station.pending = Some(self.player.batch(provider, id.clone(), seed));
-        self.player.refilling = true;
+        self.player.refill(provider, id, seed);
     }
 
     pub(super) fn receive_batch(
@@ -96,14 +92,12 @@ impl Session {
     ) -> Vec<Notice> {
         let mut start =
             self.station.start.take_if(|(r, _)| *r == request).map(|(_, source)| source);
-        let waiting = self.player.waiting();
-        if start.is_none() {
-            if self.station.pending != Some(request) {
-                return vec![];
-            }
-            self.station.pending = None;
-            self.player.refilling = false;
-        }
+        let waiting = if start.is_some() {
+            false
+        } else {
+            let Some(waiting) = self.player.finish_refill(request) else { return vec![] };
+            waiting
+        };
         let Some(Source::Station { provider, .. }) = start.as_ref().or(self.source.as_ref()) else {
             return vec![];
         };
