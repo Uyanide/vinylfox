@@ -89,7 +89,23 @@ pub fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<()> {
     Ok(())
 }
 
-type Job = Box<dyn FnOnce(&mut Connection) + Send>;
+struct Writer {
+    conn: Connection,
+    changes: changes::Changes,
+    snapshots: Arc<AtomicU64>,
+}
+
+impl Writer {
+    fn run<R>(&mut self, job: impl FnOnce(&mut Connection) -> R) -> R {
+        let result = job(&mut self.conn);
+        if self.conn.is_autocommit() {
+            self.changes.publish(&self.snapshots);
+        }
+        result
+    }
+}
+
+type Job = Box<dyn FnOnce(&mut Writer) + Send>;
 
 enum Message {
     Run(Job),
@@ -114,21 +130,16 @@ pub struct StoreHandle {
 impl Store {
     pub fn spawn(mut conn: Connection) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
-        let mut changes = changes::Changes::install(&mut conn)?;
+        let changes = changes::Changes::install(&mut conn)?;
         let snapshots = Arc::new(AtomicU64::default());
-        let revision = snapshots.clone();
+        let mut writer = Writer { conn, changes, snapshots: snapshots.clone() };
         let thread = thread::Builder::new()
             .name("store".into())
             .spawn(move || {
                 for message in rx {
                     match message {
-                        Message::Run(job) => {
-                            job(&mut conn);
-                            if conn.is_autocommit() {
-                                changes.publish(&revision);
-                            }
-                        }
-                        Message::OnDeletion(notify) => changes.listeners.push(notify),
+                        Message::Run(job) => job(&mut writer),
+                        Message::OnDeletion(notify) => writer.changes.listeners.push(notify),
                         Message::Stop => break,
                     }
                 }
@@ -165,17 +176,19 @@ impl StoreHandle {
 
     /// Queues `job` without waiting for it; a failure inside is the job's to report.
     pub fn submit(&self, job: impl FnOnce(&mut Connection) + Send + 'static) -> Result<()> {
-        self.tx.send(Message::Run(Box::new(job))).map_err(|_| anyhow!("store thread stopped"))
+        self.tx
+            .send(Message::Run(Box::new(move |writer| writer.run(job))))
+            .map_err(|_| anyhow!("store thread stopped"))
     }
 
-    /// Runs `job` on the store thread and waits for its result.
+    /// Waits for the job and publication of its committed changes.
     pub fn call<R: Send + 'static>(
         &self,
         job: impl FnOnce(&mut Connection) -> R + Send + 'static,
     ) -> Result<R> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        let job: Job = Box::new(move |conn| {
-            let _ = reply_tx.send(job(conn));
+        let job: Job = Box::new(move |writer| {
+            let _ = reply_tx.send(writer.run(job));
         });
         self.tx.send(Message::Run(job)).map_err(|_| anyhow!("store thread stopped"))?;
         reply_rx.recv().map_err(|_| anyhow!("store thread stopped"))
@@ -274,8 +287,8 @@ mod tests {
         handle.call(|db| db.execute_batch("BEGIN; DELETE FROM tracks WHERE id=1; ROLLBACK;"))??;
         handle.call(|db| db.execute_batch("DELETE FROM tracks WHERE id<3"))??;
         handle.call(|db| db.execute_batch("DELETE FROM tracks WHERE id=3"))??;
-        store.close();
         assert_eq!(rx.try_iter().collect::<Vec<_>>(), [false, true, true]);
+        store.close();
         Ok(())
     }
 }
