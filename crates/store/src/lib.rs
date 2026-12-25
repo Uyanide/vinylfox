@@ -42,6 +42,7 @@ pub const MIGRATIONS: &[&str] = &[
 ];
 
 /// Opens the single write connection and brings the schema up to date.
+#[expect(clippy::disallowed_methods, reason = "the one place that opens the writer")]
 pub fn open(path: &Path) -> Result<Connection> {
     // The file is only read on first use, so a corrupt one fails in the pragmas.
     let init = || -> Result<Connection> {
@@ -56,6 +57,7 @@ pub fn open(path: &Path) -> Result<Connection> {
 }
 
 /// Opens a read-only connection; under WAL it never blocks the writer.
+#[expect(clippy::disallowed_methods, reason = "the one place that opens readers")]
 pub fn open_reader(path: &Path) -> Result<Connection> {
     let open = || -> Result<Connection> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;

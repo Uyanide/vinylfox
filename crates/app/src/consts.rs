@@ -23,7 +23,8 @@ pub const DISCORD_APP_ID: &str = "1584707326672117790";
 pub const QUIT_BUDGET: Duration = Duration::from_millis(300);
 /// Input thread poll timeout; bounds how long shutdown waits for that thread.
 pub const INPUT_POLL: Duration = Duration::from_millis(100);
-/// Shared join window after draining commands. Allow one `INPUT_POLL` plus slack.
+/// Shared join window: one `INPUT_POLL` plus slack. Starts after draining commands, as a worker
+/// can itself be waiting on the writer.
 pub const THREAD_JOIN_TIMEOUT: Duration = Duration::from_millis(150);
 /// Grace period for runtime tasks while the writer finishes the final save.
 pub const RUNTIME_SHUTDOWN: Duration = Duration::from_millis(100);

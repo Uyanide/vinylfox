@@ -4,3 +4,8 @@ disallowed-types = [
     { path = "ratatui::style::Modifier", reason = "take a text style from the UI theme" },
     { path = "ratatui::style::Stylize", reason = "take a style from the UI theme" },
 ]
+
+disallowed-methods = [
+    { path = "rusqlite::Connection::open", reason = "submit writes to `StoreHandle`, read through `store::open_reader`" },
+    { path = "rusqlite::Connection::open_with_flags", reason = "submit writes to `StoreHandle`, read through `store::open_reader`" },
+]

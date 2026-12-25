@@ -1,6 +1,6 @@
 ## Working style
 
-- Start from `docs/`: before researching, designing or editing, read the relevant `docs/*.md` files for project positioning, non-goals, local reference paths, rationale and measured traps.
+- Start from `ARCHITECTURE.md` and `docs/`: before researching, designing or editing, read the relevant `docs/*.md` files for project positioning, non-goals, local reference paths, rationale and measured traps.
 - Evidence before conclusions: read the relevant source code (dependencies, reference projects) and write small probes to measure when needed. Back every conclusion with its source (file:line, issue, measurement) and say whether it comes from reading code or from running it. Answer what the material can answer yourself; bring the user only decisions that are genuinely theirs.
 - Keep abstraction levels apart: NetEase is one provider among others. Describe general mechanisms (queue, cache, ReplayGain, playlist sync, ...) in provider-neutral terms; NetEase-specific details belong to the NetEase provider only. Judge an abstract interface by whether the abstraction is sound, independent of whether any provider uses it today.
 

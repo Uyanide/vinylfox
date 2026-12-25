@@ -183,6 +183,8 @@ enum Pending {
     Other,
 }
 
+/// Runs one job at a time and applies its reply before the next, which may depend on it.
+///
 /// Only the head can establish a binding. A different source chosen while an edit
 /// runs can break that binding, but cannot rebind the same list before the reply.
 #[derive(Default)]
