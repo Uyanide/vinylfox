@@ -88,6 +88,13 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo clippy --no-default-features --all-targets --locked
 
+      # A comment linking to a renamed or removed item fails.
+      - name: Comment links
+        if: runner.os == 'Linux'
+        env:
+          RUSTDOCFLAGS: -D rustdoc::broken_intra_doc_links -A rustdoc::private_intra_doc_links
+        run: cargo doc --workspace --no-deps --document-private-items --locked
+
       - name: Provider settings without default features
         if: runner.os == 'Linux'
         run: cargo test --locked -p vinylfox --no-default-features --lib provider_settings

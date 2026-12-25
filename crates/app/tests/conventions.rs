@@ -9,6 +9,20 @@ const FOREIGN: &[&str] = &["vendor/"];
 /// The identity section the project name may appear in, besides packaging metadata.
 const IDENTITY_FILE: &str = "crates/app/src/consts.rs";
 
+/// The committed Markdown files, with the most bytes one may take. Raising a limit or adding a file
+/// is the maintainer's decision: a constraint on one place in the code is a comment there.
+const MARKDOWN: &[(&str, Option<usize>)] = &[
+    ("README.md", None),
+    ("ARCHITECTURE.md", Some(6 * 1024)),
+    ("AGENTS.md", Some(8 * 1024)),
+    ("CLAUDE.md", Some(8 * 1024)),
+];
+
+/// Steps for checks by hand, beside the tests they complement.
+fn is_manual_steps(path: &str) -> bool {
+    path.starts_with("crates/") && path.contains("/tests/")
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -66,4 +80,38 @@ fn project_name_stays_in_package_names_and_identity() {
          refer to it through those constants or the crate aliases `engine` / `provider`",
         hits,
     );
+}
+
+#[test]
+fn markdown_stays_few_and_short() {
+    let mut hits = Vec::new();
+    for (path, text) in files() {
+        if !path.ends_with(".md") || is_manual_steps(&path) {
+            continue;
+        }
+        match MARKDOWN.iter().find(|(known, _)| *known == path) {
+            None => hits.push(format!("{path}: not in the list")),
+            Some((_, Some(limit))) if text.len() > *limit => {
+                hits.push(format!("{path}: {} bytes, at most {limit}", text.len()));
+            }
+            Some(_) => {}
+        }
+    }
+    assert_none("Markdown beyond what the repository keeps", hits);
+}
+
+#[test]
+fn code_names_no_markdown_file() {
+    let mut hits = Vec::new();
+    for (path, text) in files().iter().filter(|(path, _)| path.ends_with(".rs")) {
+        for (n, line) in text.lines().enumerate() {
+            let named = line
+                .split(|c: char| !c.is_alphanumeric() && !"._-/".contains(c))
+                .any(|word| word.trim_end_matches('.').ends_with(".md"));
+            if named && !path.ends_with("tests/conventions.rs") {
+                hits.push(format!("{path}:{}", n + 1));
+            }
+        }
+    }
+    assert_none("a Markdown file named in code; state the reason there instead", hits);
 }
