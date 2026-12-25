@@ -418,3 +418,40 @@ fn an_unread_queue_survives_scalar_changes_until_explicit_replacement() {
     quit(rig);
     assert_eq!(saved()[0].track, list[1]);
 }
+
+#[test]
+fn a_failed_source_write_survives_a_scalar_save_and_quit() {
+    let lib = library();
+    let mut rig = session(&lib);
+    let status = rig.player.save_status();
+    let sql = |s: &'static str| lib.store().call(move |db| db.execute_batch(s).unwrap()).unwrap();
+    sql(
+        "CREATE TEMP TRIGGER fail BEFORE INSERT ON queue_entries BEGIN SELECT RAISE(ABORT,'full'); END;",
+    );
+    rig.player.play_snapshot(snapshot(tracks(&lib, &["1.flac", "2.flac"])), None);
+    rig.player.set_volume(0.25);
+    sql("DROP TRIGGER fail");
+    assert!(status.failed());
+    quit(rig);
+    let saved = lib.store().call(|db| state::load(db).unwrap()).unwrap();
+    assert!(!status.failed());
+    assert_eq!(saved.volume, 0.25);
+    assert_eq!(saved.queue.entries.len(), 2);
+}
+
+#[test]
+fn retry_keeps_the_bound_snapshot_even_if_the_playlist_changes() {
+    let lib = library();
+    let id = playlist(&lib, &["1.flac", "2.flac"]);
+    let mut rig = session(&lib);
+    lib.store().call(|db| db.execute_batch("CREATE TEMP TRIGGER fail BEFORE INSERT ON queue_entries BEGIN SELECT RAISE(ABORT,'full'); END;").unwrap()).unwrap();
+    rig.player.play_playlist(id, None).unwrap();
+    lib.store()
+        .call(move |db| {
+            db.execute_batch("DROP TRIGGER fail").unwrap();
+            playlists::delete(db, id).unwrap();
+        })
+        .unwrap();
+    quit(rig);
+    assert_eq!(lib.store().call(|db| state::load(db).unwrap().queue.entries.len()).unwrap(), 2);
+}

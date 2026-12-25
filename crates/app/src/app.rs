@@ -181,6 +181,9 @@ pub fn run(
                 .map(|_| crate::consts::LOG_ENV_VAR),
             &providers,
         );
+        if active.protects_unread_queue() {
+            ui.notify(ui::strings::QUEUE_UNREAD.into(), Tone::Attention, Instant::now());
+        }
         for warning in warnings {
             ui.notify(
                 ui::strings::provider_unavailable(warning.name),
@@ -261,6 +264,7 @@ pub fn run(
     }
     let joined = Instant::now();
     // Dropping the player stops the engine.
+    let save = session.as_ref().map(Session::save_status);
     drop(session.map(Session::shutdown));
     let stopped = Instant::now();
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
@@ -297,7 +301,9 @@ pub fn run(
     }
     #[cfg(all(debug_assertions, target_os = "linux"))]
     log_thread_count();
-    result.map(|_| ())
+    result?;
+    anyhow::ensure!(!save.is_some_and(|s| s.failed()), ui::strings::QUEUE_SAVE_FAILED);
+    Ok(())
 }
 
 fn start_playback(

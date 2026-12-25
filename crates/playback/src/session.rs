@@ -6,7 +6,9 @@
 
 #[cfg(any(test, feature = "test-support"))]
 mod blocking;
+mod persistence;
 mod station;
+pub use persistence::SaveStatus;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -28,49 +30,8 @@ const STATE_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 /// Snapshots of tracks of other providers, stored with their refs on first write.
 type Snapshots = HashMap<TrackRef, TrackInfo>;
 
-pub struct Restore {
-    saved: Saved,
-    recovery: Recovery,
-}
-
-enum Recovery {
-    Loaded,
-    Invalid,
-    Unread,
-}
-
-impl Restore {
-    pub fn load(conn: &Connection) -> Self {
-        match Self::read(conn) {
-            Ok(saved) => Self { saved, recovery: Recovery::Loaded },
-            Err(err) => {
-                tracing::warn!("cannot read the saved playback state, starting afresh: {err:#}");
-                let recovery = match err.downcast_ref::<rusqlite::Error>() {
-                    Some(
-                        rusqlite::Error::InvalidColumnType(..)
-                        | rusqlite::Error::IntegralValueOutOfRange(..),
-                    ) => Recovery::Invalid,
-                    _ => Recovery::Unread,
-                };
-                Self { saved: Saved::default(), recovery }
-            }
-        }
-    }
-
-    fn read(conn: &Connection) -> Result<Saved> {
-        let mut saved = state::load(conn)?;
-        if let Some(Source::Playlist { id, name }) = &mut saved.source {
-            match playlists::get(conn, *id) {
-                Ok(list) => *name = list.name,
-                Err(error) if error.downcast_ref() == Some(&playlists::Refusal::NoSuchPlaylist) => {
-                    saved.source = Some(Source::Deleted { name: name.take().unwrap_or_default() })
-                }
-                Err(error) => tracing::warn!("cannot verify playlist binding: {error:#}"),
-            }
-        }
-        Ok(saved)
-    }
-}
+use persistence::Recovery;
+pub use persistence::Restore;
 
 #[derive(Default)]
 struct Deferred {
@@ -88,13 +49,14 @@ pub struct Session {
     source: Option<Source>,
     volume: f32,
     listen: Listen,
-    /// When the state was last written.
+    /// When a save was last requested.
     flushed: Instant,
     /// Something happened since then that a coalesced write should catch.
     dirty: bool,
     /// Counts the writes that carried the source's entries; the restored ones count as one.
     source_writes: u64,
     protect_unread: bool,
+    saves: SaveStatus,
 }
 
 impl Session {
@@ -121,6 +83,7 @@ impl Session {
             listen: Listen::default(),
             flushed: Instant::now(),
             dirty: false,
+            saves: SaveStatus::default(),
             source_writes: 1,
             protect_unread: matches!(recovery, Recovery::Unread),
         }
@@ -389,7 +352,9 @@ impl Session {
     pub fn tick(&mut self, now: Instant) {
         self.retry_station(now);
         let playing = self.player.is_running() && self.player.position().is_some();
-        if (playing || self.dirty) && now.duration_since(self.flushed) >= STATE_FLUSH_INTERVAL {
+        if (playing || self.dirty || self.saves.failed())
+            && now.duration_since(self.flushed) >= STATE_FLUSH_INTERVAL
+        {
             self.write(&Snapshots::new(), None);
         }
     }
@@ -403,6 +368,14 @@ impl Session {
         let duration = self.player.heard_info()?.duration;
         let played = self.listen.at(token, at, duration);
         played.then(|| self.player.heard_track().cloned()).flatten()
+    }
+
+    pub fn save_status(&self) -> SaveStatus {
+        self.saves.clone()
+    }
+
+    pub fn protects_unread_queue(&self) -> bool {
+        self.protect_unread
     }
 
     /// Store::close drains this final write before releasing the connection.
@@ -430,123 +403,6 @@ impl Session {
 
     pub fn volume(&self) -> f32 {
         self.volume
-    }
-
-    pub fn source_writes(&self) -> u64 {
-        self.source_writes
-    }
-
-    pub fn after_writes(&self, done: impl FnOnce() + Send + 'static) -> Result<()> {
-        self.store.submit(move |_| done())
-    }
-
-    /// Hands the saved source's total length to `done` on the store thread, after every
-    /// write made so far.
-    pub fn total(&self, done: impl FnOnce(Option<refs::Total>) + Send + 'static) -> Result<()> {
-        self.store.submit(move |conn| {
-            done(
-                state::total(conn)
-                    .inspect_err(|err| tracing::warn!("cannot sum the queue's durations: {err:#}"))
-                    .ok(),
-            );
-        })
-    }
-
-    /// Writes at once when a list changed; the rest waits for the next coalesced write.
-    fn save_changes(&mut self, snapshots: &Snapshots) {
-        if self.player.peek_changes() != Changes::default() {
-            self.write(snapshots, None);
-        }
-    }
-
-    /// Only a fresh playlist read can supply the saved entries directly. A restored
-    /// binding can carry a different snapshot if an edit committed before a crash.
-    fn write_source(&mut self) {
-        let bound = self.bound();
-        if let Some(deferred) = &mut self.deferred {
-            deferred.playlist = bound;
-            return;
-        }
-        self.persist(&Snapshots::new(), None, bound);
-    }
-
-    fn write(&mut self, snapshots: &Snapshots, position: Option<Duration>) {
-        if let Some(deferred) = &mut self.deferred {
-            deferred.snapshots.extend(snapshots.clone());
-            // Loading and parked tracks already carry their target in Player. A
-            // heard track can change before the engine reports the seek.
-            if let Some(to) = position {
-                deferred.seek = self.player.heard_token().map(|token| (token, to));
-            }
-            return;
-        }
-        self.persist(snapshots, position, None);
-    }
-
-    fn persist(
-        &mut self,
-        snapshots: &Snapshots,
-        position: Option<Duration>,
-        playlist: Option<PlaylistId>,
-    ) {
-        // A failed read gives scalar changes and idle shutdown no authority to erase a queue.
-        if self.protect_unread {
-            if !self.player.peek_changes().entries {
-                return;
-            }
-            self.protect_unread = false;
-            self.player.mark_all_changed();
-        }
-        let write = self.build(snapshots, position, playlist.is_some());
-        let submitted = self.store.submit(move |conn| {
-            if let Err(err) = state::persist(conn, &write, playlist) {
-                tracing::warn!("cannot save playback state: {err:#}");
-            }
-        });
-        if let Err(err) = submitted {
-            tracing::warn!("cannot save playback state: {err:#}");
-        }
-        self.flushed = Instant::now();
-        self.dirty = false;
-    }
-
-    /// The state to write, with the lists that changed since the last one.
-    fn build(
-        &mut self,
-        snapshots: &Snapshots,
-        position: Option<Duration>,
-        copy_playlist: bool,
-    ) -> Write {
-        let changes = self.player.take_changes();
-        self.source_writes += u64::from(changes.entries);
-        let queue = self.player.queue();
-        let state = queue.state_without_entries();
-        let info = |track: &TrackRef| snapshots.get(track).cloned();
-        let (deck_cursor, deck_detached) =
-            state.deck.as_ref().map_or((None, false), |deck| (deck.cursor, deck.detached));
-        Write {
-            entries: (changes.entries && !copy_playlist).then(|| {
-                queue.entries().iter().map(|entry| (entry.clone(), info(&entry.track))).collect()
-            }),
-            stack: changes
-                .stack
-                .then(|| state.stack.iter().map(|track| (track.clone(), info(track))).collect()),
-            deck: changes.deck.then(|| state.deck.as_ref().map(|deck| deck.order.clone())),
-            skipped: changes.skipped.then(|| state.skipped.clone()),
-            cursor: state.cursor,
-            detached: state.detached,
-            deck_cursor,
-            deck_detached,
-            current: state.current.map(|current| {
-                let info = info(&current.track);
-                (current, info)
-            }),
-            position: position.or_else(|| self.player.position()).unwrap_or_default(),
-            volume: self.volume,
-            repeat: state.repeat,
-            shuffle: state.deck.is_some(),
-            source: self.source.clone(),
-        }
     }
 }
 
