@@ -101,13 +101,24 @@ impl Lookup {
         self.defer(Read::Rows(generation, tracks))
     }
 
-    pub fn candidates(&self, request: ui::CandidateRequest) {
+    pub fn request(&self, query: ui::Query) {
+        use ui::{PlaylistsRequest, Query};
+        match query {
+            Query::Search(search) => self.search(search),
+            Query::Filter(filter) => self.filter(filter.catalog, filter.filter, filter.seq),
+            Query::Candidates(request) => self.candidates(request),
+            Query::Playlists(PlaylistsRequest::List { seq }) => self.playlists(seq),
+            Query::Playlists(PlaylistsRequest::Entries { seq, id }) => self.entries(seq, id),
+        }
+    }
+
+    fn candidates(&self, request: ui::CandidateRequest) {
         self.defer(Read::Candidates(request))();
     }
-    pub fn playlists(&self, seq: u64) {
+    pub(crate) fn playlists(&self, seq: u64) {
         self.defer(Read::Playlists(seq))();
     }
-    pub fn entries(&self, seq: u64, id: PlaylistId) {
+    fn entries(&self, seq: u64, id: PlaylistId) {
         self.defer(Read::Entries(seq, id))();
     }
 
@@ -121,7 +132,7 @@ impl Lookup {
         });
     }
 
-    pub fn search(&self, request: ui::search::Request) {
+    fn search(&self, request: ui::search::Request) {
         let tx = self.tx.clone();
         ui::search::run(request, &self.runtime, move |r| {
             let _ = tx.send(AppEvent::Searched(r));
@@ -129,7 +140,7 @@ impl Lookup {
     }
 
     /// Runs `filter` over `catalog` and sends `AppEvent::Filtered` tagged `seq`.
-    pub fn filter(&self, catalog: Arc<Catalog>, filter: FilterSet, seq: u64) {
+    fn filter(&self, catalog: Arc<Catalog>, filter: FilterSet, seq: u64) {
         let tx = self.tx.clone();
         self.runtime.spawn_blocking(move || {
             let _ = tx.send(AppEvent::Filtered { seq, filtered: catalog.run(filter) });

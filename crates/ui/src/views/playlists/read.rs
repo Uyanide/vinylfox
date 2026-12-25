@@ -39,14 +39,15 @@ impl PlaylistsPage {
             self.list_seq += 1;
             requests.push(Request::List { seq: self.list_seq });
         }
+        if !shown || self.pending.is_some() {
+            return requests;
+        }
         let selected = self
             .selected()
             .filter(|(list, _)| list.kind != Kind::Unavailable)
             .map(|(playlist, _)| playlist.id);
         // A read now would undo the moves shown and not yet written.
         if let Some(id) = selected
-            && shown
-            && self.pending.is_none()
             && !self.edits.contains(&id)
             && (self.entries_stale || self.asked != Some(id))
         {

@@ -7,7 +7,7 @@ impl Ui {
         self.search.set_index(index);
     }
 
-    pub fn search_requests(&mut self, now: Instant) -> Vec<crate::search::Request> {
+    pub(super) fn search_requests(&mut self, now: Instant) -> Vec<crate::search::Request> {
         self.accounts_changed();
         let mut requests =
             self.search.requests(self.playlists.summaries(), self.page == Page::Search, now);
@@ -65,7 +65,7 @@ impl Ui {
     }
 
     /// The filter run the Local page asks for, once per change.
-    pub fn take_filter_request(&mut self) -> Option<FilterRequest> {
+    pub(super) fn take_filter_request(&mut self) -> Option<FilterRequest> {
         self.local.take_request()
     }
 
@@ -82,7 +82,7 @@ impl Ui {
     }
 
     /// The playlist reads the Playlists page asks for, once per change.
-    pub fn take_playlists_requests(&mut self) -> Vec<PlaylistsRequest> {
+    pub(super) fn take_playlists_requests(&mut self) -> Vec<PlaylistsRequest> {
         self.playlists.take_requests(self.page == Page::Playlists)
     }
 
@@ -114,7 +114,7 @@ impl Ui {
     }
 
     /// The lost track whose relink candidates to look up, once.
-    pub fn take_candidates_request(&mut self) -> Option<CandidateRequest> {
+    pub(super) fn take_candidates_request(&mut self) -> Option<CandidateRequest> {
         let Some(Overlay::Relink(dialog)) = &mut self.overlay else {
             return None;
         };
@@ -192,7 +192,7 @@ impl Ui {
     }
 
     /// Tracks the last frame listed without a known row, to look up.
-    pub fn take_wanted(&mut self) -> Vec<TrackRef> {
+    pub(super) fn take_wanted(&mut self) -> Vec<TrackRef> {
         std::mem::take(&mut self.wanted)
     }
 
@@ -239,7 +239,7 @@ impl Ui {
 
     /// A command the UI runs on its own, before what the next key or click returns: the
     /// write of entry moves once their keys rest, or immediately on shutdown (`None`).
-    pub fn take_command(&mut self, now: Option<Instant>) -> Option<Command> {
+    pub(super) fn take_command(&mut self, now: Option<Instant>) -> Option<Command> {
         self.queued.take().or_else(|| self.playlists.settle(now))
     }
 }
