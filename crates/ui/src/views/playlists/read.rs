@@ -39,7 +39,10 @@ impl PlaylistsPage {
             self.list_seq += 1;
             requests.push(Request::List { seq: self.list_seq });
         }
-        let selected = self.selected().map(|(playlist, _)| playlist.id);
+        let selected = self
+            .selected()
+            .filter(|(list, _)| list.kind != Kind::Unavailable)
+            .map(|(playlist, _)| playlist.id);
         // A read now would undo the moves shown and not yet written.
         if let Some(id) = selected
             && shown

@@ -13,6 +13,7 @@ workspace = true
 name = "store"
 
 [dependencies]
+tracing.workspace = true
 queue.workspace = true
 provider.workspace = true
 anyhow.workspace = true

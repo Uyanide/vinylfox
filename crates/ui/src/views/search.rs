@@ -246,15 +246,12 @@ fn matching(lists: &[(Playlist, usize)], query: &str) -> Vec<Item> {
         .filter_map(|(playlist, count)| {
             let name = strings::playlist_name(playlist);
             let folded = text::joined(name);
-            let detail = if matches!(playlist.kind, playlists::Kind::Smart(_)) {
-                strings::SMART_GROUP
-            } else {
-                strings::REGULAR_GROUP
-            };
+            let detail =
+                if playlist.kind.smart() { strings::SMART_GROUP } else { strings::REGULAR_GROUP };
             terms.iter().all(|term| text::contains(&folded, term)).then(|| Item {
                 name: name.to_owned(),
                 detail: detail.to_owned(),
-                count: Some(*count),
+                count: (playlist.kind != playlists::Kind::Unavailable).then_some(*count),
                 target: Target::Playlist(playlist.id),
             })
         })

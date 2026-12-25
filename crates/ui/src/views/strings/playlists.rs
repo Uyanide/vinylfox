@@ -3,6 +3,8 @@ use crate::views::key::Key;
 use crate::views::page::Page;
 use store::playlists::{Kind, Playlist};
 
+pub const FILTER_UNAVAILABLE: &str = "无法读取这张歌单的筛选条件";
+
 /// Favorites, stored without a name.
 pub const FAVORITES: &str = "我的收藏";
 /// The play history, stored without a name.

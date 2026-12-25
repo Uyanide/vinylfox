@@ -284,7 +284,7 @@ impl PlaylistsPage {
     fn rows(&self) -> Vec<Row> {
         let Some(summaries) = &self.summaries else { return Vec::new() };
         let mut rows = vec![Row::Group(strings::REGULAR_GROUP)];
-        let smart = |i: &usize| matches!(summaries[*i].0.kind, Kind::Smart(_));
+        let smart = |i: &usize| summaries[*i].0.kind.smart();
         rows.extend((0..summaries.len()).filter(|i| !smart(i)).map(Row::Playlist));
         let smart: Vec<Row> = (0..summaries.len()).filter(smart).map(Row::Playlist).collect();
         if !smart.is_empty() {
@@ -314,7 +314,11 @@ impl PlaylistsPage {
 
     /// The entries read for the selected playlist; an older read of another one is not shown.
     fn current_entries(&self) -> Option<&Shown> {
-        let id = self.selected()?.0.id;
+        let playlist = self.selected()?.0;
+        if playlist.kind == Kind::Unavailable {
+            return None;
+        }
+        let id = playlist.id;
         self.shown.as_ref().filter(|shown| shown.id == id)
     }
 

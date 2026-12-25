@@ -26,9 +26,15 @@ pub enum Kind {
     Normal,
     /// The filter never changes once saved; another filter is another playlist.
     Smart(FilterSet),
+    /// The stored filter cannot be decoded or evaluated. Its name and id still allow removal.
+    Unavailable,
 }
 
 impl Kind {
+    pub fn smart(&self) -> bool {
+        matches!(self, Self::Smart(_) | Self::Unavailable)
+    }
+
     /// Its entries are the user's to add, remove and move.
     pub fn editable(&self) -> bool {
         matches!(self, Self::Favorites | Self::Normal)
@@ -98,7 +104,7 @@ pub fn list(conn: &Connection) -> Result<Vec<Playlist>> {
     let mut playlists = Vec::new();
     for row in rows {
         let (id, name, favorites, history, filter) = row?;
-        playlists.push(Playlist { id, name, kind: kind(favorites, history, filter)? });
+        playlists.push(Playlist { id, name, kind: kind(favorites, history, filter) });
     }
     Ok(playlists)
 }
@@ -114,9 +120,17 @@ pub fn summaries(conn: &Connection) -> Result<Vec<(Playlist, usize)>> {
     }
     list(conn)?
         .into_iter()
-        .map(|playlist| {
+        .map(|mut playlist| {
             let count = match &playlist.kind {
-                Kind::Smart(filter) => filter::measure(conn, filter)?.0,
+                Kind::Smart(filter) => match filter::measure(conn, filter) {
+                    Ok((count, _)) => count,
+                    Err(err) => {
+                        tracing::warn!(?playlist.id, "cannot evaluate saved filter: {err:#}");
+                        playlist.kind = Kind::Unavailable;
+                        0
+                    }
+                },
+                Kind::Unavailable => 0,
                 Kind::History => history::measure(conn)?.0,
                 Kind::Favorites | Kind::Normal => counts.get(&playlist.id.0).copied().unwrap_or(0),
             };
@@ -128,6 +142,7 @@ pub fn summaries(conn: &Connection) -> Result<Vec<(Playlist, usize)>> {
 /// The playlist's length now.
 pub fn total(conn: &Connection, id: PlaylistId) -> Result<Total> {
     match kind_of(conn, id)? {
+        Kind::Unavailable => Err(Refusal::WrongKind.into()),
         Kind::Smart(filter) => Ok(filter::measure(conn, &filter)?.1),
         Kind::History => Ok(history::measure(conn)?.1),
         Kind::Favorites | Kind::Normal => {
@@ -145,7 +160,7 @@ pub fn get(conn: &Connection, id: PlaylistId) -> Result<Playlist> {
         )
         .optional()?;
     let (name, favorites, history, filter) = row.ok_or(Refusal::NoSuchPlaylist)?;
-    Ok(Playlist { id, name, kind: kind(favorites, history, filter)? })
+    Ok(Playlist { id, name, kind: kind(favorites, history, filter) })
 }
 
 pub fn favorites(conn: &Connection) -> Result<PlaylistId> {
@@ -158,6 +173,9 @@ pub fn favorites(conn: &Connection) -> Result<PlaylistId> {
 pub fn create(conn: &mut Connection, name: &str, filter: Option<&FilterSet>) -> Result<PlaylistId> {
     let tx = conn.transaction()?;
     let name = free_name(&tx, name, None)?;
+    if let Some(filter) = filter {
+        filter::validate(&tx, filter)?;
+    }
     let filter = filter.map(toml::to_string).transpose()?;
     tx.execute("INSERT INTO playlists (name, filter) VALUES (?1, ?2)", params![name, filter])?;
     let id = PlaylistId(tx.last_insert_rowid());
@@ -192,6 +210,7 @@ pub fn delete(conn: &mut Connection, id: PlaylistId) -> Result<()> {
 /// The playlist's tracks in order; a smart playlist runs its filter over the library now.
 pub fn entries(conn: &Connection, id: PlaylistId) -> Result<Vec<Entry>> {
     match kind_of(conn, id)? {
+        Kind::Unavailable => return Err(Refusal::WrongKind.into()),
         Kind::Smart(filter) => {
             let ids = filter::query(conn, &filter)?;
             let entry =
@@ -374,13 +393,19 @@ pub fn set_favorite(
     Ok(())
 }
 
-fn kind(favorites: bool, history: bool, filter: Option<String>) -> Result<Kind> {
-    Ok(match filter {
+fn kind(favorites: bool, history: bool, filter: Option<String>) -> Kind {
+    match filter {
         _ if favorites => Kind::Favorites,
         _ if history => Kind::History,
         None => Kind::Normal,
-        Some(text) => Kind::Smart(toml::from_str(&text)?),
-    })
+        Some(text) => match toml::from_str(&text) {
+            Ok(filter) => Kind::Smart(filter),
+            Err(err) => {
+                tracing::warn!("invalid saved playlist filter: {err}");
+                Kind::Unavailable
+            }
+        },
+    }
 }
 
 pub fn kind_of(conn: &Connection, id: PlaylistId) -> Result<Kind> {
@@ -392,7 +417,7 @@ pub fn kind_of(conn: &Connection, id: PlaylistId) -> Result<Kind> {
         )
         .optional()?;
     let (favorites, history, filter) = row.ok_or(Refusal::NoSuchPlaylist)?;
-    kind(favorites, history, filter)
+    Ok(kind(favorites, history, filter))
 }
 
 /// `name` trimmed, unless empty or taken by a playlist other than `own`.
@@ -557,5 +582,21 @@ mod tests {
         assert_eq!(tracks(&conn, id), ["1", "3"]);
         assert_eq!(summaries(&conn).unwrap()[2].1, 2);
         assert_eq!(refusal(add(&mut conn, id, &[remote("1")])), Refusal::WrongKind);
+    }
+    #[test]
+    fn large_and_unreadable_filters_leave_the_list_manageable() {
+        let mut conn = db();
+        let filter = FilterSet {
+            directories: (0..1100).map(|i| format!("/music/{i}").into_bytes()).collect(),
+            ..Default::default()
+        };
+        let id = create(&mut conn, "large", Some(&filter)).unwrap();
+        assert_eq!(summaries(&conn).unwrap()[2].0.kind, Kind::Smart(filter));
+        assert!(entries(&conn, id).unwrap().is_empty());
+        conn.execute("UPDATE playlists SET filter='[' WHERE id=?1", [id.0]).unwrap();
+        let lists = summaries(&conn).unwrap();
+        assert_eq!(lists[2].0.kind, Kind::Unavailable);
+        delete(&mut conn, id).unwrap();
+        assert_eq!(summaries(&conn).unwrap().len(), 2);
     }
 }

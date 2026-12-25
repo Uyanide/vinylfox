@@ -205,7 +205,10 @@ impl PlaylistsPage {
                     // click on a heading would open the playlist under the cursor.
                     targets.add(line, Target::Row(mouse::Pane::Playlists, at));
                     let (label, count) = match row {
-                        Row::Playlist(i) => (name(&summaries[i].0), Some(summaries[i].1)),
+                        Row::Playlist(i) => (
+                            name(&summaries[i].0),
+                            (summaries[i].0.kind != Kind::Unavailable).then_some(summaries[i].1),
+                        ),
                         Row::Remote(g, i) => {
                             let l = &self.remote[g].lists[i].list;
                             (l.name.as_str(), l.count)
@@ -281,10 +284,15 @@ impl PlaylistsPage {
             return;
         }
         let Some((Playlist { kind, .. }, _)) = self.selected() else { return };
+        if *kind == Kind::Unavailable {
+            chrome::empty(frame, area, strings::FILTER_UNAVAILABLE, &[], theme, targets);
+            return;
+        }
         let Some(shown) = self.current_entries() else { return };
         let len = shown.entries.len();
         if len == 0 {
             let (message, guide) = match kind {
+                Kind::Unavailable => unreachable!(),
                 Kind::Smart(_) => (strings::NO_MATCHES, Vec::new()),
                 Kind::History => (strings::HISTORY_EMPTY, Vec::new()),
                 Kind::Favorites | Kind::Normal => {

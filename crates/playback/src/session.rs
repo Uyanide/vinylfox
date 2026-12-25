@@ -97,6 +97,7 @@ impl Session {
     ) {
         let id = playlist.id;
         let source = match playlist.kind {
+            Kind::Unavailable => return,
             Kind::History => return self.start(entries, start, Some(Source::History)),
             Kind::Smart(_) => Source::Smart { id, name: playlist.name.unwrap_or_default() },
             Kind::Favorites | Kind::Normal => Source::Playlist { id, name: playlist.name },

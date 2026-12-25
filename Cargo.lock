@@ -4589,6 +4589,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "tracing",
  "vinylfox-config",
  "vinylfox-provider",
  "vinylfox-queue",

@@ -276,6 +276,21 @@ pub fn measure(conn: &Connection, filter: &FilterSet) -> Result<(usize, Total)> 
     Ok((usize::try_from(count).unwrap_or(0), refs::total_of(ms, known)))
 }
 
+pub(super) fn validate(conn: &Connection, filter: &FilterSet) -> Result<()> {
+    let (clause, _) = selection(filter);
+    conn.prepare(&format!("SELECT t.id FROM tracks t {clause}"))?;
+    Ok(())
+}
+
+// SQLite limits expression depth. Keep it logarithmic even for thousands of directories.
+fn disjunction(parts: &[String]) -> String {
+    if let [part] = parts {
+        return part.clone();
+    }
+    let (left, right) = parts.split_at(parts.len() / 2);
+    format!("({} OR {})", disjunction(left), disjunction(right))
+}
+
 /// The `WHERE` clause selecting the tracks `filter` matches, over `tracks t`, with its
 /// parameters; empty without a filter.
 fn selection(filter: &FilterSet) -> (String, Vec<SqlValue>) {
@@ -285,7 +300,7 @@ fn selection(filter: &FilterSet) -> (String, Vec<SqlValue>) {
         if parts.is_empty() {
             return;
         }
-        let any = parts.join(" OR ");
+        let any = disjunction(&parts);
         // `IS NOT 1` also keeps a track whose column is NULL, which matches no value.
         clauses.push(if filter.is_excluded(dimension) {
             format!("(({any}) IS NOT 1)")
