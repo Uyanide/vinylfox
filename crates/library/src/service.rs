@@ -296,13 +296,13 @@ fn watch_roots(watcher: &mut RecommendedWatcher, roots: &[PathBuf]) {
     }
 }
 
-/// Tells the library thread about track rows deleted on the store's write connection, whose
-/// one update hook this takes.
+/// A deletion can roll back, so the notification only prompts a fresh read.
 fn watch_deletions(
     conn: &mut rusqlite::Connection,
     deleted: Arc<AtomicBool>,
     tx: Sender<Request>,
 ) -> Result<()> {
+    #[expect(clippy::disallowed_methods, reason = "the writer's single update hook")]
     conn.update_hook(Some(move |action, _: &str, table: &str, _| {
         // One request until the thread clears the flag, however many rows go.
         if action == Action::SQLITE_DELETE

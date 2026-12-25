@@ -6,6 +6,7 @@ disallowed-types = [
 ]
 
 disallowed-methods = [
+    { path = "rusqlite::Connection::update_hook", reason = "a second registration replaces the library's deletion listener on the writer" },
     { path = "rusqlite::Connection::open", reason = "submit writes to `StoreHandle`, read through `store::open_reader`" },
     { path = "rusqlite::Connection::open_with_flags", reason = "submit writes to `StoreHandle`, read through `store::open_reader`" },
 ]
