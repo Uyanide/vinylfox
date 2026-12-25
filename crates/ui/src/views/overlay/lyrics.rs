@@ -141,6 +141,7 @@ fn documents(name: &str, answer: LyricAnswer) -> Vec<Row> {
         .collect()
 }
 
+/// In the source's order: a closer length does not make a candidate the right version.
 fn candidates(source: &Source, list: Vec<LyricCandidate>) -> Vec<Row> {
     list.into_iter()
         .filter_map(|candidate| {

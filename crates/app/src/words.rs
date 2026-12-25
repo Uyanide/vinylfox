@@ -101,6 +101,7 @@ impl Lyrics {
             if config.enabled {
                 self.request();
             } else {
+                // Hiding the view alone would keep sending metadata to services.
                 self.follow(None);
             }
         }

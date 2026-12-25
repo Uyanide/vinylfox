@@ -155,6 +155,7 @@ impl Model {
             return false;
         }
         if let Some(found) = found {
+            // Editing the lyrics tag changes the file's revision and nothing shown.
             if self
                 .details
                 .as_ref()

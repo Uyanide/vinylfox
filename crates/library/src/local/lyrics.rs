@@ -109,6 +109,8 @@ fn read_tags(
         }
     };
     let other = file.tags().iter().filter(|t| t.tag_type() != file.primary_tag_type());
+    // `lofty` 0.26 maps FLAC's LYRICS and UNSYNCEDLYRICS to these keys but not UNSYNCLYRICS, and
+    // leaves ID3 SYLT to a reader of its own.
     for tag in file.primary_tag().into_iter().chain(other) {
         for key in [ItemKey::Lyrics, ItemKey::UnsyncLyrics] {
             for (n, text) in tag.get_strings(key).enumerate() {

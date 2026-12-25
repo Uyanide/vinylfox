@@ -79,6 +79,7 @@ pub fn load(db: &Connection, track: &TrackRef) -> Result<Override> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
     Offset(i64),
+    /// Clears the offset too, as it was tuned to the document before.
     Choose(Option<Choice>),
     Reset,
 }

@@ -14,7 +14,8 @@ const TRANSLATION_TOLERANCE: u64 = 500;
 #[derive(Debug)]
 pub struct Group {
     pub at: i64,
-    /// An empty group marks the start of a gap.
+    /// What shares the stamp, in the author's order: a duet or an inline translation, which
+    /// nothing tells apart. An empty group marks the start of a gap.
     pub lines: Vec<Arc<str>>,
     pub translation: Vec<Arc<str>>,
     timings: Vec<(usize, Arc<[Word]>)>,
@@ -37,7 +38,9 @@ pub struct Cursor {
 }
 
 impl Group {
-    /// Exclusive byte end of the sung prefix. Plain lines light up as a whole.
+    /// Exclusive byte end of the sung prefix: cumulative, as one tick can span several short
+    /// words. Plain lines light up as a whole.
+    ///
     /// The cursor must refer to this group in the same timeline.
     pub fn highlighted(&self, line: usize, cursor: Cursor) -> usize {
         let Ok(i) = self.timings.binary_search_by_key(&line, |&(index, _)| index) else {
