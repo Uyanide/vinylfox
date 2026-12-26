@@ -174,15 +174,20 @@ impl MainLoop<'_> {
                     self.lookup.devices(self.device_seq);
                 }
             }
-            Outcome::Save(setting, value) => crate::settings::save(
-                (&mut self.config, self.config_file),
+            Outcome::Save(setting, value) => match crate::settings::save(
+                &mut self.config,
+                self.config_file,
                 setting,
                 value,
                 self.library,
                 self.session,
-                self.ui,
-                now,
-            ),
+            ) {
+                Ok(changed) => self.ui.setting_saved(setting, changed, now),
+                Err(err) => {
+                    tracing::error!("cannot save {}: {err:#}", setting.name());
+                    self.ui.notify(ui::strings::SAVE_FAILED.into(), Tone::Attention, now);
+                }
+            },
             Outcome::Repaint => self.repaint = true,
             Outcome::Quit => self.quit = Some(QuitReason::Key),
             Outcome::Redraw => {}

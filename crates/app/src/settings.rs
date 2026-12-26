@@ -1,8 +1,7 @@
 use config::{Config, Setting, Value};
 use library::Library;
 use playback::session::Session;
-use std::{path::Path, time::Instant};
-use ui::{Ui, notice::Tone};
+use std::path::Path;
 
 pub fn library_settings(config: &config::LibraryConfig) -> library::Settings {
     library::Settings { roots: config.roots.clone(), separators: config.artist_separators.clone() }
@@ -23,22 +22,17 @@ pub fn replaygain(config: &config::ReplayGainConfig) -> engine::ReplayGainSettin
 }
 
 pub fn save(
-    (config, path): (&mut Config, &Path),
+    config: &mut Config,
+    path: &Path,
     setting: Setting,
     value: Value,
     library: &Library,
     session: &Session,
-    ui: &mut Ui,
-    now: Instant,
-) {
+) -> anyhow::Result<bool> {
     use config::Setting::*;
 
     let before = setting.read(config);
-    if let Err(err) = setting.save(config, path, value) {
-        tracing::error!("cannot save {}: {err:#}", setting.name());
-        ui.notify(ui::strings::SAVE_FAILED.into(), Tone::Attention, now);
-        return;
-    }
+    setting.save(config, path, value)?;
     let changed = setting.read(config) != before;
     match setting {
         Roots | Separators if changed => library.configure(&library_settings(&config.library)),
@@ -51,5 +45,5 @@ pub fn save(
         | Translation | LyricsEnabled | Sources | Online | Provider(..) | CacheSize
         | MediaControls | DiscordStatus | Device | Level | Graphics | Background | Colors => {}
     }
-    ui.setting_saved(setting, changed, now);
+    Ok(changed)
 }
