@@ -33,15 +33,15 @@ fi
 while IFS= read -r path; do
     [[ $path == /* ]] || path="$PWD/$path"
     path=$(realpath -ms -- "$path")
-    [[ $path == "$CLAUDE_PROJECT_DIR/docs/"* ]] || continue
+    if [[ $1 == post && $path != "$CLAUDE_PROJECT_DIR/docs/"* ]]; then continue; fi
     file=$(jq -n --arg path "$path" '{tool_input: {file_path: $path}}')
     if [[ $1 == post ]]; then
         exec "$hooks/docs-snapshot.sh" <<<"$file"
     fi
-    decision=$("$hooks/docs-flat.sh" <<<"$file")
+    decision=$("$hooks/check-write.sh" <<<"$file")
     if [[ -n $decision ]]; then
         echo "$decision"
         exit 0
     fi
-done < <(jq -r '.tool_input.command' <<<"$input" |
+done < <(jq -r '.tool_input.command // .tool_input.patch // .tool_input.input // empty' <<<"$input" |
     sed -nE 's/^\*\*\* ((Add|Update|Delete) File|Move to): //p')
