@@ -16,16 +16,16 @@ use crate::views::{
 };
 use table::Table;
 
-use lyrics::lookup::{self, Chain, Source, Status};
+use lyrics::lookup::{Source, Sources, Status};
+use lyrics::picker::{self, Matches, Pending};
 use provider::{LyricAnswer, LyricCandidate, TrackInfo, TrackRef};
 use ratatui::{
     Frame,
     layout::Rect,
     text::{Line, Span},
 };
-use std::{ops::Range, sync::mpsc};
+use std::ops::Range;
 use store::lyrics::{Choice, Edit, Pin};
-use tokio::{runtime::Handle, task::JoinHandle};
 
 /// Cells of content, fixed so that the edges and columns stay put while sources answer one by
 /// one; past this, wide gaps make a row hard to follow.
@@ -55,34 +55,6 @@ enum Entry<'a> {
     Candidate(&'a Source, &'a Row),
 }
 
-// Each operation owns its return channel. Closing the window or replacing
-// a query drops the receiver even if a reply is already in flight.
-struct Task<T> {
-    worker: JoinHandle<()>,
-    rx: mpsc::Receiver<T>,
-}
-impl<T> Drop for Task<T> {
-    fn drop(&mut self) {
-        self.worker.abort();
-    }
-}
-impl<T: Send + 'static> Task<T> {
-    fn new(runtime: &Handle, future: impl Future<Output = T> + Send + 'static) -> Self {
-        let (tx, rx) = mpsc::channel();
-        let worker = runtime.spawn(async move {
-            let _ = tx.send(future.await);
-        });
-        Self { worker, rx }
-    }
-    fn poll(&self) -> Option<Result<T, ()>> {
-        match self.rx.try_recv() {
-            Ok(value) => Some(Ok(value)),
-            Err(mpsc::TryRecvError::Disconnected) => Some(Err(())),
-            Err(mpsc::TryRecvError::Empty) => None,
-        }
-    }
-}
-
 struct Row {
     label: String,
     candidate: LyricCandidate,
@@ -92,36 +64,37 @@ struct Group {
     source: Source,
     /// Holds the lyrics that come with the track, not matches for it.
     own: bool,
-    task: Option<Task<Result<Vec<Row>, provider::Error>>>,
+    task: Option<Pending<Matches>>,
     rows: Vec<Row>,
     note: Option<&'static str>,
 }
 
 impl Group {
-    fn new(source: Source, own: bool, task: Task<Result<Vec<Row>, provider::Error>>) -> Self {
+    fn new(source: Source, own: bool, task: Pending<Matches>) -> Self {
         Self { source, own, task: Some(task), rows: Vec::new(), note: Some(strings::LOADING) }
     }
-    fn receive(&mut self) -> bool {
-        let Some(reply) = self.task.as_ref().and_then(Task::poll) else { return false };
+    fn answered(&mut self, reply: Result<Matches, provider::Error>) {
         self.task = None;
         self.note = match reply {
-            Ok(Ok(rows)) => {
-                self.rows = rows;
+            Ok(matches) => {
+                self.rows = match matches {
+                    Matches::Own(docs) => documents(self.source.name(), docs),
+                    Matches::Candidates(list) => list
+                        .into_iter()
+                        .map(|candidate| Row {
+                            label: s::label(self.source.name(), &candidate.info),
+                            candidate,
+                        })
+                        .collect(),
+                };
                 self.rows.is_empty().then_some(s::NO_MATCH)
             }
-            Ok(Err(err)) => {
-                tracing::warn!(%err,"lyric candidates unavailable");
-                Some(s::FAILED)
-            }
-            Err(()) => Some(s::FAILED),
+            Err(_) => Some(s::FAILED),
         };
-        true
     }
 }
 
-fn documents(name: &str, answer: LyricAnswer) -> Vec<Row> {
-    let LyricAnswer::Documents(mut docs) = answer else { return Vec::new() };
-    docs.retain(|doc| lyrics::timeline(doc).is_some());
+fn documents(name: &str, docs: Vec<provider::LyricDocument>) -> Vec<Row> {
     let origins: Vec<_> = docs.iter().map(|doc| doc.origin).collect();
     let same = |among: &[_], origin| among.iter().filter(|&&other| other == origin).count();
     docs.into_iter()
@@ -137,23 +110,6 @@ fn documents(name: &str, answer: LyricAnswer) -> Vec<Row> {
                 inline: Some(LyricAnswer::Documents(vec![doc])),
             };
             Row { label, candidate }
-        })
-        .collect()
-}
-
-/// In the source's order: a closer length does not make a candidate the right version.
-fn candidates(source: &Source, list: Vec<LyricCandidate>) -> Vec<Row> {
-    list.into_iter()
-        .filter_map(|candidate| {
-            if matches!(candidate.inline, Some(LyricAnswer::Instrumental)) {
-                return None;
-            }
-            if let Some(LyricAnswer::Documents(docs)) = &candidate.inline
-                && !docs.iter().any(|d| lyrics::timeline(d).is_some())
-            {
-                return None;
-            }
-            Some(Row { label: s::label(source.name(), &candidate.info), candidate })
         })
         .collect()
 }
@@ -222,8 +178,7 @@ impl Sections {
 
 pub struct Picker {
     track: TrackRef,
-    chain: Chain,
-    runtime: Handle,
+    sources: Sources,
     services: Vec<Source>,
     service: usize,
     groups: Vec<Group>,
@@ -234,22 +189,21 @@ pub struct Picker {
     query: Option<String>,
     online: bool,
     note: Option<&'static str>,
-    fetching: Option<Task<Option<Pin>>>,
+    fetching: Option<Pending<Option<Pin>>>,
     switches: &'static [Switch],
 }
 
 impl Picker {
-    pub fn new(track: TrackRef, chain: Chain, runtime: Handle, view: &View) -> Self {
-        let services = chain
-            .sources
+    pub fn new(track: TrackRef, sources: Sources, view: &View) -> Self {
+        let services = sources
+            .list
             .iter()
             .filter(|s| s.can_search(view.config.lyrics.online))
             .cloned()
             .collect();
         Self {
             track,
-            chain,
-            runtime,
+            sources,
             online: view.config.lyrics.online,
             services,
             service: 0,
@@ -270,20 +224,12 @@ impl Picker {
         self.groups.clear();
         self.list = List::default();
         self.query = None;
-        for step in self.chain.steps(&self.track, info) {
+        for step in self.sources.steps(&self.track, info) {
             if !step.access.allowed(self.online) {
                 continue;
             }
-            let (source, own) = (step.source.clone(), step.own);
-            let (id, info) = (self.track.id.clone(), info.clone());
-            let task = Task::new(&self.runtime, async move {
-                if own {
-                    return Ok(documents(source.name(), source.own(&id).await?));
-                }
-                let Some(search) = source.search() else { return Ok(Vec::new()) };
-                Ok(candidates(&source, source.for_account(search.lookup(&info)).await?))
-            });
-            self.groups.push(Group::new(step.source.clone(), own, task));
+            let task = picker::automatic(step, &self.track.id, info);
+            self.groups.push(Group::new(step.source.clone(), step.own, task));
         }
         self.groups.sort_by_key(|group| !group.own);
     }
@@ -297,11 +243,7 @@ impl Picker {
         let Some(source) = self.services.get(self.service).cloned() else { return };
         self.started = true;
         self.query = Some(query.clone());
-        let s = source.clone();
-        let task = Task::new(&self.runtime, async move {
-            let list = s.for_account(s.search().unwrap().search(&query)).await?;
-            Ok(candidates(&s, list))
-        });
+        let task = picker::search(source.clone(), query);
         self.groups = vec![Group::new(source, false, task)];
         self.list = List::default();
     }
@@ -395,14 +337,7 @@ impl Picker {
                 }
                 let (source, candidate, label) =
                     (source.clone(), row.candidate.clone(), row.label.clone());
-                self.fetching = Some(Task::new(&self.runtime, async move {
-                    let answer = lookup::resolve(&source, &candidate)
-                        .await
-                        .inspect_err(|err| tracing::warn!(%err,"cannot fetch lyrics"))
-                        .ok()?;
-                    lookup::pin(source.id(), &candidate.id, label, answer)
-                        .filter(|p| p.text.is_some())
-                }));
+                self.fetching = Some(picker::fetch(source, candidate, label));
             }
             _ => {
                 let count = self.entries().count();
@@ -414,21 +349,23 @@ impl Picker {
         Outcome::Redraw
     }
 
-    /// Takes in the groups that answered; the cursor stays on its entry.
-    fn receive(&mut self) -> bool {
-        let mut dirty = false;
-        let on_entry = self.list.selected() < self.entries().count();
-        let mut first = self.switches.len();
-        for group in &mut self.groups {
-            if group.receive() {
-                if on_entry && self.list.selected() >= first {
-                    self.list.select(self.list.selected() + group.rows.len());
-                }
-                dirty = true;
-            }
-            first += group.rows.len();
+    pub fn requests(&mut self) -> impl Iterator<Item = picker::Request> {
+        self.groups
+            .iter_mut()
+            .filter_map(|g| g.task.as_mut()?.take_request())
+            .chain(self.fetching.as_mut().and_then(Pending::take_request))
+    }
+
+    fn answered(&mut self, at: usize, reply: Result<Matches, provider::Error>) {
+        let selected = self.list.selected();
+        let first =
+            self.switches.len() + self.groups[..at].iter().map(|g| g.rows.len()).sum::<usize>();
+        let on_entry = (first..self.entries().count()).contains(&selected);
+        let group = &mut self.groups[at];
+        group.answered(reply);
+        if on_entry {
+            self.list.select(selected + group.rows.len());
         }
-        dirty
     }
 
     pub fn poll(&mut self, view: &View) -> Outcome {
@@ -452,8 +389,13 @@ impl Picker {
             self.automatic(info);
             dirty = true;
         }
-        dirty |= self.receive();
-        if let Some(reply) = self.fetching.as_ref().and_then(Task::poll) {
+        for at in 0..self.groups.len() {
+            if let Some(reply) = self.groups[at].task.as_mut().and_then(Pending::poll) {
+                self.answered(at, reply);
+                dirty = true;
+            }
+        }
+        if let Some(reply) = self.fetching.as_mut().and_then(Pending::poll) {
             self.fetching = None;
             if let Ok(Some(pin)) = reply {
                 return Outcome::Run(Command::Lyrics(
@@ -521,8 +463,8 @@ impl Picker {
         let info = view.details.and_then(|d| d.info.as_ref()).or(prepared).unwrap_or(&fallback);
         let duration = table::length(info).or_else(|| prepared.and_then(table::length));
         let name = self
-            .chain
             .sources
+            .list
             .iter()
             .find(|s| Some(s.id()) == result.source.as_deref())
             .map(Source::name);
@@ -614,7 +556,7 @@ impl Picker {
         let entries: Vec<Entry> = self.entries().collect();
         let selected = self.list.selected();
         // Every source a search may switch to, so that switching leaves the columns in place.
-        let sources = self.chain.sources.iter().filter(|s| s.search().is_some()).map(Source::name);
+        let sources = self.sources.list.iter().filter(|s| s.can_search(true)).map(Source::name);
         let table = Table::new(inner, sources, duration);
         let mut y = inner.y;
         let shown =
@@ -732,6 +674,7 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lyrics::lookup;
     use ratatui::{Terminal, backend::TestBackend};
 
     fn view<'a>(config: &'a config::Config, result: &'a lookup::ResultSet) -> View<'a> {
@@ -749,15 +692,13 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn printable_source_binding_only_switches_outside_the_query() {
-        let store = store::Store::spawn(store::open(":memory:".as_ref()).unwrap()).unwrap();
+    #[test]
+    fn printable_source_binding_only_switches_outside_the_query() {
         let config = config::Config::default();
         let result = lookup::ResultSet::default();
         let view = view(&config, &result);
         let track = TrackRef { provider: "local".into(), id: "1".into() };
-        let mut picker =
-            Picker::new(track, Chain::new(store.handle(), vec![]), Handle::current(), &view);
+        let mut picker = Picker::new(track, Sources::new(vec![]), &view);
         let source = Source::Audio(std::sync::Arc::new(library::local::LocalProvider::new(
             store::open(":memory:".as_ref()).unwrap(),
         )));
@@ -788,9 +729,8 @@ mod tests {
         Row { label: String::new(), candidate }
     }
 
-    #[tokio::test]
-    async fn candidates_line_up_and_keep_the_cursor_shown_on_any_page() {
-        let store = store::Store::spawn(store::open(":memory:".as_ref()).unwrap()).unwrap();
+    #[test]
+    fn candidates_line_up_and_keep_the_cursor_shown_on_any_page() {
         let result = lookup::ResultSet { status: Status::Found, ..Default::default() };
         let config = config::Config::default();
         let playing = track("Hello", "Adele", "25", 295_900);
@@ -799,8 +739,7 @@ mod tests {
         let state = lookup::State { result: &result, prepared: Some(&prepared), offset: 300 };
         view.lyric_state = Some(state);
         let id = TrackRef { provider: "local".into(), id: "1".into() };
-        let mut picker =
-            Picker::new(id, Chain::new(store.handle(), vec![]), Handle::current(), &view);
+        let mut picker = Picker::new(id, Sources::new(vec![]), &view);
         let source = Source::Audio(std::sync::Arc::new(library::local::LocalProvider::new(
             store::open(":memory:".as_ref()).unwrap(),
         )));
@@ -811,7 +750,7 @@ mod tests {
         };
         use provider::LyricOrigin::{Embedded, Sidecar};
         let docs = vec![document(Sidecar), document(Embedded), document(Embedded)];
-        let own = documents(source.name(), LyricAnswer::Documents(docs));
+        let own = documents(source.name(), docs);
         let group = |own, rows| Group { source: source.clone(), own, task: None, rows, note: None };
         picker.groups = vec![group(true, own), group(false, vec![])];
         let mut term = Terminal::new(TestBackend::new(200, 50)).unwrap();
@@ -903,28 +842,26 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn an_answer_moves_the_cursor_only_with_its_entry() {
-        let store = store::Store::spawn(store::open(":memory:".as_ref()).unwrap()).unwrap();
+    #[test]
+    fn an_answer_moves_the_cursor_only_with_its_entry() {
         let config = config::Config::default();
         let result = lookup::ResultSet { status: Status::Preparing, ..Default::default() };
         let id = TrackRef { provider: "local".into(), id: "1".into() };
-        let chain = Chain::new(store.handle(), vec![]);
-        let mut picker = Picker::new(id, chain, Handle::current(), &view(&config, &result));
+        let sources = Sources::new(vec![]);
+        let mut picker = Picker::new(id, sources, &view(&config, &result));
         let source = Source::Audio(std::sync::Arc::new(library::local::LocalProvider::new(
             store::open(":memory:".as_ref()).unwrap(),
         )));
-        let answered = |rows: usize| {
-            let (tx, rx) = mpsc::channel();
-            tx.send(Ok((0..rows).map(|_| row(TrackInfo::default())).collect())).unwrap();
-            let task = Task { worker: tokio::spawn(async {}), rx };
-            Group::new(source.clone(), false, task)
+        let group =
+            || Group { source: source.clone(), own: false, task: None, rows: vec![], note: None };
+        let answer = |n| {
+            Ok(Matches::Candidates((0..n).map(|_| row(TrackInfo::default()).candidate).collect()))
         };
-        picker.groups = vec![answered(3)];
-        assert!(picker.receive());
+        picker.groups = vec![group()];
+        picker.answered(0, answer(3));
         assert_eq!(picker.list.selected(), 0, "nothing was under the cursor");
-        picker.groups.insert(0, answered(2));
-        picker.receive();
+        picker.groups.insert(0, group());
+        picker.answered(0, answer(2));
         assert_eq!(picker.list.selected(), 2);
     }
 }

@@ -37,7 +37,7 @@ impl Source {
             Self::Service { name, .. } => name,
         }
     }
-    pub async fn for_account<T>(
+    pub(crate) async fn for_account<T>(
         &self,
         request: impl std::future::Future<Output = Result<T, provider::Error>>,
     ) -> Result<T, provider::Error> {
@@ -47,7 +47,7 @@ impl Source {
         }
     }
 
-    pub async fn own(&self, id: &str) -> Result<LyricAnswer, provider::Error> {
+    pub(crate) async fn own(&self, id: &str) -> Result<LyricAnswer, provider::Error> {
         let Source::Audio(provider) = self else {
             return Ok(LyricAnswer::Documents(Vec::new()));
         };
@@ -61,7 +61,7 @@ impl Source {
         self.search().is_some_and(|api| api.access().allowed(online))
     }
 
-    pub fn search(&self) -> Option<&dyn LyricsSearch> {
+    pub(crate) fn search(&self) -> Option<&dyn LyricsSearch> {
         match self {
             Self::Audio(p) => p.lyrics_search(),
             Self::Service { search, .. } => Some(search.as_ref()),
@@ -158,9 +158,14 @@ impl State<'_> {
 }
 
 #[derive(Clone)]
-pub struct Chain {
-    pub sources: Vec<Source>,
+pub struct Sources {
+    pub list: Vec<Source>,
     own_first: bool,
+}
+
+#[derive(Clone)]
+pub struct Chain {
+    pub sources: Sources,
     store: StoreHandle,
 }
 
@@ -194,7 +199,7 @@ async fn ask<R: Send + 'static>(
     rx.await.ok()
 }
 
-pub fn pin(source: &str, id: &str, label: String, answer: LyricAnswer) -> Option<Pin> {
+pub(crate) fn pin(source: &str, id: &str, label: String, answer: LyricAnswer) -> Option<Pin> {
     let (id, text) = match answer {
         LyricAnswer::Instrumental => (id.to_owned(), None),
         LyricAnswer::Documents(docs) => {
@@ -206,7 +211,7 @@ pub fn pin(source: &str, id: &str, label: String, answer: LyricAnswer) -> Option
     Some(Pin { source: source.into(), id, label, text })
 }
 
-pub async fn resolve(
+pub(crate) async fn resolve(
     source: &Source,
     candidate: &LyricCandidate,
 ) -> Result<LyricAnswer, provider::Error> {
@@ -227,19 +232,16 @@ enum Reply {
     Answer(Option<Pin>),
 }
 
-impl Chain {
-    pub fn new(store: StoreHandle, sources: Vec<Source>) -> Self {
-        Self { sources, store, own_first: true }
+impl Sources {
+    pub fn new(list: Vec<Source>) -> Self {
+        Self { list, own_first: true }
     }
 
     pub fn configured(&self, ids: Option<&[String]>) -> Self {
         let Some(ids) = ids else { return self.clone() };
-        let sources = ids
-            .iter()
-            .filter_map(|id| self.sources.iter().find(|s| s.id() == id))
-            .cloned()
-            .collect();
-        Self { sources, own_first: false, store: self.store.clone() }
+        let sources =
+            ids.iter().filter_map(|id| self.list.iter().find(|s| s.id() == id)).cloned().collect();
+        Self { list: sources, own_first: false }
     }
 
     pub fn steps<'a>(
@@ -249,11 +251,10 @@ impl Chain {
     ) -> impl Iterator<Item = Step<'a>> + 'a {
         let queryable = crate::queryable(info);
         let provider = track.provider.clone();
-        let first =
-            self.own_first.then(|| self.sources.iter().find(|s| s.id() == provider)).flatten();
+        let first = self.own_first.then(|| self.list.iter().find(|s| s.id() == provider)).flatten();
         first
             .into_iter()
-            .chain(self.sources.iter().filter(move |s| first.is_none_or(|f| f.id() != s.id())))
+            .chain(self.list.iter().filter(move |s| first.is_none_or(|f| f.id() != s.id())))
             .flat_map(move |source| {
                 let own = match source {
                     Source::Audio(p) if source.id() == provider => {
@@ -266,6 +267,16 @@ impl Chain {
                     .into_iter()
                     .filter_map(move |(access, own)| Some(Step { source, own, access: access? }))
             })
+    }
+}
+
+impl Chain {
+    pub fn new(store: StoreHandle, sources: Vec<Source>) -> Self {
+        Self { sources: Sources::new(sources), store }
+    }
+
+    pub fn configured(&self, ids: Option<&[String]>) -> Self {
+        Self { sources: self.sources.configured(ids), store: self.store.clone() }
     }
 
     async fn prepare(&self, track: &TrackRef) -> Prepared {
@@ -363,7 +374,7 @@ impl Chain {
             None => {}
         }
         let info = &prepared.info;
-        let steps: Vec<_> = self.steps(track, info).collect();
+        let steps: Vec<_> = self.sources.steps(track, info).collect();
         // Clear all matching requests before the first hit can short-circuit lookup.
         if reload {
             let stale =

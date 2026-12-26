@@ -104,11 +104,11 @@ fn choose_adjust_restore_offline_and_reload() {
     config.lyrics.online = false;
     let files = Arc::new(Service { files: true, ..Default::default() });
     let mut picker = chain.clone();
-    picker.sources.push(Source::Service { id: "files", name: "files", search: files.clone() });
+    picker.sources.list.push(Source::Service { id: "files", name: "files", search: files.clone() });
     let local: Arc<dyn provider::Provider> =
         Arc::new(library::local::LocalProvider::new(store::open_reader(&library.db()).unwrap()));
     let mut ui = Ui::new(&config, None, &[(local.id(), local)].into());
-    ui.enable_lyrics(picker.clone(), runtime.handle().clone());
+    ui.enable_lyrics(picker.sources.clone());
     let view = View {
         config: &config,
         config_file: "".as_ref(),
@@ -122,14 +122,17 @@ fn choose_adjust_restore_offline_and_reload() {
         cover: Default::default(),
     };
     let update = |ui: &mut Ui, step: Step, view: &View| {
-        ui.update(step, view, Instant::now())
-            .into_iter()
-            .rev()
-            .find_map(|effect| match effect {
-                Effect::Input(outcome) => Some(outcome),
-                _ => None,
-            })
-            .unwrap_or(Outcome::Ignored)
+        let mut outcome = Outcome::Ignored;
+        for effect in ui.update(step, view, Instant::now()) {
+            match effect {
+                Effect::Input(input) => outcome = input,
+                Effect::Query(ui::Query::Lyrics(request)) => {
+                    runtime.spawn(request.run());
+                }
+                _ => {}
+            }
+        }
+        outcome
     };
     let press = |ui: &mut Ui, code: KeyCode, view: &View| {
         update(ui, Step::Input(Input::Key(code.into())), view)

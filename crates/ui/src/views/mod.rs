@@ -146,7 +146,7 @@ struct AccountState {
 }
 
 pub struct Ui {
-    lyric_services: Option<(lyrics::lookup::Chain, tokio::runtime::Handle)>,
+    lyric_services: Option<lyrics::lookup::Sources>,
     page: Page,
     log_override: Option<&'static str>,
     startup: Vec<(Setting, Value)>,
@@ -187,8 +187,8 @@ pub struct Ui {
 }
 
 impl Ui {
-    pub fn enable_lyrics(&mut self, chain: lyrics::lookup::Chain, handle: tokio::runtime::Handle) {
-        self.lyric_services = Some((chain, handle));
+    pub fn enable_lyrics(&mut self, sources: lyrics::lookup::Sources) {
+        self.lyric_services = Some(sources);
     }
 
     fn poll_lyrics(&mut self, view: &View) -> Outcome {

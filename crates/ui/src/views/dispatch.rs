@@ -173,7 +173,7 @@ impl Ui {
                 let sources = self
                     .lyric_services
                     .as_ref()
-                    .map(|(chain, _)| chain.sources.iter().map(|s| s.id().to_owned()).collect())
+                    .map(|sources| sources.list.iter().map(|s| s.id().to_owned()).collect())
                     .unwrap_or_default();
                 self.open(Overlay::Settings(settings::Settings::new(
                     self.log_override,
@@ -207,13 +207,12 @@ impl Ui {
                     return Outcome::Redraw;
                 };
                 if action == Action::Lyrics {
-                    let Some((chain, handle)) = &self.lyric_services else {
+                    let Some(sources) = &self.lyric_services else {
                         return Outcome::Ignored;
                     };
                     let picker = overlay::Picker::new(
                         pick.track.clone(),
-                        chain.configured(view.config.lyrics.sources.as_deref()),
-                        handle.clone(),
+                        sources.configured(view.config.lyrics.sources.as_deref()),
                         view,
                     );
                     return self.open(Overlay::Lyrics(Box::new(picker)));

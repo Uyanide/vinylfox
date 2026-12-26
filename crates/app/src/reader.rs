@@ -106,6 +106,9 @@ impl Lookup {
     pub fn request(&self, query: ui::Query) {
         use ui::{PlaylistsRequest, Query};
         match query {
+            Query::Lyrics(request) => {
+                self.runtime.spawn(request.run());
+            }
             Query::Search(search) => self.search(search),
             Query::Filter(filter) => self.filter(filter.catalog, filter.filter, filter.seq),
             Query::Candidates(request) => self.candidates(request),

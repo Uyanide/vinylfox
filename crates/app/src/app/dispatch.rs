@@ -20,7 +20,7 @@ pub(super) fn event_loop(
     let mut model = crate::model::Model::default();
 
     if let Some((chain, runtime)) = lyrics {
-        ui.enable_lyrics(chain.clone(), runtime.clone());
+        ui.enable_lyrics(chain.sources.clone());
         model.lyrics.attach(chain, runtime);
     }
 

@@ -20,6 +20,7 @@ pub enum Input {
 }
 
 pub enum Query {
+    Lyrics(lyrics::picker::Request),
     Search(crate::search::Request),
     Filter(FilterRequest),
     Candidates(CandidateRequest),
@@ -85,6 +86,9 @@ impl Ui {
                     effects.push(Effect::Input(outcome));
                 }
             }
+        }
+        if let Some(Overlay::Lyrics(picker)) = &mut self.overlay {
+            effects.extend(picker.requests().map(|request| Effect::Query(Query::Lyrics(request))));
         }
         effects
     }
