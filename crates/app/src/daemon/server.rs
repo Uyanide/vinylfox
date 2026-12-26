@@ -145,13 +145,15 @@ impl Connection {
         match hello.request {
             Request::Attach => {
                 let id = FrontId::next();
-                match self.ask(Asked::Attach { id, regardless: hello.resumed }) {
+                let play = hello.play;
+                match self.ask(Asked::Attach { id, regardless: hello.resumed, play }) {
                     Some(Reply::Agreed) => {}
                     Some(Reply::Outdated) => match self.identity.restarts(&hello.program) {
                         Ok(()) => return self.restart(hello.program),
                         Err(err) => {
                             tracing::warn!("no restart, though it would help: {err:#}");
-                            if self.ask(Asked::Attach { id, regardless: true }).is_none() {
+                            let regardless = true;
+                            if self.ask(Asked::Attach { id, regardless, play }).is_none() {
                                 return Ok(());
                             }
                         }

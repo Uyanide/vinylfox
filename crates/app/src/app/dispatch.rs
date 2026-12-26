@@ -421,7 +421,7 @@ impl MainLoop<'_> {
     #[cfg(unix)]
     fn asked(&mut self, asked: Asked, now: Instant) -> Reply {
         match asked {
-            Asked::Attach { id, regardless } => {
+            Asked::Attach { id, regardless, play } => {
                 let settings = self.openings.outdated(&self.config);
                 // Without an output at the start there is no engine. There may be one by now,
                 // unless the player only just started, for this terminal.
@@ -433,6 +433,9 @@ impl MainLoop<'_> {
                 }
                 self.arriving.retain(|(id, _)| id.is_some());
                 self.arriving.push((Some(id), now + ARRIVAL_TIMEOUT));
+                if play {
+                    self.play();
+                }
             }
             Asked::Restart { program } => {
                 let play = self.session.player().is_running();
@@ -446,12 +449,17 @@ impl MainLoop<'_> {
             Asked::Keep { play } => {
                 self.lifetime = Lifetime::Kept;
                 if play {
-                    self.session.play();
-                    self.redraw();
+                    self.play();
                 }
             }
         }
         Reply::Agreed
+    }
+
+    #[cfg(unix)]
+    fn play(&mut self) {
+        self.session.play();
+        self.redraw();
     }
 
     /// Lets go of a terminal that cannot be shown to, which ends the app only with the last one.

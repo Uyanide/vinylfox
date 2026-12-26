@@ -67,7 +67,8 @@ pub fn show(mut stream: UnixStream, paths: &Paths, exe: &ExeId) -> Result<()> {
             match follow(&mut stream, &host, &frames)? {
                 End::Done => break Ok(()),
                 End::Restarting => {
-                    stream = start::resume(paths, exe, Request::Attach)?;
+                    // The player goes on as it was, which may be paused by now.
+                    stream = start::resume(paths, exe, Request::Attach, false)?;
                     let mut link = lock(&link);
                     link.stream = stream.try_clone()?;
                     let Link { stream, info } = &mut *link;

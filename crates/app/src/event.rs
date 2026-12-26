@@ -82,7 +82,8 @@ pub enum AppEvent {
 pub enum Asked {
     /// Its terminal is about to open. `Outdated` where a restart would help, for settings or
     /// an audio output it began without, unless it is to attach regardless.
-    Attach { id: FrontId, regardless: bool },
+    /// Once agreed, plays at once if so.
+    Attach { id: FrontId, regardless: bool, play: bool },
     /// It is not going to, after `Attach`.
     Gone(FrontId),
     /// To go on without a terminal, and to play at once if so.

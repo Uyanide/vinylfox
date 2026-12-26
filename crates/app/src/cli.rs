@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser, Subcommand};
 
 #[derive(Debug, Default, Parser)]
 #[command(version, about)]
@@ -11,12 +12,31 @@ pub struct Cli {
     /// Data directory to use instead of the platform default.
     #[arg(long, value_name = "DIR", global = true)]
     pub data_dir: Option<PathBuf>,
+    /// Resume playing, where the last run stopped if the player does not run yet.
+    #[arg(long)]
+    pub play: bool,
     /// Panic on a background thread shortly after startup.
     #[cfg(debug_assertions)]
     #[arg(long, hide = true)]
     pub debug_panic: bool,
     #[command(subcommand)]
     pub verb: Option<Verb>,
+}
+
+impl Cli {
+    /// What the process was started with; ends it if that makes no sense.
+    pub fn read() -> Self {
+        Self::parse().checked().unwrap_or_else(|err| err.exit())
+    }
+
+    /// clap would take `--play` ahead of a subcommand, which then went without it.
+    fn checked(self) -> Result<Self, clap::Error> {
+        if self.play && self.verb.is_some() {
+            let message = "'--play' belongs after the subcommand";
+            return Err(Self::command().error(ErrorKind::ArgumentConflict, message));
+        }
+        Ok(self)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
@@ -63,5 +83,13 @@ mod tests {
             assert_eq!(cli.data_dir, Some("d".into()));
             assert_eq!(cli.verb, Some(Verb::Headless { play: true }));
         }
+    }
+
+    #[test]
+    fn play_is_not_lost_ahead_of_a_subcommand() {
+        let read = |args: &[&str]| Cli::try_parse_from(args).unwrap().checked();
+        assert!(read(&["app", "--play"]).unwrap().play);
+        assert!(read(&["app", "--play", "headless"]).is_err());
+        assert!(read(&["app", "headless", "--play"]).is_ok());
     }
 }

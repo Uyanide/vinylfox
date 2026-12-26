@@ -30,6 +30,9 @@ struct Hello {
     config: Option<PathBuf>,
     /// The player just restarted. Asking for another would let two builds take turns forever.
     resumed: bool,
+    /// Play at once. `Keep` says so itself too, for builds that do not know this.
+    #[serde(default)]
+    play: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]

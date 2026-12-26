@@ -32,7 +32,6 @@ mod worker;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
-use clap::Parser;
 
 use provider::settings::Section;
 
@@ -53,7 +52,7 @@ const DEBUG_PANIC_DELAY: std::time::Duration = std::time::Duration::from_millis(
 
 /// Runs the player; the binary is a thin wrapper around it.
 pub fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = Cli::read();
     #[cfg(unix)]
     let result = start(cli);
     #[cfg(not(unix))]
@@ -72,7 +71,7 @@ fn run_here(cli: &Cli) -> Result<ExitCode> {
     let paths = Paths::resolve(cli)?;
     let lock = paths::lock_data_dir(&paths.data_dir)?;
     let (lifetime, play) = match cli.verb {
-        None => (Lifetime::OwnTerminal, false),
+        None => (Lifetime::OwnTerminal, cli.play),
         Some(Verb::Headless { play }) => (Lifetime::Kept, play),
     };
     run(cli, &paths, app::Start { lock, lifetime, play })?;
@@ -87,28 +86,28 @@ fn start(cli: Cli) -> Result<ExitCode> {
 
     let paths = Paths::resolve(&cli)?;
     let exe = ExeId::current().context("cannot identify this program")?;
-    let reach = |request| {
+    let reach = |request, play| {
         #[cfg_attr(not(debug_assertions), expect(unused_mut))]
         let mut player = start::player(&paths)?;
         #[cfg(debug_assertions)]
         if cli.debug_panic {
             player.arg("--debug-panic");
         }
-        start::reach(&paths, &exe, request, player)
+        start::reach(&paths, &exe, request, play, player)
     };
     let bind = || server::Listener::bind(&paths.data_dir);
     let (lock, listener, lifetime, play) = match cli.verb {
-        None => match reach(Request::Attach)? {
+        None => match reach(Request::Attach, cli.play)? {
             Reached::Player(stream) => {
                 client::show(stream, &paths, &exe)?;
                 return Ok(ExitCode::SUCCESS);
             }
             Reached::Failed => return Ok(ExitCode::FAILURE),
             Reached::NoSocket => {
-                (paths::lock_data_dir(&paths.data_dir)?, None, Lifetime::OwnTerminal, false)
+                (paths::lock_data_dir(&paths.data_dir)?, None, Lifetime::OwnTerminal, cli.play)
             }
         },
-        Some(Verb::Background { play }) => match reach(Request::Keep { play })? {
+        Some(Verb::Background { play }) => match reach(Request::Keep { play }, play)? {
             Reached::Player(_) => return Ok(ExitCode::SUCCESS),
             Reached::Failed => return Ok(ExitCode::FAILURE),
             Reached::NoSocket => {

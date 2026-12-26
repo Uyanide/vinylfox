@@ -48,13 +48,20 @@ pub enum Reached {
 
 /// Has the data dir's player agree to `request`, after starting one with `player` if there is
 /// none.
-pub fn reach(paths: &Paths, exe: &ExeId, request: Request, mut player: Command) -> Result<Reached> {
+pub fn reach(
+    paths: &Paths,
+    exe: &ExeId,
+    request: Request,
+    play: bool,
+    mut player: Command,
+) -> Result<Reached> {
     let hello = Hello {
         request,
         exe: exe.clone(),
         program: std::env::current_exe().context(UNKNOWN_PROGRAM)?,
         config: paths.config_explicit.then(|| paths.config_file.clone()),
         resumed: false,
+        play,
     };
     let mut taken_since = None;
     let mut started: Option<Child> = None;
@@ -71,7 +78,7 @@ pub fn reach(paths: &Paths, exe: &ExeId, request: Request, mut player: Command) 
                 Some(Answer::Restarting) => {
                     // Says nothing more; it closes with the old player.
                     let _ = io::copy(&mut stream, &mut io::sink());
-                    return resume(paths, exe, request).map(Reached::Player);
+                    return resume(paths, exe, request, play).map(Reached::Player);
                 }
                 Some(Answer::Refused(reason)) => bail!(reason),
                 // It ended, or failed to start.
@@ -104,13 +111,14 @@ pub fn reach(paths: &Paths, exe: &ExeId, request: Request, mut player: Command) 
 }
 
 /// Has the player agree to `request` once it is back from a restart.
-pub fn resume(paths: &Paths, exe: &ExeId, request: Request) -> Result<UnixStream> {
+pub fn resume(paths: &Paths, exe: &ExeId, request: Request, play: bool) -> Result<UnixStream> {
     let hello = Hello {
         request,
         exe: exe.clone(),
         program: std::env::current_exe().context(UNKNOWN_PROGRAM)?,
         config: None,
         resumed: true,
+        play,
     };
     let since = Instant::now();
     while since.elapsed() < RESTART_TIMEOUT {
