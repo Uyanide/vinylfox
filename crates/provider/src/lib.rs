@@ -1,4 +1,5 @@
 //! Provider interface shared by the app and out-of-tree providers.
+pub mod catalog;
 pub mod settings;
 
 use std::collections::HashMap;

@@ -6,8 +6,7 @@ use crossterm::event::KeyCode::*;
 use playback::Source;
 use playback::{player::Player, session::Session};
 use provider::Error;
-use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::sync::Arc;
 
 #[test]
 fn escape_leaves_the_innermost_pane_first() {
@@ -88,13 +87,9 @@ fn account_changes_clear_personal_content_and_reject_late_replies() {
     assert!(f.ui.search_requests(f.now).is_empty());
     assert!(f.draw(150, 30).contains("Song42"));
     f.key(Char('u'));
-    let requests = f.ui.search_requests(f.now);
-    let (tx, rx) = mpsc::channel();
-    for req in requests {
-        let tx = tx.clone();
-        crate::search::run(req, f.runtime.handle(), move |reply| tx.send(reply).unwrap());
-    }
-    let late = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut requests = f.ui.search_requests(f.now);
+    assert_eq!(requests.len(), 1);
+    let late = f.answer(requests.pop().unwrap());
     f.key(Char(','));
     f.key(End);
     f.key(Enter);

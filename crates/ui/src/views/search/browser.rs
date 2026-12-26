@@ -10,6 +10,8 @@ use provider::{Provider, SearchKind as Kind, SearchTrack};
 use std::sync::Arc;
 use store::refs;
 
+const PAGE_SIZE: usize = 30;
+
 pub(super) const GROUP_ORDER: [Kind; 4] =
     [Kind::Tracks, Kind::Albums, Kind::Artists, Kind::Playlists];
 
@@ -123,7 +125,7 @@ impl Browser {
             g.status.send(
                 &mut self.seq,
                 &self.provider,
-                || Job::Page { query: self.query.clone(), kind: g.kind, offset },
+                || Job::Page { query: self.query.clone(), kind: g.kind, offset, limit: PAGE_SIZE },
                 requests,
             );
         }

@@ -125,6 +125,7 @@ impl Status {
         *seq += 1;
         *self = Self::Loading(*seq);
         out.push(crate::search::Request::Remote {
+            epoch: provider.account_epoch(),
             provider: provider.clone(),
             seq: *seq,
             job: job(),

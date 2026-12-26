@@ -1,6 +1,8 @@
 //! What the UI shows about the current track and listed tracks, read from the store off the
 //! main thread.
 
+mod search;
+
 use crate::event::AppEvent;
 use crate::worker::Worker;
 use library::catalog::Catalog;
@@ -134,7 +136,7 @@ impl Lookup {
 
     fn search(&self, request: ui::search::Request) {
         let tx = self.tx.clone();
-        ui::search::run(request, &self.runtime, move |r| {
+        search::run(request, &self.runtime, move |r| {
             let _ = tx.send(AppEvent::Searched(r));
         });
     }

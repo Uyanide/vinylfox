@@ -11,7 +11,6 @@ use std::path::Path;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
-    mpsc,
 };
 use std::time::{Duration, Instant};
 use store::{
@@ -151,21 +150,32 @@ impl Fixture {
 
     /// Runs `requests` and hands their replies to the page.
     pub(super) fn deliver(&mut self, requests: Vec<Request>) {
-        let (tx, rx) = mpsc::channel();
-        let n = requests.len();
-        assert!(n > 0);
+        assert!(!requests.is_empty());
         for request in requests {
-            let tx = tx.clone();
-            crate::search::run(request, self.runtime.handle(), move |reply| {
-                tx.send(reply).unwrap()
-            });
-        }
-        for _ in 0..n {
-            let reply = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let reply = self.answer(request);
             self.ui.searched(reply, self.now);
         }
         self.now += Duration::from_secs(10);
         self.ui.tick(self.now);
+    }
+
+    pub(super) fn answer(&self, request: Request) -> crate::search::Reply {
+        use crate::search::{Destination, Reply};
+        match request {
+            Request::Local { index, query, seq } => {
+                Reply::Local { seq, hits: index.search(&query) }
+            }
+            Request::Auth { provider, epoch, seq, future } => {
+                Reply::Auth { provider, epoch, seq, result: self.runtime.block_on(future) }
+            }
+            Request::Remote { provider, epoch, seq, job } => Reply::Remote {
+                provider: provider.id(),
+                destination: Destination::of(&job),
+                epoch,
+                seq,
+                result: self.runtime.block_on(job.fetch(provider.as_ref())),
+            },
+        }
     }
 
     pub(super) fn draw(&mut self, width: u16, height: u16) -> String {
