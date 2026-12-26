@@ -40,7 +40,10 @@ pub enum Verb {
     /// The player of a process that starts one for its terminal.
     #[cfg(unix)]
     #[command(hide = true)]
-    Player,
+    Player {
+        #[arg(long)]
+        play: bool,
+    },
 }
 
 #[cfg(test)]

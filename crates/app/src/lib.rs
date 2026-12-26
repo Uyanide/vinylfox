@@ -74,7 +74,8 @@ fn run_here(cli: &Cli) -> Result<ExitCode> {
         None => (Lifetime::OwnTerminal, false),
         Some(Verb::Headless { play }) => (Lifetime::Kept, play),
     };
-    run(cli, &paths, app::Start { lock, lifetime, play })
+    run(cli, &paths, app::Start { lock, lifetime, play })?;
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Runs the player here, or has the one of the data dir do what was asked for.
@@ -98,7 +99,7 @@ fn start(cli: Cli) -> Result<ExitCode> {
     let (lock, listener, lifetime, play) = match cli.verb {
         None => match reach(Request::Attach)? {
             Reached::Player(stream) => {
-                client::show(stream, &paths.data_dir)?;
+                client::show(stream, &paths, &exe)?;
                 return Ok(ExitCode::SUCCESS);
             }
             Reached::Failed => return Ok(ExitCode::FAILURE),
@@ -125,18 +126,25 @@ fn start(cli: Cli) -> Result<ExitCode> {
             let listener = bind().with_context(|| no_socket(&paths))?;
             (lock, Some(listener), Lifetime::Kept, play)
         }
-        Some(Verb::Player) => {
+        Some(Verb::Player { play }) => {
             start::detach()?;
             let Some(lock) = paths::try_lock_data_dir(&paths.data_dir)? else {
                 return Ok(start::TAKEN.into());
             };
             let Ok(listener) = bind() else { return Ok(start::NO_SOCKET.into()) };
-            (lock, Some(listener), Lifetime::WhileAttached, false)
+            (lock, Some(listener), Lifetime::WhileAttached, play)
         }
     };
-    let identity = server::Identity { exe, config_file: paths.config_file.clone() };
+    let identity = server::Identity {
+        exe,
+        config_file: paths.config_file.clone(),
+        config_explicit: paths.config_explicit,
+    };
     let serve = listener.map(|listener| (listener, identity));
-    run(&cli, &paths, app::Start { lock, lifetime, play, serve })
+    match run(&cli, &paths, app::Start { lock, lifetime, play, serve })? {
+        Some(restart) => Err(start::exec(&paths, &restart)),
+        None => Ok(ExitCode::SUCCESS),
+    }
 }
 
 #[cfg(unix)]
@@ -144,7 +152,7 @@ fn no_socket(paths: &Paths) -> String {
     format!("cannot open a socket in data dir {}", paths.data_dir.display())
 }
 
-fn run(cli: &Cli, paths: &Paths, start: app::Start) -> Result<ExitCode> {
+fn run(cli: &Cli, paths: &Paths, start: app::Start) -> Result<Option<app::Restart>> {
     let loaded = config::load(&paths.config_file, paths.config_explicit, SECTIONS)?;
     let log_dir = paths.data_dir.join(LOG_DIR_NAME);
     let log_file = logging::rotate(&log_dir)
@@ -163,8 +171,7 @@ fn run(cli: &Cli, paths: &Paths, start: app::Start) -> Result<ExitCode> {
     if cli.debug_panic {
         spawn_debug_panic();
     }
-    app::run(conn, &db, loaded.config, &paths.config_file, start)?;
-    Ok(ExitCode::SUCCESS)
+    app::run(conn, &db, loaded.config, &paths.config_file, start)
 }
 
 #[cfg(debug_assertions)]

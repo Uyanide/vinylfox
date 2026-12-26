@@ -12,18 +12,23 @@ mod wire;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 /// The first message of a connection. Any two builds may meet here, so this and `Answer` only
-/// ever gain optional fields; everything after `Welcome` passes between equal builds.
+/// ever gain optional fields, and a player's own command line stays understood; everything after
+/// `Welcome` passes between equal builds.
 #[derive(Debug, Deserialize, Serialize)]
 struct Hello {
     request: Request,
     exe: ExeId,
+    /// Where that is.
+    program: PathBuf,
     /// The config file, if one was named.
     config: Option<PathBuf>,
+    /// The player just restarted. Asking for another would let two builds take turns forever.
+    resumed: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize)]
@@ -37,6 +42,8 @@ pub enum Request {
 #[derive(Debug, Deserialize, Serialize)]
 enum Answer {
     Welcome,
+    /// Ask again once this connection closed and there is a player.
+    Restarting,
     /// Why not, for the user.
     Refused(String),
 }
@@ -54,9 +61,13 @@ impl ExeId {
     pub fn current() -> io::Result<Self> {
         // The link reaches the file that runs even once another took its place.
         #[cfg(target_os = "linux")]
-        let file = fs::metadata("/proc/self/exe")?;
+        return Self::of(Path::new("/proc/self/exe"));
         #[cfg(not(target_os = "linux"))]
-        let file = fs::metadata(std::env::current_exe()?)?;
+        Self::of(&std::env::current_exe()?)
+    }
+
+    fn of(program: &Path) -> io::Result<Self> {
+        let file = fs::metadata(program)?;
         Ok(Self {
             device: file.dev(),
             inode: file.ino(),

@@ -54,6 +54,7 @@ fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
 struct Place {
     dir: TempDir,
     data: PathBuf,
+    program: PathBuf,
 }
 
 /// A player in the background is no child of the test.
@@ -70,7 +71,8 @@ impl Place {
         let config = "[playback]\nmedia_controls = false\n[lyrics]\nonline = false\n";
         fs::write(dir.path().join("config.toml"), config).unwrap();
         let data = dir.path().join("data");
-        Self { dir, data }
+        let program = env!(concat!("CARGO_BIN_EXE_", env!("CARGO_PKG_NAME"))).into();
+        Self { dir, data, program }
     }
 
     fn configure(&self, more: &str) {
@@ -98,8 +100,15 @@ impl Place {
         spawn(&mut command).wait_with_output().unwrap()
     }
 
+    /// Has what starts from here run another build, as after an update.
+    fn update(&mut self) {
+        let program = self.dir.path().join("updated");
+        fs::copy(&self.program, &program).unwrap();
+        self.program = program;
+    }
+
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!(concat!("CARGO_BIN_EXE_", env!("CARGO_PKG_NAME"))));
+        let mut command = Command::new(&self.program);
         command
             .args(args)
             .arg("--config")
@@ -351,4 +360,43 @@ fn a_player_that_cannot_start_says_why() {
     let terminal = terminal.shows("\u{8fd9}");
     terminal.press("q");
     assert!(terminal.process.ended().success());
+}
+
+#[test]
+fn a_player_goes_on_as_the_build_that_attaches() {
+    let mut place = Place::new();
+    let mut player = place.headless();
+    let old = place.terminal().shows(SHOWN);
+    place.update();
+    let new = place.terminal().shows(SHOWN);
+    assert!(!old.shows("updated").process.ended().success());
+    // The same process, as its parent sees it.
+    assert!(player.running());
+    drop(new);
+    assert!(place.run(&["background"]).status.success());
+    assert!(place.run(&["kill"]).status.success());
+    assert!(player.ended().success());
+
+    // One that runs for its terminals still ends with them.
+    let old = place.terminal().shows(SHOWN);
+    place.program = env!(concat!("CARGO_BIN_EXE_", env!("CARGO_PKG_NAME"))).into();
+    let new = place.terminal().shows(SHOWN);
+    old.process.ended();
+    drop(new);
+    until("the player to end", || place.free().then_some(()));
+}
+
+#[test]
+fn a_player_does_not_restart_into_a_broken_config() {
+    let mut place = Place::new();
+    let player = place.headless();
+    let old = place.terminal().shows(SHOWN);
+    place.configure("[playback]\n");
+    place.update();
+    let output = place.run(&["background"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("config.toml"));
+    old.press("q");
+    assert!(old.process.ended().success());
+    assert!(player.ended().success());
 }

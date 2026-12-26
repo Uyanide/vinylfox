@@ -49,6 +49,8 @@ pub enum ToTerminal {
     /// A whole frame, acknowledged with `Drawn`. Sent as it is, not serialized.
     #[serde(skip)]
     Frame(Vec<u8>),
+    /// The core starts anew and takes the terminal back; until then it stays as it is.
+    Restarting,
     /// Hand the terminal back to the shell; the core still has things to save.
     Restore,
     /// The core let go of the terminal or ended, with what to tell the user of a failure.

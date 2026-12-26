@@ -1,5 +1,7 @@
 //! Frame scheduling, input ordering and delivery of background replies.
 
+use std::path::PathBuf;
+
 use super::*;
 
 /// What the player does without a terminal.
@@ -12,6 +14,26 @@ pub enum Lifetime {
     Kept,
 }
 
+/// How the player goes on after a restart.
+#[cfg_attr(
+    not(unix),
+    expect(dead_code, reason = "only a player apart from its terminals restarts")
+)]
+#[derive(Debug)]
+pub struct Restart {
+    pub program: PathBuf,
+    pub lifetime: Lifetime,
+    pub play: bool,
+}
+
+/// What the loop leaves to the shutdown.
+#[derive(Default)]
+pub struct Left {
+    /// Terminals still open in the end, which wait to hear of it.
+    pub terminals: Vec<Sender<ToTerminal>>,
+    pub restart: Option<Restart>,
+}
+
 /// How long a terminal may take from its process asking to attach until it opens; the probe
 /// alone can take a second.
 const ARRIVAL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -22,8 +44,7 @@ pub(super) struct Services<'a> {
     pub openings: Openings,
     /// Threads to wait for in the end; terminals that open add theirs.
     pub workers: &'a mut Vec<Worker>,
-    /// Takes the terminals still open in the end, which wait for `ToTerminal::Done`.
-    pub leaving: &'a mut Vec<Sender<ToTerminal>>,
+    pub left: &'a mut Left,
     pub lifetime: Lifetime,
     pub lyrics: Option<(Chain, Handle)>,
     pub artwork: Artwork,
@@ -41,8 +62,7 @@ pub(super) fn event_loop(
 ) -> Result<QuitReason> {
     let mut model = crate::model::Model::default();
 
-    let Services { lookup, openings, workers, leaving, lifetime, lyrics, artwork, media } =
-        services;
+    let Services { lookup, openings, workers, left, lifetime, lyrics, artwork, media } = services;
     if let Some((chain, runtime)) = lyrics {
         model.lyrics.attach(chain, runtime);
     }
@@ -59,7 +79,7 @@ pub(super) fn event_loop(
         lookup,
         openings,
         workers,
-        leaving,
+        left,
         arriving: (lifetime == Lifetime::WhileAttached).then(|| Instant::now() + ARRIVAL_TIMEOUT),
         lifetime,
         detach: None,
@@ -71,8 +91,9 @@ pub(super) fn event_loop(
     let result = app.run(rx);
     app.update(|| ui::Step::Closing, Instant::now());
     for terminal in app.fronts.into_iter().filter_map(|front| front.terminal) {
-        let _ = terminal.send(ToTerminal::Restore);
-        app.leaving.push(terminal);
+        let restarts = app.left.restart.is_some();
+        let _ = terminal.send(if restarts { ToTerminal::Restarting } else { ToTerminal::Restore });
+        app.left.terminals.push(terminal);
     }
     result
 }
@@ -89,7 +110,7 @@ struct MainLoop<'a> {
     lookup: &'a Lookup,
     openings: Openings,
     workers: &'a mut Vec<Worker>,
-    leaving: &'a mut Vec<Sender<ToTerminal>>,
+    left: &'a mut Left,
     lifetime: Lifetime,
     /// Until when a terminal that is to attach keeps the player from ending without one.
     arriving: Option<Instant>,
@@ -310,9 +331,19 @@ impl MainLoop<'_> {
     }
 
     #[cfg(unix)]
-    fn asked(&mut self, asked: Asked, now: Instant) {
+    fn asked(&mut self, asked: Asked, now: Instant) -> Reply {
         match asked {
-            Asked::Attach => self.arriving = Some(now + ARRIVAL_TIMEOUT),
+            Asked::Attach { regardless } => {
+                if !regardless && self.openings.outdated(&self.config) {
+                    return Reply::Outdated;
+                }
+                self.arriving = Some(now + ARRIVAL_TIMEOUT);
+            }
+            Asked::Restart { program } => {
+                let play = self.session.player().is_running();
+                self.left.restart = Some(Restart { program, lifetime: self.lifetime, play });
+                self.quit = Some(QuitReason::Restart);
+            }
             Asked::Gone => {
                 self.arriving = None;
                 self.end_if_alone();
@@ -325,12 +356,13 @@ impl MainLoop<'_> {
                 }
             }
         }
+        Reply::Agreed
     }
 
     /// Lets go of a terminal that cannot be shown to, which ends the app only with the last one.
     fn failed(&mut self, terminal: Option<Sender<ToTerminal>>, err: anyhow::Error) -> Result<()> {
         if self.fronts.is_empty() && self.lifetime != Lifetime::Kept {
-            self.leaving.extend(terminal);
+            self.left.terminals.extend(terminal);
             return Err(err);
         }
         tracing::error!("cannot show the app in a terminal: {err:#}");
@@ -403,8 +435,7 @@ impl MainLoop<'_> {
             AppEvent::Front(..) => unreachable!("handled above"),
             #[cfg(unix)]
             AppEvent::Asked(asked, answer) => {
-                self.asked(asked, now);
-                let _ = answer.send(());
+                let _ = answer.send(self.asked(asked, now));
             }
             AppEvent::Opened(opened) => {
                 self.arriving = None;

@@ -1,6 +1,8 @@
 //! Events merged into the main loop: terminals, OS signals, library and playback.
 
 use std::fmt;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -43,9 +45,9 @@ pub enum AppEvent {
     /// A sync of the library thread ended.
     Synced(SyncReport),
     Player(PlayerEvent),
-    /// The sender takes the answer; it is dropped unanswered if the player ends instead.
+    /// The sender takes the reply; it is dropped unused if the player ends instead.
     #[cfg(unix)]
-    Asked(Asked, Sender<()>),
+    Asked(Asked, Sender<Reply>),
     Lyrics(Box<crate::words::Reply>),
     /// What the store holds about `track`, looked up for the UI.
     Details {
@@ -76,12 +78,22 @@ pub enum AppEvent {
 #[cfg(unix)]
 #[derive(Debug)]
 pub enum Asked {
-    /// Its terminal is about to open.
-    Attach,
+    /// Its terminal is about to open. `Outdated` where settings changed that take a restart,
+    /// unless it is to attach regardless.
+    Attach { regardless: bool },
     /// It is not going to, after `Attach`.
     Gone,
     /// To go on without a terminal, and to play at once if so.
     Keep { play: bool },
+    /// To save, end and go on as `program`.
+    Restart { program: PathBuf },
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reply {
+    Agreed,
+    Outdated,
 }
 
 #[derive(Debug)]
@@ -142,6 +154,9 @@ pub enum QuitReason {
     MediaControls,
     Signal(&'static str),
     TerminalClosed,
+    /// To go on as another process image.
+    #[cfg(unix)]
+    Restart,
 }
 
 impl fmt::Display for QuitReason {
@@ -151,6 +166,8 @@ impl fmt::Display for QuitReason {
             Self::MediaControls => f.write_str("media controls"),
             Self::Signal(name) => f.write_str(name),
             Self::TerminalClosed => f.write_str("terminal closed"),
+            #[cfg(unix)]
+            Self::Restart => f.write_str("restart"),
         }
     }
 }

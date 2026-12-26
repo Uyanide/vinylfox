@@ -5,9 +5,9 @@ use crate::artwork::Artwork;
 use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
 #[cfg(unix)]
 use crate::daemon::server::{Identity, Listener, Server};
-#[cfg(unix)]
-use crate::event::Asked;
 use crate::event::{self, AppEvent, FrontEvent, FrontId, Opened, QuitReason};
+#[cfg(unix)]
+use crate::event::{Asked, Reply};
 use crate::front::{Front, Openings};
 use crate::link::{ToCore, ToTerminal};
 use crate::paths::DataLock;
@@ -144,7 +144,7 @@ pub fn run(
     config: Config,
     config_file: &Path,
     mut start: Start,
-) -> Result<()> {
+) -> Result<Option<Restart>> {
     let (tx, rx) = mpsc::channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(RUNTIME_WORKERS)
@@ -164,7 +164,7 @@ pub fn run(
         session: None,
         media: None,
         host: None,
-        leaving: Vec::new(),
+        left: Left::default(),
         #[cfg(unix)]
         server: None,
     };
@@ -184,7 +184,7 @@ struct Application {
     session: Option<Session>,
     media: Option<crate::media::Publisher>,
     host: Option<Host>,
-    leaving: Vec<Sender<ToTerminal>>,
+    left: Left,
     #[cfg(unix)]
     server: Option<Server>,
 }
@@ -287,7 +287,7 @@ impl Application {
                 lookup: &lookup,
                 openings,
                 workers: &mut self.workers,
-                leaving: &mut self.leaving,
+                left: &mut self.left,
                 lifetime: start.lifetime,
                 lyrics: Some((lyrics, self.runtime.handle().clone())),
                 artwork,
@@ -296,7 +296,7 @@ impl Application {
         )
     }
 
-    fn shutdown(mut self, result: Result<QuitReason>, lock: DataLock) -> Result<()> {
+    fn shutdown(mut self, result: Result<QuitReason>, lock: DataLock) -> Result<Option<Restart>> {
         let quitting = Instant::now();
         self.library.stop();
         if let Some(media) = &mut self.media {
@@ -309,7 +309,7 @@ impl Application {
         let stopping = Instant::now();
         if let Some(active) = &mut self.session {
             let late = drain(&mut self.commands, active, &self.store.handle(), &self.tx, &self.rx);
-            self.leaving.extend(late);
+            self.left.terminals.extend(late);
         }
         let drained = Instant::now();
         let deadline = drained + THREAD_JOIN_TIMEOUT;
@@ -343,8 +343,13 @@ impl Application {
             AppEvent::Opened(opened) => Some(opened.terminal),
             _ => None,
         });
-        for terminal in self.leaving.into_iter().chain(late) {
-            let _ = terminal.send(ToTerminal::Done(failure.clone()));
+        let restart = self.left.restart.filter(|_| failure.is_none());
+        for terminal in self.left.terminals.into_iter().chain(late) {
+            let _ = terminal.send(match restart {
+                // Again for those that opened too late to hear it.
+                Some(_) => ToTerminal::Restarting,
+                None => ToTerminal::Done(failure.clone()),
+            });
         }
         #[cfg(unix)]
         if let Some(server) = self.server {
@@ -386,7 +391,7 @@ impl Application {
         log_thread_count();
         result?;
         anyhow::ensure!(saved, ui::strings::QUEUE_SAVE_FAILED);
-        Ok(())
+        Ok(restart)
     }
 }
 
@@ -449,8 +454,8 @@ fn lyric_chain(store: StoreHandle, providers: &Providers) -> Result<Chain> {
 }
 
 mod dispatch;
-pub use dispatch::Lifetime;
-use dispatch::{Services, event_loop};
+use dispatch::{Left, Services, event_loop};
+pub use dispatch::{Lifetime, Restart};
 
 /// Returns the terminals that opened too late to be shown anything.
 fn drain(
@@ -529,7 +534,7 @@ mod tests {
 
     pub(super) fn services<'a>(
         lookup: &'a Lookup,
-        (workers, leaving): &'a mut (Vec<Worker>, Vec<Sender<ToTerminal>>),
+        (workers, left): &'a mut (Vec<Worker>, Left),
         runtime: &Runtime,
     ) -> Services<'a> {
         let config = Config::default();
@@ -540,7 +545,7 @@ mod tests {
             lookup,
             openings,
             workers,
-            leaving,
+            left,
             lifetime: Lifetime::OwnTerminal,
             lyrics: None,
             artwork,

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use super::{Answer, ExeId, Hello, Request, wire};
 use crate::consts::SOCKET_FILE_NAME;
-use crate::event::{AppEvent, Asked, FrontEvent, FrontId, Opened};
+use crate::event::{AppEvent, Asked, FrontEvent, FrontId, Opened, Reply};
 use crate::link::{TerminalInfo, ToCore};
 use crate::worker::Worker;
 
@@ -25,6 +25,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Identity {
     pub exe: ExeId,
     pub config_file: PathBuf,
+    pub config_explicit: bool,
 }
 
 /// The socket of a player that starts: who connects already waits for its answers.
@@ -126,10 +127,26 @@ impl Connection {
             tracing::info!(reason, "refused a terminal");
             return wire::send(&mut self.stream, &Answer::Refused(reason));
         }
+        if hello.exe != self.identity.exe {
+            return match self.identity.restarts() {
+                Ok(()) => self.restart(hello.program),
+                Err(err) => wire::send(&mut self.stream, &Answer::Refused(format!("{err:#}"))),
+            };
+        }
         match hello.request {
             Request::Attach => {
-                if !self.ask(Asked::Attach) {
-                    return Ok(());
+                match self.ask(Asked::Attach { regardless: hello.resumed }) {
+                    Some(Reply::Agreed) => {}
+                    Some(Reply::Outdated) => match self.identity.restarts() {
+                        Ok(()) => return self.restart(hello.program),
+                        Err(err) => {
+                            tracing::warn!("no restart for changed settings: {err:#}");
+                            if self.ask(Asked::Attach { regardless: true }).is_none() {
+                                return Ok(());
+                            }
+                        }
+                    },
+                    None => return Ok(()),
                 }
                 let info = wire::send(&mut self.stream, &Answer::Welcome)
                     .and_then(|()| wire::receive(&mut self.stream));
@@ -142,7 +159,7 @@ impl Connection {
                 }
             }
             Request::Keep { play } => {
-                if self.ask(Asked::Keep { play }) {
+                if self.ask(Asked::Keep { play }).is_some() {
                     wire::send(&mut self.stream, &Answer::Welcome)?;
                 }
                 Ok(())
@@ -150,10 +167,21 @@ impl Connection {
         }
     }
 
-    /// False if the player ends instead.
-    fn ask(&self, asked: Asked) -> bool {
+    /// `None` if the player ends instead.
+    fn ask(&self, asked: Asked) -> Option<Reply> {
         let (answer, answered) = mpsc::channel();
-        self.tx.send(AppEvent::Asked(asked, answer)).is_ok() && answered.recv().is_ok()
+        self.tx.send(AppEvent::Asked(asked, answer)).ok()?;
+        answered.recv().ok()
+    }
+
+    fn restart(&mut self, program: PathBuf) -> io::Result<()> {
+        tracing::info!(program = %program.display(), "restarts for a terminal");
+        wire::send(&mut self.stream, &Answer::Restarting)?;
+        self.ask(Asked::Restart { program });
+        // Held until the other side leaves or this process image goes, which tells it when to
+        // ask again.
+        self.stream.set_read_timeout(None)?;
+        io::copy(&mut self.stream, &mut io::sink()).map(drop)
     }
 
     fn attach(&mut self, info: TerminalInfo) -> io::Result<()> {
@@ -209,8 +237,20 @@ impl Identity {
             let used = self.config_file.display();
             return Some(format!("the player of this data dir uses the config file {used}"));
         }
-        (hello.exe != self.exe)
-            .then(|| "the player of this data dir runs another build; quit it first".into())
+        if hello.exe == self.exe {
+            return None;
+        }
+        if hello.resumed {
+            return Some("the player was updated; start the app again to show it".into());
+        }
+        // The file may have been replaced once more since that process started.
+        let replaced = !ExeId::of(&hello.program).is_ok_and(|exe| exe == hello.exe);
+        replaced.then(|| "this program was updated just now; start it again".into())
+    }
+
+    /// Whether a restarted player would take the config, as one that does not start is lost.
+    fn restarts(&self) -> anyhow::Result<()> {
+        config::load(&self.config_file, self.config_explicit, crate::SECTIONS).map(drop)
     }
 }
 
