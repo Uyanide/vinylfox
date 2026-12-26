@@ -1,5 +1,7 @@
 //! The terminal's colors: how many it shows, its 256-color palette, sRGB and WCAG contrast.
 
+use serde::{Deserialize, Serialize};
+
 /// The xterm 6x6x6 cube's channel levels, from index 16 on.
 const CUBE: [u8; 6] = [0, 95, 135, 175, 215, 255];
 /// The first palette entry with known colors: 0-15 are the user's theme.
@@ -18,7 +20,7 @@ const SRGB_OFFSET: f64 = 0.055;
 const GAMMA: f64 = 2.4;
 
 /// How many colors the terminal shows, as resolved from the environment and the config.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub enum ColorDepth {
     Truecolor,
     /// The 256-color palette.

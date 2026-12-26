@@ -23,7 +23,7 @@ use ui::Canvas;
 use ui::colors::ColorDepth;
 
 use crate::consts::APP_NAME;
-use crate::link::TerminalInfo;
+use crate::link::{TerminalInfo, ToTerminal};
 
 /// What to draw with, once the settings applied to what the terminal reported.
 pub struct Capabilities {
@@ -91,7 +91,7 @@ pub struct Screen {
     pending: Pending,
     /// The last frame, to compare the next one against.
     last: Option<Buffer>,
-    frames: Sender<Vec<u8>>,
+    terminal: Sender<ToTerminal>,
 }
 
 /// A blank screen of a given size: any other viewport asks this process's own terminal for it.
@@ -101,10 +101,10 @@ fn blank(size: Size, pending: &Pending) -> io::Result<Terminal<CrosstermBackend<
 }
 
 impl Screen {
-    /// For a terminal that shows nothing yet; whole frames go to `frames`.
-    pub fn new(size: Size, frames: Sender<Vec<u8>>) -> io::Result<Self> {
+    /// For a `terminal` that shows nothing yet.
+    pub fn new(size: Size, terminal: Sender<ToTerminal>) -> io::Result<Self> {
         let pending = Pending::default();
-        Ok(Self { tui: blank(size, &pending)?, pending, last: None, frames })
+        Ok(Self { tui: blank(size, &pending)?, pending, last: None, terminal })
     }
 
     /// Draws a frame; `repaint` first clears the terminal, which has that size now.
@@ -123,7 +123,7 @@ impl Screen {
         repaint: Option<Size>,
         render: impl FnOnce(&mut Frame) -> Option<Position>,
     ) -> Result<()> {
-        let Self { tui, pending, last, frames } = self;
+        let Self { tui, pending, last, terminal } = self;
         if let Some(size) = repaint {
             queue!(pending, Clear(ClearType::All))?;
             *tui = blank(size, pending)?;
@@ -145,7 +145,7 @@ impl Screen {
         }
         *last = Some(completed.buffer.clone());
         // A terminal half that is gone says so itself.
-        let _ = frames.send(pending.0.take());
+        let _ = terminal.send(ToTerminal::Frame(pending.0.take()));
         Ok(())
     }
 }
@@ -298,7 +298,8 @@ mod tests {
                     None
                 })
                 .unwrap();
-            (size.unwrap(), String::from_utf8(frames.try_recv().unwrap()).unwrap())
+            let Ok(ToTerminal::Frame(frame)) = frames.try_recv() else { panic!() };
+            (size.unwrap(), String::from_utf8(frame).unwrap())
         };
         let (size, first) = draw(None);
         assert_eq!(size, Size::new(3, 2));

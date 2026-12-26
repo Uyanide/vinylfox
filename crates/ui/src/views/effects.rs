@@ -11,7 +11,7 @@ pub enum Step {
     Closing,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
 pub enum Input {
     Tick,
     Key(KeyEvent),

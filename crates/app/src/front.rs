@@ -18,7 +18,7 @@ use ui::{Ui, View, notice::Tone};
 use crate::{
     cover::Cover,
     event::{AppEvent, FrontEvent, FrontId, Opened},
-    link::ToCore,
+    link::{ToCore, ToTerminal},
     reader::{Lookup, Queries},
     terminal::{Capabilities, Screen},
     worker::Worker,
@@ -34,6 +34,8 @@ pub struct Front<'a> {
     pub cover: Cover,
     pub queries: Queries,
     draw: Draw<'a>,
+    /// Where to tell the terminal that the app lets go of it.
+    pub terminal: Option<Sender<ToTerminal>>,
     size: Size,
     /// The terminal has yet to take the last frame.
     writing: bool,
@@ -64,6 +66,7 @@ impl<'a> Front<'a> {
             cover,
             queries,
             draw,
+            terminal: None,
             size,
             writing: false,
             dirty: true,
@@ -207,7 +210,7 @@ impl Openings {
 
     pub fn open(
         &self,
-        Opened { id, info, frames }: Opened,
+        Opened { id, info, terminal }: Opened,
         config: &Config,
         session: &Session,
         lookup: &Lookup,
@@ -215,7 +218,7 @@ impl Openings {
         now: Instant,
     ) -> Result<(Front<'static>, Worker)> {
         let capabilities = Capabilities::resolve(&config.terminal, &info);
-        let mut screen = Screen::new(info.size, frames)?;
+        let mut screen = Screen::new(info.size, terminal.clone())?;
         // The terminal's own settings apply to each one that opens.
         let started = self.started.iter().map(|(setting, value)| match setting {
             Setting::Graphics | Setting::Background | Setting::Colors => {
@@ -255,6 +258,7 @@ impl Openings {
                     ui.draw(frame, view, |buf, place, windows| cover.draw(buf, place, windows))
                 })
             });
-        Ok((Front::new((id, info.size), ui, cover, lookup.queries(id), draw), worker))
+        let front = Front::new((id, info.size), ui, cover, lookup.queries(id), draw);
+        Ok((Front { terminal: Some(terminal), ..front }, worker))
     }
 }

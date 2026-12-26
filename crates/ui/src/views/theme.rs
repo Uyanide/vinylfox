@@ -265,7 +265,7 @@ impl Theme {
 }
 
 /// The default colors the terminal reported.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct TerminalColors {
     pub foreground: Option<[u8; 3]>,
     pub background: Option<[u8; 3]>,

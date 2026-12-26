@@ -182,7 +182,7 @@ fn mpris_round_trip() -> Result<()> {
         Services {
             artwork,
             media: Some(&mut media),
-            ..super::tests::services(&lookup, &mut Vec::new(), &runtime)
+            ..super::tests::services(&lookup, &mut Default::default(), &runtime)
         },
     )?;
     let response = runtime.block_on(test)?.context("D-Bus client timed out")?;

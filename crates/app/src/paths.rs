@@ -17,17 +17,22 @@ pub struct Paths {
 impl Paths {
     pub fn resolve(cli: &Cli) -> Result<Self> {
         let config_file = match &cli.config {
-            Some(path) => path.clone(),
+            Some(path) => absolute(path)?,
             None => platform_dir(dirs::config_dir(), "config")?.join(CONFIG_FILE_NAME),
         };
         let data_dir = match &cli.data_dir {
-            Some(path) => path.clone(),
+            Some(path) => absolute(path)?,
             // The local one: on Windows `data_dir` roams with the profile, which the database,
             // log and covers must not; elsewhere the two are the same.
             None => platform_dir(dirs::data_local_dir(), "data")?,
         };
         Ok(Self { config_file, config_explicit: cli.config.is_some(), data_dir })
     }
+}
+
+/// Other processes, in other directories, are told these paths.
+fn absolute(path: &Path) -> Result<PathBuf> {
+    std::path::absolute(path).with_context(|| format!("invalid path {}", path.display()))
 }
 
 fn platform_dir(base: Option<PathBuf>, kind: &str) -> Result<PathBuf> {

@@ -9,7 +9,7 @@ use anyhow::Result;
 use provider::TrackRef;
 use tokio::runtime::Runtime;
 
-use crate::link::{TerminalInfo, ToCore};
+use crate::link::{TerminalInfo, ToCore, ToTerminal};
 use crate::reader::{Candidate, Details, EntriesRead};
 use library::SyncReport;
 use library::catalog::{Catalog, Filtered};
@@ -73,8 +73,7 @@ pub enum AppEvent {
 pub struct Opened {
     pub id: FrontId,
     pub info: TerminalInfo,
-    /// Takes one frame at a time, each acknowledged with `ToCore::Drawn`.
-    pub frames: Sender<Vec<u8>>,
+    pub terminal: Sender<ToTerminal>,
 }
 
 /// Tells the terminals of one run apart. A new terminal counts its requests from the start, so

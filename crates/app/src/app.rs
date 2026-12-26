@@ -3,12 +3,17 @@
 use crate::action::Commands;
 use crate::artwork::Artwork;
 use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
+#[cfg(unix)]
+use crate::daemon::server::{Identity, Server};
 use crate::event::{self, AppEvent, FrontEvent, FrontId, Opened, QuitReason};
 use crate::front::{Front, Openings};
-use crate::link::ToCore;
+use crate::link::{ToCore, ToTerminal};
+use crate::paths::DataLock;
 use crate::reader::Lookup;
 use crate::terminal::host::{self, Host};
 use crate::worker::Worker;
+#[cfg(unix)]
+use anyhow::Context as _;
 use anyhow::Result;
 use config::{Config, PlaybackConfig};
 use engine::{Engine, OutputConfig};
@@ -34,6 +39,9 @@ use ui::{self, Outcome};
 /// Upper bound on main loop sleep; macOS media controls need regular run loop ticks.
 const LOOP_TICK: Duration = Duration::from_millis(50);
 const RUNTIME_WORKERS: usize = 2;
+/// How long terminals of other processes may take to read that the player ended.
+#[cfg(unix)]
+const FAREWELL_TIMEOUT: Duration = Duration::from_secs(1);
 
 fn start_library(
     conn: rusqlite::Connection,
@@ -119,10 +127,13 @@ fn audio_providers(db: &Path, _settings: &Config) -> Result<(Providers, Vec<Unav
 }
 
 /// How the app starts.
-#[derive(Debug, Clone, Copy)]
 pub struct Start {
+    pub lock: DataLock,
     /// Shows in the terminal this process runs in.
     pub terminal: bool,
+    /// Lets terminals of other processes attach.
+    #[cfg(unix)]
+    pub serve: Option<Identity>,
     /// Plays at once; otherwise the last session waits, paused.
     pub play: bool,
 }
@@ -132,7 +143,7 @@ pub fn run(
     db: &Path,
     config: Config,
     config_file: &Path,
-    start: Start,
+    mut start: Start,
 ) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -153,9 +164,12 @@ pub fn run(
         session: None,
         media: None,
         host: None,
+        leaving: Vec::new(),
+        #[cfg(unix)]
+        server: None,
     };
-    let result = app.open(db, config, config_file, saved, start);
-    app.shutdown(result)
+    let result = app.open(db, config, config_file, saved, &mut start);
+    app.shutdown(result, start.lock)
 }
 
 // Record each worker as it starts so a later startup error takes the same shutdown path.
@@ -170,6 +184,9 @@ struct Application {
     session: Option<Session>,
     media: Option<crate::media::Publisher>,
     host: Option<Host>,
+    leaving: Vec<Sender<ToTerminal>>,
+    #[cfg(unix)]
+    server: Option<Server>,
 }
 
 impl Application {
@@ -179,7 +196,7 @@ impl Application {
         config: Config,
         config_file: &Path,
         saved: Restore,
-        start: Start,
+        start: &mut Start,
     ) -> Result<QuitReason> {
         let (providers, warnings) = audio_providers(db, &config)?;
         let cache = crate::http::streaming()
@@ -245,11 +262,20 @@ impl Application {
             let id = FrontId::next();
             let (opened, tx) = (self.tx.clone(), self.tx.clone());
             self.host = Some(Host::start(
-                move |info, frames| {
-                    let _ = opened.send(AppEvent::Opened(Box::new(Opened { id, info, frames })));
+                move |info, terminal| {
+                    let opening = Opened { id, info, terminal };
+                    let _ = opened.send(AppEvent::Opened(Box::new(opening)));
                 },
                 move |message| tx.send(AppEvent::Front(id, FrontEvent::Terminal(message))).is_ok(),
             )?);
+        }
+        // Last: whoever connects finds a player that runs.
+        #[cfg(unix)]
+        if let Some(identity) = start.serve.take() {
+            let dir = db.parent().context("the database has no directory")?;
+            let server = Server::start(dir, identity, self.tx.clone())
+                .with_context(|| format!("cannot open a socket in {}", dir.display()))?;
+            self.server = Some(server);
         }
         event_loop(
             Vec::new(),
@@ -261,6 +287,8 @@ impl Application {
                 lookup: &lookup,
                 openings,
                 workers: &mut self.workers,
+                leaving: &mut self.leaving,
+                stay: !start.terminal,
                 lyrics: Some((lyrics, self.runtime.handle().clone())),
                 artwork,
                 media: Some(media),
@@ -268,7 +296,7 @@ impl Application {
         )
     }
 
-    fn shutdown(mut self, result: Result<QuitReason>) -> Result<()> {
+    fn shutdown(mut self, result: Result<QuitReason>, lock: DataLock) -> Result<()> {
         let quitting = Instant::now();
         self.library.stop();
         if let Some(media) = &mut self.media {
@@ -292,14 +320,31 @@ impl Application {
         }
         let joined = Instant::now();
         // Dropping the player stops the engine.
-        let save = self.session.as_ref().map(Session::save_status);
+        let saved = !self.session.as_ref().is_some_and(|s| s.save_status().failed());
         drop(self.session.map(Session::shutdown));
         let stopped = Instant::now();
         self.runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
         let settled = Instant::now();
         self.store.close();
+        #[cfg(unix)]
+        if let Some(server) = &self.server {
+            server.close();
+        }
+        // A new player may start from here on, which is what the terminals wait for.
+        drop(lock);
         let closed = Instant::now();
-        // Last, so a terminal that reads slowly or not at all delays no save.
+        // Terminals last, so one that reads slowly or not at all delays no save.
+        let failure = match &result {
+            Err(err) => Some(format!("{err:#}")),
+            Ok(_) => (!saved).then(|| ui::strings::QUEUE_SAVE_FAILED.to_owned()),
+        };
+        for terminal in self.leaving {
+            let _ = terminal.send(ToTerminal::Done(failure.clone()));
+        }
+        #[cfg(unix)]
+        if let Some(server) = self.server {
+            server.finish(closed + FAREWELL_TIMEOUT);
+        }
         if !host::await_restored(quitting + host::RESTORE_TIMEOUT) {
             tracing::warn!("the terminal did not take its restoration in time");
         }
@@ -335,7 +380,7 @@ impl Application {
         #[cfg(all(debug_assertions, target_os = "linux"))]
         log_thread_count();
         result?;
-        anyhow::ensure!(!save.is_some_and(|s| s.failed()), ui::strings::QUEUE_SAVE_FAILED);
+        anyhow::ensure!(saved, ui::strings::QUEUE_SAVE_FAILED);
         Ok(())
     }
 }
@@ -471,14 +516,23 @@ mod tests {
 
     pub(super) fn services<'a>(
         lookup: &'a Lookup,
-        workers: &'a mut Vec<Worker>,
+        (workers, leaving): &'a mut (Vec<Worker>, Vec<Sender<ToTerminal>>),
         runtime: &Runtime,
     ) -> Services<'a> {
         let config = Config::default();
         let runtime = runtime.handle().clone();
         let openings = Openings::new(&config, None, Default::default(), Vec::new(), None, runtime);
         let artwork = Artwork::default();
-        Services { lookup, openings, workers, lyrics: None, artwork, media: None }
+        Services {
+            lookup,
+            openings,
+            workers,
+            leaving,
+            stay: false,
+            lyrics: None,
+            artwork,
+            media: None,
+        }
     }
 
     #[test]
@@ -554,7 +608,7 @@ mod tests {
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut Commands::default()),
-            services(&lookup, &mut Vec::new(), &runtime),
+            services(&lookup, &mut Default::default(), &runtime),
         )?;
         library.stop();
         drop(lookup);
@@ -596,7 +650,7 @@ mod tests {
         let volume = session.volume();
         let started = Instant::now();
         let other = Ui::new(ui::startup(&config), None, provider::profiles(&providers));
-        let id = FrontId::next();
+        let (id, other_id) = (FrontId::next(), FrontId::next());
         let to = |id, message| {
             tx.send(AppEvent::Front(id, FrontEvent::Terminal(message))).unwrap();
         };
@@ -610,6 +664,7 @@ mod tests {
             drawn.push((repaint, view.playback.as_ref().unwrap().volume != volume));
             if repaint.is_some() {
                 to(id, ToCore::Closed);
+                to(other_id, ToCore::Closed);
             }
             Ok(())
         });
@@ -623,13 +678,13 @@ mod tests {
         let result = event_loop(
             vec![
                 Front::new((id, SIZE), ui, Cover::default(), lookup.queries(id), draw),
-                front((FrontId::next(), other), &lookup, &tx, watch),
+                front((other_id, other), &lookup, &tx, watch),
             ],
             (config, dir.path()),
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut Commands::default()),
-            services(&lookup, &mut Vec::new(), &runtime),
+            services(&lookup, &mut Default::default(), &runtime),
         );
         assert!(matches!(result, Ok(QuitReason::TerminalClosed)));
         assert_eq!(drawn, [(None, false), (Some(wider), true)]);
@@ -673,7 +728,7 @@ mod tests {
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut Commands::default()),
-            services(&lookup, &mut Vec::new(), &runtime),
+            services(&lookup, &mut Default::default(), &runtime),
         )?;
         library.stop();
         drop(lookup);
@@ -837,7 +892,7 @@ mod tests {
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut commands),
-            services(&lookup, &mut Vec::new(), &runtime),
+            services(&lookup, &mut Default::default(), &runtime),
         );
         assert!(commands.busy());
         assert!(draws >= 6);

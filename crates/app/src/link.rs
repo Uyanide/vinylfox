@@ -5,10 +5,11 @@ use std::time::Duration;
 
 use ratatui::layout::Size;
 use ratatui_image::{FontSize, picker::ProtocolType};
+use serde::{Deserialize, Serialize};
 use ui::{TerminalColors, colors::ColorDepth};
 
 /// What the terminal half found out about its terminal, before any setting applies.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct TerminalInfo {
     pub graphics: ProtocolType,
     pub cell: FontSize,
@@ -20,7 +21,7 @@ pub struct TerminalInfo {
 }
 
 /// How the terminal was asked, for the log.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Probe {
     pub elapsed: Duration,
     pub retried: bool,
@@ -28,7 +29,7 @@ pub struct Probe {
     pub fallback: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Deserialize, Serialize)]
 pub enum ToCore {
     Input(ui::Input),
     /// The terminal resized, or its font changed; `cell` where its size is known.
@@ -41,4 +42,15 @@ pub enum ToCore {
     Drawn,
     /// The terminal can no longer be read or written.
     Closed,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub enum ToTerminal {
+    /// A whole frame, acknowledged with `Drawn`. Sent as it is, not serialized.
+    #[serde(skip)]
+    Frame(Vec<u8>),
+    /// Hand the terminal back to the shell; the core still has things to save.
+    Restore,
+    /// The core let go of the terminal or ended, with what to tell the user of a failure.
+    Done(Option<String>),
 }

@@ -1,0 +1,183 @@
+//! The player's side of the socket.
+
+use std::fs;
+use std::io;
+use std::net::Shutdown;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use super::{Answer, ExeId, Hello, Request, wire};
+use crate::consts::SOCKET_FILE_NAME;
+use crate::event::{AppEvent, FrontEvent, FrontId, Opened};
+use crate::link::{TerminalInfo, ToCore};
+use crate::worker::Worker;
+
+/// How long a process that connects may take to introduce itself. Its terminal can take a
+/// second to answer what it can do.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What a process that connects is compared with.
+pub struct Identity {
+    pub exe: ExeId,
+    pub config_file: PathBuf,
+}
+
+pub struct Server {
+    path: PathBuf,
+    /// The threads writing to terminals; each ends once its terminal's sender is gone.
+    writers: Arc<Mutex<Vec<Worker>>>,
+}
+
+impl Server {
+    /// Only with the data dir's lock held, which makes a socket found there a leftover.
+    pub fn start(data_dir: &Path, identity: Identity, tx: Sender<AppEvent>) -> io::Result<Self> {
+        let path = data_dir.join(SOCKET_FILE_NAME);
+        if fs::symlink_metadata(&path).is_ok_and(|file| file.file_type().is_socket()) {
+            fs::remove_file(&path)?;
+        }
+        let listener = UnixListener::bind(&path)?;
+        let writers = Arc::<Mutex<Vec<Worker>>>::default();
+        let server = Self { path, writers: Arc::clone(&writers) };
+        fs::set_permissions(&server.path, fs::Permissions::from_mode(0o600))?;
+        let identity = Arc::new(identity);
+        // Left to process exit, as nothing interrupts `accept`.
+        thread::Builder::new().name("listen".into()).spawn(move || {
+            for stream in listener.incoming() {
+                let served = stream.and_then(|stream| {
+                    let connection = Connection {
+                        stream,
+                        identity: Arc::clone(&identity),
+                        writers: Arc::clone(&writers),
+                        tx: tx.clone(),
+                    };
+                    thread::Builder::new().name("terminal".into()).spawn(|| connection.run())
+                });
+                if let Err(err) = served {
+                    tracing::warn!("cannot serve a connection: {err}");
+                    // Such as too many open files, which would fail again at once.
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        })?;
+        Ok(server)
+    }
+
+    /// Takes the socket away; only while the lock is still held, as the next player's would go
+    /// otherwise.
+    pub fn close(&self) {
+        if let Err(err) = fs::remove_file(&self.path) {
+            tracing::warn!("cannot remove the socket: {err}");
+        }
+    }
+
+    /// Waits until terminals got their last messages.
+    pub fn finish(self, deadline: Instant) {
+        let writers = std::mem::take(&mut *lock(&self.writers));
+        for writer in writers {
+            writer.finish(deadline);
+        }
+    }
+}
+
+fn lock(writers: &Mutex<Vec<Worker>>) -> std::sync::MutexGuard<'_, Vec<Worker>> {
+    writers.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct Connection {
+    stream: UnixStream,
+    identity: Arc<Identity>,
+    writers: Arc<Mutex<Vec<Worker>>>,
+    tx: Sender<AppEvent>,
+}
+
+impl Connection {
+    fn run(mut self) {
+        if let Err(err) = self.serve() {
+            tracing::warn!("a connection ended: {err}");
+        }
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+
+    fn serve(&mut self) -> io::Result<()> {
+        self.stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+        let Some(hello) = wire::receive::<Hello>(&mut self.stream)? else { return Ok(()) };
+        if let Some(reason) = self.identity.refuse(&hello) {
+            tracing::info!(reason, "refused a terminal");
+            return wire::send(&mut self.stream, &Answer::Refused(reason));
+        }
+        match hello.request {
+            Request::Attach => {
+                wire::send(&mut self.stream, &Answer::Welcome)?;
+                let Some(info) = wire::receive(&mut self.stream)? else { return Ok(()) };
+                self.attach(info)
+            }
+        }
+    }
+
+    fn attach(&mut self, info: TerminalInfo) -> io::Result<()> {
+        self.stream.set_read_timeout(None)?;
+        let (terminal, messages) = mpsc::channel();
+        let mut stream = self.stream.try_clone()?;
+        let writer = Worker::spawn("to-terminal", move || {
+            for message in messages {
+                if wire::send_to_terminal(&mut stream, &message).is_err() {
+                    break;
+                }
+            }
+            // Ends the reading below too.
+            let _ = stream.shutdown(Shutdown::Both);
+        })?;
+        {
+            let mut writers = lock(&self.writers);
+            writers.retain(|writer| !writer.ended());
+            writers.push(writer);
+        }
+        let id = FrontId::next();
+        tracing::info!(?id, "a terminal attached");
+        if self.tx.send(AppEvent::Opened(Box::new(Opened { id, info, terminal }))).is_err() {
+            return Ok(());
+        }
+        let result = loop {
+            match wire::receive::<ToCore>(&mut self.stream) {
+                Ok(Some(message)) => {
+                    let event = AppEvent::Front(id, FrontEvent::Terminal(message));
+                    if self.tx.send(event).is_err() {
+                        break Ok(());
+                    }
+                }
+                Ok(None) => break Ok(()),
+                Err(err) => break Err(err),
+            }
+        };
+        tracing::info!(?id, "a terminal left");
+        let _ = self.tx.send(AppEvent::Front(id, FrontEvent::Terminal(ToCore::Closed)));
+        // Killed with input unread, a process resets the connection.
+        result.or_else(|err| match err.kind() {
+            io::ErrorKind::ConnectionReset | io::ErrorKind::UnexpectedEof => Ok(()),
+            _ => Err(err),
+        })
+    }
+}
+
+impl Identity {
+    fn refuse(&self, hello: &Hello) -> Option<String> {
+        if let Some(config) = &hello.config
+            && !same_file(config, &self.config_file)
+        {
+            let used = self.config_file.display();
+            return Some(format!("the player of this data dir uses the config file {used}"));
+        }
+        (hello.exe != self.exe)
+            .then(|| "the player of this data dir runs another build; quit it first".into())
+    }
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    let resolved = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    a == b || resolved(a) == resolved(b)
+}

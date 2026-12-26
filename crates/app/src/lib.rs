@@ -7,6 +7,8 @@ mod cli;
 mod consts;
 mod cover;
 mod credentials;
+#[cfg(unix)]
+mod daemon;
 mod event;
 mod front;
 #[cfg(windows)]
@@ -60,7 +62,13 @@ pub fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<()> {
     let paths = Paths::resolve(&cli)?;
-    let _lock = paths::lock_data_dir(&paths.data_dir)?;
+    #[cfg(unix)]
+    let exe = daemon::ExeId::current().context("cannot identify this program")?;
+    #[cfg(unix)]
+    if cli.verb.is_none() && daemon::client::attach(&paths, &exe)? {
+        return Ok(());
+    }
+    let lock = paths::lock_data_dir(&paths.data_dir)?;
     let loaded = config::load(&paths.config_file, paths.config_explicit, SECTIONS)?;
     let log_dir = paths.data_dir.join(LOG_DIR_NAME);
     let log_file = logging::rotate(&log_dir)
@@ -79,9 +87,17 @@ fn run(cli: Cli) -> Result<()> {
     if cli.debug_panic {
         spawn_debug_panic();
     }
-    let start = match cli.verb {
-        None => app::Start { terminal: true, play: false },
-        Some(Verb::Headless { play }) => app::Start { terminal: false, play },
+    let (terminal, play) = match cli.verb {
+        None => (true, false),
+        Some(Verb::Headless { play }) => (false, play),
+    };
+    let start = app::Start {
+        lock,
+        terminal,
+        play,
+        #[cfg(unix)]
+        serve: (!terminal)
+            .then(|| daemon::server::Identity { exe, config_file: paths.config_file.clone() }),
     };
     app::run(conn, &db, loaded.config, &paths.config_file, start)
 }

@@ -21,6 +21,10 @@ impl Worker {
         Ok(Self { handle, done })
     }
 
+    pub fn ended(&self) -> bool {
+        self.handle.is_finished()
+    }
+
     /// Joins if the thread ends by `deadline`, else leaves it to process exit.
     ///
     /// Callers ask the thread to stop first; this only bounds the wait.

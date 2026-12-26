@@ -1,0 +1,60 @@
+//! The player as a process of its own, and terminals that attach to it through a socket in the
+//! data dir. Each terminal has a process that runs its half of the app and nothing else.
+
+pub mod client;
+pub mod server;
+mod wire;
+
+use std::fs;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// The first message of a connection. Any two builds may meet here, so this and `Answer` only
+/// ever gain optional fields; everything after `Welcome` passes between equal builds.
+#[derive(Debug, Deserialize, Serialize)]
+struct Hello {
+    request: Request,
+    exe: ExeId,
+    /// The config file, if one was named.
+    config: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+enum Request {
+    /// Show the player in the terminal of the process that asks.
+    Attach,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+enum Answer {
+    Welcome,
+    /// Why not, for the user.
+    Refused(String),
+}
+
+/// Tells one build of the program from another, also after an update replaced the file.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ExeId {
+    device: u64,
+    inode: u64,
+    modified: (i64, i64),
+}
+
+impl ExeId {
+    /// Of the running program; to be read before an update can replace its file.
+    pub fn current() -> io::Result<Self> {
+        // The link reaches the file that runs even once another took its place.
+        #[cfg(target_os = "linux")]
+        let file = fs::metadata("/proc/self/exe")?;
+        #[cfg(not(target_os = "linux"))]
+        let file = fs::metadata(std::env::current_exe()?)?;
+        Ok(Self {
+            device: file.dev(),
+            inode: file.ino(),
+            modified: (file.mtime(), file.mtime_nsec()),
+        })
+    }
+}

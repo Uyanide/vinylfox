@@ -20,7 +20,7 @@ use crossterm::terminal::{
 };
 
 use crate::consts::{INPUT_POLL, THREAD_JOIN_TIMEOUT};
-use crate::link::{TerminalInfo, ToCore};
+use crate::link::{TerminalInfo, ToCore, ToTerminal};
 use crate::terminal::probe::{self, CellTracker, LateReplies};
 use crate::worker::Worker;
 
@@ -140,7 +140,7 @@ impl Host {
     /// go. All that happens there from then on goes to `send`, which returns false once the
     /// core is gone.
     pub fn start(
-        open: impl FnOnce(TerminalInfo, Sender<Vec<u8>>),
+        open: impl FnOnce(TerminalInfo, Sender<ToTerminal>),
         send: impl Fn(ToCore) -> bool + Clone + Send + 'static,
     ) -> Result<Self> {
         enter()?;
@@ -176,10 +176,12 @@ fn spawn_output(
     mut write: impl FnMut(&[u8]) -> io::Result<()> + Send + 'static,
     send: impl Fn(ToCore) -> bool + Send + 'static,
     failed: Sender<io::Error>,
-) -> io::Result<(Sender<Vec<u8>>, Worker)> {
-    let (frames, queued) = mpsc::channel::<Vec<u8>>();
+) -> io::Result<(Sender<ToTerminal>, Worker)> {
+    let (frames, queued) = mpsc::channel();
     let worker = Worker::spawn("output", move || {
-        for frame in queued {
+        for message in queued {
+            // The process that runs this half acts on the others.
+            let ToTerminal::Frame(frame) = message else { continue };
             if let Err(err) = write(&frame) {
                 tracing::warn!("cannot write to the terminal: {err}");
                 let _ = failed.send(err);
@@ -252,13 +254,13 @@ mod tests {
         };
         let (output, worker) =
             spawn_output(write, move |message| tx.send(message).is_ok(), failed).unwrap();
-        output.send(b"one".to_vec()).unwrap();
+        output.send(ToTerminal::Frame(b"one".to_vec())).unwrap();
         assert!(messages.try_recv().is_err());
         read.send(()).unwrap();
         assert!(matches!(messages.recv_timeout(TEST_WAIT), Ok(ToCore::Drawn)));
         assert_eq!(frames.recv_timeout(TEST_WAIT).unwrap(), b"one");
 
-        output.send(b"two".to_vec()).unwrap();
+        output.send(ToTerminal::Frame(b"two".to_vec())).unwrap();
         drop(read);
         assert!(matches!(messages.recv_timeout(TEST_WAIT), Ok(ToCore::Closed)));
         assert!(failure.try_recv().is_ok());

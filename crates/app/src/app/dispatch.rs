@@ -8,6 +8,10 @@ pub(super) struct Services<'a> {
     pub openings: Openings,
     /// Threads to wait for in the end; terminals that open add theirs.
     pub workers: &'a mut Vec<Worker>,
+    /// Takes the terminals still open in the end, which wait for `ToTerminal::Done`.
+    pub leaving: &'a mut Vec<Sender<ToTerminal>>,
+    /// Goes on without a terminal.
+    pub stay: bool,
     pub lyrics: Option<(Chain, Handle)>,
     pub artwork: Artwork,
     pub media: Option<&'a mut crate::media::Publisher>,
@@ -24,7 +28,7 @@ pub(super) fn event_loop(
 ) -> Result<QuitReason> {
     let mut model = crate::model::Model::default();
 
-    let Services { lookup, openings, workers, lyrics, artwork, media } = services;
+    let Services { lookup, openings, workers, leaving, stay, lyrics, artwork, media } = services;
     if let Some((chain, runtime)) = lyrics {
         model.lyrics.attach(chain, runtime);
     }
@@ -41,6 +45,8 @@ pub(super) fn event_loop(
         lookup,
         openings,
         workers,
+        leaving,
+        stay,
         artwork,
         media,
         model,
@@ -48,6 +54,10 @@ pub(super) fn event_loop(
     };
     let result = app.run(rx);
     app.update(|| ui::Step::Closing, Instant::now());
+    for terminal in app.fronts.into_iter().filter_map(|front| front.terminal) {
+        let _ = terminal.send(ToTerminal::Restore);
+        app.leaving.push(terminal);
+    }
     result
 }
 
@@ -63,6 +73,8 @@ struct MainLoop<'a> {
     lookup: &'a Lookup,
     openings: Openings,
     workers: &'a mut Vec<Worker>,
+    leaving: &'a mut Vec<Sender<ToTerminal>>,
+    stay: bool,
     artwork: Artwork,
     media: Option<&'a mut crate::media::Publisher>,
     model: crate::model::Model,
@@ -73,8 +85,13 @@ impl MainLoop<'_> {
     fn run(&mut self, rx: &Receiver<AppEvent>) -> Result<QuitReason> {
         loop {
             self.advance(Instant::now());
-            for at in 0..self.fronts.len() {
-                self.draw(at)?;
+            // Backwards, as one that fails is removed.
+            for at in (0..self.fronts.len()).rev() {
+                if let Err(err) = self.draw(at) {
+                    self.update_front(at, ui::Step::Closing, Instant::now());
+                    let front = self.fronts.remove(at);
+                    self.failed(front.terminal, err)?;
+                }
             }
             if let Some(media) = self.media.as_deref() {
                 media.pump();
@@ -229,6 +246,28 @@ impl MainLoop<'_> {
         self.fronts[at].dirty = true;
     }
 
+    /// Lets go of a terminal that is gone.
+    fn closed(&mut self, at: usize, now: Instant) {
+        self.update_front(at, ui::Step::Closing, now);
+        self.fronts.remove(at);
+        if self.fronts.is_empty() && !self.stay {
+            self.quit = Some(QuitReason::TerminalClosed);
+        }
+    }
+
+    /// Lets go of a terminal that cannot be shown to, which ends the app only with the last one.
+    fn failed(&mut self, terminal: Option<Sender<ToTerminal>>, err: anyhow::Error) -> Result<()> {
+        if self.fronts.is_empty() && !self.stay {
+            self.leaving.extend(terminal);
+            return Err(err);
+        }
+        tracing::error!("cannot show the app in a terminal: {err:#}");
+        if let Some(terminal) = terminal {
+            let _ = terminal.send(ToTerminal::Done(Some(format!("{err:#}"))));
+        }
+        Ok(())
+    }
+
     fn stored(&mut self, reply: Result<crate::action::Reply>, now: Instant) {
         let completion = self.commands.complete(reply, self.session, now);
         if let Some(id) = completion.edit_finished {
@@ -279,9 +318,7 @@ impl MainLoop<'_> {
                 FrontEvent::Terminal(ToCore::Input(input)) => {
                     self.update_front(at, ui::Step::Input(input), now);
                 }
-                FrontEvent::Terminal(ToCore::Closed) => {
-                    self.quit = Some(QuitReason::TerminalClosed);
-                }
+                FrontEvent::Terminal(ToCore::Closed) => self.closed(at, now),
                 event => {
                     self.tick(now);
                     self.fronts[at].receive(event, &self.config, now);
@@ -293,16 +330,22 @@ impl MainLoop<'_> {
         match event {
             AppEvent::Front(..) => unreachable!("handled above"),
             AppEvent::Opened(opened) => {
-                let (front, worker) = self.openings.open(
+                let terminal = opened.terminal.clone();
+                match self.openings.open(
                     *opened,
                     &self.config,
                     self.session,
                     self.lookup,
                     self.tx,
                     now,
-                )?;
-                self.workers.push(worker);
-                self.fronts.push(front);
+                ) {
+                    Ok((front, worker)) => {
+                        self.workers.retain(|worker| !worker.ended());
+                        self.workers.push(worker);
+                        self.fronts.push(front);
+                    }
+                    Err(err) => self.failed(Some(terminal), err)?,
+                }
             }
             AppEvent::Quit(reason) => self.quit = Some(reason),
             AppEvent::Media(request) => {
