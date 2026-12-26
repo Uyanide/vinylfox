@@ -71,13 +71,30 @@ pub(crate) struct Commands {
     retry: Option<(PlaylistId, Instant)>,
 }
 
+fn applicable(command: &Command, session: &Session) -> bool {
+    let queue = session.player().queue();
+    match *command {
+        Command::Playback(Playback::ReloadAudio) => session.player().can_reload_audio(),
+        Command::Queue(
+            QueueEdit::Pick(source, id) | QueueEdit::Push(source, id) | QueueEdit::Skip(source, id),
+        ) => source == queue.source_id() && queue.entry(id).is_some(),
+        Command::Queue(QueueEdit::PlayNow(id) | QueueEdit::Remove(id)) => {
+            queue.stack().iter().any(|entry| entry.id == id)
+        }
+        Command::Queue(QueueEdit::Clear(source)) | Command::LeaveStation(source) => {
+            source == queue.source_id()
+        }
+        _ => true,
+    }
+}
+
 fn interrupts_start(command: &Command) -> bool {
     match command {
         Command::PlayPlaylist { .. }
         | Command::PlayFilter { .. }
         | Command::Station { .. }
         | Command::PlaySearch { .. }
-        | Command::Queue(QueueEdit::Pick(_) | QueueEdit::PlayNow(_) | QueueEdit::Clear)
+        | Command::Queue(QueueEdit::Pick(..) | QueueEdit::PlayNow(_) | QueueEdit::Clear(_))
         | Command::Playback(
             Playback::Play
             | Playback::Pause
@@ -99,11 +116,11 @@ fn interrupts_start(command: &Command) -> bool {
             | Playback::ToggleShuffle
             | Playback::CycleRepeat,
         )
-        | Command::Queue(QueueEdit::Push(_) | QueueEdit::Remove(_) | QueueEdit::Skip(_))
+        | Command::Queue(QueueEdit::Push(..) | QueueEdit::Remove(_) | QueueEdit::Skip(..))
         | Command::Rescan
         | Command::Lyrics(..)
         | Command::ToggleFavorite(_)
-        | Command::LeaveStation
+        | Command::LeaveStation(_)
         | Command::PushTrack(..)
         | Command::SaveSmart { .. }
         | Command::CreatePlaylist { .. }
@@ -155,9 +172,7 @@ impl Commands {
         session: &mut Session,
         library: &Library,
     ) -> Option<PlaylistId> {
-        if matches!(command, Command::Playback(Playback::ReloadAudio))
-            && !session.player().can_reload_audio()
-        {
+        if !applicable(&command, session) {
             return None;
         }
         if interrupts_start(&command) {
@@ -190,12 +205,12 @@ impl Commands {
             Command::ToggleFavorite(track) => Job::Toggle(track),
             Command::Queue(edit) => {
                 match edit {
-                    QueueEdit::Pick(id) => session.pick(id),
+                    QueueEdit::Pick(_, id) => session.pick(id),
                     QueueEdit::PlayNow(id) => session.play_next_now(id),
-                    QueueEdit::Push(id) => session.push_entry(id),
+                    QueueEdit::Push(_, id) => session.push_entry(id),
                     QueueEdit::Remove(id) => session.remove_next(id),
-                    QueueEdit::Skip(id) => session.skip(id),
-                    QueueEdit::Clear => session.clear_queue(),
+                    QueueEdit::Skip(_, id) => session.skip(id),
+                    QueueEdit::Clear(_) => session.clear_queue(),
                 }
                 return None;
             }
@@ -207,7 +222,7 @@ impl Commands {
                 session.play_station(provider, id, name);
                 return None;
             }
-            Command::LeaveStation => {
+            Command::LeaveStation(_) => {
                 session.leave_station();
                 return None;
             }
@@ -480,8 +495,9 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn only_applied_edits_refresh_views() -> Result<()> {
+    fn with_commands(
+        test: impl FnOnce(store::Store, Library, Session, PlaylistId) -> Result<()>,
+    ) -> Result<()> {
         let mut db = rusqlite::Connection::open_in_memory()?;
         store::migrate(&mut db, store::MIGRATIONS)?;
         let id = playlists::favorites(&db)?;
@@ -498,52 +514,98 @@ mod tests {
             Arc::new(|_| panic!()),
             fastrand::Rng::new(),
         );
-        let mut session = Session::restore(player, handle.clone())?;
-        let mut commands = Commands::default();
-        commands.queue.push_back(Job::Play(id, None));
-        commands.run(Command::Playback(Playback::ReloadAudio), &mut session, &library);
-        assert!(matches!(commands.queue.pop_front(), Some(Job::Play(..))));
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut execute = |command| {
-            let started = commands.run(command, &mut session, &library);
+        let session = Session::restore(player, handle)?;
+        test(store, library, session, id)
+    }
+
+    #[test]
+    fn old_queue_controls_cannot_clear_a_replacement_or_cancel_a_start() -> Result<()> {
+        with_commands(|store, library, mut session, id| {
+            let mut commands = Commands::default();
+            let entry = |name: &str| Entry {
+                id: EntryId(1),
+                track: TrackRef { provider: "remote".into(), id: name.into() },
+                info: None,
+            };
+            session.play_snapshot(vec![entry("a")], None);
+            let source = session.player().queue().source_id();
+            let clear = Command::Queue(QueueEdit::Clear(source));
+            session.play_snapshot(vec![entry("b")], None);
+            commands.queue.push_back(Job::Play(id, None));
+            commands.run(
+                Command::Queue(QueueEdit::Push(source, EntryId(1))),
+                &mut session,
+                &library,
+            );
+            assert!(session.player().queue().stack().is_empty());
+            commands.run(clear, &mut session, &library);
+            assert_eq!(session.player().queue().current().unwrap().track.id, "b");
+            assert!(matches!(commands.queue.pop_front(), Some(Job::Play(..))));
+            let player = session.shutdown();
+            let restored = Session::restore(player, store.handle())?;
+            assert_eq!(restored.player().queue().current().unwrap().track.id, "b");
+            store.close();
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn only_applied_edits_refresh_views() -> Result<()> {
+        with_commands(|store, library, mut session, id| {
+            let handle = store.handle();
+            let mut commands = Commands::default();
+            commands.queue.push_back(Job::Play(id, None));
+            commands.run(Command::Playback(Playback::ReloadAudio), &mut session, &library);
+            assert!(matches!(commands.queue.pop_front(), Some(Job::Play(..))));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut execute = |command| {
+                let started = commands.run(command, &mut session, &library);
+                commands.dispatch(&mut session, &handle, &tx, Instant::now());
+                let AppEvent::Stored(reply) = rx.recv_timeout(Duration::from_secs(2)).unwrap()
+                else {
+                    panic!()
+                };
+                let completion = commands.complete(*reply, &mut session, Instant::now());
+                assert_eq!(completion.edit_finished, started);
+                completion.result
+            };
+            let created = execute(Command::CreatePlaylist { name: "list".into() })?;
+            assert!(created.playlists_changed && !created.details_changed);
+            let refused = execute(Command::DeletePlaylist { id, name: String::new() })?;
+            assert_eq!(refused.feedback, Some(Feedback::Refused(Refusal::Builtin)));
+            assert!(!refused.playlists_changed && !refused.details_changed);
+            let track = provider::TrackRef { provider: "remote".into(), id: "1".into() };
+            let toggle = Command::ToggleFavorite(track.clone());
+            execute(toggle.clone())?;
+            let target = track.clone();
+            assert!(handle.call(move |db| playlists::is_favorite(db, &target))??);
+            execute(toggle)?;
+            let add = Command::AddToPlaylist {
+                id,
+                name: String::new(),
+                tracks: Tracks(Arc::from([(track, None)])),
+            };
+            let added = execute(add.clone())?;
+            assert!(added.playlists_changed && added.details_changed);
+            let duplicate = execute(add)?;
+            assert!(!duplicate.playlists_changed && !duplicate.details_changed);
+            store.close();
+            assert_eq!(
+                commands.run(
+                    Command::RemoveEntry { id, entry: EntryId(1) },
+                    &mut session,
+                    &library
+                ),
+                Some(id)
+            );
             commands.dispatch(&mut session, &handle, &tx, Instant::now());
-            let AppEvent::Stored(reply) = rx.recv_timeout(Duration::from_secs(2)).unwrap() else {
+            let AppEvent::Stored(reply) = rx.recv_timeout(Duration::from_secs(2))? else {
                 panic!()
             };
             let completion = commands.complete(*reply, &mut session, Instant::now());
-            assert_eq!(completion.edit_finished, started);
-            completion.result
-        };
-        let created = execute(Command::CreatePlaylist { name: "list".into() })?;
-        assert!(created.playlists_changed && !created.details_changed);
-        let refused = execute(Command::DeletePlaylist { id, name: String::new() })?;
-        assert_eq!(refused.feedback, Some(Feedback::Refused(Refusal::Builtin)));
-        assert!(!refused.playlists_changed && !refused.details_changed);
-        let track = provider::TrackRef { provider: "remote".into(), id: "1".into() };
-        let toggle = Command::ToggleFavorite(track.clone());
-        execute(toggle.clone())?;
-        let target = track.clone();
-        assert!(handle.call(move |db| playlists::is_favorite(db, &target))??);
-        execute(toggle)?;
-        let add = Command::AddToPlaylist {
-            id,
-            name: String::new(),
-            tracks: Tracks(Arc::from([(track, None)])),
-        };
-        let added = execute(add.clone())?;
-        assert!(added.playlists_changed && added.details_changed);
-        let duplicate = execute(add)?;
-        assert!(!duplicate.playlists_changed && !duplicate.details_changed);
-        store.close();
-        assert_eq!(
-            commands.run(Command::RemoveEntry { id, entry: EntryId(1) }, &mut session, &library),
-            Some(id)
-        );
-        commands.dispatch(&mut session, &handle, &tx, Instant::now());
-        let AppEvent::Stored(reply) = rx.recv_timeout(Duration::from_secs(2))? else { panic!() };
-        let completion = commands.complete(*reply, &mut session, Instant::now());
-        assert_eq!(completion.edit_finished, Some(id));
-        assert!(completion.result.is_err());
-        Ok(())
+            assert_eq!(completion.edit_finished, Some(id));
+            assert!(completion.result.is_err());
+            Ok(())
+        })
     }
 }

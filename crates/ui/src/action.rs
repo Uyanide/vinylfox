@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use provider::TrackRef;
 
-use ::queue::{EntryId, StackId};
+use ::queue::{EntryId, SourceId, StackId};
 use store::filter::{Dimension, FilterSet};
 use store::playlists::{Added, PlaylistId, Refusal};
 
@@ -28,7 +28,7 @@ pub enum Command {
         id: String,
         name: String,
     },
-    LeaveStation,
+    LeaveStation(SourceId),
     PlaySearch {
         tracks: Tracks<Vec<provider::SearchTrack>>,
         start: usize,
@@ -145,16 +145,16 @@ pub enum Feedback {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueEdit {
     /// Plays a source entry.
-    Pick(EntryId),
+    Pick(SourceId, EntryId),
     /// Plays a stack entry now.
     PlayNow(StackId),
     /// Queues a source entry to play next.
-    Push(EntryId),
+    Push(SourceId, EntryId),
     Remove(StackId),
     /// Leaves a source entry out of this pass.
-    Skip(EntryId),
+    Skip(SourceId, EntryId),
     /// Empties the queue and stops.
-    Clear,
+    Clear(SourceId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

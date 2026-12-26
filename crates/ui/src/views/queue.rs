@@ -200,14 +200,14 @@ impl QueuePage {
         if action == Action::LeaveStation
             && matches!(playback.and_then(|s| s.source), Some(playback::Source::Station { .. }))
         {
-            return Done::Page(Outcome::Run(Command::LeaveStation));
+            return Done::Page(Outcome::Run(Command::LeaveStation(queue.source_id())));
         }
         if action == Action::ClearQueue {
             if !listed(playback) {
                 return Done::Page(Outcome::Ignored);
             }
             let message = strings::CONFIRM_CLEAR_QUEUE.to_owned();
-            let command = Command::Queue(QueueEdit::Clear);
+            let command = Command::Queue(QueueEdit::Clear(queue.source_id()));
             return Done::Open(Box::new(Overlay::Confirm(Confirm::new(message, command))));
         }
         if action == Action::QueueAddTo {
@@ -254,16 +254,16 @@ impl QueuePage {
                         edit(QueueEdit::PlayNow(next.stack[at].id))
                     }
                     (Action::Confirm, Some(Row::Ahead(at))) => {
-                        edit(QueueEdit::Pick(next.ahead.this_pass[at].id))
+                        edit(QueueEdit::Pick(queue.source_id(), next.ahead.this_pass[at].id))
                     }
                     (Action::Confirm, Some(Row::NextPass(at))) => {
-                        edit(QueueEdit::Pick(next.ahead.next_pass[at].id))
+                        edit(QueueEdit::Pick(queue.source_id(), next.ahead.next_pass[at].id))
                     }
                     (Action::RemoveNext, Some(Row::Stack(at))) => {
                         edit(QueueEdit::Remove(next.stack[at].id))
                     }
                     (Action::RemoveNext, Some(Row::Ahead(at))) => {
-                        edit(QueueEdit::Skip(next.ahead.this_pass[at].id))
+                        edit(QueueEdit::Skip(queue.source_id(), next.ahead.this_pass[at].id))
                     }
                     // A skip lasts one pass, so the next pass has none to take.
                     (Action::RemoveNext, Some(Row::NextPass(_))) => Outcome::Ignored,
@@ -280,8 +280,12 @@ impl QueuePage {
             Pane::Queue => {
                 let entries = queue.entries();
                 match (action, entries.get(self.queue.selected())) {
-                    (Action::Confirm, Some(entry)) => edit(QueueEdit::Pick(entry.id)),
-                    (Action::AddNext, Some(entry)) => edit(QueueEdit::Push(entry.id)),
+                    (Action::Confirm, Some(entry)) => {
+                        edit(QueueEdit::Pick(queue.source_id(), entry.id))
+                    }
+                    (Action::AddNext, Some(entry)) => {
+                        edit(QueueEdit::Push(queue.source_id(), entry.id))
+                    }
                     _ => {
                         if !self.queue.act(action, entries.len(), |_| true) {
                             return Outcome::Ignored;

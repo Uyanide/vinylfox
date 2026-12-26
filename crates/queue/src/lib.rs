@@ -93,6 +93,10 @@ pub struct Queue {
     changes: Changes,
 }
 
+/// Identifies a source across edits within one queue, until replacement or clear.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceId(u64);
+
 /// Stable across replays. Entry ids are local to a source, stack ids to the whole queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemId {
@@ -464,6 +468,10 @@ impl Queue {
 
     pub fn current(&self) -> Option<&Pick> {
         self.current.as_ref()
+    }
+
+    pub fn source_id(&self) -> SourceId {
+        SourceId(self.source_generation)
     }
 
     pub fn current_id(&self) -> Option<ItemId> {
