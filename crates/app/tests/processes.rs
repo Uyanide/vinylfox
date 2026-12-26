@@ -94,10 +94,19 @@ impl Place {
         lock.try_lock().is_ok() && !self.socket().exists()
     }
 
-    /// Whether the last restart was for settings, not for want of an audio output.
-    fn restarted_for_settings(&self) -> bool {
-        let log = fs::read_to_string(self.data.join("log/previous.log"));
-        log.is_ok_and(|log| log.contains("settings=true"))
+    /// Has a terminal bring the restart that the edited `setting` takes.
+    #[track_caller]
+    fn restart_for(&self, setting: &str) {
+        let log = |name| fs::read_to_string(self.data.join("log").join(name)).unwrap();
+        // Without an audio output any terminal brings a restart. One before the player took over
+        // the edit would have it start with the setting, and leave nothing to restart for.
+        until("the player to take over the edit", || {
+            let latest = log("latest.log");
+            let mut taken = latest.lines().filter(|line| line.contains("took over the config"));
+            taken.any(|line| line.contains(setting)).then_some(())
+        });
+        drop(self.terminal().shows(SHOWN));
+        assert!(log("previous.log").contains("settings=true"), "no restart for {setting}");
     }
 
     fn run(&self, args: &[&str]) -> Output {
@@ -431,10 +440,7 @@ fn a_restart_leaves_no_gap_and_no_remains() {
         false
     });
     place.configure("[cache]\nmax_mib = 1\n");
-    until("a terminal to bring the restart", || {
-        drop(place.terminal().shows(SHOWN));
-        place.restarted_for_settings().then_some(())
-    });
+    place.restart_for("cache.max_mib");
     let first = first.shows(SHOWN);
     drop(stop);
     assert!(!intruder.join().unwrap(), "the data dir was free during the restart");
@@ -486,10 +492,7 @@ fn edits_of_the_config_file_reach_a_running_player() {
     // Takes a restart, which the next terminal brings.
     save(&format!("{valid}{keys}[cache]\nmax_mib = 1\n"));
     first.shown.lock().unwrap().clear();
-    until("a terminal to bring the restart", || {
-        drop(place.terminal().shows(SHOWN));
-        place.restarted_for_settings().then_some(())
-    });
+    place.restart_for("cache.max_mib");
     assert!(player.running());
     // Came along, and knows the new key.
     let first = first.shows(SHOWN);
