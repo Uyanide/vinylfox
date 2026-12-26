@@ -21,12 +21,26 @@ pub struct Cli {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
 pub enum Verb {
+    /// Play in the background, whether or not the player runs already.
+    #[cfg(unix)]
+    Background {
+        /// Resume playing where the last run stopped.
+        #[arg(long)]
+        play: bool,
+    },
     /// Run without a terminal until a signal or the media controls end it.
     Headless {
         /// Resume playing where the last run stopped.
         #[arg(long)]
         play: bool,
     },
+    /// End the player of the data directory, wherever it runs.
+    #[cfg(unix)]
+    Kill,
+    /// The player of a process that starts one for its terminal.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Player,
 }
 
 #[cfg(test)]

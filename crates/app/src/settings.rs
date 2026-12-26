@@ -43,7 +43,8 @@ pub fn save(
         }
         Roots | Separators | Accent | Cover | CoverAccent | Spectrum | SpectrumGain | FrameRate
         | Translation | LyricsEnabled | Sources | Online | Provider(..) | CacheSize
-        | MediaControls | DiscordStatus | Device | Level | Graphics | Background | Colors => {}
+        | MediaControls | DiscordStatus | KeepOnClose | Device | Level | Graphics | Background
+        | Colors => {}
     }
     Ok(changed)
 }

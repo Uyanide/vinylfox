@@ -11,45 +11,20 @@ use std::thread;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use rustix::event::{PollFd, PollFlags, poll};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-use super::{Answer, ExeId, Hello, Request, wire};
-use crate::consts::{LOG_DIR_NAME, SOCKET_FILE_NAME};
+use super::wire;
+use crate::consts::LOG_DIR_NAME;
 use crate::event::{self, AppEvent};
 use crate::link::{ToCore, ToTerminal};
-use crate::paths::Paths;
 use crate::terminal::host::{self, Host};
 
-/// Shows the data dir's player in this process's terminal until either ends; false without
-/// doing so when there is none to connect to.
-pub fn attach(paths: &Paths, exe: &ExeId) -> Result<bool> {
-    let mut stream = match UnixStream::connect(paths.data_dir.join(SOCKET_FILE_NAME)) {
-        Ok(stream) => stream,
-        // Without a player, or as one left it after a crash.
-        Err(err)
-            if matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) =>
-        {
-            return Ok(false);
-        }
-        // Such as a path too long for a socket, where no player has one.
-        Err(err) if err.kind() == io::ErrorKind::InvalidInput => return Ok(false),
-        Err(err) => return Err(err).context("cannot connect to the player"),
-    };
-    let hello = Hello {
-        request: Request::Attach,
-        exe: exe.clone(),
-        config: paths.config_explicit.then(|| paths.config_file.clone()),
-    };
-    wire::send(&mut stream, &hello)?;
-    match wire::receive(&mut stream)? {
-        Some(Answer::Welcome) => {}
-        Some(Answer::Refused(reason)) => bail!(reason),
-        None => bail!("the player ended"),
-    }
-    show(stream, &paths.data_dir).map(|()| true)
-}
+/// macOS can miss waking a wait for a hangup while another thread reads the terminal, but tells
+/// of the hangup to each new wait.
+const HANGUP_CHECK: Timespec = Timespec { tv_sec: 1, tv_nsec: 0 };
 
-fn show(mut stream: UnixStream, data_dir: &Path) -> Result<()> {
+/// Shows the player behind `stream` in this process's terminal until either ends.
+pub fn show(mut stream: UnixStream, data_dir: &Path) -> Result<()> {
     crate::panic::install();
     watch_signals()?;
     watch_hangup()?;
@@ -144,7 +119,8 @@ fn watch_hangup() -> Result<()> {
         loop {
             // Asked for by name: macOS reports no hangup otherwise.
             let mut fds = [PollFd::new(&terminal, PollFlags::HUP)];
-            match poll(&mut fds, None) {
+            match poll(&mut fds, Some(&HANGUP_CHECK)) {
+                Ok(0) => {}
                 Ok(_) if fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR) => {
                     process::exit(1)
                 }

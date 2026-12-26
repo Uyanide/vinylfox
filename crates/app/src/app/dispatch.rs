@@ -2,6 +2,20 @@
 
 use super::*;
 
+/// What the player does without a terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lifetime {
+    /// Ends: its terminal is that of its own process.
+    OwnTerminal,
+    /// Ends after its last terminal, those of other processes.
+    WhileAttached,
+    Kept,
+}
+
+/// How long a terminal may take from its process asking to attach until it opens; the probe
+/// alone can take a second.
+const ARRIVAL_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// What the loop works with besides the session and its commands.
 pub(super) struct Services<'a> {
     pub lookup: &'a Lookup,
@@ -10,8 +24,7 @@ pub(super) struct Services<'a> {
     pub workers: &'a mut Vec<Worker>,
     /// Takes the terminals still open in the end, which wait for `ToTerminal::Done`.
     pub leaving: &'a mut Vec<Sender<ToTerminal>>,
-    /// Goes on without a terminal.
-    pub stay: bool,
+    pub lifetime: Lifetime,
     pub lyrics: Option<(Chain, Handle)>,
     pub artwork: Artwork,
     pub media: Option<&'a mut crate::media::Publisher>,
@@ -28,7 +41,8 @@ pub(super) fn event_loop(
 ) -> Result<QuitReason> {
     let mut model = crate::model::Model::default();
 
-    let Services { lookup, openings, workers, leaving, stay, lyrics, artwork, media } = services;
+    let Services { lookup, openings, workers, leaving, lifetime, lyrics, artwork, media } =
+        services;
     if let Some((chain, runtime)) = lyrics {
         model.lyrics.attach(chain, runtime);
     }
@@ -46,7 +60,9 @@ pub(super) fn event_loop(
         openings,
         workers,
         leaving,
-        stay,
+        arriving: (lifetime == Lifetime::WhileAttached).then(|| Instant::now() + ARRIVAL_TIMEOUT),
+        lifetime,
+        detach: None,
         artwork,
         media,
         model,
@@ -74,7 +90,11 @@ struct MainLoop<'a> {
     openings: Openings,
     workers: &'a mut Vec<Worker>,
     leaving: &'a mut Vec<Sender<ToTerminal>>,
-    stay: bool,
+    lifetime: Lifetime,
+    /// Until when a terminal that is to attach keeps the player from ending without one.
+    arriving: Option<Instant>,
+    /// The terminal that asked to leave.
+    detach: Option<FrontId>,
     artwork: Artwork,
     media: Option<&'a mut crate::media::Publisher>,
     model: crate::model::Model,
@@ -110,6 +130,13 @@ impl MainLoop<'_> {
                 Ok(event) => self.event(event, now)?,
                 Err(RecvTimeoutError::Timeout) => self.tick(now),
                 Err(RecvTimeoutError::Disconnected) => anyhow::bail!("all event sources stopped"),
+            }
+            if let Some(id) = self.detach.take() {
+                self.detach(id, now);
+            }
+            if self.arriving.is_some_and(|until| now >= until) {
+                self.arriving = None;
+                self.end_if_alone();
             }
             if let Some(reason) = self.quit.take() {
                 return Ok(reason);
@@ -238,6 +265,7 @@ impl MainLoop<'_> {
                 return self.redraw();
             }
             Outcome::Quit => self.quit = Some(QuitReason::Key),
+            Outcome::Detach => self.detach = Some(front.id),
             Outcome::Run(command) => {
                 let from = front.id;
                 return self.run_command(Some(from), command);
@@ -250,14 +278,58 @@ impl MainLoop<'_> {
     fn closed(&mut self, at: usize, now: Instant) {
         self.update_front(at, ui::Step::Closing, now);
         self.fronts.remove(at);
-        if self.fronts.is_empty() && !self.stay {
+        let last = self.fronts.is_empty() && self.arriving.is_none();
+        if last && self.lifetime == Lifetime::WhileAttached && self.config.background.keep_on_close
+        {
+            self.lifetime = Lifetime::Kept;
+        }
+        self.end_if_alone();
+    }
+
+    fn end_if_alone(&mut self) {
+        let alone = self.fronts.is_empty() && self.arriving.is_none();
+        if alone && self.lifetime != Lifetime::Kept {
             self.quit = Some(QuitReason::TerminalClosed);
+        }
+    }
+
+    /// Hands a terminal back to its shell and goes on without it.
+    fn detach(&mut self, id: FrontId, now: Instant) {
+        let Some(at) = self.fronts.iter().position(|front| front.id == id) else { return };
+        if self.lifetime == Lifetime::OwnTerminal {
+            let refusal = ui::strings::CANNOT_DETACH.into();
+            self.fronts[at].ui.notify(refusal, Tone::Attention, now);
+            self.fronts[at].dirty = true;
+            return;
+        }
+        self.lifetime = Lifetime::Kept;
+        self.update_front(at, ui::Step::Closing, now);
+        if let Some(terminal) = self.fronts.remove(at).terminal {
+            let _ = terminal.send(ToTerminal::Done(None));
+        }
+    }
+
+    #[cfg(unix)]
+    fn asked(&mut self, asked: Asked, now: Instant) {
+        match asked {
+            Asked::Attach => self.arriving = Some(now + ARRIVAL_TIMEOUT),
+            Asked::Gone => {
+                self.arriving = None;
+                self.end_if_alone();
+            }
+            Asked::Keep { play } => {
+                self.lifetime = Lifetime::Kept;
+                if play {
+                    self.session.play();
+                    self.redraw();
+                }
+            }
         }
     }
 
     /// Lets go of a terminal that cannot be shown to, which ends the app only with the last one.
     fn failed(&mut self, terminal: Option<Sender<ToTerminal>>, err: anyhow::Error) -> Result<()> {
-        if self.fronts.is_empty() && !self.stay {
+        if self.fronts.is_empty() && self.lifetime != Lifetime::Kept {
             self.leaving.extend(terminal);
             return Err(err);
         }
@@ -329,7 +401,13 @@ impl MainLoop<'_> {
         self.tick(now);
         match event {
             AppEvent::Front(..) => unreachable!("handled above"),
+            #[cfg(unix)]
+            AppEvent::Asked(asked, answer) => {
+                self.asked(asked, now);
+                let _ = answer.send(());
+            }
             AppEvent::Opened(opened) => {
+                self.arriving = None;
                 let terminal = opened.terminal.clone();
                 match self.openings.open(
                     *opened,

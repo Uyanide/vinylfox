@@ -35,6 +35,7 @@ use clap::Parser;
 
 use provider::settings::Section;
 
+use crate::app::Lifetime;
 use crate::cli::{Cli, Verb};
 use crate::consts::{DB_FILE_NAME, LOG_DIR_NAME};
 use crate::paths::Paths;
@@ -51,8 +52,13 @@ const DEBUG_PANIC_DELAY: std::time::Duration = std::time::Duration::from_millis(
 
 /// Runs the player; the binary is a thin wrapper around it.
 pub fn main() -> ExitCode {
-    match run(Cli::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+    let cli = Cli::parse();
+    #[cfg(unix)]
+    let result = start(cli);
+    #[cfg(not(unix))]
+    let result = run_here(&cli);
+    match result {
+        Ok(code) => code,
         Err(err) => {
             terminal::report(&format!("{err:#}"));
             ExitCode::FAILURE
@@ -60,15 +66,85 @@ pub fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> Result<()> {
-    let paths = Paths::resolve(&cli)?;
-    #[cfg(unix)]
-    let exe = daemon::ExeId::current().context("cannot identify this program")?;
-    #[cfg(unix)]
-    if cli.verb.is_none() && daemon::client::attach(&paths, &exe)? {
-        return Ok(());
-    }
+#[cfg(not(unix))]
+fn run_here(cli: &Cli) -> Result<ExitCode> {
+    let paths = Paths::resolve(cli)?;
     let lock = paths::lock_data_dir(&paths.data_dir)?;
+    let (lifetime, play) = match cli.verb {
+        None => (Lifetime::OwnTerminal, false),
+        Some(Verb::Headless { play }) => (Lifetime::Kept, play),
+    };
+    run(cli, &paths, app::Start { lock, lifetime, play })
+}
+
+/// Runs the player here, or has the one of the data dir do what was asked for.
+#[cfg(unix)]
+fn start(cli: Cli) -> Result<ExitCode> {
+    use daemon::start::{self, Reached};
+    use daemon::{ExeId, Request, client, server};
+
+    let paths = Paths::resolve(&cli)?;
+    let exe = ExeId::current().context("cannot identify this program")?;
+    let reach = |request| {
+        #[cfg_attr(not(debug_assertions), expect(unused_mut))]
+        let mut player = start::player(&paths)?;
+        #[cfg(debug_assertions)]
+        if cli.debug_panic {
+            player.arg("--debug-panic");
+        }
+        start::reach(&paths, &exe, request, player)
+    };
+    let bind = || server::Listener::bind(&paths.data_dir);
+    let (lock, listener, lifetime, play) = match cli.verb {
+        None => match reach(Request::Attach)? {
+            Reached::Player(stream) => {
+                client::show(stream, &paths.data_dir)?;
+                return Ok(ExitCode::SUCCESS);
+            }
+            Reached::Failed => return Ok(ExitCode::FAILURE),
+            Reached::NoSocket => {
+                (paths::lock_data_dir(&paths.data_dir)?, None, Lifetime::OwnTerminal, false)
+            }
+        },
+        Some(Verb::Background { play }) => match reach(Request::Keep { play })? {
+            Reached::Player(_) => return Ok(ExitCode::SUCCESS),
+            Reached::Failed => return Ok(ExitCode::FAILURE),
+            Reached::NoSocket => {
+                // For the reason alone.
+                let _lock = paths::lock_data_dir(&paths.data_dir)?;
+                bind().map(drop).with_context(|| no_socket(&paths))?;
+                anyhow::bail!(no_socket(&paths));
+            }
+        },
+        Some(Verb::Kill) => {
+            start::kill(&paths.data_dir)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        Some(Verb::Headless { play }) => {
+            let lock = paths::lock_data_dir(&paths.data_dir)?;
+            let listener = bind().with_context(|| no_socket(&paths))?;
+            (lock, Some(listener), Lifetime::Kept, play)
+        }
+        Some(Verb::Player) => {
+            start::detach()?;
+            let Some(lock) = paths::try_lock_data_dir(&paths.data_dir)? else {
+                return Ok(start::TAKEN.into());
+            };
+            let Ok(listener) = bind() else { return Ok(start::NO_SOCKET.into()) };
+            (lock, Some(listener), Lifetime::WhileAttached, false)
+        }
+    };
+    let identity = server::Identity { exe, config_file: paths.config_file.clone() };
+    let serve = listener.map(|listener| (listener, identity));
+    run(&cli, &paths, app::Start { lock, lifetime, play, serve })
+}
+
+#[cfg(unix)]
+fn no_socket(paths: &Paths) -> String {
+    format!("cannot open a socket in data dir {}", paths.data_dir.display())
+}
+
+fn run(cli: &Cli, paths: &Paths, start: app::Start) -> Result<ExitCode> {
     let loaded = config::load(&paths.config_file, paths.config_explicit, SECTIONS)?;
     let log_dir = paths.data_dir.join(LOG_DIR_NAME);
     let log_file = logging::rotate(&log_dir)
@@ -87,19 +163,8 @@ fn run(cli: Cli) -> Result<()> {
     if cli.debug_panic {
         spawn_debug_panic();
     }
-    let (terminal, play) = match cli.verb {
-        None => (true, false),
-        Some(Verb::Headless { play }) => (false, play),
-    };
-    let start = app::Start {
-        lock,
-        terminal,
-        play,
-        #[cfg(unix)]
-        serve: (!terminal)
-            .then(|| daemon::server::Identity { exe, config_file: paths.config_file.clone() }),
-    };
-    app::run(conn, &db, loaded.config, &paths.config_file, start)
+    app::run(conn, &db, loaded.config, &paths.config_file, start)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(debug_assertions)]

@@ -19,6 +19,7 @@ pub fn action(action: Action) -> &'static str {
         Action::RefreshLibrary => "刷新收藏",
         Action::PageLocal => "本地页",
         Action::Quit => QUIT,
+        Action::Detach => "转入后台",
         Action::Redraw => "清屏重绘",
         Action::Help => "帮助",
         Action::Settings => "设置",

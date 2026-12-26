@@ -4,7 +4,9 @@ use crate::action::Commands;
 use crate::artwork::Artwork;
 use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
 #[cfg(unix)]
-use crate::daemon::server::{Identity, Server};
+use crate::daemon::server::{Identity, Listener, Server};
+#[cfg(unix)]
+use crate::event::Asked;
 use crate::event::{self, AppEvent, FrontEvent, FrontId, Opened, QuitReason};
 use crate::front::{Front, Openings};
 use crate::link::{ToCore, ToTerminal};
@@ -12,8 +14,6 @@ use crate::paths::DataLock;
 use crate::reader::Lookup;
 use crate::terminal::host::{self, Host};
 use crate::worker::Worker;
-#[cfg(unix)]
-use anyhow::Context as _;
 use anyhow::Result;
 use config::{Config, PlaybackConfig};
 use engine::{Engine, OutputConfig};
@@ -129,11 +129,11 @@ fn audio_providers(db: &Path, _settings: &Config) -> Result<(Providers, Vec<Unav
 /// How the app starts.
 pub struct Start {
     pub lock: DataLock,
-    /// Shows in the terminal this process runs in.
-    pub terminal: bool,
+    /// Shows in the terminal this process runs in if that is what it lives for.
+    pub lifetime: Lifetime,
     /// Lets terminals of other processes attach.
     #[cfg(unix)]
-    pub serve: Option<Identity>,
+    pub serve: Option<(Listener, Identity)>,
     /// Plays at once; otherwise the last session waits, paused.
     pub play: bool,
 }
@@ -258,7 +258,7 @@ impl Application {
             self.runtime.handle(),
             self.tx.clone(),
         );
-        if start.terminal {
+        if start.lifetime == Lifetime::OwnTerminal {
             let id = FrontId::next();
             let (opened, tx) = (self.tx.clone(), self.tx.clone());
             self.host = Some(Host::start(
@@ -271,11 +271,11 @@ impl Application {
         }
         // Last: whoever connects finds a player that runs.
         #[cfg(unix)]
-        if let Some(identity) = start.serve.take() {
-            let dir = db.parent().context("the database has no directory")?;
-            let server = Server::start(dir, identity, self.tx.clone())
-                .with_context(|| format!("cannot open a socket in {}", dir.display()))?;
-            self.server = Some(server);
+        if let Some((listener, identity)) = start.serve.take() {
+            if start.lifetime == Lifetime::WhileAttached {
+                crate::daemon::start::release_stderr()?;
+            }
+            self.server = Some(Server::start(listener, identity, self.tx.clone())?);
         }
         event_loop(
             Vec::new(),
@@ -288,7 +288,7 @@ impl Application {
                 openings,
                 workers: &mut self.workers,
                 leaving: &mut self.leaving,
-                stay: !start.terminal,
+                lifetime: start.lifetime,
                 lyrics: Some((lyrics, self.runtime.handle().clone())),
                 artwork,
                 media: Some(media),
@@ -308,7 +308,8 @@ impl Application {
         host::restore();
         let stopping = Instant::now();
         if let Some(active) = &mut self.session {
-            drain(&mut self.commands, active, &self.store.handle(), &self.tx, &self.rx);
+            let late = drain(&mut self.commands, active, &self.store.handle(), &self.tx, &self.rx);
+            self.leaving.extend(late);
         }
         let drained = Instant::now();
         let deadline = drained + THREAD_JOIN_TIMEOUT;
@@ -338,7 +339,11 @@ impl Application {
             Err(err) => Some(format!("{err:#}")),
             Ok(_) => (!saved).then(|| ui::strings::QUEUE_SAVE_FAILED.to_owned()),
         };
-        for terminal in self.leaving {
+        let late = self.rx.try_iter().filter_map(|event| match event {
+            AppEvent::Opened(opened) => Some(opened.terminal),
+            _ => None,
+        });
+        for terminal in self.leaving.into_iter().chain(late) {
             let _ = terminal.send(ToTerminal::Done(failure.clone()));
         }
         #[cfg(unix)]
@@ -444,15 +449,18 @@ fn lyric_chain(store: StoreHandle, providers: &Providers) -> Result<Chain> {
 }
 
 mod dispatch;
+pub use dispatch::Lifetime;
 use dispatch::{Services, event_loop};
 
+/// Returns the terminals that opened too late to be shown anything.
 fn drain(
     commands: &mut Commands,
     session: &mut Session,
     store: &StoreHandle,
     tx: &Sender<AppEvent>,
     rx: &Receiver<AppEvent>,
-) {
+) -> Vec<Sender<ToTerminal>> {
+    let mut late = Vec::new();
     commands.cancel_start();
     loop {
         commands.dispatch(session, store, tx, Instant::now());
@@ -460,14 +468,19 @@ fn drain(
             break;
         }
         while let Ok(event) = rx.recv() {
-            if let AppEvent::Stored(reply) = event {
-                if let Err(err) = commands.complete(*reply, session, Instant::now()).result {
-                    tracing::warn!("store command failed during shutdown: {err:#}");
+            match event {
+                AppEvent::Stored(reply) => {
+                    if let Err(err) = commands.complete(*reply, session, Instant::now()).result {
+                        tracing::warn!("store command failed during shutdown: {err:#}");
+                    }
+                    break;
                 }
-                break;
+                AppEvent::Opened(opened) => late.push(opened.terminal),
+                _ => {}
             }
         }
     }
+    late
 }
 
 /// Debug aid for "no thread outlives shutdown": expect 1 (main).
@@ -528,7 +541,7 @@ mod tests {
             openings,
             workers,
             leaving,
-            stay: false,
+            lifetime: Lifetime::OwnTerminal,
             lyrics: None,
             artwork,
             media: None,

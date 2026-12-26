@@ -29,6 +29,7 @@ pub fn info(key: Setting) -> (&'static str, &'static str) {
         ),
         Setting::Provider(_, field) => (field.label, field.explanation),
         CacheSize => ("缓存上限", "在线音频和封面共用的磁盘空间。设为 0 仅保留播放中的临时文件。"),
+        KeepOnClose => ("关闭终端后继续", "直接关闭最后一个终端窗口时，在后台继续播放。"),
         Device => ("输出设备", "选择播放设备。指定设备不可用时，使用系统默认设备。"),
         Mode => ("响度均衡", "按单曲或专辑标签调整音量。"),
         Preamp => ("预增益", "在响度均衡的基础上调整音量。"),
@@ -115,6 +116,7 @@ pub fn range(key: Setting, log_override: Option<&str>) -> String {
             "开启 / 关闭".into()
         }
         Setting::Cover
+        | Setting::KeepOnClose
         | Setting::CoverAccent
         | Setting::Spectrum
         | Setting::Translation

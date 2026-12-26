@@ -28,6 +28,7 @@ pub struct Config {
     pub playback: PlaybackConfig,
 
     pub cache: CacheConfig,
+    pub background: BackgroundConfig,
     pub terminal: TerminalConfig,
     pub ui: UiConfig,
     pub lyrics: LyricsConfig,
@@ -49,6 +50,14 @@ impl Default for CacheConfig {
     fn default() -> Self {
         Self { max_mib: DEFAULT_CACHE_MIB }
     }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct BackgroundConfig {
+    /// Play on once the last terminal is closed rather than left with the detach key. Off by
+    /// default: a closed window that still sounds has nothing to stop it with.
+    pub keep_on_close: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

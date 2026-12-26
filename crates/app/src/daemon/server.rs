@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use super::{Answer, ExeId, Hello, Request, wire};
 use crate::consts::SOCKET_FILE_NAME;
-use crate::event::{AppEvent, FrontEvent, FrontId, Opened};
+use crate::event::{AppEvent, Asked, FrontEvent, FrontId, Opened};
 use crate::link::{TerminalInfo, ToCore};
 use crate::worker::Worker;
 
@@ -27,6 +27,25 @@ pub struct Identity {
     pub config_file: PathBuf,
 }
 
+/// The socket of a player that starts: who connects already waits for its answers.
+pub struct Listener {
+    listener: UnixListener,
+    path: PathBuf,
+}
+
+impl Listener {
+    /// Only with the data dir's lock held, which makes a socket found there a leftover.
+    pub fn bind(data_dir: &Path) -> io::Result<Self> {
+        let path = data_dir.join(SOCKET_FILE_NAME);
+        if fs::symlink_metadata(&path).is_ok_and(|file| file.file_type().is_socket()) {
+            fs::remove_file(&path)?;
+        }
+        let listener = UnixListener::bind(&path)?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+        Ok(Self { listener, path })
+    }
+}
+
 pub struct Server {
     path: PathBuf,
     /// The threads writing to terminals; each ends once its terminal's sender is gone.
@@ -34,16 +53,13 @@ pub struct Server {
 }
 
 impl Server {
-    /// Only with the data dir's lock held, which makes a socket found there a leftover.
-    pub fn start(data_dir: &Path, identity: Identity, tx: Sender<AppEvent>) -> io::Result<Self> {
-        let path = data_dir.join(SOCKET_FILE_NAME);
-        if fs::symlink_metadata(&path).is_ok_and(|file| file.file_type().is_socket()) {
-            fs::remove_file(&path)?;
-        }
-        let listener = UnixListener::bind(&path)?;
+    pub fn start(
+        Listener { listener, path }: Listener,
+        identity: Identity,
+        tx: Sender<AppEvent>,
+    ) -> io::Result<Self> {
         let writers = Arc::<Mutex<Vec<Worker>>>::default();
         let server = Self { path, writers: Arc::clone(&writers) };
-        fs::set_permissions(&server.path, fs::Permissions::from_mode(0o600))?;
         let identity = Arc::new(identity);
         // Left to process exit, as nothing interrupts `accept`.
         thread::Builder::new().name("listen".into()).spawn(move || {
@@ -112,11 +128,32 @@ impl Connection {
         }
         match hello.request {
             Request::Attach => {
-                wire::send(&mut self.stream, &Answer::Welcome)?;
-                let Some(info) = wire::receive(&mut self.stream)? else { return Ok(()) };
-                self.attach(info)
+                if !self.ask(Asked::Attach) {
+                    return Ok(());
+                }
+                let info = wire::send(&mut self.stream, &Answer::Welcome)
+                    .and_then(|()| wire::receive(&mut self.stream));
+                match info {
+                    Ok(Some(info)) => self.attach(info),
+                    info => {
+                        self.ask(Asked::Gone);
+                        info.map(drop)
+                    }
+                }
+            }
+            Request::Keep { play } => {
+                if self.ask(Asked::Keep { play }) {
+                    wire::send(&mut self.stream, &Answer::Welcome)?;
+                }
+                Ok(())
             }
         }
+    }
+
+    /// False if the player ends instead.
+    fn ask(&self, asked: Asked) -> bool {
+        let (answer, answered) = mpsc::channel();
+        self.tx.send(AppEvent::Asked(asked, answer)).is_ok() && answered.recv().is_ok()
     }
 
     fn attach(&mut self, info: TerminalInfo) -> io::Result<()> {

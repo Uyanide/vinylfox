@@ -101,6 +101,8 @@ pub enum Outcome {
     Redraw,
     Repaint,
     Quit,
+    /// Leaves this terminal while the music plays on.
+    Detach,
     Run(Command),
     Save(Setting, Value),
     ListDevices,

@@ -27,7 +27,18 @@ use provider::settings::{Schema, Section};
 
 /// Settings by category, in `s::CATEGORIES` order.
 const GROUPS: &[&[Setting]] = &[
-    &[Device, Mode, Preamp, Untagged, MediaControls, DiscordStatus, CacheSize],
+    &[
+        Device,
+        Mode,
+        Preamp,
+        Untagged,
+        MediaControls,
+        DiscordStatus,
+        CacheSize,
+        // Elsewhere the player ends with its terminal.
+        #[cfg(unix)]
+        KeepOnClose,
+    ],
     &[Roots, Separators],
     &[Accent, Spectrum, SpectrumGain, FrameRate, Translation, Cover, CoverAccent],
     &[Level],

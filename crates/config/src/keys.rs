@@ -83,6 +83,7 @@ table! {
         page_discover: PageDiscover ["6"],
         page_local: PageLocal ["5"],
         quit: Quit ["q"],
+        detach: Detach ["Q"],
         redraw: Redraw ["ctrl+l"],
         help: Help ["?"],
         settings: Settings [","],

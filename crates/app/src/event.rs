@@ -43,6 +43,9 @@ pub enum AppEvent {
     /// A sync of the library thread ended.
     Synced(SyncReport),
     Player(PlayerEvent),
+    /// The sender takes the answer; it is dropped unanswered if the player ends instead.
+    #[cfg(unix)]
+    Asked(Asked, Sender<()>),
     Lyrics(Box<crate::words::Reply>),
     /// What the store holds about `track`, looked up for the UI.
     Details {
@@ -67,6 +70,18 @@ pub enum AppEvent {
         writes: u64,
         total: Option<Total>,
     },
+}
+
+/// What another process asks of the player.
+#[cfg(unix)]
+#[derive(Debug)]
+pub enum Asked {
+    /// Its terminal is about to open.
+    Attach,
+    /// It is not going to, after `Attach`.
+    Gone,
+    /// To go on without a terminal, and to play at once if so.
+    Keep { play: bool },
 }
 
 #[derive(Debug)]

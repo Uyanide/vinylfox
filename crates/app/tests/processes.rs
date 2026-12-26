@@ -6,9 +6,9 @@ use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,18 @@ const SHOWN: &str = "播";
 const STATUS_QUERY: &[u8] = b"\x1b[5n";
 const STATUS_REPLY: &[u8] = b"\x1b[0n";
 
+/// Held to start a process, and to open a terminal until no process inherits it: one that did
+/// would keep it from ever hanging up. macOS cannot open it that way at once.
+fn starting() -> MutexGuard<'static, ()> {
+    static STARTING: Mutex<()> = Mutex::new(());
+    STARTING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn spawn(command: &mut Command) -> Child {
+    let _starting = starting();
+    command.spawn().unwrap()
+}
+
 #[track_caller]
 fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
     let start = Instant::now();
@@ -41,6 +53,14 @@ fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
 
 struct Place {
     dir: TempDir,
+    data: PathBuf,
+}
+
+/// A player in the background is no child of the test.
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.run(&["kill"]);
+    }
 }
 
 impl Place {
@@ -49,11 +69,33 @@ impl Place {
         let dir = tempfile::Builder::new().prefix("p").tempdir_in("/tmp").unwrap();
         let config = "[playback]\nmedia_controls = false\n[lyrics]\nonline = false\n";
         fs::write(dir.path().join("config.toml"), config).unwrap();
-        Self { dir }
+        let data = dir.path().join("data");
+        Self { dir, data }
+    }
+
+    fn configure(&self, more: &str) {
+        let mut file = File::options().append(true).open(self.dir.path().join("config.toml"));
+        file.as_mut().unwrap().write_all(more.as_bytes()).unwrap();
     }
 
     fn socket(&self) -> PathBuf {
-        self.dir.path().join("data/socket")
+        self.data.join("socket")
+    }
+
+    fn has_player(&self) -> bool {
+        UnixStream::connect(self.socket()).is_ok()
+    }
+
+    /// Whether a new player could start.
+    fn free(&self) -> bool {
+        let lock = File::options().write(true).open(self.data.join("lock")).unwrap();
+        lock.try_lock().is_ok() && !self.socket().exists()
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let mut command = self.command(args);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        spawn(&mut command).wait_with_output().unwrap()
     }
 
     fn command(&self, args: &[&str]) -> Command {
@@ -63,23 +105,28 @@ impl Place {
             .arg("--config")
             .arg(self.dir.path().join("config.toml"))
             .arg("--data-dir")
-            .arg(self.dir.path().join("data"))
+            .arg(&self.data)
             .stdin(Stdio::null());
         command
     }
 
     fn headless(&self) -> Process {
-        let child = self.command(&["headless"]).spawn().unwrap();
+        let child = spawn(&mut self.command(&["headless"]));
         until("the player's socket", || UnixStream::connect(self.socket()).ok());
+        // Answered once it runs.
+        assert!(self.run(&["background"]).status.success());
         Process(child)
     }
 
     /// Runs the app on a new terminal, which is not its controlling one: no signal tells it
     /// when that closes.
     fn terminal(&self) -> Terminal {
-        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
-        // Kept open by a process started later, it would never hang up.
-        fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
+        let master = {
+            let _starting = starting();
+            let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+            fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
+            master
+        };
         grantpt(&master).unwrap();
         unlockpt(&master).unwrap();
         let name = ptsname(&master, Vec::new()).unwrap();
@@ -92,7 +139,7 @@ impl Place {
         for name in ["TMUX", "TERM_PROGRAM", "KITTY_WINDOW_ID"] {
             command.env_remove(name);
         }
-        let process = Process(command.spawn().unwrap());
+        let process = Process(spawn(&mut command));
         let shown = Arc::<Mutex<Vec<u8>>>::default();
         let (keys, typed) = mpsc::channel();
         let (master, output) = (File::from(master), Arc::clone(&shown));
@@ -232,4 +279,76 @@ fn a_broken_connection_ends_alone() {
     assert!(player.running());
     terminal.press("q");
     assert!(player.ended().success());
+}
+
+#[test]
+fn a_player_starts_with_its_first_terminal_and_ends_with_its_last() {
+    let place = Place::new();
+    let (first, second) = (place.terminal(), place.terminal());
+    let (first, second) = (first.shows(SHOWN), second.shows(SHOWN));
+    drop(first);
+    second.press("?");
+    let second = second.shows("keybindings.global.quit");
+    drop(second);
+    until("the player to end", || place.free().then_some(()));
+
+    for _ in 0..3 {
+        let terminal = place.terminal().shows(SHOWN);
+        terminal.press("q");
+        assert!(terminal.process.ended().success());
+        assert!(place.free());
+    }
+}
+
+#[test]
+fn a_player_stays_when_asked_to_until_it_is_killed() {
+    let place = Place::new();
+    assert!(place.run(&["kill"]).status.success());
+    let terminal = place.terminal().shows(SHOWN);
+    terminal.press("Q");
+    assert!(terminal.process.ended().success());
+    assert!(place.has_player());
+    drop(place.terminal().shows(SHOWN));
+    assert!(place.run(&["background", "--play"]).status.success());
+    assert!(place.has_player());
+    assert!(place.run(&["kill"]).status.success());
+    assert!(place.free());
+
+    // Asked while it runs for a terminal, and by a setting.
+    let terminal = place.terminal().shows(SHOWN);
+    assert!(place.run(&["background"]).status.success());
+    let Terminal { process, keys, .. } = terminal;
+    drop(keys);
+    process.ended();
+    assert!(place.has_player());
+    assert!(place.run(&["kill"]).status.success());
+    place.configure("[background]\nkeep_on_close = true\n");
+    let Terminal { process, keys, .. } = place.terminal().shows(SHOWN);
+    drop(keys);
+    process.ended();
+    // The player notices the closed connection after the process is gone.
+    thread::sleep(10 * POLL);
+    assert!(place.has_player());
+}
+
+#[test]
+fn a_player_that_cannot_start_says_why() {
+    let mut place = Place::new();
+    place.configure("[playback]\n");
+    for args in [&["background"][..], &[]] {
+        let output = place.run(args);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("config.toml"));
+    }
+    place = Place::new();
+    place.data = place.data.join("long".repeat(30));
+    let output = place.run(&["background"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("socket"));
+    let terminal = place.terminal().shows(SHOWN);
+    assert!(!place.run(&["kill"]).status.success());
+    terminal.press("Q");
+    let terminal = terminal.shows("\u{8fd9}");
+    terminal.press("q");
+    assert!(terminal.process.ended().success());
 }

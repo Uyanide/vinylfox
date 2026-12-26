@@ -48,6 +48,18 @@ pub struct DataLock {
 
 /// Creates the data dir if needed and locks it for this process.
 pub fn lock_data_dir(data_dir: &Path) -> Result<DataLock> {
+    match try_lock_data_dir(data_dir)? {
+        Some(lock) => Ok(lock),
+        None => bail!(taken(data_dir)),
+    }
+}
+
+pub fn taken(data_dir: &Path) -> String {
+    format!("another instance is using data dir {}", data_dir.display())
+}
+
+/// `None` if another process has the lock.
+pub fn try_lock_data_dir(data_dir: &Path) -> Result<Option<DataLock>> {
     let shown = data_dir.display();
     fs::create_dir_all(data_dir).with_context(|| format!("cannot create data dir {shown}"))?;
     let lock_path = data_dir.join(LOCK_FILE_NAME);
@@ -58,10 +70,8 @@ pub fn lock_data_dir(data_dir: &Path) -> Result<DataLock> {
         .open(&lock_path)
         .with_context(|| format!("cannot open lock file {}", lock_path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(DataLock { _file: file }),
-        Err(TryLockError::WouldBlock) => {
-            bail!("another instance is using data dir {shown}")
-        }
+        Ok(()) => Ok(Some(DataLock { _file: file })),
+        Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(err)) => {
             Err(err).with_context(|| format!("cannot lock data dir {shown}"))
         }
