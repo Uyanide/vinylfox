@@ -86,6 +86,9 @@ impl Ui {
             self.clicks.forget();
         }
         match target {
+            Target::Action(Action::Like) if self.targets.track.as_ref() != view.current_track() => {
+                Outcome::Ignored
+            }
             Target::Action(action) => self.page_action(action, view, now),
             Target::Seek => {
                 if Now::of(view.session, view.details, view.position).duration().is_none() {
@@ -301,5 +304,34 @@ mod tests {
         s.next();
         assert_ne!(before, s.player().queue().current_id());
         assert_eq!(mouse(&s, MouseEventKind::Up(MouseButton::Left)), Outcome::Redraw);
+    }
+
+    #[test]
+    fn favorite_click_cannot_follow_a_track_change_before_redraw() {
+        let mut f = fixture::Fixture::new(false);
+        let player = playback::player::Player::new(
+            None,
+            f.providers.clone(),
+            f.runtime.handle().clone(),
+            std::sync::Arc::new(|_| {}),
+            fastrand::Rng::new(),
+        );
+        let mut session = Session::restore(player, f.store.handle()).unwrap();
+        session.play_search(
+            vec![fixture::track(2)],
+            0,
+            playback::Source::Search { name: "s".into() },
+        );
+        let view = View { session: Some(&session), ..fixture::empty(&f.config) };
+        let target = Target::Action(Action::Like);
+        let click =
+            |ui: &mut Ui| ui.click(Rect::default(), target, Position::default(), &view, f.now);
+        f.ui.targets.track = Some(fixture::track(1).track);
+        assert_eq!(click(&mut f.ui), Outcome::Ignored);
+        f.ui.targets.track = view.current_track().cloned();
+        assert_eq!(
+            click(&mut f.ui),
+            Outcome::Run(Command::ToggleFavorite(fixture::track(2).track))
+        );
     }
 }

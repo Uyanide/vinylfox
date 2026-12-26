@@ -14,8 +14,7 @@ use store::playlists::{Added, PlaylistId, Refusal};
 pub enum Command {
     Playback(Playback),
     Rescan,
-    /// Likes the current track, or unlikes it when it is in Favorites.
-    ToggleFavorite,
+    ToggleFavorite(TrackRef),
     Lyrics(TrackRef, store::lyrics::Edit),
     Queue(QueueEdit),
     /// Plays library tracks a filter matched, from `start`; `name` words the filter.

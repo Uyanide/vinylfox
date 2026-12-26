@@ -134,6 +134,12 @@ pub struct CoverArt {
     pub accent: Option<Accent>,
 }
 
+impl View<'_> {
+    fn current_track(&self) -> Option<&TrackRef> {
+        self.session?.player().queue().current().map(|pick| &pick.track)
+    }
+}
+
 struct AccountState {
     epoch: u64,
     auth_seq: u64,

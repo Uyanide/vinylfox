@@ -97,7 +97,7 @@ fn interrupts_start(command: &Command) -> bool {
         | Command::Queue(QueueEdit::Push(_) | QueueEdit::Remove(_) | QueueEdit::Skip(_))
         | Command::Rescan
         | Command::Lyrics(..)
-        | Command::ToggleFavorite
+        | Command::ToggleFavorite(_)
         | Command::LeaveStation
         | Command::PushTrack(..)
         | Command::SaveSmart { .. }
@@ -176,10 +176,7 @@ impl Commands {
                 }
                 Job::Lyrics(track, edit)
             }
-            Command::ToggleFavorite => {
-                let Some(pick) = session.player().queue().current() else { return };
-                Job::Toggle(pick.track.clone())
-            }
+            Command::ToggleFavorite(track) => Job::Toggle(track),
             Command::Queue(edit) => {
                 return match edit {
                     QueueEdit::Pick(id) => session.pick(id),
@@ -500,6 +497,11 @@ mod tests {
         assert_eq!(refused.feedback, Some(Feedback::Refused(Refusal::Builtin)));
         assert!(!refused.playlists_changed && !refused.details_changed);
         let track = provider::TrackRef { provider: "remote".into(), id: "1".into() };
+        let toggle = Command::ToggleFavorite(track.clone());
+        execute(toggle.clone())?;
+        let target = track.clone();
+        assert!(handle.call(move |db| playlists::is_favorite(db, &target))??);
+        execute(toggle)?;
         let add = Command::AddToPlaylist {
             id,
             name: String::new(),

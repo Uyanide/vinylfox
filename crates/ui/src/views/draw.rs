@@ -44,6 +44,7 @@ impl Ui {
             field.shown = false;
         }
         self.targets.clear(self.overlay.is_some());
+        self.targets.track = view.current_track().cloned();
         let area = frame.area();
         if area.width < MIN_TERMINAL_WIDTH || area.height < MIN_TERMINAL_HEIGHT {
             chrome::too_small(frame, area, theme);

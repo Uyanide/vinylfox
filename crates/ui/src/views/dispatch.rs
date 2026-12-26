@@ -238,7 +238,10 @@ impl Ui {
                 self.notices.offset(ms, now);
                 Outcome::Run(Command::Lyrics(pick.track.clone(), store::lyrics::Edit::Offset(ms)))
             }
-            Action::Like => Outcome::Run(Command::ToggleFavorite),
+            Action::Like => match view.current_track() {
+                Some(track) => Outcome::Run(Command::ToggleFavorite(track.clone())),
+                None => Outcome::Ignored,
+            },
             Action::Rescan if !self.local.scannable() => {
                 self.notify(strings::NO_ROOTS_TO_SCAN.to_owned(), Tone::Attention, now);
                 Outcome::Redraw
