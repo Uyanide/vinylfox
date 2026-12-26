@@ -43,7 +43,16 @@ fn platform_dir(base: Option<PathBuf>, kind: &str) -> Result<PathBuf> {
 /// Holds the data dir lock until dropped or the process exits.
 #[derive(Debug)]
 pub struct DataLock {
-    _file: File,
+    #[cfg_attr(not(unix), expect(dead_code, reason = "held for its lock alone"))]
+    file: File,
+}
+
+#[cfg(unix)]
+impl DataLock {
+    /// For the standard input of the program this process goes on as, which finds it there.
+    pub fn into_file(self) -> File {
+        self.file
+    }
 }
 
 /// Creates the data dir if needed and locks it for this process.
@@ -69,13 +78,34 @@ pub fn try_lock_data_dir(data_dir: &Path) -> Result<Option<DataLock>> {
         .write(true)
         .open(&lock_path)
         .with_context(|| format!("cannot open lock file {}", lock_path.display()))?;
+    #[cfg(unix)]
+    let file = handed_over(&file).context("cannot take over the lock")?.unwrap_or(file);
     match file.try_lock() {
-        Ok(()) => Ok(Some(DataLock { _file: file })),
+        Ok(()) => Ok(Some(DataLock { file })),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(err)) => {
             Err(err).with_context(|| format!("cannot lock data dir {shown}"))
         }
     }
+}
+
+/// The lock file as the standard input, still locked by what this process ran before.
+#[cfg(unix)]
+fn handed_over(lock: &File) -> std::io::Result<Option<File>> {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::MetadataExt;
+
+    let id = |file: &File| file.metadata().map(|file| (file.dev(), file.ino()));
+    // A closed one is none.
+    let Ok(stdin) = std::io::stdin().as_fd().try_clone_to_owned().map(File::from) else {
+        return Ok(None);
+    };
+    if id(&stdin)? != id(lock)? {
+        return Ok(None);
+    }
+    // Or a program started from here would keep the lock.
+    rustix::stdio::dup2_stdin(File::open("/dev/null")?)?;
+    Ok(Some(stdin))
 }
 
 #[cfg(test)]

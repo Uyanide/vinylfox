@@ -122,6 +122,10 @@ fn start(cli: Cli) -> Result<ExitCode> {
             start::kill(&paths.data_dir)?;
             return Ok(ExitCode::SUCCESS);
         }
+        Some(Verb::Check) => {
+            config::load(&paths.config_file, paths.config_explicit, SECTIONS)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Some(Verb::Headless { play }) => {
             let lock = paths::lock_data_dir(&paths.data_dir)?;
             let listener = bind().with_context(|| no_socket(&paths))?;
@@ -143,7 +147,7 @@ fn start(cli: Cli) -> Result<ExitCode> {
     };
     let serve = listener.map(|listener| (listener, identity));
     match run(&cli, &paths, app::Start { lock, lifetime, play, serve })? {
-        Some(restart) => Err(start::exec(&paths, &restart)),
+        Some((restart, lock)) => Err(start::exec(&paths, &restart, lock)),
         None => Ok(ExitCode::SUCCESS),
     }
 }
@@ -157,7 +161,7 @@ fn run(
     #[cfg_attr(not(debug_assertions), expect(unused_variables))] cli: &Cli,
     paths: &Paths,
     start: app::Start,
-) -> Result<Option<app::Restart>> {
+) -> Result<Option<(app::Restart, paths::DataLock)>> {
     let loaded = config::load(&paths.config_file, paths.config_explicit, SECTIONS)?;
     let log_dir = paths.data_dir.join(LOG_DIR_NAME);
     let log_file = logging::rotate(&log_dir)

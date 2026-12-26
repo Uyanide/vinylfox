@@ -94,6 +94,12 @@ impl Place {
         lock.try_lock().is_ok() && !self.socket().exists()
     }
 
+    /// Whether the last restart was for settings, not for want of an audio output.
+    fn restarted_for_settings(&self) -> bool {
+        let log = fs::read_to_string(self.data.join("log/previous.log"));
+        log.is_ok_and(|log| log.contains("settings=true"))
+    }
+
     fn run(&self, args: &[&str]) -> Output {
         let mut command = self.command(args);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -130,6 +136,11 @@ impl Place {
     /// Runs the app on a new terminal, which is not its controlling one: no signal tells it
     /// when that closes.
     fn terminal(&self) -> Terminal {
+        self.terminal_that(true)
+    }
+
+    /// One that never `answers` takes the app a second to open.
+    fn terminal_that(&self, answers: bool) -> Terminal {
         let master = {
             let _starting = starting();
             let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
@@ -152,13 +163,13 @@ impl Place {
         let shown = Arc::<Mutex<Vec<u8>>>::default();
         let (keys, typed) = mpsc::channel();
         let (master, output) = (File::from(master), Arc::clone(&shown));
-        thread::spawn(move || emulate(master, &typed, &output));
+        thread::spawn(move || emulate(master, answers, &typed, &output));
         Terminal { process, keys, shown }
     }
 }
 
 /// Serves a terminal until the sender of `typed` is gone, which closes it.
-fn emulate(mut master: File, typed: &Receiver<String>, shown: &Mutex<Vec<u8>>) {
+fn emulate(mut master: File, answers: bool, typed: &Receiver<String>, shown: &Mutex<Vec<u8>>) {
     let step = Timespec::try_from(POLL).unwrap();
     let mut buffer = [0; 4096];
     loop {
@@ -175,7 +186,8 @@ fn emulate(mut master: File, typed: &Receiver<String>, shown: &Mutex<Vec<u8>>) {
             thread::sleep(POLL);
             continue;
         };
-        if buffer[..read].windows(STATUS_QUERY.len()).any(|bytes| bytes == STATUS_QUERY) {
+        let asked = buffer[..read].windows(STATUS_QUERY.len()).any(|bytes| bytes == STATUS_QUERY);
+        if answers && asked {
             master.write_all(STATUS_REPLY).unwrap();
         }
         shown.lock().unwrap().extend_from_slice(&buffer[..read]);
@@ -310,6 +322,16 @@ fn a_player_starts_with_its_first_terminal_and_ends_with_its_last() {
 }
 
 #[test]
+fn a_terminal_that_is_still_opening_keeps_the_player() {
+    let place = Place::new();
+    let slow = place.terminal_that(false).shows(str::from_utf8(STATUS_QUERY).unwrap());
+    drop(place.terminal().shows(SHOWN));
+    let slow = slow.shows(SHOWN);
+    slow.press("q");
+    assert!(slow.process.ended().success());
+}
+
+#[test]
 fn a_player_stays_when_asked_to_until_it_is_killed() {
     let place = Place::new();
     assert!(place.run(&["kill"]).status.success());
@@ -335,9 +357,14 @@ fn a_player_stays_when_asked_to_until_it_is_killed() {
     let Terminal { process, keys, .. } = place.terminal().shows(SHOWN);
     drop(keys);
     process.ended();
-    // The player notices the closed connection after the process is gone.
-    thread::sleep(10 * POLL);
-    assert!(place.has_player());
+    let left = || {
+        let log = fs::read_to_string(place.data.join("log/latest.log")).unwrap();
+        log.contains("a terminal left").then_some(())
+    };
+    until("the player to notice", left);
+    // Still the same run.
+    drop(place.terminal().shows(SHOWN));
+    assert!(left().is_some());
 }
 
 #[test]
@@ -387,6 +414,35 @@ fn a_player_goes_on_as_the_build_that_attaches() {
 }
 
 #[test]
+fn a_restart_leaves_no_gap_and_no_remains() {
+    let place = Place::new();
+    let _player = place.headless();
+    let first = place.terminal().shows(SHOWN);
+    first.shown.lock().unwrap().clear();
+    let (stop, stopped) = mpsc::channel::<()>();
+    let lock = File::options().write(true).open(place.data.join("lock")).unwrap();
+    // As another start or `kill` would.
+    let intruder = thread::spawn(move || {
+        while stopped.try_recv() == Err(TryRecvError::Empty) {
+            if lock.try_lock().is_ok() {
+                return true;
+            }
+        }
+        false
+    });
+    place.configure("[cache]\nmax_mib = 1\n");
+    until("a terminal to bring the restart", || {
+        drop(place.terminal().shows(SHOWN));
+        place.restarted_for_settings().then_some(())
+    });
+    let first = first.shows(SHOWN);
+    drop(stop);
+    assert!(!intruder.join().unwrap(), "the data dir was free during the restart");
+    // What the last run drew goes.
+    drop(first.shows("\u{1b}[2J"));
+}
+
+#[test]
 fn a_player_does_not_restart_into_a_broken_config() {
     let mut place = Place::new();
     let player = place.headless();
@@ -429,13 +485,14 @@ fn edits_of_the_config_file_reach_a_running_player() {
 
     // Takes a restart, which the next terminal brings.
     save(&format!("{valid}{keys}[cache]\nmax_mib = 1\n"));
-    let previous = || fs::read_dir(place.data.join("log")).unwrap().count() > 1;
+    first.shown.lock().unwrap().clear();
     until("a terminal to bring the restart", || {
         drop(place.terminal().shows(SHOWN));
-        previous().then_some(())
+        place.restarted_for_settings().then_some(())
     });
     assert!(player.running());
     // Came along, and knows the new key.
+    let first = first.shows(SHOWN);
     first.press("Z");
     assert!(first.process.ended().success());
     assert!(player.ended().success());

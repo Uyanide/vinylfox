@@ -9,13 +9,13 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use rustix::process::{Pid, Signal, kill_process, setsid};
 
 use super::{Answer, ExeId, Hello, Request, wire};
 use crate::app::{Lifetime, Restart};
-use crate::consts::{LOG_DIR_NAME, SOCKET_FILE_NAME};
-use crate::paths::{self, Paths};
+use crate::consts::{APP_NAME, LOG_DIR_NAME, SOCKET_FILE_NAME};
+use crate::paths::{self, DataLock, Paths};
 
 /// How a started player ends before it could say anything: another one has the data dir, or
 /// that takes no socket. Apart from the codes of clap (2) and a panic (101).
@@ -27,6 +27,8 @@ const POLL: Duration = Duration::from_millis(10);
 const RETRY: Duration = Duration::from_millis(100);
 /// How long that one may take to end or to open its socket.
 const TAKEN_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a player has to end before it is told again: one that restarts misses the first.
+const KILL_AGAIN: Duration = Duration::from_millis(500);
 /// Above the time a player takes to end in the worst case.
 const KILL_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -59,7 +61,13 @@ pub fn reach(paths: &Paths, exe: &ExeId, request: Request, mut player: Command) 
     loop {
         if let Some(mut stream) = connect(&paths.data_dir)? {
             match greet(&mut stream, &hello)? {
-                Some(Answer::Welcome) => return Ok(Reached::Player(stream)),
+                Some(Answer::Welcome) => {
+                    // Whether it is that player or lost to another, its end is to be collected.
+                    if let Some(mut child) = started {
+                        thread::Builder::new().name("player".into()).spawn(move || child.wait())?;
+                    }
+                    return Ok(Reached::Player(stream));
+                }
                 Some(Answer::Restarting) => {
                     // Says nothing more; it closes with the old player.
                     let _ = io::copy(&mut stream, &mut io::sink());
@@ -120,8 +128,9 @@ pub fn resume(paths: &Paths, exe: &ExeId, request: Request) -> Result<UnixStream
 }
 
 /// Goes on as the player `restart` describes, in this process: a service manager keeps track of
-/// it. Returns only on failure.
-pub fn exec(paths: &Paths, restart: &Restart) -> anyhow::Error {
+/// it. Hands the lock over, so nothing else gets the data dir in between. Returns only on
+/// failure.
+pub fn exec(paths: &Paths, restart: &Restart, lock: DataLock) -> anyhow::Error {
     let mut command = Command::new(&restart.program);
     // One that stays needs no more than one of a service, wherever it came from.
     command.arg(if restart.lifetime == Lifetime::Kept { "headless" } else { "player" });
@@ -129,8 +138,30 @@ pub fn exec(paths: &Paths, restart: &Restart) -> anyhow::Error {
         command.arg("--play");
     }
     name_paths(&mut command, paths);
+    command.stdin(lock.into_file());
     let program = restart.program.display();
     anyhow::Error::new(command.exec()).context(format!("cannot restart as {program}"))
+}
+
+/// Whether `program` runs here and takes the config: a player that went on as one that does not
+/// would be lost.
+pub fn check(program: &Path, config: Option<&Path>) -> Result<()> {
+    let mut command = Command::new(program);
+    command.arg("check");
+    if let Some(config) = config {
+        command.arg("--config").arg(config);
+    }
+    let output = command
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("cannot run {}", program.display()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&output.stderr);
+    let said = said.trim();
+    let reason = said.strip_prefix(APP_NAME).and_then(|said| said.strip_prefix(": "));
+    bail!("{} cannot take over: {}", program.display(), reason.unwrap_or(said))
 }
 
 /// What the player that `reach` starts does first.
@@ -167,20 +198,31 @@ fn name_paths(command: &mut Command, paths: &Paths) {
 
 /// Ends the data dir's player and returns once another can start.
 pub fn kill(data_dir: &Path) -> Result<()> {
-    let free = || Ok::<_, anyhow::Error>(paths::try_lock_data_dir(data_dir)?.is_some());
-    let Some(stream) = connect(data_dir)? else {
-        ensure!(!data_dir.exists() || free()?, paths::taken(data_dir));
-        return Ok(());
-    };
-    let pid = peer(stream).context("cannot tell which process the player is")?;
-    match kill_process(pid, Signal::TERM) {
-        Ok(()) | Err(rustix::io::Errno::SRCH) => {}
-        Err(err) => return Err(err).context("cannot end the player"),
-    }
     let since = Instant::now();
-    while !free()? {
-        ensure!(since.elapsed() < KILL_TIMEOUT, "the player (process {pid}) does not end");
-        thread::sleep(POLL);
+    let mut told = None;
+    while data_dir.exists() {
+        // One that starts or restarts has the lock but no socket yet.
+        if let Some(stream) = connect(data_dir)? {
+            let pid = peer(stream).context("cannot tell which process the player is")?;
+            match kill_process(pid, Signal::TERM) {
+                Ok(()) | Err(rustix::io::Errno::SRCH) => told = Some(pid),
+                Err(err) => return Err(err).context("cannot end the player"),
+            }
+        }
+        let turn = Instant::now();
+        while turn.elapsed() < KILL_AGAIN {
+            if paths::try_lock_data_dir(data_dir)?.is_some() {
+                return Ok(());
+            }
+            thread::sleep(POLL);
+        }
+        match told {
+            Some(pid) if since.elapsed() >= KILL_TIMEOUT => {
+                bail!("the player (process {pid}) does not end")
+            }
+            None if since.elapsed() >= TAKEN_TIMEOUT => bail!(paths::taken(data_dir)),
+            _ => {}
+        }
     }
     Ok(())
 }

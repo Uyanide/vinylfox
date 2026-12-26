@@ -144,7 +144,7 @@ pub fn run(
     config: Config,
     config_file: &Path,
     mut start: Start,
-) -> Result<Option<Restart>> {
+) -> Result<Option<(Restart, DataLock)>> {
     let (tx, rx) = mpsc::channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(RUNTIME_WORKERS)
@@ -300,7 +300,11 @@ impl Application {
         )
     }
 
-    fn shutdown(mut self, result: Result<QuitReason>, lock: DataLock) -> Result<Option<Restart>> {
+    fn shutdown(
+        mut self,
+        result: Result<QuitReason>,
+        lock: DataLock,
+    ) -> Result<Option<(Restart, DataLock)>> {
         let quitting = Instant::now();
         self.library.stop();
         if let Some(media) = &mut self.media {
@@ -335,19 +339,19 @@ impl Application {
         if let Some(server) = &self.server {
             server.close();
         }
-        // A new player may start from here on, which is what the terminals wait for.
-        drop(lock);
-        let closed = Instant::now();
-        // Terminals last, so one that reads slowly or not at all delays no save.
         let failure = match &result {
             Err(err) => Some(format!("{err:#}")),
             Ok(_) => (!saved).then(|| ui::strings::QUEUE_SAVE_FAILED.to_owned()),
         };
+        // Without a restart a new player may start from here on, which is what the terminals wait
+        // for. With one, another that did would take the place of this one.
+        let restart = self.left.restart.filter(|_| failure.is_none()).map(|to| (to, lock));
+        let closed = Instant::now();
+        // Terminals last, so one that reads slowly or not at all delays no save.
         let late = self.rx.try_iter().filter_map(|event| match event {
             AppEvent::Opened(opened) => Some(opened.terminal),
             _ => None,
         });
-        let restart = self.left.restart.filter(|_| failure.is_none());
         for terminal in self.left.terminals.into_iter().chain(late) {
             let _ = terminal.send(match restart {
                 // Again for those that opened too late to hear it.
@@ -685,7 +689,7 @@ mod tests {
         let mut drawn = Vec::new();
         let draw = Box::new(|_: &mut Ui, view: &ui::View, _: &mut Cover, repaint: Option<_>| {
             drawn.push((repaint, view.playback.as_ref().unwrap().volume != volume));
-            if repaint.is_some() {
+            if repaint == Some(wider) {
                 to(id, ToCore::Closed);
                 to(other_id, ToCore::Closed);
             }
@@ -710,7 +714,7 @@ mod tests {
             services(&lookup, &mut Default::default(), &runtime),
         );
         assert!(matches!(result, Ok(QuitReason::TerminalClosed)));
-        assert_eq!(drawn, [(None, false), (Some(wider), true)]);
+        assert_eq!(drawn, [(Some(SIZE), false), (Some(wider), true)]);
         library.stop();
         drop(lookup);
         worker.join_for_test();

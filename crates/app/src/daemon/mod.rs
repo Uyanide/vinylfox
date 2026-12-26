@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 
 /// The first message of a connection. Any two builds may meet here, so this and `Answer` only
 /// ever gain optional fields, and a player's own command line stays understood; everything after
-/// `Welcome` passes between equal builds.
+/// `Welcome` passes between equal builds. That command line includes `check` and the lock on the
+/// standard input.
 #[derive(Debug, Deserialize, Serialize)]
 struct Hello {
     request: Request,

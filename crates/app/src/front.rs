@@ -70,7 +70,8 @@ impl<'a> Front<'a> {
             size,
             writing: false,
             dirty: true,
-            repaint: false,
+            // The terminal still shows what the player drew before a restart.
+            repaint: true,
             animating: false,
             next_frame: Instant::now(),
             shown: (None, false),

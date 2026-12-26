@@ -44,6 +44,10 @@ pub enum Verb {
         #[arg(long)]
         play: bool,
     },
+    /// Whether this build takes the config, for a player about to go on as it.
+    #[cfg(unix)]
+    #[command(hide = true)]
+    Check,
 }
 
 #[cfg(test)]

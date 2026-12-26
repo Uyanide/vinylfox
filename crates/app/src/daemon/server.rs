@@ -3,7 +3,7 @@
 use std::fs;
 use std::io;
 use std::net::Shutdown;
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
@@ -11,7 +11,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Answer, ExeId, Hello, Request, wire};
+use rustix::fs::Mode;
+use rustix::process::umask;
+
+use super::{Answer, ExeId, Hello, Request, start, wire};
 use crate::consts::SOCKET_FILE_NAME;
 use crate::event::{AppEvent, Asked, FrontEvent, FrontId, Opened, Reply};
 use crate::link::{TerminalInfo, ToCore};
@@ -20,6 +23,9 @@ use crate::worker::Worker;
 /// How long a process that connects may take to introduce itself. Its terminal can take a
 /// second to answer what it can do.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Wait after a connection that could not be served, such as for too many open files, which would
+/// fail again at once.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
 /// What a process that connects is compared with.
 pub struct Identity {
@@ -35,15 +41,19 @@ pub struct Listener {
 }
 
 impl Listener {
-    /// Only with the data dir's lock held, which makes a socket found there a leftover.
+    /// Only with the data dir's lock held, which makes a socket found there a leftover, and before
+    /// other threads run.
     pub fn bind(data_dir: &Path) -> io::Result<Self> {
         let path = data_dir.join(SOCKET_FILE_NAME);
         if fs::symlink_metadata(&path).is_ok_and(|file| file.file_type().is_socket()) {
             fs::remove_file(&path)?;
         }
-        let listener = UnixListener::bind(&path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        Ok(Self { listener, path })
+        // From the start for this user alone, as a connection made before a change of mode stays.
+        // The mask is the whole process's, which has no other thread yet.
+        let mask = umask(Mode::RWXG | Mode::RWXO | Mode::XUSR);
+        let listener = UnixListener::bind(&path);
+        umask(mask);
+        Ok(Self { listener: listener?, path })
     }
 }
 
@@ -76,8 +86,7 @@ impl Server {
                 });
                 if let Err(err) = served {
                     tracing::warn!("cannot serve a connection: {err}");
-                    // Such as too many open files, which would fail again at once.
-                    thread::sleep(Duration::from_millis(100));
+                    thread::sleep(ACCEPT_RETRY);
                 }
             }
         })?;
@@ -128,20 +137,21 @@ impl Connection {
             return wire::send(&mut self.stream, &Answer::Refused(reason));
         }
         if hello.exe != self.identity.exe {
-            return match self.identity.restarts() {
+            return match self.identity.restarts(&hello.program) {
                 Ok(()) => self.restart(hello.program),
                 Err(err) => wire::send(&mut self.stream, &Answer::Refused(format!("{err:#}"))),
             };
         }
         match hello.request {
             Request::Attach => {
-                match self.ask(Asked::Attach { regardless: hello.resumed }) {
+                let id = FrontId::next();
+                match self.ask(Asked::Attach { id, regardless: hello.resumed }) {
                     Some(Reply::Agreed) => {}
-                    Some(Reply::Outdated) => match self.identity.restarts() {
+                    Some(Reply::Outdated) => match self.identity.restarts(&hello.program) {
                         Ok(()) => return self.restart(hello.program),
                         Err(err) => {
                             tracing::warn!("no restart, though it would help: {err:#}");
-                            if self.ask(Asked::Attach { regardless: true }).is_none() {
+                            if self.ask(Asked::Attach { id, regardless: true }).is_none() {
                                 return Ok(());
                             }
                         }
@@ -151,9 +161,9 @@ impl Connection {
                 let info = wire::send(&mut self.stream, &Answer::Welcome)
                     .and_then(|()| wire::receive(&mut self.stream));
                 match info {
-                    Ok(Some(info)) => self.attach(info),
+                    Ok(Some(info)) => self.attach(id, info),
                     info => {
-                        self.ask(Asked::Gone);
+                        self.ask(Asked::Gone(id));
                         info.map(drop)
                     }
                 }
@@ -184,7 +194,7 @@ impl Connection {
         io::copy(&mut self.stream, &mut io::sink()).map(drop)
     }
 
-    fn attach(&mut self, info: TerminalInfo) -> io::Result<()> {
+    fn attach(&mut self, id: FrontId, info: TerminalInfo) -> io::Result<()> {
         self.stream.set_read_timeout(None)?;
         let (terminal, messages) = mpsc::channel();
         let mut stream = self.stream.try_clone()?;
@@ -202,7 +212,6 @@ impl Connection {
             writers.retain(|writer| !writer.ended());
             writers.push(writer);
         }
-        let id = FrontId::next();
         tracing::info!(?id, "a terminal attached");
         if self.tx.send(AppEvent::Opened(Box::new(Opened { id, info, terminal }))).is_err() {
             return Ok(());
@@ -248,9 +257,9 @@ impl Identity {
         replaced.then(|| "this program was updated just now; start it again".into())
     }
 
-    /// Whether a restarted player would take the config, as one that does not start is lost.
-    fn restarts(&self) -> anyhow::Result<()> {
-        config::load(&self.config_file, self.config_explicit, crate::SECTIONS).map(drop)
+    /// Asked of `program` itself, as builds differ in what they take.
+    fn restarts(&self, program: &Path) -> anyhow::Result<()> {
+        start::check(program, self.config_explicit.then_some(&*self.config_file))
     }
 }
 

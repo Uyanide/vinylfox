@@ -87,7 +87,10 @@ pub(super) fn event_loop(
         openings,
         workers,
         left,
-        arriving: (lifetime == Lifetime::WhileAttached).then(|| Instant::now() + ARRIVAL_TIMEOUT),
+        arriving: match lifetime {
+            Lifetime::WhileAttached => vec![(None, Instant::now() + ARRIVAL_TIMEOUT)],
+            Lifetime::OwnTerminal | Lifetime::Kept => Vec::new(),
+        },
         lifetime,
         detach: None,
         watch,
@@ -122,8 +125,9 @@ struct MainLoop<'a> {
     workers: &'a mut Vec<Worker>,
     left: &'a mut Left,
     lifetime: Lifetime,
-    /// Until when a terminal that is to attach keeps the player from ending without one.
-    arriving: Option<Instant>,
+    /// Terminals that are to attach, and until when each keeps the player from ending without
+    /// one. The one it was started for has no id before it asks.
+    arriving: Vec<(Option<FrontId>, Instant)>,
     /// The terminal that asked to leave.
     detach: Option<FrontId>,
     watch: Option<ConfigWatch>,
@@ -174,8 +178,8 @@ impl MainLoop<'_> {
             if let Some(id) = self.detach.take() {
                 self.detach(id, now);
             }
-            if self.arriving.is_some_and(|until| now >= until) {
-                self.arriving = None;
+            if self.arriving.iter().any(|(_, until)| now >= *until) {
+                self.arriving.retain(|(_, until)| now < *until);
                 self.end_if_alone();
             }
             if let Some(reason) = self.quit.take() {
@@ -371,7 +375,8 @@ impl MainLoop<'_> {
     fn closed(&mut self, at: usize, now: Instant) {
         self.update_front(at, ui::Step::Closing, now);
         self.fronts.remove(at);
-        let last = self.fronts.is_empty() && self.arriving.is_none();
+        // Also with another arriving, which may never open.
+        let last = self.fronts.is_empty();
         if last && self.lifetime == Lifetime::WhileAttached && self.config.background.keep_on_close
         {
             self.lifetime = Lifetime::Kept;
@@ -379,9 +384,16 @@ impl MainLoop<'_> {
         self.end_if_alone();
     }
 
+    fn arrived(&mut self, id: FrontId) {
+        self.arriving.retain(|(arriving, _)| *arriving != Some(id));
+    }
+
+    fn alone(&self) -> bool {
+        self.fronts.is_empty() && self.arriving.is_empty()
+    }
+
     fn end_if_alone(&mut self) {
-        let alone = self.fronts.is_empty() && self.arriving.is_none();
-        if alone && self.lifetime != Lifetime::Kept {
+        if self.alone() && self.lifetime != Lifetime::Kept {
             self.quit = Some(QuitReason::TerminalClosed);
         }
     }
@@ -405,21 +417,26 @@ impl MainLoop<'_> {
     #[cfg(unix)]
     fn asked(&mut self, asked: Asked, now: Instant) -> Reply {
         match asked {
-            Asked::Attach { regardless } => {
-                // Without an output at the start there is no engine; there may be one by now.
-                let silent = self.session.player().engine().is_none();
-                if !regardless && (silent || self.openings.outdated(&self.config)) {
+            Asked::Attach { id, regardless } => {
+                let settings = self.openings.outdated(&self.config);
+                // Without an output at the start there is no engine. There may be one by now,
+                // unless the player only just started, for this terminal.
+                let new = self.lifetime == Lifetime::WhileAttached && self.fronts.is_empty();
+                let silent = !new && self.session.player().engine().is_none();
+                if !regardless && (settings || silent) {
+                    tracing::info!(settings, silent, "a restart would help");
                     return Reply::Outdated;
                 }
-                self.arriving = Some(now + ARRIVAL_TIMEOUT);
+                self.arriving.retain(|(id, _)| id.is_some());
+                self.arriving.push((Some(id), now + ARRIVAL_TIMEOUT));
             }
             Asked::Restart { program } => {
                 let play = self.session.player().is_running();
                 self.left.restart = Some(Restart { program, lifetime: self.lifetime, play });
                 self.quit = Some(QuitReason::Restart);
             }
-            Asked::Gone => {
-                self.arriving = None;
+            Asked::Gone(id) => {
+                self.arrived(id);
                 self.end_if_alone();
             }
             Asked::Keep { play } => {
@@ -435,7 +452,7 @@ impl MainLoop<'_> {
 
     /// Lets go of a terminal that cannot be shown to, which ends the app only with the last one.
     fn failed(&mut self, terminal: Option<Sender<ToTerminal>>, err: anyhow::Error) -> Result<()> {
-        if self.fronts.is_empty() && self.lifetime != Lifetime::Kept {
+        if self.alone() && self.lifetime != Lifetime::Kept {
             self.left.terminals.extend(terminal);
             return Err(err);
         }
@@ -513,7 +530,7 @@ impl MainLoop<'_> {
                 let _ = answer.send(self.asked(asked, now));
             }
             AppEvent::Opened(opened) => {
-                self.arriving = None;
+                self.arrived(opened.id);
                 let terminal = opened.terminal.clone();
                 match self.openings.open(
                     *opened,
