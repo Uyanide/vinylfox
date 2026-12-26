@@ -1,7 +1,7 @@
 use crate::action::Command;
 use crate::search::{Reply, Request};
 use crate::views::fixture::{Fixture, Mock, track};
-use crate::views::{Outcome, Ui, strings};
+use crate::views::{Effect, Input, Outcome, Query, Step, Ui, strings};
 use crossterm::event::KeyCode::*;
 use playback::Source;
 use playback::{player::Player, session::Session};
@@ -37,6 +37,18 @@ fn signed_out_library_can_offer_public_collections() {
     assert!(f.draw(120, 30).contains("Drive"));
 }
 
+fn account(f: &mut Fixture, input: Input) -> Reply {
+    let effects = f.ui.update(Step::Input(input), &crate::views::fixture::empty(&f.config), f.now);
+    let request = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            Effect::Query(Query::Search(request @ Request::Auth { .. })) => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    f.answer(request)
+}
+
 #[test]
 fn account_changes_clear_personal_content_and_reject_late_replies() {
     let mut f = Fixture::new(true);
@@ -46,10 +58,11 @@ fn account_changes_clear_personal_content_and_reject_late_replies() {
     f.key(Char(','));
     f.key(End);
     f.key(Enter);
-    f.key(Enter);
+    account(&mut f, Input::Key(Enter.into()));
     let screen = f.draw(120, 30);
     assert!(screen.contains(strings::settings::SCAN_OR_PASTE), "{screen}");
-    f.ui.paste("secret");
+    let signed_in = account(&mut f, Input::Paste("secret".into()));
+    f.ui.searched(signed_in, f.now);
     let screen = f.draw(120, 30);
     assert!(screen.contains("Listener") && !screen.contains("secret"), "{screen}");
     f.finish();
@@ -93,7 +106,7 @@ fn account_changes_clear_personal_content_and_reject_late_replies() {
     f.key(Char(','));
     f.key(End);
     f.key(Enter);
-    f.key(Enter);
+    account(&mut f, Input::Key(Enter.into()));
     f.ui.tick(f.now);
     f.ui.searched(late, f.now);
     f.key(Esc);
@@ -172,31 +185,19 @@ fn failed_refresh_keeps_uncached_saved_lists_loadable() {
 fn superseded_auth_failures_are_silent_within_one_account_epoch() {
     for cancel in [true, false] {
         let mut f = Fixture::new(true);
-        for key in [Char(','), End, Enter, Enter] {
+        for key in [Char(','), End, Enter] {
             f.key(key);
         }
-        let failure = |f: &mut Fixture| {
-            let requests = f.ui.search_requests(f.now);
-            let [Request::Auth { provider, epoch, seq, .. }] = requests.as_slice() else {
-                panic!()
-            };
-            assert_eq!(*epoch, 0);
-            Reply::Auth {
-                provider,
-                epoch: *epoch,
-                seq: *seq,
-                result: Err(Error::Other("expired".into())),
-            }
+        let failure = |f: &mut Fixture, input| {
+            let Reply::Auth { provider, epoch, seq, .. } = account(f, input) else { panic!() };
+            assert_eq!(epoch, 0);
+            Reply::Auth { provider, epoch, seq, result: Err(Error::Other("expired".into())) }
         };
-        let old = failure(&mut f);
-        if cancel {
-            f.key(Esc);
-        } else {
-            f.ui.paste("pending");
-        }
+        let old = failure(&mut f, Input::Key(Enter.into()));
+        let input = if cancel { Input::Key(Esc.into()) } else { Input::Paste("pending".into()) };
+        let current = failure(&mut f, input);
         f.ui.searched(old, f.now);
         assert!(!f.draw(120, 30).contains(strings::AUTH_FAILED));
-        let current = failure(&mut f);
         f.ui.searched(current, f.now);
         assert!(f.draw(120, 30).contains(strings::AUTH_FAILED));
     }

@@ -164,7 +164,6 @@ pub struct Ui {
     queue: QueuePage,
     discover: discover::Discover,
     accounts: std::collections::HashMap<&'static str, AccountState>,
-    auth_requests: Vec<crate::search::Request>,
     providers: Providers,
     search: search::Search,
     playlists: PlaylistsPage,
@@ -246,7 +245,6 @@ impl Ui {
                 .filter(|p| p.auth().is_some())
                 .map(|p| (p.id(), AccountState { epoch: p.account_epoch(), auth_seq: 0 }))
                 .collect(),
-            auth_requests: Vec::new(),
             providers: providers.clone(),
             discover: discover::Discover::new(providers),
             search: search::Search::new(providers),

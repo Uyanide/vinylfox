@@ -77,7 +77,6 @@ impl Ui {
 
     /// Applies what the open overlay did.
     pub(super) fn overlay_outcome(&mut self, outcome: overlay::Outcome) -> Outcome {
-        self.take_auth();
         match outcome {
             overlay::Outcome::Close => {
                 self.overlay = None;
@@ -327,25 +326,7 @@ impl Ui {
             }
             _ => false,
         };
-        self.take_auth();
         if pasted { Outcome::Redraw } else { Outcome::Ignored }
-    }
-
-    fn take_auth(&mut self) {
-        if let Some(Overlay::Settings(s)) = &mut self.overlay
-            && let Some((provider, action)) = s.request.take()
-        {
-            let state = self.accounts.get_mut(provider).expect("registered account");
-            state.auth_seq += 1;
-            let auth = self.providers[provider].auth().expect("registered account");
-            let future = auth.act(action);
-            self.auth_requests.push(crate::search::Request::Auth {
-                provider,
-                epoch: auth.epoch(),
-                seq: state.auth_seq,
-                future,
-            });
-        }
     }
 
     fn open(&mut self, mut overlay: Overlay) -> Outcome {

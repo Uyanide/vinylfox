@@ -14,7 +14,6 @@ impl Ui {
         if self.page == Page::Playlists {
             self.playlists.remote_requests(&self.providers, &mut requests);
         }
-        requests.append(&mut self.auth_requests);
         if self.page == Page::Discover {
             self.discover.requests(now, &mut requests);
         }

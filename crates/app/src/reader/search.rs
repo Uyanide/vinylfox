@@ -6,7 +6,11 @@ use ui::search::{Destination, Reply, Request};
 
 pub(super) fn run(request: Request, runtime: &Handle, send: impl FnOnce(Reply) + Send + 'static) {
     match request {
-        Request::Auth { provider, epoch, seq, future } => {
+        Request::Auth { provider, action, seq } => {
+            let auth = provider.auth().expect("registered account");
+            let future = auth.act(action);
+            let epoch = auth.epoch();
+            let provider = provider.id();
             runtime.spawn(async move {
                 let result = future.await;
                 if let Err(err) = &result {

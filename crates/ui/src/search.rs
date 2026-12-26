@@ -6,23 +6,9 @@ use provider::{Error, Provider};
 use std::sync::Arc;
 
 pub enum Request {
-    Auth {
-        provider: &'static str,
-        epoch: u64,
-        seq: u64,
-        future: provider::BoxFuture<'static, Result<(), Error>>,
-    },
-    Local {
-        index: Arc<SearchIndex>,
-        query: String,
-        seq: u64,
-    },
-    Remote {
-        provider: Arc<dyn Provider>,
-        epoch: u64,
-        seq: u64,
-        job: Job,
-    },
+    Auth { provider: Arc<dyn Provider>, action: provider::AuthAction, seq: u64 },
+    Local { index: Arc<SearchIndex>, query: String, seq: u64 },
+    Remote { provider: Arc<dyn Provider>, epoch: u64, seq: u64, job: Job },
 }
 
 #[derive(Debug)]

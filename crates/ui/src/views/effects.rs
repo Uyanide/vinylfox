@@ -82,6 +82,17 @@ impl Ui {
                 if let Some(command) = self.take_command(Some(now)) {
                     effects.push(Effect::Input(Outcome::Run(command)));
                 }
+                if let Some(Overlay::Settings(settings)) = &mut self.overlay
+                    && let Some((id, action)) = settings.request.take()
+                {
+                    let state = self.accounts.get_mut(id).expect("registered account");
+                    state.auth_seq += 1;
+                    effects.push(Effect::Query(Query::Search(crate::search::Request::Auth {
+                        provider: self.providers[id].clone(),
+                        action,
+                        seq: state.auth_seq,
+                    })));
+                }
                 if outcome != Outcome::Ignored {
                     effects.push(Effect::Input(outcome));
                 }

@@ -165,7 +165,11 @@ impl Fixture {
             Request::Local { index, query, seq } => {
                 Reply::Local { seq, hits: index.search(&query) }
             }
-            Request::Auth { provider, epoch, seq, future } => {
+            Request::Auth { provider, action, seq } => {
+                let auth = provider.auth().unwrap();
+                let future = auth.act(action);
+                let epoch = auth.epoch();
+                let provider = provider.id();
                 Reply::Auth { provider, epoch, seq, result: self.runtime.block_on(future) }
             }
             Request::Remote { provider, epoch, seq, job } => Reply::Remote {
