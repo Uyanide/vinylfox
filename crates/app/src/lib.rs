@@ -153,7 +153,11 @@ fn no_socket(paths: &Paths) -> String {
     format!("cannot open a socket in data dir {}", paths.data_dir.display())
 }
 
-fn run(cli: &Cli, paths: &Paths, start: app::Start) -> Result<Option<app::Restart>> {
+fn run(
+    #[cfg_attr(not(debug_assertions), expect(unused_variables))] cli: &Cli,
+    paths: &Paths,
+    start: app::Start,
+) -> Result<Option<app::Restart>> {
     let loaded = config::load(&paths.config_file, paths.config_explicit, SECTIONS)?;
     let log_dir = paths.data_dir.join(LOG_DIR_NAME);
     let log_file = logging::rotate(&log_dir)

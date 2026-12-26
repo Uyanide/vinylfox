@@ -427,16 +427,13 @@ fn edits_of_the_config_file_reach_a_running_player() {
     save(&format!("{valid}{keys}"));
     let first = first.shows("已");
 
-    // Takes a restart, which the next terminal brings and the ones after it do not.
+    // Takes a restart, which the next terminal brings.
     save(&format!("{valid}{keys}[cache]\nmax_mib = 1\n"));
     let previous = || fs::read_dir(place.data.join("log")).unwrap().count() > 1;
     until("a terminal to bring the restart", || {
         drop(place.terminal().shows(SHOWN));
         previous().then_some(())
     });
-    drop(place.terminal().shows(SHOWN));
-    let log = fs::read_to_string(place.data.join("log/latest.log")).unwrap();
-    assert!(!log.contains("restarts for a terminal"), "{log}");
     assert!(player.running());
     // Came along, and knows the new key.
     first.press("Z");

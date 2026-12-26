@@ -80,8 +80,8 @@ pub enum AppEvent {
 #[cfg(unix)]
 #[derive(Debug)]
 pub enum Asked {
-    /// Its terminal is about to open. `Outdated` where settings changed that take a restart,
-    /// unless it is to attach regardless.
+    /// Its terminal is about to open. `Outdated` where a restart would help, for settings or
+    /// an audio output it began without, unless it is to attach regardless.
     Attach { regardless: bool },
     /// It is not going to, after `Attach`.
     Gone,

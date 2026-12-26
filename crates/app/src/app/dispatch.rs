@@ -406,7 +406,9 @@ impl MainLoop<'_> {
     fn asked(&mut self, asked: Asked, now: Instant) -> Reply {
         match asked {
             Asked::Attach { regardless } => {
-                if !regardless && self.openings.outdated(&self.config) {
+                // Without an output at the start there is no engine; there may be one by now.
+                let silent = self.session.player().engine().is_none();
+                if !regardless && (silent || self.openings.outdated(&self.config)) {
                     return Reply::Outdated;
                 }
                 self.arriving = Some(now + ARRIVAL_TIMEOUT);

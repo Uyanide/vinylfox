@@ -140,7 +140,7 @@ impl Connection {
                     Some(Reply::Outdated) => match self.identity.restarts() {
                         Ok(()) => return self.restart(hello.program),
                         Err(err) => {
-                            tracing::warn!("no restart for changed settings: {err:#}");
+                            tracing::warn!("no restart, though it would help: {err:#}");
                             if self.ask(Asked::Attach { regardless: true }).is_none() {
                                 return Ok(());
                             }
