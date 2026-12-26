@@ -29,22 +29,34 @@ pub fn save(
     library: &Library,
     session: &Session,
 ) -> anyhow::Result<bool> {
-    use config::Setting::*;
-
     let before = setting.read(config);
     setting.save(config, path, value)?;
     let changed = setting.read(config) != before;
-    match setting {
-        Roots | Separators if changed => library.configure(&library_settings(&config.library)),
-        Mode | Preamp | Untagged => {
-            if let Some(engine) = session.player().engine() {
-                engine.set_replaygain(replaygain(&config.playback.replaygain));
-            }
-        }
-        Roots | Separators | Accent | Cover | CoverAccent | Spectrum | SpectrumGain | FrameRate
-        | Translation | LyricsEnabled | Sources | Online | Provider(..) | CacheSize
-        | MediaControls | DiscordStatus | KeepOnClose | Device | Level | Graphics | Background
-        | Colors => {}
+    if changed {
+        apply(&[setting], config, library, session);
     }
     Ok(changed)
+}
+
+/// Has the settings that `config` changed take effect where nothing reads them anew.
+pub fn apply(changed: &[Setting], config: &Config, library: &Library, session: &Session) {
+    use config::Setting::*;
+
+    let (mut scan, mut gain) = (false, false);
+    for setting in changed {
+        match setting {
+            Roots | Separators => scan = true,
+            Mode | Preamp | Untagged => gain = true,
+            Accent | Cover | CoverAccent | Spectrum | SpectrumGain | FrameRate | Translation
+            | LyricsEnabled | Sources | Online | Provider(..) | CacheSize | MediaControls
+            | DiscordStatus | KeepOnClose | Device | Level | Graphics | Background | Colors => {}
+        }
+    }
+    // Once for both, as each configuration starts a sync.
+    if scan {
+        library.configure(&library_settings(&config.library));
+    }
+    if gain && let Some(engine) = session.player().engine() {
+        engine.set_replaygain(replaygain(&config.playback.replaygain));
+    }
 }

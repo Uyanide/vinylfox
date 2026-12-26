@@ -65,13 +65,7 @@ impl Category<'_> {
 
 /// The values the session started with of the settings that apply only after a restart.
 pub fn startup(config: &Config) -> Vec<(Setting, Value)> {
-    Setting::ALL
-        .iter()
-        .copied()
-        .chain(schemas(config).flat_map(fields))
-        .filter(|k| k.restart())
-        .map(|k| (k, k.read(config)))
-        .collect()
+    config.settings().filter(|k| k.restart()).map(|k| (k, k.read(config))).collect()
 }
 
 fn schemas(config: &Config) -> impl Iterator<Item = &'static Schema> + '_ {

@@ -1,8 +1,10 @@
 //! Frame scheduling, input ordering and delivery of background replies.
 
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use super::*;
+use crate::config_watch::ConfigWatch;
 
 /// What the player does without a terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +40,9 @@ pub struct Left {
 /// alone can take a second.
 const ARRIVAL_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long the config file has to rest before it is read: a program may still be writing it.
+const CONFIG_REST: Duration = Duration::from_millis(200);
+
 /// What the loop works with besides the session and its commands.
 pub(super) struct Services<'a> {
     pub lookup: &'a Lookup,
@@ -46,6 +51,7 @@ pub(super) struct Services<'a> {
     pub workers: &'a mut Vec<Worker>,
     pub left: &'a mut Left,
     pub lifetime: Lifetime,
+    pub watch: Option<ConfigWatch>,
     pub lyrics: Option<(Chain, Handle)>,
     pub artwork: Artwork,
     pub media: Option<&'a mut crate::media::Publisher>,
@@ -62,7 +68,8 @@ pub(super) fn event_loop(
 ) -> Result<QuitReason> {
     let mut model = crate::model::Model::default();
 
-    let Services { lookup, openings, workers, left, lifetime, lyrics, artwork, media } = services;
+    let Services { lookup, openings, workers, left, lifetime, watch, lyrics, artwork, media } =
+        services;
     if let Some((chain, runtime)) = lyrics {
         model.lyrics.attach(chain, runtime);
     }
@@ -83,6 +90,9 @@ pub(super) fn event_loop(
         arriving: (lifetime == Lifetime::WhileAttached).then(|| Instant::now() + ARRIVAL_TIMEOUT),
         lifetime,
         detach: None,
+        watch,
+        config_due: None,
+        config_error: None,
         artwork,
         media,
         model,
@@ -116,6 +126,11 @@ struct MainLoop<'a> {
     arriving: Option<Instant>,
     /// The terminal that asked to leave.
     detach: Option<FrontId>,
+    watch: Option<ConfigWatch>,
+    /// When to read the config file, unless it changes again.
+    config_due: Option<Instant>,
+    /// What is wrong with the file on disk, which therefore is not in effect.
+    config_error: Option<String>,
     artwork: Artwork,
     media: Option<&'a mut crate::media::Publisher>,
     model: crate::model::Model,
@@ -151,6 +166,10 @@ impl MainLoop<'_> {
                 Ok(event) => self.event(event, now)?,
                 Err(RecvTimeoutError::Timeout) => self.tick(now),
                 Err(RecvTimeoutError::Disconnected) => anyhow::bail!("all event sources stopped"),
+            }
+            if self.config_due.is_some_and(|due| now >= due) {
+                self.config_due = None;
+                self.read_config(now);
             }
             if let Some(id) = self.detach.take() {
                 self.detach(id, now);
@@ -277,7 +296,13 @@ impl MainLoop<'_> {
                     self.library,
                     self.session,
                 ) {
-                    Ok(changed) => front.ui.setting_saved(setting, changed, now),
+                    Ok(changed) => {
+                        front.ui.setting_saved(setting, changed, now);
+                        // The first save may have made the directory.
+                        if let Some(watch) = &mut self.watch {
+                            watch.follow();
+                        }
+                    }
                     Err(err) => {
                         tracing::error!("cannot save {}: {err:#}", setting.name());
                         front.ui.notify(ui::strings::SAVE_FAILED.into(), Tone::Attention, now);
@@ -293,6 +318,53 @@ impl MainLoop<'_> {
             }
         }
         self.fronts[at].dirty = true;
+    }
+
+    /// Takes over what changed in the config file. In this thread like a save from the settings,
+    /// so neither works on what the other is about to replace.
+    fn read_config(&mut self, now: Instant) {
+        if let Some(watch) = &mut self.watch {
+            watch.follow();
+        }
+        // About to be written: taken as it is, it would clear the library.
+        if std::fs::metadata(self.config_file).is_ok_and(|file| file.len() == 0) {
+            return;
+        }
+        let (notice, tone) = match config::load(self.config_file, true, self.config.sections) {
+            Ok(loaded) => {
+                let repaired = self.config_error.take().is_some();
+                let keys = loaded.config.keymap != self.config.keymap;
+                let changed = self.config.adopt(loaded.config);
+                // Such as after a save from the settings.
+                if changed.is_empty() && !keys && !repaired {
+                    return;
+                }
+                let names: Vec<_> = changed.iter().map(|setting| setting.name()).collect();
+                tracing::info!(?names, keys, "took over the config file");
+                for warning in &loaded.warnings {
+                    tracing::warn!("{warning}");
+                }
+                crate::settings::apply(&changed, &self.config, self.library, self.session);
+                (ui::strings::CONFIG_APPLIED, Tone::Plain)
+            }
+            Err(err) => {
+                let missing = |cause: &std::io::Error| cause.kind() == ErrorKind::NotFound;
+                if err.downcast_ref().is_some_and(missing) {
+                    return;
+                }
+                let message = format!("{err:#}");
+                if self.config_error.as_ref() == Some(&message) {
+                    return;
+                }
+                tracing::warn!("{message}");
+                self.config_error = Some(message);
+                (ui::strings::CONFIG_INVALID, Tone::Attention)
+            }
+        };
+        for front in &mut self.fronts {
+            front.ui.notify(notice.into(), tone, now);
+        }
+        self.redraw();
     }
 
     /// Lets go of a terminal that is gone.
@@ -433,6 +505,7 @@ impl MainLoop<'_> {
         self.tick(now);
         match event {
             AppEvent::Front(..) => unreachable!("handled above"),
+            AppEvent::ConfigTouched => self.config_due = Some(now + CONFIG_REST),
             #[cfg(unix)]
             AppEvent::Asked(asked, answer) => {
                 let _ = answer.send(self.asked(asked, now));
@@ -448,7 +521,11 @@ impl MainLoop<'_> {
                     self.tx,
                     now,
                 ) {
-                    Ok((front, worker)) => {
+                    Ok((mut front, worker)) => {
+                        if self.config_error.is_some() {
+                            let notice = ui::strings::CONFIG_INVALID.into();
+                            front.ui.notify(notice, Tone::Attention, now);
+                        }
                         self.workers.retain(|worker| !worker.ended());
                         self.workers.push(worker);
                         self.fronts.push(front);

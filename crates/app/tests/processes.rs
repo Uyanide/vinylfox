@@ -400,3 +400,46 @@ fn a_player_does_not_restart_into_a_broken_config() {
     assert!(old.process.ended().success());
     assert!(player.ended().success());
 }
+
+#[test]
+fn edits_of_the_config_file_reach_a_running_player() {
+    let place = Place::new();
+    let file = place.dir.path().join("config.toml");
+    let valid = fs::read_to_string(&file).unwrap();
+    // Kept elsewhere and linked to, and replaced as a whole there.
+    let kept = place.dir.path().join("kept");
+    fs::create_dir(&kept).unwrap();
+    let save = |text: &str| {
+        fs::write(kept.join("new"), text).unwrap();
+        fs::rename(kept.join("new"), kept.join("linked.toml")).unwrap();
+    };
+    save(&valid);
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(kept.join("linked.toml"), &file).unwrap();
+
+    let mut player = place.headless();
+    let first = place.terminal().shows(SHOWN);
+    save("[playback");
+    let first = first.shows("误");
+    // Told to later ones too, without a restart for a file that would not start.
+    drop(place.terminal().shows("误"));
+    let keys = "[keybindings.global]\nquit = [\"Z\"]\n";
+    save(&format!("{valid}{keys}"));
+    let first = first.shows("已");
+
+    // Takes a restart, which the next terminal brings and the ones after it do not.
+    save(&format!("{valid}{keys}[cache]\nmax_mib = 1\n"));
+    let previous = || fs::read_dir(place.data.join("log")).unwrap().count() > 1;
+    until("a terminal to bring the restart", || {
+        drop(place.terminal().shows(SHOWN));
+        previous().then_some(())
+    });
+    drop(place.terminal().shows(SHOWN));
+    let log = fs::read_to_string(place.data.join("log/latest.log")).unwrap();
+    assert!(!log.contains("restarts for a terminal"), "{log}");
+    assert!(player.running());
+    // Came along, and knows the new key.
+    first.press("Z");
+    assert!(first.process.ended().success());
+    assert!(player.ended().success());
+}

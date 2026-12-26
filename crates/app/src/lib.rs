@@ -4,6 +4,7 @@ pub mod action;
 mod app;
 mod artwork;
 mod cli;
+mod config_watch;
 mod consts;
 mod cover;
 mod credentials;

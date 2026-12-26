@@ -244,6 +244,9 @@ impl Application {
             Some(lyrics.sources.clone()),
             self.runtime.handle().clone(),
         );
+        let watch = crate::config_watch::ConfigWatch::start(config_file, self.tx.clone())
+            .inspect_err(|err| tracing::warn!("changes of the config file are not watched: {err}"))
+            .ok();
         let handle = self.store.handle();
         let media = self.media.insert(crate::media::Publisher::start(
             config.playback.media_controls.then(std::process::id),
@@ -289,6 +292,7 @@ impl Application {
                 workers: &mut self.workers,
                 left: &mut self.left,
                 lifetime: start.lifetime,
+                watch,
                 lyrics: Some((lyrics, self.runtime.handle().clone())),
                 artwork,
                 media: Some(media),
@@ -547,6 +551,7 @@ mod tests {
             workers,
             left,
             lifetime: Lifetime::OwnTerminal,
+            watch: None,
             lyrics: None,
             artwork,
             media: None,

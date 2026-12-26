@@ -45,6 +45,8 @@ pub enum AppEvent {
     /// A sync of the library thread ended.
     Synced(SyncReport),
     Player(PlayerEvent),
+    /// The config file may have changed on disk.
+    ConfigTouched,
     /// The sender takes the reply; it is dropped unused if the player ends instead.
     #[cfg(unix)]
     Asked(Asked, Sender<Reply>),

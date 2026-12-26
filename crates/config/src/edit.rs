@@ -101,6 +101,27 @@ pub enum Value {
     List(Vec<String>),
 }
 
+impl Config {
+    /// Every setting this build has.
+    pub fn settings(&self) -> impl Iterator<Item = Setting> + use<> {
+        let of_providers = self.sections.iter().filter_map(|section| match section {
+            Section::Active(schema) => Some(*schema),
+            _ => None,
+        });
+        Setting::ALL.iter().copied().chain(of_providers.flat_map(|schema| {
+            schema.fields.iter().map(|field| Setting::Provider(schema.section, field))
+        }))
+    }
+
+    /// Takes over all of `new`; returns the settings whose values it changed.
+    pub fn adopt(&mut self, new: Self) -> Vec<Setting> {
+        let changed = |setting: &Setting| setting.read(self) != setting.read(&new);
+        let changed = self.settings().filter(changed).collect();
+        *self = new;
+        changed
+    }
+}
+
 impl Setting {
     /// Whether the running session keeps the startup value until a restart.
     pub fn restart(self) -> bool {
@@ -359,6 +380,15 @@ mod tests {
                 assert!(text.contains("'a', # alpha") && text.contains("'c', # gamma"), "{text}");
             }
         }
+    }
+
+    #[test]
+    fn adopting_tells_which_settings_changed() {
+        let read = |src| parse(src, Path::new("config.toml")).unwrap().config;
+        let mut config = read("[ui]\nspectrum = false\n");
+        let new = "[ui]\naccent = 4\n[playback.replaygain]\nmode = 'album'\n";
+        assert_eq!(config.adopt(read(new)), [Setting::Mode, Setting::Accent, Setting::Spectrum]);
+        assert_eq!(config.adopt(read(new)), []);
     }
 
     #[test]

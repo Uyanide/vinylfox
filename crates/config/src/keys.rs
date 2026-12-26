@@ -262,7 +262,7 @@ pub struct Conflict {
 }
 
 /// The effective bindings.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Keymap {
     keys: HashMap<Action, Vec<Key>>,
     actions: HashMap<(Scope, Key), Action>,
