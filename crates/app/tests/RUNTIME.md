@@ -22,4 +22,10 @@ Keep the app running on the library and make the changes in Finder. Each should 
 2. Add a track to the favorites and rename its folder. It should stay a favorite. Move the folder out of the library: the favorite is marked 文件缺失. Move it back: the mark goes.
 3. Fill a folder with a hundred copies of a track, rename the folder, then delete it. The library should end with the tracks it started with.
 4. Change only the letter case of a file name. The library should keep one track for it.
-5. Play a track and close the terminal window. The log should end with `quit: SIGHUP`.
+5. Play a track and close the terminal window. The log should end with `quit: terminal closed`, and no process of the app should be left.
+6. Leave with `Q` while a track plays, and close the terminal window. The track, the media keys and Now Playing should go on. Put another build at the same path and start it: it should show the same track at the same position after a short gap, and Now Playing should still control it. End with the `kill` command.
+
+## Linux
+
+1. Install the user service (`assets/`) with the path of the build and start it. Attach and play a track. Replace the build and attach again: `systemctl --user status` should show the same main PID and the service active, with the track going on.
+2. Quit with `q`: the service should be inactive, not failed. Start it again and use the `kill` command: the same.

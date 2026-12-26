@@ -55,12 +55,12 @@ fn assert_none(what: &str, hits: Vec<String>) {
 #[test]
 fn project_name_stays_in_package_names_and_identity() {
     let name = env!("CARGO_PKG_NAME").to_lowercase();
-    let desktop_entry = format!("assets/{name}.desktop");
+    let installed = [format!("assets/{name}.desktop"), format!("assets/{name}.service")];
     let mut hits = Vec::new();
     for (path, text) in files() {
         let docs = path.ends_with(".md");
         let generated = path.ends_with("Cargo.lock");
-        if docs || generated || path == IDENTITY_FILE || path == desktop_entry {
+        if docs || generated || path == IDENTITY_FILE || installed.contains(&path) {
             continue;
         }
         let manifest = path.ends_with("Cargo.toml");
@@ -76,7 +76,7 @@ fn project_name_stays_in_package_names_and_identity() {
         }
     }
     assert_none(
-        "project name outside Cargo package names, the desktop entry and the identity section of consts.rs; \
+        "project name outside Cargo package names, the desktop entry, the user service and the identity section of consts.rs; \
          refer to it through those constants or the crate aliases `engine` / `provider`",
         hits,
     );
