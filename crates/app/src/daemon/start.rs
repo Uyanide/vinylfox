@@ -211,10 +211,10 @@ pub fn kill(data_dir: &Path) -> Result<()> {
     while data_dir.exists() {
         // One that starts or restarts has the lock but no socket yet.
         if let Some(stream) = connect(data_dir)? {
-            let pid = peer(stream).context("cannot tell which process the player is")?;
+            let pid = peer(stream).context("cannot identify the player process")?;
             match kill_process(pid, Signal::TERM) {
                 Ok(()) | Err(rustix::io::Errno::SRCH) => told = Some(pid),
-                Err(err) => return Err(err).context("cannot end the player"),
+                Err(err) => return Err(err).context("cannot stop the player"),
             }
         }
         let turn = Instant::now();
@@ -226,7 +226,7 @@ pub fn kill(data_dir: &Path) -> Result<()> {
         }
         match told {
             Some(pid) if since.elapsed() >= KILL_TIMEOUT => {
-                bail!("the player (process {pid}) does not end")
+                bail!("the player (process {pid}) is not exiting")
             }
             None if since.elapsed() >= TAKEN_TIMEOUT => bail!(paths::taken(data_dir)),
             _ => {}
@@ -241,7 +241,7 @@ fn peer(stream: UnixStream) -> Result<Pid> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_io().build()?;
     let _guard = runtime.enter();
     let credentials = tokio::net::UnixStream::from_std(stream)?.peer_cred()?;
-    credentials.pid().and_then(Pid::from_raw).context("the system does not say")
+    credentials.pid().and_then(Pid::from_raw).context("the system did not report its process id")
 }
 
 /// `None` if no player listens.

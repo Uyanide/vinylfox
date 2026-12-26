@@ -12,7 +12,7 @@ pub struct Cli {
     /// Data directory to use instead of the platform default.
     #[arg(long, value_name = "DIR", global = true)]
     pub data_dir: Option<PathBuf>,
-    /// Resume playing, where the last run stopped if the player does not run yet.
+    /// Start playing right away, from where playback last stopped.
     #[arg(long)]
     pub play: bool,
     /// Panic on a background thread shortly after startup.
@@ -41,14 +41,14 @@ impl Cli {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
 pub enum Verb {
-    /// Play in the background, whether or not the player runs already.
+    /// Start the player in the background, or keep the running one there.
     #[cfg(unix)]
     Background {
-        /// Resume playing where the last run stopped.
+        /// Start playing right away, from where playback last stopped.
         #[arg(long)]
         play: bool,
     },
-    /// Run without a terminal until a signal or the media controls end it.
+    /// Run without a terminal until stopped by a signal or the media controls.
     Headless {
         /// Retry audio initialization until it succeeds or a client connects.
         /// On connection, try once more and start even if playback is unavailable.
@@ -56,11 +56,11 @@ pub enum Verb {
         #[cfg(unix)]
         #[arg(long)]
         wait_for_output: bool,
-        /// Resume playing where the last run stopped.
+        /// Start playing right away, from where playback last stopped.
         #[arg(long)]
         play: bool,
     },
-    /// End the player of the data directory, wherever it runs.
+    /// Stop the player that is using the data directory.
     #[cfg(unix)]
     Kill,
     /// The player of a process that starts one for its terminal.
