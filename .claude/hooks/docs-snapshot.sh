@@ -11,23 +11,22 @@ docs="${CLAUDE_PROJECT_DIR:?}/docs"
 
 jj -R "$docs" util snapshot --quiet >/dev/null 2>&1 || true
 
-# docs/README.md lists the files with their limits, as: - `name` (N bytes): ...
+# docs/README.md lists the files, as: - `name` (N bytes): ...; one without a size has no limit.
 readme="$docs/README.md"
 [[ -f $readme ]] || exit 0
 declare -A limits
 while read -r name limit; do
     limits[$name]=$limit
-done < <(sed -nE 's/^- `([^`]+)` \(([0-9]+) bytes\).*/\1 \2/p' "$readme")
+done < <(sed -nE 's/^- `([^`]+)`( \(([0-9]+) bytes\))?:.*/\1 \3/p' "$readme")
 
 report=""
 while IFS= read -r -d '' file; do
     name=${file#"$docs"/}
-    limit=${limits[$name]:-}
     size=$(wc -c <"$file")
-    if [[ -z $limit ]]; then
+    if [[ ! -v limits[$name] ]]; then
         report+="- docs/$name: not listed in docs/README.md"$'\n'
-    elif ((size > limit)); then
-        report+="- docs/$name: $size bytes, at most $limit"$'\n'
+    elif [[ -n ${limits[$name]} ]] && ((size > limits[$name])); then
+        report+="- docs/$name: $size bytes, at most ${limits[$name]}"$'\n'
     fi
 done < <(find "$docs" \( -name .jj -o -name .git \) -prune -o -type f -print0)
 
