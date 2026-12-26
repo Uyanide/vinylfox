@@ -153,6 +153,13 @@ impl Ui {
         self.unreachable = stats.unreachable;
     }
 
+    /// Takes over how the library's last sync ended without telling it again. `stats` are of the
+    /// last scan that finished.
+    pub fn synced_before(&mut self, roots: usize, stats: Option<&library::SyncStats>) {
+        self.local.set_roots(roots, stats.map(|stats| stats.offline_roots));
+        self.unreachable = stats.map_or(0, |stats| stats.unreachable);
+    }
+
     /// Tells the user what a command did.
     pub fn feedback(&mut self, feedback: Feedback, now: Instant) {
         let (text, tone) = match feedback {

@@ -5,6 +5,9 @@ use super::*;
 /// What the loop works with besides the session and its commands.
 pub(super) struct Services<'a> {
     pub lookup: &'a Lookup,
+    pub openings: Openings,
+    /// Threads to wait for in the end; terminals that open add theirs.
+    pub workers: &'a mut Vec<Worker>,
     pub lyrics: Option<(Chain, Handle)>,
     pub artwork: Artwork,
     pub media: Option<&'a mut crate::media::Publisher>,
@@ -12,7 +15,7 @@ pub(super) struct Services<'a> {
 
 /// Runs until something asks to quit, with any number of terminals showing it, even none.
 pub(super) fn event_loop(
-    mut fronts: Vec<Front>,
+    fronts: Vec<Front>,
     (config, config_file): (Config, &Path),
     (tx, rx): (&Sender<AppEvent>, &Receiver<AppEvent>),
     session: &mut Session,
@@ -21,11 +24,8 @@ pub(super) fn event_loop(
 ) -> Result<QuitReason> {
     let mut model = crate::model::Model::default();
 
-    let Services { lookup, lyrics, artwork, media } = services;
+    let Services { lookup, openings, workers, lyrics, artwork, media } = services;
     if let Some((chain, runtime)) = lyrics {
-        for front in &mut fronts {
-            front.ui.enable_lyrics(chain.sources.clone());
-        }
         model.lyrics.attach(chain, runtime);
     }
 
@@ -39,6 +39,8 @@ pub(super) fn event_loop(
         store,
         commands,
         lookup,
+        openings,
+        workers,
         artwork,
         media,
         model,
@@ -59,6 +61,8 @@ struct MainLoop<'a> {
     store: &'a StoreHandle,
     commands: &'a mut Commands,
     lookup: &'a Lookup,
+    openings: Openings,
+    workers: &'a mut Vec<Worker>,
     artwork: Artwork,
     media: Option<&'a mut crate::media::Publisher>,
     model: crate::model::Model,
@@ -86,7 +90,7 @@ impl MainLoop<'_> {
             }
 
             match event {
-                Ok(event) => self.event(event, now),
+                Ok(event) => self.event(event, now)?,
                 Err(RecvTimeoutError::Timeout) => self.tick(now),
                 Err(RecvTimeoutError::Disconnected) => anyhow::bail!("all event sources stopped"),
             }
@@ -265,11 +269,11 @@ impl MainLoop<'_> {
         self.redraw();
     }
 
-    fn event(&mut self, event: AppEvent, now: Instant) {
+    fn event(&mut self, event: AppEvent, now: Instant) -> Result<()> {
         if let AppEvent::Front(id, event) = event {
             // Its terminal may have left meanwhile.
             let Some(at) = self.fronts.iter().position(|front| front.id == id) else {
-                return;
+                return Ok(());
             };
             match event {
                 FrontEvent::Terminal(ToCore::Input(input)) => {
@@ -283,11 +287,23 @@ impl MainLoop<'_> {
                     self.fronts[at].receive(event, &self.config, now);
                 }
             }
-            return;
+            return Ok(());
         }
         self.tick(now);
         match event {
             AppEvent::Front(..) => unreachable!("handled above"),
+            AppEvent::Opened(opened) => {
+                let (front, worker) = self.openings.open(
+                    *opened,
+                    &self.config,
+                    self.session,
+                    self.lookup,
+                    self.tx,
+                    now,
+                )?;
+                self.workers.push(worker);
+                self.fronts.push(front);
+            }
             AppEvent::Quit(reason) => self.quit = Some(reason),
             AppEvent::Media(request) => {
                 if let Some(command) =
@@ -309,6 +325,7 @@ impl MainLoop<'_> {
                     front.ui.set_index(index.clone());
                     front.ui.set_catalog(catalog.clone());
                 }
+                self.openings.library_changed(index, catalog);
                 // Smart playlists follow the library; lost tracks change their marks.
                 self.playlists_changed();
                 self.model.library_changed();
@@ -332,6 +349,7 @@ impl MainLoop<'_> {
                 for front in &mut self.fronts {
                     front.ui.synced(&report, now);
                 }
+                self.openings.synced(report);
                 self.redraw();
             }
             AppEvent::Rows { generation, found, failed } => {
@@ -348,5 +366,6 @@ impl MainLoop<'_> {
                 self.redraw();
             }
         }
+        Ok(())
     }
 }

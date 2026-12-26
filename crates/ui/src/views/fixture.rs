@@ -120,7 +120,8 @@ impl Fixture {
         if let Some(mock) = remote {
             providers.insert("mock", Arc::new(mock));
         }
-        let mut ui = Ui::new(&Default::default(), None, provider::profiles(&providers));
+        let mut ui =
+            Ui::new(crate::startup(&Default::default()), None, provider::profiles(&providers));
         ui.set_index(Arc::new(index));
         ui.set_catalog(Arc::new(catalog));
         ui.playlists_listed(0, Some(lists), Instant::now());

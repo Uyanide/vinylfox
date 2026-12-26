@@ -85,6 +85,7 @@ static NO_ROWS: std::sync::LazyLock<Rows> = std::sync::LazyLock::new(Rows::defau
 pub use crate::views::local::Request as FilterRequest;
 pub use crate::views::play::{CellSize, CoverPlace, MAX_COVER_WIDTH};
 pub use crate::views::playlists::{EntriesRead, Request as PlaylistsRequest};
+pub use crate::views::settings::startup;
 pub use crate::views::theme::{Accent, Canvas, TerminalColors};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,7 +227,12 @@ impl Ui {
         }
     }
 
-    pub fn new(config: &Config, log_override: Option<&'static str>, providers: Profiles) -> Self {
+    /// `startup` holds the values in effect of the settings that wait for a restart.
+    pub fn new(
+        startup: Vec<(Setting, Value)>,
+        log_override: Option<&'static str>,
+        providers: Profiles,
+    ) -> Self {
         let names = providers
             .values()
             .map(|p| p.name())
@@ -237,7 +243,7 @@ impl Ui {
             notices: Notices::default(),
             overlay: None,
             log_override,
-            startup: settings::startup(config),
+            startup,
             targets: Targets::default(),
             clicks: Clicks::default(),
             seeking: None,

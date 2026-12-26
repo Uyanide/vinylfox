@@ -107,7 +107,8 @@ fn choose_adjust_restore_offline_and_reload() {
     picker.sources.list.push(Source::service("files", "files", files.clone()));
     let local: Arc<dyn provider::Provider> =
         Arc::new(library::local::LocalProvider::new(store::open_reader(&library.db()).unwrap()));
-    let mut ui = Ui::new(&config, None, provider::profiles(&[(local.id(), local)].into()));
+    let mut ui =
+        Ui::new(ui::startup(&config), None, provider::profiles(&[(local.id(), local)].into()));
     ui.enable_lyrics(picker.sources.clone());
     let view = View {
         config: &config,

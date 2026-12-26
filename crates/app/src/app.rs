@@ -3,15 +3,12 @@
 use crate::action::Commands;
 use crate::artwork::Artwork;
 use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
-use crate::cover::Cover;
-use crate::event::{self, AppEvent, FrontEvent, FrontId, QuitReason};
-use crate::front::Front;
+use crate::event::{self, AppEvent, FrontEvent, FrontId, Opened, QuitReason};
+use crate::front::{Front, Openings};
 use crate::link::ToCore;
 use crate::reader::Lookup;
-use crate::terminal::{
-    Capabilities, Screen,
-    host::{self, Host},
-};
+use crate::terminal::host::{self, Host};
+use crate::worker::Worker;
 use anyhow::Result;
 use config::{Config, PlaybackConfig};
 use engine::{Engine, OutputConfig};
@@ -32,7 +29,7 @@ use std::time::{Duration, Instant};
 use store::{self, Store, StoreHandle};
 use tokio::runtime::{Handle, Runtime};
 use ui::notice::Tone;
-use ui::{self, Outcome, Ui};
+use ui::{self, Outcome};
 
 /// Upper bound on main loop sleep; macOS media controls need regular run loop ticks.
 const LOOP_TICK: Duration = Duration::from_millis(50);
@@ -43,7 +40,7 @@ fn start_library(
     db: &Path,
     config: &config::LibraryConfig,
     tx: Sender<AppEvent>,
-) -> Result<(Store, Library, crate::worker::Worker)> {
+) -> Result<(Store, Library, Worker)> {
     let store = Store::spawn(conn)?;
     let (library, task) = Library::prepare(
         &store.handle(),
@@ -59,7 +56,7 @@ fn start_library(
             .is_ok()
         },
     )?;
-    Ok((store, library, crate::worker::Worker::spawn("library", task)?))
+    Ok((store, library, Worker::spawn("library", task)?))
 }
 
 struct OptionalProvider<'a> {
@@ -157,7 +154,7 @@ struct Application {
     tx: Sender<AppEvent>,
     rx: Receiver<AppEvent>,
     library: Library,
-    workers: Vec<crate::worker::Worker>,
+    workers: Vec<Worker>,
     store: Store,
     commands: Commands,
     session: Option<Session>,
@@ -198,35 +195,6 @@ impl Application {
         ));
 
         event::spawn_signals(&self.runtime, self.tx.clone())?;
-        let id = FrontId::next();
-        let tx = self.tx.clone();
-        let (info, frames, host) = Host::start(move |message| {
-            tx.send(AppEvent::Front(id, FrontEvent::Terminal(message))).is_ok()
-        })?;
-        self.host = Some(host);
-        let capabilities = Capabilities::resolve(&config.terminal, &info);
-        let mut screen = Screen::new(info.size, frames)?;
-        let mut ui = Ui::new(
-            &config,
-            std::env::var_os(crate::consts::LOG_ENV_VAR)
-                .filter(|s| !s.is_empty())
-                .map(|_| crate::consts::LOG_ENV_VAR),
-            provider::profiles(&providers),
-        );
-        if active.protects_unread_queue() {
-            ui.notify(ui::strings::QUEUE_UNREAD.into(), Tone::Attention, Instant::now());
-        }
-        for warning in warnings {
-            ui.notify(
-                ui::strings::provider_unavailable(warning.name),
-                Tone::Attention,
-                Instant::now(),
-            );
-        }
-        let canvas = capabilities.canvas;
-        ui.set_terminal(canvas, crate::cover::dark(canvas.rgb()));
-        ui.set_cell(ui::CellSize::new(info.cell.width, info.cell.height));
-
         let (lookup, worker) = Lookup::spawn(
             store::open_reader(db)?,
             providers.clone(),
@@ -234,7 +202,17 @@ impl Application {
             self.tx.clone(),
         )?;
         self.workers.push(worker);
-        let lyrics = (lyric_chain(self.store.handle(), &providers)?, self.runtime.handle().clone());
+        let lyrics = lyric_chain(self.store.handle(), &providers)?;
+        let openings = Openings::new(
+            &config,
+            std::env::var_os(crate::consts::LOG_ENV_VAR)
+                .filter(|s| !s.is_empty())
+                .map(|_| crate::consts::LOG_ENV_VAR),
+            provider::profiles(&providers),
+            warnings.into_iter().map(|warning| warning.name).collect(),
+            Some(lyrics.sources.clone()),
+            self.runtime.handle().clone(),
+        );
         let handle = self.store.handle();
         let media = self.media.insert(crate::media::Publisher::start(
             config.playback.media_controls.then(std::process::id),
@@ -249,27 +227,28 @@ impl Application {
             self.runtime.handle(),
             self.tx.clone(),
         );
-        let (cover, worker) =
-            Cover::spawn(id, capabilities, self.runtime.handle().clone(), self.tx.clone())?;
-        self.workers.push(worker);
-        let draw =
-            Box::new(move |ui: &mut Ui, view: &ui::View, cover: &mut Cover, repaint: Option<_>| {
-                screen.draw(repaint, |frame| {
-                    // Only once the frame that clears the screen is drawn: images marked unsent
-                    // before it could be dropped without being freed.
-                    if repaint.is_some() {
-                        cover.repaint();
-                    }
-                    ui.draw(frame, view, |buf, place, windows| cover.draw(buf, place, windows))
-                })
-            });
+        let id = FrontId::next();
+        let (opened, tx) = (self.tx.clone(), self.tx.clone());
+        self.host = Some(Host::start(
+            move |info, frames| {
+                let _ = opened.send(AppEvent::Opened(Box::new(Opened { id, info, frames })));
+            },
+            move |message| tx.send(AppEvent::Front(id, FrontEvent::Terminal(message))).is_ok(),
+        )?);
         event_loop(
-            vec![Front::new((id, info.size), ui, cover, lookup.queries(id), draw)],
+            Vec::new(),
             (config, config_file),
             (&self.tx, &self.rx),
             active,
             (&self.library, &handle, &mut self.commands),
-            Services { lookup: &lookup, lyrics: Some(lyrics), artwork, media: Some(media) },
+            Services {
+                lookup: &lookup,
+                openings,
+                workers: &mut self.workers,
+                lyrics: Some((lyrics, self.runtime.handle().clone())),
+                artwork,
+                media: Some(media),
+            },
         )
     }
 
@@ -450,11 +429,13 @@ fn log_thread_count() {
 mod tests {
     use super::*;
     use crate::consts::TEST_WAIT;
+    use crate::cover::Cover;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use provider::TrackRef;
     use ratatui::layout::Size;
     use store::playlists;
     use store::refs::Total;
+    use ui::Ui;
 
     const SIZE: Size = Size::new(80, 24);
 
@@ -472,8 +453,16 @@ mod tests {
         Front::new((id, SIZE), ui, Cover::default(), lookup.queries(id), draw)
     }
 
-    fn services(lookup: &Lookup) -> Services<'_> {
-        Services { lookup, lyrics: None, artwork: Artwork::default(), media: None }
+    pub(super) fn services<'a>(
+        lookup: &'a Lookup,
+        workers: &'a mut Vec<Worker>,
+        runtime: &Runtime,
+    ) -> Services<'a> {
+        let config = Config::default();
+        let runtime = runtime.handle().clone();
+        let openings = Openings::new(&config, None, Default::default(), Vec::new(), None, runtime);
+        let artwork = Artwork::default();
+        Services { lookup, openings, workers, lyrics: None, artwork, media: None }
     }
 
     #[test]
@@ -498,7 +487,7 @@ mod tests {
             runtime.handle().clone(),
             tx.clone(),
         )?;
-        let ui = Ui::new(&config, None, provider::profiles(&providers));
+        let ui = Ui::new(ui::startup(&config), None, provider::profiles(&providers));
         let (engine, _output) = Engine::with_test_output(44100, |_| {})?;
         let cache =
             playback::cache::Cache::new(dir.path().into(), 0, crate::http::fixture::client()?);
@@ -549,7 +538,7 @@ mod tests {
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut Commands::default()),
-            services(&lookup),
+            services(&lookup, &mut Vec::new(), &runtime),
         )?;
         library.stop();
         drop(lookup);
@@ -579,7 +568,7 @@ mod tests {
             runtime.handle().clone(),
             tx.clone(),
         )?;
-        let ui = Ui::new(&config, None, provider::profiles(&providers));
+        let ui = Ui::new(ui::startup(&config), None, provider::profiles(&providers));
         let player = Player::new(
             None,
             providers.clone(),
@@ -590,7 +579,7 @@ mod tests {
         let mut session = Session::restore(player, store.handle())?;
         let volume = session.volume();
         let started = Instant::now();
-        let other = Ui::new(&config, None, provider::profiles(&providers));
+        let other = Ui::new(ui::startup(&config), None, provider::profiles(&providers));
         let id = FrontId::next();
         let to = |id, message| {
             tx.send(AppEvent::Front(id, FrontEvent::Terminal(message))).unwrap();
@@ -624,7 +613,7 @@ mod tests {
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut Commands::default()),
-            services(&lookup),
+            services(&lookup, &mut Vec::new(), &runtime),
         );
         assert!(matches!(result, Ok(QuitReason::TerminalClosed)));
         assert_eq!(drawn, [(None, false), (Some(wider), true)]);
@@ -668,7 +657,7 @@ mod tests {
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut Commands::default()),
-            services(&lookup),
+            services(&lookup, &mut Vec::new(), &runtime),
         )?;
         library.stop();
         drop(lookup);
@@ -790,7 +779,7 @@ mod tests {
         ]
         .into_iter();
         let (store, library, thread) = start_library(conn, &db, &config.library, tx.clone())?;
-        let mut ui = Ui::new(&config, None, provider::profiles(&providers));
+        let mut ui = Ui::new(ui::startup(&config), None, provider::profiles(&providers));
         let now = Instant::now();
         ui.playlists_listed(0, Some(summaries), now);
         ui.entries_read(0, list, crate::reader::EntriesRead::Found(entries, Total::default()), now);
@@ -832,7 +821,7 @@ mod tests {
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut commands),
-            services(&lookup),
+            services(&lookup, &mut Vec::new(), &runtime),
         );
         assert!(commands.busy());
         assert!(draws >= 6);

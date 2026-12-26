@@ -1,16 +1,27 @@
 //! One terminal showing the app: its pages, its artwork and how it draws.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::{Arc, mpsc::Sender},
+    time::{Duration, Instant},
+};
 
 use anyhow::Result;
+use config::{Config, Setting, Value};
+use library::{SyncReport, SyncStats, catalog::Catalog, search::SearchIndex};
+use lyrics::lookup::Sources;
+use playback::session::Session;
+use provider::Profiles;
 use ratatui::layout::Size;
-use ui::{Ui, View};
+use tokio::runtime::Handle;
+use ui::{Ui, View, notice::Tone};
 
 use crate::{
     cover::Cover,
-    event::{FrontEvent, FrontId},
+    event::{AppEvent, FrontEvent, FrontId, Opened},
     link::ToCore,
-    reader::Queries,
+    reader::{Lookup, Queries},
+    terminal::{Capabilities, Screen},
+    worker::Worker,
 };
 
 /// Draws a frame and sends it; `ToCore::Drawn` follows once the terminal took it. A size asks to
@@ -103,7 +114,7 @@ impl<'a> Front<'a> {
     }
 
     /// Takes a reply or a change of this terminal; the main loop handles input and the end.
-    pub fn receive(&mut self, event: FrontEvent, config: &config::Config, now: Instant) {
+    pub fn receive(&mut self, event: FrontEvent, config: &Config, now: Instant) {
         match event {
             FrontEvent::Terminal(ToCore::Input(_) | ToCore::Closed) => {}
             FrontEvent::Terminal(ToCore::Drawn) => {
@@ -147,5 +158,103 @@ impl<'a> Front<'a> {
             FrontEvent::Candidates { request, found } => self.ui.candidates(request, found),
         }
         self.dirty = true;
+    }
+}
+
+/// What the front of a terminal is made of, whenever that one opens.
+pub struct Openings {
+    started: Vec<(Setting, Value)>,
+    log_override: Option<&'static str>,
+    providers: Profiles,
+    /// Names of the providers left out of this run.
+    unavailable: Vec<&'static str>,
+    lyrics: Option<Sources>,
+    runtime: Handle,
+    library: Option<(Arc<SearchIndex>, Arc<Catalog>)>,
+    /// The roots of the last sync, and what the last finished scan found.
+    synced: Option<(usize, Option<SyncStats>)>,
+}
+
+impl Openings {
+    pub fn new(
+        config: &Config,
+        log_override: Option<&'static str>,
+        providers: Profiles,
+        unavailable: Vec<&'static str>,
+        lyrics: Option<Sources>,
+        runtime: Handle,
+    ) -> Self {
+        Self {
+            started: ui::startup(config),
+            log_override,
+            providers,
+            unavailable,
+            lyrics,
+            runtime,
+            library: None,
+            synced: None,
+        }
+    }
+
+    pub fn library_changed(&mut self, index: Arc<SearchIndex>, catalog: Arc<Catalog>) {
+        self.library = Some((index, catalog));
+    }
+
+    pub fn synced(&mut self, report: SyncReport) {
+        let last = self.synced.take().and_then(|(_, stats)| stats);
+        self.synced = Some((report.roots, report.outcome.ok().flatten().or(last)));
+    }
+
+    pub fn open(
+        &self,
+        Opened { id, info, frames }: Opened,
+        config: &Config,
+        session: &Session,
+        lookup: &Lookup,
+        tx: &Sender<AppEvent>,
+        now: Instant,
+    ) -> Result<(Front<'static>, Worker)> {
+        let capabilities = Capabilities::resolve(&config.terminal, &info);
+        let mut screen = Screen::new(info.size, frames)?;
+        // The terminal's own settings apply to each one that opens.
+        let started = self.started.iter().map(|(setting, value)| match setting {
+            Setting::Graphics | Setting::Background | Setting::Colors => {
+                (*setting, setting.read(config))
+            }
+            _ => (*setting, value.clone()),
+        });
+        let mut ui = Ui::new(started.collect(), self.log_override, self.providers.clone());
+        if session.protects_unread_queue() {
+            ui.notify(ui::strings::QUEUE_UNREAD.into(), Tone::Attention, now);
+        }
+        for name in &self.unavailable {
+            ui.notify(ui::strings::provider_unavailable(name), Tone::Attention, now);
+        }
+        if let Some(sources) = &self.lyrics {
+            ui.enable_lyrics(sources.clone());
+        }
+        if let Some((index, catalog)) = &self.library {
+            ui.set_index(index.clone());
+            ui.set_catalog(catalog.clone());
+        }
+        if let Some((roots, stats)) = &self.synced {
+            ui.synced_before(*roots, stats.as_ref());
+        }
+        let canvas = capabilities.canvas;
+        ui.set_terminal(canvas, crate::cover::dark(canvas.rgb()));
+        ui.set_cell(ui::CellSize::new(info.cell.width, info.cell.height));
+        let (cover, worker) = Cover::spawn(id, capabilities, self.runtime.clone(), tx.clone())?;
+        let draw =
+            Box::new(move |ui: &mut Ui, view: &View, cover: &mut Cover, repaint: Option<_>| {
+                screen.draw(repaint, |frame| {
+                    // Only once the frame that clears the screen is drawn: images marked unsent
+                    // before it could be dropped without being freed.
+                    if repaint.is_some() {
+                        cover.repaint();
+                    }
+                    ui.draw(frame, view, |buf, place, windows| cover.draw(buf, place, windows))
+                })
+            });
+        Ok((Front::new((id, info.size), ui, cover, lookup.queries(id), draw), worker))
     }
 }

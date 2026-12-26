@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use store::playlists::Entry;
 use tokio::time::{sleep, timeout};
+use ui::Ui;
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy};
 
 const PATH: &str = "/org/mpris/MediaPlayer2";
@@ -171,14 +172,18 @@ fn mpris_round_trip() -> Result<()> {
         Ok(())
     };
     let id = FrontId::next();
-    let ui = Ui::new(&config, None, provider::profiles(&providers));
+    let ui = Ui::new(ui::startup(&config), None, provider::profiles(&providers));
     let reason = event_loop(
         vec![super::tests::front((id, ui), &lookup, &tx, draw)],
         (config, dir.path()),
         (&tx, &rx),
         &mut session,
         (&library, &store.handle(), &mut Commands::default()),
-        Services { lookup: &lookup, lyrics: None, artwork, media: Some(&mut media) },
+        Services {
+            artwork,
+            media: Some(&mut media),
+            ..super::tests::services(&lookup, &mut Vec::new(), &runtime)
+        },
     )?;
     let response = runtime.block_on(test)?.context("D-Bus client timed out")?;
     response??;

@@ -136,18 +136,22 @@ pub struct Host {
 }
 
 impl Host {
-    /// Takes the terminal over and asks what it can do. What it does from then on goes to
-    /// `send`, which returns false once the core is gone; frames for it go into the sender.
+    /// Takes the terminal over and asks what it can do; `open` gets the answer and where frames
+    /// go. All that happens there from then on goes to `send`, which returns false once the
+    /// core is gone.
     pub fn start(
+        open: impl FnOnce(TerminalInfo, Sender<Vec<u8>>),
         send: impl Fn(ToCore) -> bool + Clone + Send + 'static,
-    ) -> Result<(TerminalInfo, Sender<Vec<u8>>, Self)> {
+    ) -> Result<Self> {
         enter()?;
         let (info, replies) = probe::run()?;
         let (failed, failure) = mpsc::channel();
         let (frames, output) = spawn_output(write_frame, send.clone(), failed)?;
         let stop = Arc::default();
-        let input = spawn_input(replies, CellTracker::new(info.cell), send, Arc::clone(&stop))?;
-        Ok((info, frames, Self { stop, input, output, failure }))
+        let cell = CellTracker::new(info.cell);
+        open(info, frames);
+        let input = spawn_input(replies, cell, send, Arc::clone(&stop))?;
+        Ok(Self { stop, input, output, failure })
     }
 
     /// Asks the input thread to end; the output thread ends with the frame sender.

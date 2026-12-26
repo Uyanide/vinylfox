@@ -9,7 +9,7 @@ use anyhow::Result;
 use provider::TrackRef;
 use tokio::runtime::Runtime;
 
-use crate::link::ToCore;
+use crate::link::{TerminalInfo, ToCore};
 use crate::reader::{Candidate, Details, EntriesRead};
 use library::SyncReport;
 use library::catalog::{Catalog, Filtered};
@@ -28,6 +28,8 @@ pub enum AppEvent {
         expect(dead_code, reason = "no media control backend on this platform yet")
     )]
     Media(crate::media::Request),
+    /// A terminal opened; its `Front` events come after this.
+    Opened(Box<Opened>),
     /// What concerns one terminal; dropped once that terminal is gone.
     Front(FrontId, FrontEvent),
     Artwork(crate::artwork::Reply),
@@ -65,6 +67,14 @@ pub enum AppEvent {
         writes: u64,
         total: Option<Total>,
     },
+}
+
+#[derive(Debug)]
+pub struct Opened {
+    pub id: FrontId,
+    pub info: TerminalInfo,
+    /// Takes one frame at a time, each acknowledged with `ToCore::Drawn`.
+    pub frames: Sender<Vec<u8>>,
 }
 
 /// Tells the terminals of one run apart. A new terminal counts its requests from the start, so

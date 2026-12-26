@@ -237,7 +237,7 @@ fn provider_settings_with_and_without_account() {
                 default: DefaultValue::Toggle(false),
             }],
         })];
-        f.ui = Ui::new(&f.config, None, provider::profiles(&f.providers));
+        f.ui = Ui::new(crate::startup(&f.config), None, provider::profiles(&f.providers));
         for key in [Char(','), End, Enter] {
             f.key(key);
         }
