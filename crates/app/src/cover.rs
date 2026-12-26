@@ -24,7 +24,7 @@ use ui::{Accent, CoverArt, CoverPlace};
 
 use crate::{
     artwork::{Art, Arts, Loaded},
-    event::AppEvent,
+    event::{AppEvent, FrontEvent, FrontId},
     model::{Target, Targets},
     terminal::probe::{Capabilities, CellTracker, ColorDepth},
     worker::Worker,
@@ -113,12 +113,13 @@ fn cover_side(cell: FontSize) -> u32 {
 
 impl Cover {
     pub fn spawn(
+        front: FrontId,
         caps: Capabilities,
         runtime: Handle,
         tx: Sender<AppEvent>,
     ) -> std::io::Result<(Self, Worker)> {
         let cell = caps.picker.font_size();
-        let (jobs, worker) = worker::start(caps, runtime, tx)?;
+        let (jobs, worker) = worker::start(front, caps, runtime, tx)?;
         let tracker = CellTracker::new(cell);
         Ok((Self { jobs: Some(jobs), probed: Some(cell), tracker, ..Self::default() }, worker))
     }
@@ -466,7 +467,8 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         let (tx, rx) = std::sync::mpsc::channel();
         let caps = capabilities(ProtocolType::Halfblocks, ColorDepth::Truecolor);
-        let (mut cover, worker) = Cover::spawn(caps, runtime.handle().clone(), tx)?;
+        let (mut cover, worker) =
+            Cover::spawn(FrontId::next(), caps, runtime.handle().clone(), tx)?;
         let track = |id: &str| TrackRef { provider: "test".into(), id: id.into() };
         let art = |target: &Option<Target>, loaded: &Loaded| {
             Some(Art { target: target.clone().unwrap(), loaded: loaded.clone() })
@@ -475,8 +477,8 @@ mod tests {
         let settle = |cover: &mut Cover| -> anyhow::Result<()> {
             loop {
                 match rx.recv_timeout(TEST_WAIT)? {
-                    AppEvent::Cover(reply) => _ = cover.receive(reply),
-                    AppEvent::NextCover(ready) => cover.receive_next(ready),
+                    AppEvent::Front(_, FrontEvent::Cover(reply)) => _ = cover.receive(reply),
+                    AppEvent::Front(_, FrontEvent::NextCover(ready)) => cover.receive_next(ready),
                     _ => unreachable!(),
                 }
                 let wanted = &cover.wanted;
@@ -516,7 +518,9 @@ mod tests {
         arts.current = art(&arts.targets.current, &Loaded::new(None));
         cover.follow(&arts);
         while cover.art().shown {
-            let AppEvent::Cover(reply) = rx.recv_timeout(TEST_WAIT)? else { continue };
+            let AppEvent::Front(_, FrontEvent::Cover(reply)) = rx.recv_timeout(TEST_WAIT)? else {
+                continue;
+            };
             cover.receive(reply);
         }
         assert!(cover.art().accent.is_none());

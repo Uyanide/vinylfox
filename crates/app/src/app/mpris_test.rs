@@ -140,7 +140,6 @@ fn mpris_round_trip() -> Result<()> {
         .map(|i| Entry { id: EntryId(i), track: store::refs::local(id), info: None })
         .collect();
     session.play_snapshot(entries, None);
-    let mut ui = Ui::new(&config, None, provider::profiles(&providers));
     let (lookup, reader) =
         Lookup::spawn(store::open_reader(&db)?, providers.clone(), handle.clone(), tx.clone())?;
     let artwork = Artwork::spawn(Some(dir.path()), None, providers.clone(), handle, tx.clone());
@@ -155,28 +154,30 @@ fn mpris_round_trip() -> Result<()> {
         result
     });
     let mut crossed = false;
+    let draw = Box::new(|_: &mut Ui, view: &ui::View, _: &mut Cover, _| {
+        let player = view.playback.as_ref().unwrap();
+        // The fixture lasts 600 ms. Cross the boundary from 400 ms once its repeat is ready.
+        if !crossed
+            && player.queue.repeat() == queue::Repeat::One
+            && player.running
+            && !player.resolving
+        {
+            output.render(10_000);
+            crossed = true;
+        } else {
+            output.render(64);
+        }
+        Ok(true)
+    });
+    let id = FrontId::next();
+    let ui = Ui::new(&config, None, provider::profiles(&providers));
     let reason = event_loop(
-        |_, view, _, _| {
-            let player = view.playback.as_ref().unwrap();
-            // The fixture lasts 600 ms. Cross the boundary from 400 ms once its repeat is ready.
-            if !crossed
-                && player.queue.repeat() == queue::Repeat::One
-                && player.running
-                && !player.resolving
-            {
-                output.render(10_000);
-                crossed = true;
-            } else {
-                output.render(64);
-            }
-            Ok(true)
-        },
-        &mut ui,
+        vec![Front::new(id, ui, Cover::default(), lookup.queries(id), draw)],
         (config, dir.path()),
         (&tx, &rx),
         &mut session,
         (&library, &store.handle(), &mut Commands::default()),
-        (&lookup, None, (artwork, Cover::default()), Some(&mut media)),
+        Services { lookup: &lookup, lyrics: None, artwork, media: Some(&mut media) },
     )?;
     let response = runtime.block_on(test)?.context("D-Bus client timed out")?;
     response??;

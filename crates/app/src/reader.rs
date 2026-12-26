@@ -3,7 +3,7 @@
 
 mod search;
 
-use crate::event::AppEvent;
+use crate::event::{AppEvent, FrontEvent, FrontId};
 use crate::worker::Worker;
 use library::catalog::Catalog;
 use provider::TrackRef;
@@ -19,6 +19,7 @@ use store::read::{candidates, details, entries};
 use tokio::runtime::Handle;
 pub use ui::EntriesRead;
 
+/// The newest request of each kind by one asker; what it asked before is not read.
 #[derive(Default)]
 struct Latest {
     details: AtomicU64,
@@ -34,25 +35,44 @@ enum Read {
     Details(u64, Option<TrackRef>),
     NextDetails(u64, TrackRef),
     Rows(u64, Vec<TrackRef>),
-    Candidates(ui::CandidateRequest),
-    Playlists(u64),
-    Entries(u64, PlaylistId),
+    Front(FrontId, FrontRead),
     #[cfg(test)]
     Barrier(mpsc::Receiver<()>),
 }
 
-pub struct Lookup {
-    jobs: Sender<Read>,
-    providers: Providers,
+enum FrontRead {
+    Candidates(ui::CandidateRequest),
+    Playlists(u64),
+    Entries(u64, PlaylistId),
+}
+
+/// The reader thread's queue, as one asker sees it.
+struct Reads {
+    jobs: Sender<(Read, Arc<Latest>)>,
     latest: Arc<Latest>,
+}
+
+impl Drop for Reads {
+    fn drop(&mut self) {
+        self.latest.stopped.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Reads what every terminal shows, and starts the queries of each.
+pub struct Lookup {
+    reads: Reads,
+    providers: Providers,
     runtime: Handle,
     tx: Sender<AppEvent>,
 }
 
-impl Drop for Lookup {
-    fn drop(&mut self) {
-        self.latest.stopped.store(true, Ordering::Relaxed);
-    }
+/// What one terminal asks for; dropping it gives up what is not read yet.
+pub struct Queries {
+    front: FrontId,
+    reads: Reads,
+    providers: Providers,
+    runtime: Handle,
+    tx: Sender<AppEvent>,
 }
 
 impl Lookup {
@@ -62,16 +82,14 @@ impl Lookup {
         runtime: Handle,
         tx: Sender<AppEvent>,
     ) -> std::io::Result<(Self, Worker)> {
-        let (jobs, rx) = mpsc::channel();
-        let latest = Arc::new(Latest::default());
+        let (jobs, rx) = mpsc::channel::<(Read, Arc<Latest>)>();
         let names = provider::provider_names(&providers);
-        let lookup = Self { providers, jobs, latest: latest.clone(), runtime, tx: tx.clone() };
+        let reads = Reads { jobs, latest: Arc::default() };
+        let lookup = Self { reads, providers, runtime, tx: tx.clone() };
         let worker = Worker::spawn("reader", move || {
-            for job in rx {
-                if latest.stopped.load(Ordering::Relaxed) {
-                    break;
-                }
-                if let Some(event) = job.run(&conn, &names, &latest)
+            for (job, latest) in rx {
+                if !latest.stopped.load(Ordering::Relaxed)
+                    && let Some(event) = job.run(&conn, &names, &latest)
                     && tx.send(event).is_err()
                 {
                     break;
@@ -81,30 +99,44 @@ impl Lookup {
         Ok((lookup, worker))
     }
 
+    pub fn queries(&self, front: FrontId) -> Queries {
+        Queries {
+            front,
+            reads: Reads { jobs: self.reads.jobs.clone(), latest: Arc::default() },
+            providers: self.providers.clone(),
+            runtime: self.runtime.clone(),
+            tx: self.tx.clone(),
+        }
+    }
+
+    pub fn details(&self, seq: u64, track: Option<TrackRef>) -> impl FnOnce() + Send + 'static {
+        self.reads.defer(Read::Details(seq, track))
+    }
+
+    pub fn next_details(&self, seq: u64, track: TrackRef) -> impl FnOnce() + Send + 'static {
+        self.reads.defer(Read::NextDetails(seq, track))
+    }
+
+    pub fn rows(&self, generation: u64, tracks: Vec<TrackRef>) -> impl FnOnce() + Send + 'static {
+        self.reads.defer(Read::Rows(generation, tracks))
+    }
+}
+
+impl Reads {
     // Claim the generation before waiting for a write barrier. All row batches for
     // the same generation are live together.
     fn defer(&self, read: Read) -> impl FnOnce() + Send + 'static {
         if let Some((latest, seq)) = read.version(&self.latest) {
             latest.store(seq, Ordering::Relaxed);
         }
-        let jobs = self.jobs.clone();
+        let (jobs, latest) = (self.jobs.clone(), self.latest.clone());
         move || {
-            let _ = jobs.send(read);
+            let _ = jobs.send((read, latest));
         }
     }
+}
 
-    pub fn details(&self, seq: u64, track: Option<TrackRef>) -> impl FnOnce() + Send + 'static {
-        self.defer(Read::Details(seq, track))
-    }
-
-    pub fn next_details(&self, seq: u64, track: TrackRef) -> impl FnOnce() + Send + 'static {
-        self.defer(Read::NextDetails(seq, track))
-    }
-
-    pub fn rows(&self, generation: u64, tracks: Vec<TrackRef>) -> impl FnOnce() + Send + 'static {
-        self.defer(Read::Rows(generation, tracks))
-    }
-
+impl Queries {
     pub fn request(&self, query: ui::Query) {
         use ui::{PlaylistsRequest, Query};
         match query {
@@ -113,44 +145,50 @@ impl Lookup {
             }
             Query::Search(search) => self.search(search),
             Query::Filter(filter) => self.filter(filter.catalog, filter.filter, filter.seq),
-            Query::Candidates(request) => self.candidates(request),
-            Query::Playlists(PlaylistsRequest::List { seq }) => self.playlists(seq),
-            Query::Playlists(PlaylistsRequest::Entries { seq, id }) => self.entries(seq, id),
+            Query::Candidates(request) => self.read(FrontRead::Candidates(request)),
+            Query::Playlists(PlaylistsRequest::List { seq }) => {
+                self.read(FrontRead::Playlists(seq))
+            }
+            Query::Playlists(PlaylistsRequest::Entries { seq, id }) => {
+                self.read(FrontRead::Entries(seq, id))
+            }
         }
     }
 
-    fn candidates(&self, request: ui::CandidateRequest) {
-        self.defer(Read::Candidates(request))();
+    fn read(&self, read: FrontRead) {
+        self.reads.defer(Read::Front(self.front, read))();
     }
-    fn playlists(&self, seq: u64) {
-        self.defer(Read::Playlists(seq))();
-    }
-    fn entries(&self, seq: u64, id: PlaylistId) {
-        self.defer(Read::Entries(seq, id))();
+
+    /// Hands replies back as this terminal's.
+    fn sender(&self) -> impl Fn(FrontEvent) + Send + 'static {
+        let (front, tx) = (self.front, self.tx.clone());
+        move |event| {
+            let _ = tx.send(AppEvent::Front(front, event));
+        }
     }
 
     pub fn devices(&self, seq: u64) {
-        let tx = self.tx.clone();
+        let send = self.sender();
         self.runtime.spawn_blocking(move || {
             let devices = engine::devices(None)
                 .inspect_err(|err| tracing::warn!("cannot list devices: {err}"))
                 .ok();
-            let _ = tx.send(AppEvent::Devices(seq, devices));
+            send(FrontEvent::Devices(seq, devices));
         });
     }
 
     fn search(&self, request: ui::search::Request) {
-        let tx = self.tx.clone();
+        let send = self.sender();
         search::run(request, &self.providers, &self.runtime, move |r| {
-            let _ = tx.send(AppEvent::Searched(r));
+            send(FrontEvent::Searched(r));
         });
     }
 
-    /// Runs `filter` over `catalog` and sends `AppEvent::Filtered` tagged `seq`.
+    /// Runs `filter` over `catalog` and sends `FrontEvent::Filtered` tagged `seq`.
     fn filter(&self, catalog: Arc<Catalog>, filter: FilterSet, seq: u64) {
-        let tx = self.tx.clone();
+        let send = self.sender();
         self.runtime.spawn_blocking(move || {
-            let _ = tx.send(AppEvent::Filtered { seq, filtered: catalog.run(filter) });
+            send(FrontEvent::Filtered { seq, filtered: catalog.run(filter) });
         });
     }
 }
@@ -167,9 +205,9 @@ impl Read {
             Self::Details(seq, _) => (&latest.details, *seq),
             Self::NextDetails(seq, _) => (&latest.next_details, *seq),
             Self::Rows(seq, _) => (&latest.rows, *seq),
-            Self::Candidates(request) => (&latest.candidates, request.seq),
-            Self::Playlists(seq) => (&latest.lists, *seq),
-            Self::Entries(seq, _) => (&latest.entries, *seq),
+            Self::Front(_, FrontRead::Candidates(request)) => (&latest.candidates, request.seq),
+            Self::Front(_, FrontRead::Playlists(seq)) => (&latest.lists, *seq),
+            Self::Front(_, FrontRead::Entries(seq, _)) => (&latest.entries, *seq),
             #[cfg(test)]
             Self::Barrier(_) => return None,
         })
@@ -209,6 +247,19 @@ impl Read {
                     .collect();
                 AppEvent::Rows { generation, found, failed }
             }
+            Self::Front(front, read) => AppEvent::Front(front, read.run(conn)),
+            #[cfg(test)]
+            Self::Barrier(rx) => {
+                let _ = rx.recv();
+                return None;
+            }
+        })
+    }
+}
+
+impl FrontRead {
+    fn run(self, conn: &Connection) -> FrontEvent {
+        match self {
             Self::Candidates(request) => {
                 let lost = request.lost;
                 let found = candidates(conn, lost)
@@ -216,13 +267,13 @@ impl Read {
                         tracing::warn!("cannot find relink candidates of {lost}: {err:#}");
                     })
                     .ok();
-                AppEvent::Candidates { request, found }
+                FrontEvent::Candidates { request, found }
             }
             Self::Playlists(seq) => {
                 let summaries = playlists::summaries(conn)
                     .inspect_err(|err| tracing::warn!("cannot read the playlists: {err:#}"))
                     .ok();
-                AppEvent::Playlists { seq, summaries }
+                FrontEvent::Playlists { seq, summaries }
             }
             Self::Entries(seq, id) => {
                 let read = match entries(conn, id) {
@@ -235,14 +286,9 @@ impl Read {
                         EntriesRead::Failed
                     }
                 };
-                AppEvent::Entries { seq, id, read }
+                FrontEvent::Entries { seq, id, read }
             }
-            #[cfg(test)]
-            Self::Barrier(rx) => {
-                let _ = rx.recv();
-                return None;
-            }
-        })
+        }
     }
 }
 
@@ -288,20 +334,30 @@ mod tests {
         let id = playlists::favorites(&conn)?;
         let (lookup, reader) =
             Lookup::spawn(conn, Providers::default(), runtime.handle().clone(), tx)?;
+        let (front, other) = (FrontId::next(), FrontId::next());
+        let (queries, others) = (lookup.queries(front), lookup.queries(other));
         let (release, gate) = mpsc::channel();
-        lookup.jobs.send(Read::Barrier(gate)).unwrap();
-        lookup.entries(1, id);
+        lookup.reads.defer(Read::Barrier(gate))();
+        queries.read(FrontRead::Entries(1, id));
+        others.read(FrontRead::Entries(1, id));
         lookup.details(1, Some(store::refs::local(1)))();
-        lookup.playlists(1);
+        queries.read(FrontRead::Playlists(1));
         lookup.details(2, Some(store::refs::local(2)))();
-        lookup.entries(2, id);
+        queries.read(FrontRead::Entries(2, id));
+        let gone = lookup.queries(FrontId::next());
+        gone.read(FrontRead::Playlists(1));
+        drop(gone);
         release.send(())?;
         let next = || rx.recv_timeout(std::time::Duration::from_secs(5));
-        assert!(matches!(next()?, AppEvent::Playlists { seq: 1, .. }));
+        let is = |front, event| matches!(event, AppEvent::Front(id, _) if id == front);
+        assert!(is(other, next()?), "another terminal's request supersedes nothing");
+        assert!(matches!(next()?, AppEvent::Front(_, FrontEvent::Playlists { seq: 1, .. })));
         assert!(matches!(next()?, AppEvent::Details { seq: 2, .. }));
-        assert!(matches!(next()?, AppEvent::Entries { seq: 2, .. }));
+        assert!(matches!(next()?, AppEvent::Front(_, FrontEvent::Entries { seq: 2, .. })));
+        drop((queries, others));
         drop(lookup);
         reader.finish(Instant::now() + crate::consts::THREAD_JOIN_TIMEOUT);
+        assert!(rx.recv().is_err());
         Ok(())
     }
 }

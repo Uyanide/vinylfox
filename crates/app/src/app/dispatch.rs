@@ -2,33 +2,35 @@
 
 use super::*;
 
-/// The tracks' artwork and how the terminal shows it.
-type Covers = (Artwork, Cover);
+/// What the loop works with besides the session and its commands.
+pub(super) struct Services<'a> {
+    pub lookup: &'a Lookup,
+    pub lyrics: Option<(Chain, Handle)>,
+    pub artwork: Artwork,
+    pub media: Option<&'a mut crate::media::Publisher>,
+}
 
+/// Runs until something asks to quit, with any number of terminals showing it, even none.
 pub(super) fn event_loop(
-    // Returns false when it could not draw yet; `AppEvent::Output` follows once it can.
-    draw: impl FnMut(&mut Ui, &View, &mut Cover, bool) -> Result<bool>,
-    ui: &mut Ui,
+    mut fronts: Vec<Front>,
     (config, config_file): (Config, &Path),
     (tx, rx): (&Sender<AppEvent>, &Receiver<AppEvent>),
     session: &mut Session,
     (library, store, commands): (&Library, &StoreHandle, &mut Commands),
-    (lookup, lyrics, (artwork, cover), media): (
-        &Lookup,
-        Option<(Chain, Handle)>,
-        Covers,
-        Option<&mut crate::media::Publisher>,
-    ),
+    services: Services,
 ) -> Result<QuitReason> {
     let mut model = crate::model::Model::default();
 
+    let Services { lookup, lyrics, artwork, media } = services;
     if let Some((chain, runtime)) = lyrics {
-        ui.enable_lyrics(chain.sources.clone());
+        for front in &mut fronts {
+            front.ui.enable_lyrics(chain.sources.clone());
+        }
         model.lyrics.attach(chain, runtime);
     }
 
     let mut app = MainLoop {
-        ui,
+        fronts,
         config,
         config_file,
         tx,
@@ -38,22 +40,17 @@ pub(super) fn event_loop(
         commands,
         lookup,
         artwork,
-        cover,
         media,
         model,
-        dirty: true,
-        repaint: false,
-        device_seq: 0,
-        listing: false,
         quit: None,
     };
-    let result = app.run(rx, draw);
-    app.update(ui::Step::Closing, Instant::now());
+    let result = app.run(rx);
+    app.update(|| ui::Step::Closing, Instant::now());
     result
 }
 
 struct MainLoop<'a> {
-    ui: &'a mut Ui,
+    fronts: Vec<Front<'a>>,
     config: Config,
     config_file: &'a Path,
     tx: &'a Sender<AppEvent>,
@@ -63,56 +60,25 @@ struct MainLoop<'a> {
     commands: &'a mut Commands,
     lookup: &'a Lookup,
     artwork: Artwork,
-    cover: Cover,
     media: Option<&'a mut crate::media::Publisher>,
     model: crate::model::Model,
-    dirty: bool,
-    repaint: bool,
-    device_seq: u64,
-    listing: bool,
     quit: Option<QuitReason>,
 }
+
 impl MainLoop<'_> {
-    fn run(
-        &mut self,
-        rx: &Receiver<AppEvent>,
-        mut draw: impl FnMut(&mut Ui, &View, &mut Cover, bool) -> Result<bool>,
-    ) -> Result<QuitReason> {
-        let mut next_frame = Instant::now();
-        let mut shown = (None, false);
+    fn run(&mut self, rx: &Receiver<AppEvent>) -> Result<QuitReason> {
         loop {
             self.advance(Instant::now());
-            let now = Instant::now();
-            let playback =
-                (self.model.position.map(|at| at.as_secs()), self.session.player().buffering());
-            let animating = self.ui.animating(&self.model.view(
-                &self.config,
-                self.config_file,
-                self.session,
-                &self.cover,
-            ));
-            self.dirty |= playback != shown || animating && now >= next_frame;
-            if self.dirty {
-                self.update(ui::Step::BeforeDraw, now);
-            }
-            let view = self.model.view(&self.config, self.config_file, self.session, &self.cover);
-            if self.dirty && draw(self.ui, &view, &mut self.cover, self.repaint)? {
-                self.dirty = false;
-                self.repaint = false;
-                self.update(ui::Step::Drawn, now);
-                shown = playback;
-                next_frame = now + Duration::from_secs(1) / u32::from(self.config.ui.frame_rate);
+            for at in 0..self.fronts.len() {
+                self.draw(at)?;
             }
             if let Some(media) = self.media.as_deref() {
                 media.pump();
             }
-            // A frame that is due but held up waits for the terminal, not for its time.
-            let wait = if animating && !self.dirty {
-                next_frame.saturating_duration_since(Instant::now())
-            } else {
-                LOOP_TICK
-            };
-            let event = rx.recv_timeout(wait.min(LOOP_TICK));
+            let now = Instant::now();
+            let frames = self.fronts.iter().filter_map(Front::next_frame);
+            let wait = frames.map(|at| at.saturating_duration_since(now)).min();
+            let event = rx.recv_timeout(wait.unwrap_or(LOOP_TICK).min(LOOP_TICK));
             let now = Instant::now();
             self.session.tick(now);
             if let Some(track) = self.session.take_played() {
@@ -121,9 +87,7 @@ impl MainLoop<'_> {
 
             match event {
                 Ok(event) => self.event(event, now)?,
-                Err(RecvTimeoutError::Timeout) => {
-                    self.update(ui::Step::Input(ui::Input::Tick), now)
-                }
+                Err(RecvTimeoutError::Timeout) => self.tick(now),
                 Err(RecvTimeoutError::Disconnected) => anyhow::bail!("all event sources stopped"),
             }
             if let Some(reason) = self.quit.take() {
@@ -132,23 +96,43 @@ impl MainLoop<'_> {
         }
     }
 
+    fn draw(&mut self, at: usize) -> Result<()> {
+        let now = Instant::now();
+        let clock = (self.model.position.map(|at| at.as_secs()), self.session.player().buffering());
+        let front = &mut self.fronts[at];
+        let view = self.model.view(&self.config, self.config_file, self.session, &front.cover);
+        if !front.due(&view, clock, now) {
+            return Ok(());
+        }
+        self.update_front(at, ui::Step::BeforeDraw, now);
+        let front = &mut self.fronts[at];
+        let view = self.model.view(&self.config, self.config_file, self.session, &front.cover);
+        if front.draw(&view, clock, now, self.config.ui.frame_rate)? {
+            self.update_front(at, ui::Step::Drawn, now);
+        }
+        Ok(())
+    }
+
+    /// Something every terminal shows changed.
+    fn redraw(&mut self) {
+        for front in &mut self.fronts {
+            front.dirty = true;
+        }
+    }
+
     fn advance(&mut self, now: Instant) {
         self.commands.dispatch(self.session, self.store, self.tx, now);
         if self.model.snapshots_changed(self.store.snapshot_revision()) {
-            self.ui.playlists_changed();
-            self.dirty = true;
+            self.playlists_changed();
+            self.redraw();
         }
-        self.dirty |= self.model.rows.retry_due(now);
+        let mut changed = self.model.rows.retry_due(now);
         self.model.lyrics.configure(&self.config.lyrics);
-        self.model.refresh(
-            self.session,
-            self.lookup,
-            &mut self.artwork,
-            self.cover.side(),
-            self.tx,
-            now,
-        );
-        self.cover.follow(self.artwork.arts());
+        let side = self.fronts.iter().filter_map(|front| front.cover.side()).max();
+        self.model.refresh(self.session, self.lookup, &mut self.artwork, side, self.tx, now);
+        for front in &mut self.fronts {
+            front.cover.follow(self.artwork.arts());
+        }
         self.model.position = self.session.player().position();
         if let Some(media) = self.media.as_deref_mut() {
             media.set_presence(self.config.playback.discord_status);
@@ -159,76 +143,109 @@ impl MainLoop<'_> {
                 self.artwork.location(),
             );
         }
-        self.dirty |= self.model.lyrics.tick(self.model.position, self.commands);
+        changed |= self.model.lyrics.tick(self.model.position, self.commands);
+        if changed {
+            self.redraw();
+        }
 
-        self.update(ui::Step::Poll, now);
+        self.update(|| ui::Step::Poll, now);
     }
 
-    fn update(&mut self, step: ui::Step, now: Instant) {
-        let view = self.model.view(&self.config, self.config_file, self.session, &self.cover);
-        for effect in self.ui.update(step, &view, now) {
+    fn playlists_changed(&mut self) {
+        for front in &mut self.fronts {
+            front.ui.playlists_changed();
+        }
+    }
+
+    fn tick(&mut self, now: Instant) {
+        self.update(|| ui::Step::Input(ui::Input::Tick), now);
+    }
+
+    fn update(&mut self, step: impl Fn() -> ui::Step, now: Instant) {
+        for at in 0..self.fronts.len() {
+            self.update_front(at, step(), now);
+        }
+    }
+
+    fn update_front(&mut self, at: usize, step: ui::Step, now: Instant) {
+        let front = &mut self.fronts[at];
+        let view = self.model.view(&self.config, self.config_file, self.session, &front.cover);
+        for effect in front.ui.update(step, &view, now) {
             match effect {
-                ui::Effect::Query(q) => self.lookup.request(q),
+                ui::Effect::Query(q) => self.fronts[at].queries.request(q),
                 ui::Effect::Rows(rows) => {
                     self.model.request_rows(self.session, self.lookup, rows, now)
                 }
-                ui::Effect::Input(outcome) => self.apply(outcome, now),
+                ui::Effect::Input(outcome) => self.apply(at, outcome, now),
             }
         }
     }
 
-    fn apply(&mut self, outcome: Outcome, now: Instant) {
-        match outcome {
-            Outcome::ReloadLyrics => self.model.lyrics.reload(),
-            Outcome::ListDevices => {
-                self.device_seq += 1;
-                if !self.listing {
-                    self.listing = true;
-                    self.lookup.devices(self.device_seq);
-                }
+    fn run_command(&mut self, from: Option<FrontId>, command: ui::action::Command) {
+        if let Some(id) = self.commands.run(from, command, self.session, self.library) {
+            for front in &mut self.fronts {
+                front.ui.edit_started(id);
             }
-            Outcome::Save(setting, value) => match crate::settings::save(
-                &mut self.config,
-                self.config_file,
-                setting,
-                value,
-                self.library,
-                self.session,
-            ) {
-                Ok(changed) => self.ui.setting_saved(setting, changed, now),
-                Err(err) => {
-                    tracing::error!("cannot save {}: {err:#}", setting.name());
-                    self.ui.notify(ui::strings::SAVE_FAILED.into(), Tone::Attention, now);
-                }
-            },
-            Outcome::Repaint => self.repaint = true,
-            Outcome::Quit => self.quit = Some(QuitReason::Key),
-            Outcome::Redraw => {}
-            Outcome::Run(command) => {
-                if let Some(id) = self.commands.run(command, self.session, self.library) {
-                    self.ui.edit_started(id);
-                }
-            }
-            Outcome::Ignored => return,
         }
-        self.dirty = true;
+        self.redraw();
+    }
+
+    /// Carries out what an input of the terminal `at` asked for.
+    fn apply(&mut self, at: usize, outcome: Outcome, now: Instant) {
+        let front = &mut self.fronts[at];
+        match outcome {
+            Outcome::Ignored => return,
+            Outcome::Redraw => {}
+            Outcome::Repaint => front.repaint = true,
+            Outcome::ReloadLyrics => self.model.lyrics.reload(),
+            Outcome::ListDevices => front.list_devices(),
+            Outcome::Save(setting, value) => {
+                match crate::settings::save(
+                    &mut self.config,
+                    self.config_file,
+                    setting,
+                    value,
+                    self.library,
+                    self.session,
+                ) {
+                    Ok(changed) => front.ui.setting_saved(setting, changed, now),
+                    Err(err) => {
+                        tracing::error!("cannot save {}: {err:#}", setting.name());
+                        front.ui.notify(ui::strings::SAVE_FAILED.into(), Tone::Attention, now);
+                    }
+                }
+                return self.redraw();
+            }
+            Outcome::Quit => self.quit = Some(QuitReason::Key),
+            Outcome::Run(command) => {
+                let from = front.id;
+                return self.run_command(Some(from), command);
+            }
+        }
+        self.fronts[at].dirty = true;
     }
 
     fn stored(&mut self, reply: Result<crate::action::Reply>, now: Instant) {
         let completion = self.commands.complete(reply, self.session, now);
         if let Some(id) = completion.edit_finished {
-            self.ui.edit_finished(id);
+            for front in &mut self.fronts {
+                front.ui.edit_finished(id);
+            }
         }
+        let from = completion.from;
         match completion.result {
             Ok(effects) => {
                 if let Some((track, settings)) = effects.lyrics {
                     self.model.lyrics.saved(track, settings);
                 }
-                if let Some(feedback) = effects.feedback {
-                    self.ui.feedback(feedback, now);
+                // It closes the dialog that asked, so it is for that terminal alone.
+                if let Some(feedback) = effects.feedback
+                    && let Some(front) = self.fronts.iter_mut().find(|f| Some(f.id) == from)
+                {
+                    front.ui.feedback(feedback, now);
                 }
                 if effects.playlists_changed {
-                    self.ui.playlists_changed();
+                    self.playlists_changed();
                 }
                 if let Some(track) = effects.relinked {
                     self.model.lyrics.relinked(&track);
@@ -239,107 +256,89 @@ impl MainLoop<'_> {
             }
             Err(err) => {
                 tracing::warn!("store command failed: {err:#}");
-                self.ui.notify(ui::strings::COMMAND_FAILED.to_owned(), Tone::Attention, now);
+                let concerned = |f: &&mut Front| from.is_none_or(|from| f.id == from);
+                for front in self.fronts.iter_mut().filter(concerned) {
+                    front.ui.notify(ui::strings::COMMAND_FAILED.into(), Tone::Attention, now);
+                }
             }
         }
-        self.dirty = true;
+        self.redraw();
     }
 
     fn event(&mut self, event: AppEvent, now: Instant) -> Result<()> {
-        if !matches!(event, AppEvent::Input(_)) {
-            self.update(ui::Step::Input(ui::Input::Tick), now);
+        if let AppEvent::Front(id, event) = event {
+            // Its terminal may have left meanwhile.
+            let Some(at) = self.fronts.iter().position(|front| front.id == id) else {
+                return Ok(());
+            };
+            if let FrontEvent::Input(input) = event {
+                self.update_front(at, ui::Step::Input(input), now);
+                return Ok(());
+            }
+            self.tick(now);
+            return self.fronts[at].receive(event, &self.config, now);
         }
+        self.tick(now);
         match event {
-            AppEvent::Input(input) => self.update(ui::Step::Input(input), now),
+            AppEvent::Front(..) => unreachable!("handled above"),
             AppEvent::Quit(reason) => self.quit = Some(reason),
             AppEvent::Media(request) => {
                 if let Some(command) =
                     request.command(self.session, self.model.details(self.session))
                 {
-                    self.apply(Outcome::Run(command), now);
+                    self.run_command(None, command);
                 }
-            }
-            // What it waits for is still to be drawn.
-            AppEvent::Output(Ok(())) => {}
-            AppEvent::Output(Err(err)) => return Err(err.into()),
-            AppEvent::Resize => {
-                if let Some(cell) = self.cover.resized() {
-                    self.ui.set_cell(ui::CellSize::new(cell.width, cell.height));
-                }
-                self.repaint = true;
-                self.dirty = true;
             }
             AppEvent::Artwork(reply) => self.artwork.receive(reply),
             AppEvent::NextArtwork(art) => self.artwork.receive_next(art),
-            AppEvent::Cover(reply) => self.dirty |= self.cover.receive(reply),
-            AppEvent::NextCover(ready) => self.cover.receive_next(ready),
             AppEvent::Stored(reply) => self.stored(*reply, now),
-            AppEvent::Devices(seq, devices) => {
-                if seq == self.device_seq {
-                    self.listing = false;
-                    self.ui.devices(&self.config, devices);
-                    self.dirty = true;
-                } else if self.ui.waiting_for_devices() {
-                    self.lookup.devices(self.device_seq);
-                } else {
-                    self.listing = false;
+            AppEvent::Lyrics(reply) => {
+                if self.model.lyrics.receive(*reply) {
+                    self.redraw();
                 }
             }
-            AppEvent::Lyrics(reply) => {
-                self.dirty |= self.model.lyrics.receive(*reply);
-            }
-            AppEvent::Searched(reply) => {
-                self.ui.searched(reply, now);
-                self.dirty = true;
-            }
             AppEvent::LibraryChanged { catalog, index } => {
-                self.ui.set_index(index);
-                self.ui.set_catalog(catalog);
+                for front in &mut self.fronts {
+                    front.ui.set_index(index.clone());
+                    front.ui.set_catalog(catalog.clone());
+                }
                 // Smart playlists follow the library; lost tracks change their marks.
-                self.ui.playlists_changed();
+                self.playlists_changed();
                 self.model.library_changed();
-                self.dirty = true;
+                self.redraw();
             }
             AppEvent::Details { seq, track, details } => {
-                self.dirty |= self.model.details_read(seq, track, details, now)
+                if self.model.details_read(seq, track, details, now) {
+                    self.redraw();
+                }
             }
             AppEvent::NextDetails { seq, track, details } => {
                 self.model.next_details_read(seq, track, details);
             }
             AppEvent::SourceTotal { writes, total } => {
-                self.dirty |= self.model.total_read(writes, total, now)
+                if self.model.total_read(writes, total, now) {
+                    self.redraw();
+                }
             }
             AppEvent::Synced(report) => {
                 // The roots it found decide what an empty Local page says.
-                self.ui.synced(&report, now);
-                self.dirty = true;
-            }
-            AppEvent::Filtered { seq, filtered } => {
-                self.ui.filtered(seq, filtered);
-                self.dirty = true;
-            }
-            AppEvent::Playlists { seq, summaries } => {
-                self.ui.playlists_listed(seq, summaries, now);
-                self.dirty = true;
-            }
-            AppEvent::Entries { seq, id, read } => {
-                self.ui.entries_read(seq, id, read, now);
-                self.dirty = true;
-            }
-            AppEvent::Candidates { request, found } => {
-                self.ui.candidates(request, found);
-                self.dirty = true;
+                for front in &mut self.fronts {
+                    front.ui.synced(&report, now);
+                }
+                self.redraw();
             }
             AppEvent::Rows { generation, found, failed } => {
                 self.model.rows.insert(generation, found, failed, now);
-                self.dirty = true;
+                self.redraw();
             }
             AppEvent::Player(event) => {
                 for notice in self.session.handle(event) {
                     tracing::info!(?notice, "playback");
-                    self.ui.playback_notice(&notice, now);
+                    for front in &mut self.fronts {
+                        front.ui.playback_notice(&notice, now);
+                    }
                 }
-                self.dirty = true;
+                self.redraw();
             }
         }
         Ok(())

@@ -326,8 +326,9 @@ mod tests {
             };
             request(&session);
             // A reader barrier would arrive after either premature lookup.
-            lookup.request(ui::Query::Playlists(ui::PlaylistsRequest::List { seq: 1 }));
-            assert!(matches!(rx.recv_timeout(wait)?, AppEvent::Playlists { .. }));
+            let queries = lookup.queries(crate::event::FrontId::next());
+            queries.request(ui::Query::Playlists(ui::PlaylistsRequest::List { seq: 1 }));
+            assert!(matches!(rx.recv_timeout(wait)?, AppEvent::Front(..)));
             if session.relinking() {
                 session.finish_relink(None);
                 request(&session);

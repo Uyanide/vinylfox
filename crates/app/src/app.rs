@@ -4,7 +4,8 @@ use crate::action::Commands;
 use crate::artwork::Artwork;
 use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
 use crate::cover::Cover;
-use crate::event::{self, AppEvent, QuitReason};
+use crate::event::{self, AppEvent, FrontEvent, FrontId, QuitReason};
+use crate::front::Front;
 use crate::reader::Lookup;
 use crate::terminal;
 use anyhow::Result;
@@ -28,7 +29,7 @@ use std::time::{Duration, Instant};
 use store::{self, Store, StoreHandle};
 use tokio::runtime::{Handle, Runtime};
 use ui::notice::Tone;
-use ui::{self, Outcome, Ui, View};
+use ui::{self, Outcome, Ui};
 
 /// Upper bound on main loop sleep; macOS media controls need regular run loop ticks.
 const LOOP_TICK: Duration = Duration::from_millis(50);
@@ -198,8 +199,10 @@ impl Application {
         event::spawn_signals(&self.runtime, self.tx.clone())?;
         terminal::enter()?;
         let capabilities = terminal::probe::run(&config.terminal);
-        let screen = self.screen.insert(terminal::Screen::start(self.tx.clone())?);
+        let id = FrontId::next();
+        let screen = self.screen.insert(terminal::Screen::start(id, self.tx.clone())?);
         self.workers.push(event::spawn_input(
+            id,
             self.tx.clone(),
             Arc::clone(&self.stop),
             terminal::probe::LateReplies::new(&capabilities.picker),
@@ -249,25 +252,25 @@ impl Application {
             self.tx.clone(),
         );
         let (cover, worker) =
-            Cover::spawn(capabilities, self.runtime.handle().clone(), self.tx.clone())?;
+            Cover::spawn(id, capabilities, self.runtime.handle().clone(), self.tx.clone())?;
         self.workers.push(worker);
+        let draw = Box::new(|ui: &mut Ui, view: &ui::View, cover: &mut Cover, repaint| {
+            screen.draw(repaint, |frame| {
+                // Only once the frame that clears the screen is drawn: images marked unsent
+                // before it could be dropped without being freed.
+                if repaint {
+                    cover.repaint();
+                }
+                ui.draw(frame, view, |buf, place, windows| cover.draw(buf, place, windows))
+            })
+        });
         event_loop(
-            |ui, view, cover, repaint| {
-                screen.draw(repaint, |frame| {
-                    // Only once the frame that clears the screen is drawn: images marked unsent
-                    // before it could be dropped without being freed.
-                    if repaint {
-                        cover.repaint();
-                    }
-                    ui.draw(frame, view, |buf, place, windows| cover.draw(buf, place, windows))
-                })
-            },
-            &mut ui,
+            vec![Front::new(id, ui, cover, lookup.queries(id), draw)],
             (config, config_file),
             (&self.tx, &self.rx),
             active,
             (&self.library, &handle, &mut self.commands),
-            (&lookup, Some(lyrics), (artwork, cover), Some(media)),
+            Services { lookup: &lookup, lyrics: Some(lyrics), artwork, media: Some(media) },
         )
     }
 
@@ -396,7 +399,7 @@ fn lyric_chain(store: StoreHandle, providers: &Providers) -> Result<Chain> {
 }
 
 mod dispatch;
-use dispatch::event_loop;
+use dispatch::{Services, event_loop};
 
 fn drain(
     commands: &mut Commands,
@@ -447,6 +450,15 @@ mod tests {
     use store::playlists;
     use store::refs::Total;
 
+    fn front<'a>(lookup: &Lookup, ui: Ui, draw: crate::front::Draw<'a>) -> Front<'a> {
+        let id = FrontId::next();
+        Front::new(id, ui, Cover::default(), lookup.queries(id), draw)
+    }
+
+    fn services(lookup: &Lookup) -> Services<'_> {
+        Services { lookup, lyrics: None, artwork: Artwork::default(), media: None }
+    }
+
     #[test]
     fn idle_page_redraws_when_a_read_stalls_and_recovers() -> Result<()> {
         use std::io::Write;
@@ -469,7 +481,7 @@ mod tests {
             runtime.handle().clone(),
             tx.clone(),
         )?;
-        let mut ui = Ui::new(&config, None, provider::profiles(&providers));
+        let ui = Ui::new(&config, None, provider::profiles(&providers));
         let (engine, _output) = Engine::with_test_output(44100, |_| {})?;
         let cache =
             playback::cache::Cache::new(dir.path().into(), 0, crate::http::fixture::client()?);
@@ -499,28 +511,28 @@ mod tests {
         });
         let mut stalled = false;
         let mut recovered = false;
+        let draw = Box::new(|ui: &mut Ui, view: &ui::View, _: &mut Cover, _| {
+            assert!(!ui.animating(view));
+            let buffering = view.playback.as_ref().unwrap().buffering;
+            if buffering && !stalled {
+                stalled = true;
+                let mut socket = server.accept()?;
+                let data = include_bytes!("../../engine/tests/fixtures/sine.flac");
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", data.len())?;
+                socket.write_all(data)?;
+            } else if stalled && !buffering {
+                recovered = true;
+                tx.send(AppEvent::Quit(QuitReason::Signal("done"))).unwrap();
+            }
+            Ok(true)
+        });
         event_loop(
-            |ui, view, _, _| {
-                assert!(!ui.animating(view));
-                let buffering = view.playback.as_ref().unwrap().buffering;
-                if buffering && !stalled {
-                    stalled = true;
-                    let mut socket = server.accept()?;
-                    let data = include_bytes!("../../engine/tests/fixtures/sine.flac");
-                    write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", data.len())?;
-                    socket.write_all(data)?;
-                } else if stalled && !buffering {
-                    recovered = true;
-                    tx.send(AppEvent::Quit(QuitReason::Signal("done"))).unwrap();
-                }
-                Ok(true)
-            },
-            &mut ui,
+            vec![front(&lookup, ui, draw)],
             (config, dir.path()),
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut Commands::default()),
-            (&lookup, None, Default::default(), None),
+            services(&lookup),
         )?;
         library.stop();
         drop(lookup);
@@ -550,50 +562,106 @@ mod tests {
             runtime.handle().clone(),
             tx.clone(),
         )?;
-        let mut ui = Ui::new(&config, None, provider::profiles(&providers));
+        let ui = Ui::new(&config, None, provider::profiles(&providers));
         let player = Player::new(
             None,
-            providers,
+            providers.clone(),
             runtime.handle().clone(),
             Arc::new(|_| panic!()),
             fastrand::Rng::new(),
         );
         let mut session = Session::restore(player, store.handle())?;
         let volume = session.volume();
-        tx.send(AppEvent::Resize).unwrap();
-        tx.send(AppEvent::Input(ui::Input::Key(KeyCode::Char('-').into()))).unwrap();
         let started = Instant::now();
         let (mut held, mut repainted) = (false, false);
+        let other = Ui::new(&config, None, provider::profiles(&providers));
+        let id = FrontId::next();
+        let to = |event| tx.send(AppEvent::Front(id, event)).unwrap();
+        to(FrontEvent::Resize);
+        to(FrontEvent::Input(ui::Input::Key(KeyCode::Char('-').into())));
+        // Of a terminal that left.
+        let failed = std::io::Error::other("gone");
+        tx.send(AppEvent::Front(FrontId::next(), FrontEvent::Output(Err(failed)))).unwrap();
+        let draw = Box::new(|_: &mut Ui, view: &ui::View, _: &mut Cover, repaint: bool| {
+            assert!(started.elapsed() < TEST_WAIT);
+            if repainted || !repaint {
+                assert!(!held || repainted, "a held up repaint stays due");
+                return Ok(true);
+            }
+            if !held || view.playback.as_ref().unwrap().volume == volume {
+                held = true;
+                return Ok(false);
+            }
+            repainted = true;
+            to(FrontEvent::Output(Err(std::io::Error::other("closed"))));
+            Ok(true)
+        });
+        let mut quieter = false;
+        let watch = Box::new(|_: &mut Ui, view: &ui::View, _: &mut Cover, _| {
+            quieter |= view.playback.as_ref().unwrap().volume != volume;
+            Ok(true)
+        });
         let result = event_loop(
-            |_, view, _, repaint| {
-                assert!(started.elapsed() < TEST_WAIT);
-                if repainted || !repaint {
-                    assert!(!held || repainted, "a held up repaint stays due");
-                    return Ok(true);
-                }
-                if !held || view.playback.as_ref().unwrap().volume == volume {
-                    held = true;
-                    return Ok(false);
-                }
-                repainted = true;
-                let failed = std::io::Error::other("closed");
-                tx.send(AppEvent::Output(Err(failed))).unwrap();
-                Ok(true)
-            },
-            &mut ui,
+            vec![
+                Front::new(id, ui, Cover::default(), lookup.queries(id), draw),
+                front(&lookup, other, watch),
+            ],
             (config, dir.path()),
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut Commands::default()),
-            (&lookup, None, Default::default(), None),
+            services(&lookup),
         );
-        assert!(repainted);
+        assert!(repainted && quieter);
         assert_eq!(result.unwrap_err().to_string(), "closed");
         library.stop();
         drop(lookup);
         worker.join_for_test();
         reader.join_for_test();
         drop(session.shutdown());
+        store.close();
+        Ok(())
+    }
+
+    #[test]
+    fn media_controls_work_and_are_saved_without_a_terminal() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join(crate::consts::DB_FILE_NAME);
+        let conn = store::open(&db)?;
+        let config = Config::default();
+        let (tx, rx) = mpsc::channel();
+        let (store, library, worker) = start_library(conn, &db, &config.library, tx.clone())?;
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let (lookup, reader) = Lookup::spawn(
+            store::open_reader(&db)?,
+            Providers::default(),
+            runtime.handle().clone(),
+            tx.clone(),
+        )?;
+        let player = || {
+            let feed = Arc::new(|_| panic!());
+            let handle = runtime.handle().clone();
+            Player::new(None, Providers::default(), handle, feed, fastrand::Rng::new())
+        };
+        let mut session = Session::restore(player(), store.handle())?;
+        assert!(!session.shuffle());
+        let request = crate::media::Request::Control(crate::action::Playback::SetShuffle(true));
+        tx.send(AppEvent::Media(request)).unwrap();
+        tx.send(AppEvent::Quit(QuitReason::Signal("test"))).unwrap();
+        event_loop(
+            Vec::new(),
+            (config, dir.path()),
+            (&tx, &rx),
+            &mut session,
+            (&library, &store.handle(), &mut Commands::default()),
+            services(&lookup),
+        )?;
+        library.stop();
+        drop(lookup);
+        worker.join_for_test();
+        reader.join_for_test();
+        drop(session.shutdown());
+        assert!(Session::restore(player(), store.handle())?.shuffle());
         store.close();
         Ok(())
     }
@@ -659,7 +727,7 @@ mod tests {
         let track = TrackRef { provider: "remote".into(), id: "song".into() };
         for ms in [100, 200, 300, 400] {
             let cmd = ui::action::Command::Lyrics(track.clone(), store::lyrics::Edit::Offset(ms));
-            commands.run(cmd, &mut session, &library);
+            commands.run(None, cmd, &mut session, &library);
             commands.dispatch(&mut session, &store.handle(), &tx, Instant::now());
             assert_eq!(commands.offset(&track), Some(ms));
         }
@@ -677,18 +745,18 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let db = dir.path().join(crate::consts::DB_FILE_NAME);
         let mut conn = store::open(&db)?;
-        let id = playlists::favorites(&conn)?;
+        let list = playlists::favorites(&conn)?;
         let track = |id: &str| TrackRef { provider: "remote".into(), id: id.into() };
         playlists::add(
             &mut conn,
-            id,
+            list,
             &[(track("a"), None), (track("b"), None), (track("c"), None)],
         )?;
         let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(&db)?));
         let providers = Providers::from([(local.id(), local.clone())]);
         let config = Config::default();
         let summaries = playlists::summaries(&conn)?;
-        let entries = playlists::entries(&conn, id)?;
+        let entries = playlists::entries(&conn, list)?;
 
         let (tx, rx) = mpsc::channel();
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
@@ -698,6 +766,7 @@ mod tests {
             runtime.handle().clone(),
             tx.clone(),
         )?;
+        let id = FrontId::next();
         for key in [
             KeyCode::Char('4').into(),
             KeyCode::Tab.into(),
@@ -705,14 +774,14 @@ mod tests {
             KeyCode::Down.into(),
             KeyEvent::new(KeyCode::Char('K'), KeyModifiers::SHIFT),
         ] {
-            tx.send(AppEvent::Input(ui::Input::Key(key))).unwrap();
+            tx.send(AppEvent::Front(id, FrontEvent::Input(ui::Input::Key(key)))).unwrap();
         }
         tx.send(AppEvent::Quit(QuitReason::Signal("test"))).unwrap();
         let (store, library, thread) = start_library(conn, &db, &config.library, tx.clone())?;
         let mut ui = Ui::new(&config, None, provider::profiles(&providers));
         let now = Instant::now();
         ui.playlists_listed(0, Some(summaries), now);
-        ui.entries_read(0, id, crate::reader::EntriesRead::Found(entries, Total::default()), now);
+        ui.entries_read(0, list, crate::reader::EntriesRead::Found(entries, Total::default()), now);
         let mut commands = Commands::default();
         let mut session = Session::restore(
             Player::new(
@@ -724,7 +793,7 @@ mod tests {
             ),
             store.handle(),
         )?;
-        session.play_playlist(id, None)?;
+        session.play_playlist(list, None)?;
         let (release, gate) = mpsc::channel();
         let (ready, blocked) = mpsc::channel();
         store.handle().submit(move |_| {
@@ -733,26 +802,23 @@ mod tests {
         })?;
         blocked.recv_timeout(TEST_WAIT)?;
         let mut draws = 0;
+        let draw = Box::new(|ui: &mut Ui, _: &ui::View, _: &mut Cover, _| {
+            draws += 1;
+            // The next loop tick must expire this notice even with a write in flight.
+            let expired = Instant::now() - Duration::from_secs(60);
+            ui.notify("expired".into(), Tone::Plain, expired);
+            Ok(true)
+        });
         let result = event_loop(
-            |ui, _, _, _| {
-                draws += 1;
-                // The next loop tick must expire this notice even with a write in flight.
-                let expired = Instant::now() - Duration::from_secs(60);
-                ui.notify("expired".into(), Tone::Plain, expired);
-                Ok(true)
-            },
-            &mut ui,
+            vec![Front::new(id, ui, Cover::default(), lookup.queries(id), draw)],
             (Config::default(), dir.path()),
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut commands),
-            (&lookup, None, Default::default(), None),
+            services(&lookup),
         );
         assert!(commands.busy());
         assert!(draws >= 6);
-        let model = crate::model::Model::default();
-        let view = model.view(&config, dir.path(), &session, &Cover::default());
-        assert!(ui.update(ui::Step::Input(ui::Input::Tick), &view, Instant::now()).is_empty());
         release.send(())?;
         library.stop();
         drop(lookup);
@@ -763,7 +829,7 @@ mod tests {
         drop(session.shutdown());
         store.close();
         let db = store::open_reader(&db)?;
-        let entries = playlists::entries(&db, id)?;
+        let entries = playlists::entries(&db, list)?;
         assert_eq!(
             entries.iter().map(|e| &e.track).collect::<Vec<_>>(),
             [&track("b"), &track("c"), &track("a")]

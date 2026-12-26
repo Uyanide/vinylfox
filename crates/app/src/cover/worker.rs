@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) fn start(
+    front: FrontId,
     caps: Capabilities,
     runtime: Handle,
     tx: Sender<AppEvent>,
@@ -10,6 +11,7 @@ pub(super) fn start(
     let (jobs, requests) = watch::channel(Request::default());
     let worker = Worker::spawn("cover", move || {
         Artist {
+            front,
             requests,
             caps,
             tx,
@@ -23,6 +25,7 @@ pub(super) fn start(
 }
 
 struct Artist {
+    front: FrontId,
     requests: watch::Receiver<Request>,
     caps: Capabilities,
     tx: Sender<AppEvent>,
@@ -42,7 +45,12 @@ impl Artist {
         self.next.refit(&self.caps);
     }
 
-    /// Returns once the main thread is gone.
+    /// `false` once the main thread is gone.
+    fn send(&self, event: FrontEvent) -> bool {
+        self.tx.send(AppEvent::Front(self.front, event)).is_ok()
+    }
+
+    /// Returns once the main thread or its cover is gone.
     fn run(mut self, runtime: &Handle) {
         let mut seq = 0;
         loop {
@@ -75,7 +83,7 @@ impl Artist {
         }
         let image = request.size.and_then(|size| self.current.encode(size, &self.caps));
         let (source, accent) = (self.current.generation, self.current.accent);
-        self.tx.send(AppEvent::Cover(Reply { seq: request.seq, source, image, accent })).is_ok()
+        self.send(FrontEvent::Cover(Reply { seq: request.seq, source, image, accent }))
     }
 
     /// Encodes the next track's artwork for the slots in use and hands it over, giving way to a
@@ -103,6 +111,6 @@ impl Artist {
             images: self.next.encoded.clone(),
             accent: self.next.accent,
         };
-        self.tx.send(AppEvent::NextCover(ready)).is_ok()
+        self.send(FrontEvent::NextCover(ready))
     }
 }

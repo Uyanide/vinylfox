@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Sender};
 
-use crate::event::AppEvent;
+use crate::event::{AppEvent, FrontEvent, FrontId};
 use crate::worker::Worker;
 
 /// Nothing is being written.
@@ -26,6 +26,7 @@ pub struct Output {
 impl Output {
     /// `write` puts a whole frame out. A failed one ends the thread and the main loop.
     pub fn spawn(
+        front: FrontId,
         mut write: impl FnMut(&[u8]) -> io::Result<()> + Send + 'static,
         events: Sender<AppEvent>,
     ) -> io::Result<Self> {
@@ -35,18 +36,18 @@ impl Output {
         let worker = Worker::spawn("output", move || {
             for frame in queued {
                 if let Err(err) = write(&frame) {
-                    let _ = events.send(AppEvent::Output(Err(err)));
+                    let _ = events.send(AppEvent::Front(front, FrontEvent::Output(Err(err))));
                     return;
                 }
                 if shared.swap(IDLE, Ordering::AcqRel) == AWAITED {
-                    let _ = events.send(AppEvent::Output(Ok(())));
+                    let _ = events.send(AppEvent::Front(front, FrontEvent::Output(Ok(()))));
                 }
             }
         })?;
         Ok(Self { frames, state, worker })
     }
 
-    /// Whether the last frame is out. If not, `AppEvent::Output` follows once it is.
+    /// Whether the last frame is out. If not, `FrontEvent::Output` follows once it is.
     ///
     /// Asked before drawing: a frame drawn and then dropped would stay in the baseline the next
     /// one is compared against, and its cells would never reach the terminal.
@@ -80,6 +81,7 @@ mod tests {
         let (read, gate) = mpsc::channel::<()>();
         let (tx, events) = mpsc::channel();
         let output = Output::spawn(
+            FrontId::next(),
             move |frame| {
                 gate.recv().map_err(io::Error::other)?;
                 written.send(frame.to_vec()).map_err(io::Error::other)
@@ -93,13 +95,19 @@ mod tests {
         assert!(!output.ready());
         assert!(events.try_recv().is_err());
         read.send(()).unwrap();
-        assert!(matches!(events.recv_timeout(TEST_WAIT), Ok(AppEvent::Output(Ok(())))));
+        assert!(matches!(
+            events.recv_timeout(TEST_WAIT),
+            Ok(AppEvent::Front(_, FrontEvent::Output(Ok(()))))
+        ));
         assert_eq!(frames.recv_timeout(TEST_WAIT).unwrap(), b"one");
         assert!(output.ready());
 
         output.send(b"two".to_vec());
         drop(read);
-        assert!(matches!(events.recv_timeout(TEST_WAIT), Ok(AppEvent::Output(Err(_)))));
+        assert!(matches!(
+            events.recv_timeout(TEST_WAIT),
+            Ok(AppEvent::Front(_, FrontEvent::Output(Err(_))))
+        ));
         assert!(!output.ready());
         output.close().join_for_test();
     }

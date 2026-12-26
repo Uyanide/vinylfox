@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 
 use anyhow::Result;
@@ -24,22 +24,16 @@ use ui::rows::TrackRow;
 #[derive(Debug)]
 pub enum AppEvent {
     Stored(Box<Result<crate::action::Reply>>),
-    Devices(u64, Option<Vec<engine::OutputDevice>>),
     /// A request from the OS media controls.
     #[cfg_attr(
         not(any(target_os = "linux", target_os = "macos", windows)),
         expect(dead_code, reason = "no media control backend on this platform yet")
     )]
     Media(crate::media::Request),
-    Input(ui::Input),
-    /// Size is read at draw time.
-    Resize,
-    /// The terminal took the frame that kept the loop from drawing, or the write failed.
-    Output(std::io::Result<()>),
+    /// What concerns one terminal; dropped once that terminal is gone.
+    Front(FrontId, FrontEvent),
     Artwork(crate::artwork::Reply),
     NextArtwork(crate::artwork::Art),
-    Cover(crate::cover::Reply),
-    NextCover(crate::cover::Ready),
     Quit(QuitReason),
     /// The library changed; carries what searching and browsing read of it.
     LibraryChanged {
@@ -50,7 +44,6 @@ pub enum AppEvent {
     Synced(SyncReport),
     Player(PlayerEvent),
     Lyrics(Box<crate::words::Reply>),
-    Searched(ui::search::Reply),
     /// What the store holds about `track`, looked up for the UI.
     Details {
         track: TrackRef,
@@ -69,6 +62,36 @@ pub enum AppEvent {
         found: Vec<(TrackRef, TrackRow)>,
         failed: Vec<TrackRef>,
     },
+    /// The saved source's total length, as of the session's `writes`-th source write.
+    SourceTotal {
+        writes: u64,
+        total: Option<Total>,
+    },
+}
+
+/// Tells the terminals of one run apart. A new terminal counts its requests from the start, so
+/// only this keeps a late reply to an earlier one from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrontId(u64);
+
+impl FrontId {
+    pub fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+#[derive(Debug)]
+pub enum FrontEvent {
+    Input(ui::Input),
+    /// Size is read at draw time.
+    Resize,
+    /// The terminal took the frame that kept the loop from drawing, or the write failed.
+    Output(std::io::Result<()>),
+    Cover(crate::cover::Reply),
+    NextCover(crate::cover::Ready),
+    Devices(u64, Option<Vec<engine::OutputDevice>>),
+    Searched(ui::search::Reply),
     /// What a filter set selects in the catalog the `seq`-th request ran on.
     Filtered {
         seq: u64,
@@ -88,11 +111,6 @@ pub enum AppEvent {
         seq: u64,
         id: PlaylistId,
         read: EntriesRead,
-    },
-    /// The saved source's total length, as of the session's `writes`-th source write.
-    SourceTotal {
-        writes: u64,
-        total: Option<Total>,
     },
 }
 
@@ -125,6 +143,7 @@ impl fmt::Display for QuitReason {
 /// A hangup can make crossterm spin inside `poll` forever, past any join deadline
 /// [code: crossterm-0.29.0/src/event/source/unix/mio.rs, `try_read` inner loop].
 pub fn spawn_input(
+    front: FrontId,
     tx: Sender<AppEvent>,
     stop: Arc<AtomicBool>,
     mut replies: crate::terminal::probe::LateReplies,
@@ -136,12 +155,12 @@ pub fn spawn_input(
                 Ok(true) => event::read(),
                 Err(err) => Err(err),
             };
-            let app_event = match event {
+            let event = match event {
                 Ok(Event::Key(key)) if replies.consumes(key) => continue,
-                Ok(Event::Key(key)) => AppEvent::Input(ui::Input::Key(key)),
-                Ok(Event::Paste(text)) => AppEvent::Input(ui::Input::Paste(text)),
-                Ok(Event::Mouse(mouse)) => AppEvent::Input(ui::Input::Mouse(mouse)),
-                Ok(Event::Resize(..)) => AppEvent::Resize,
+                Ok(Event::Key(key)) => FrontEvent::Input(ui::Input::Key(key)),
+                Ok(Event::Paste(text)) => FrontEvent::Input(ui::Input::Paste(text)),
+                Ok(Event::Mouse(mouse)) => FrontEvent::Input(ui::Input::Mouse(mouse)),
+                Ok(Event::Resize(..)) => FrontEvent::Resize,
                 Ok(_) => continue,
                 Err(err) => {
                     tracing::warn!("terminal input failed: {err}");
@@ -149,7 +168,7 @@ pub fn spawn_input(
                     return;
                 }
             };
-            if tx.send(app_event).is_err() {
+            if tx.send(AppEvent::Front(front, event)).is_err() {
                 return;
             }
         }

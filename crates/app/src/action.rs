@@ -1,4 +1,4 @@
-use crate::event::AppEvent;
+use crate::event::{AppEvent, FrontId};
 use anyhow::Result;
 use library::Library;
 use playback::session::Session;
@@ -32,6 +32,8 @@ pub(crate) struct Effects {
 }
 
 pub(crate) struct Completion {
+    /// The terminal the command came from; `None` for work of the app itself.
+    pub from: Option<FrontId>,
     pub edit_finished: Option<PlaylistId>,
     pub result: Result<Effects>,
 }
@@ -66,8 +68,8 @@ enum Pending {
 /// runs can break that binding, but cannot rebind the same list before the reply.
 #[derive(Default)]
 pub(crate) struct Commands {
-    queue: VecDeque<Job>,
-    pending: Option<Pending>,
+    queue: VecDeque<(Job, Option<FrontId>)>,
+    pending: Option<(Pending, Option<FrontId>)>,
     retry: Option<(PlaylistId, Instant)>,
 }
 
@@ -140,12 +142,12 @@ impl Commands {
         self.queue
             .iter()
             .rev()
-            .find_map(|job| match job {
+            .find_map(|(job, _)| match job {
                 Job::Lyrics(t, store::lyrics::Edit::Offset(ms)) if t == track => Some(*ms),
                 _ => None,
             })
             .or(match &self.pending {
-                Some(Pending::Offset(t, ms)) if t == track => Some(*ms),
+                Some((Pending::Offset(t, ms), _)) if t == track => Some(*ms),
                 _ => None,
             })
     }
@@ -156,12 +158,12 @@ impl Commands {
 
     /// Records a play of `track`, queued with the edits so a relink ahead of it retargets it.
     pub fn record(&mut self, track: TrackRef) {
-        self.queue.push_back(Job::Record(track, SystemTime::now()));
+        self.queue.push_back((Job::Record(track, SystemTime::now()), None));
     }
 
     pub fn cancel_start(&mut self) {
-        self.queue.retain(|job| !matches!(job, Job::Play(..)));
-        if let Some(Pending::Start { cancelled }) = &mut self.pending {
+        self.queue.retain(|(job, _)| !matches!(job, Job::Play(..)));
+        if let Some((Pending::Start { cancelled }, _)) = &mut self.pending {
             *cancelled = true;
         }
     }
@@ -169,6 +171,7 @@ impl Commands {
     /// Returns the playlist whose displayed entries must wait for this edit.
     pub fn run(
         &mut self,
+        from: Option<FrontId>,
         command: Command,
         session: &mut Session,
         library: &Library,
@@ -198,7 +201,7 @@ impl Commands {
                     return None;
                 }
                 if let store::lyrics::Edit::Offset(value) = &edit
-                    && let Some(Job::Lyrics(t, store::lyrics::Edit::Offset(last))) =
+                    && let Some((Job::Lyrics(t, store::lyrics::Edit::Offset(last)), _)) =
                         self.queue.back_mut()
                     && *t == track
                 {
@@ -251,7 +254,7 @@ impl Commands {
             Command::ClearHistory => Job::ClearHistory,
         };
         let edit_started = job.editing();
-        self.queue.push_back(job);
+        self.queue.push_back((job, from));
         edit_started
     }
 
@@ -266,16 +269,16 @@ impl Commands {
             return;
         }
         let bound = session.bound();
-        let job = if let Some(job) = self.queue.pop_front() {
-            job
+        let (job, from) = if let Some(queued) = self.queue.pop_front() {
+            queued
         } else if let Some((id, _)) = self.retry.take_if(|(_, at)| *at <= now)
             && bound == Some(id)
         {
-            Job::Refresh(id)
+            (Job::Refresh(id), None)
         } else {
             return;
         };
-        self.pending = Some(match job {
+        let pending = match job {
             Job::Lyrics(ref track, store::lyrics::Edit::Offset(ms)) => {
                 Pending::Offset(track.clone(), ms)
             }
@@ -285,7 +288,8 @@ impl Commands {
                 Pending::Other
             }
             _ => job.editing().map_or(Pending::Other, Pending::Edit),
-        });
+        };
+        self.pending = Some((pending, from));
         let events = tx.clone();
         if let Err(err) = store.submit(move |db| {
             let _ = events.send(AppEvent::Stored(Box::new(job.run(db, bound))));
@@ -300,7 +304,7 @@ impl Commands {
         session: &mut Session,
         now: Instant,
     ) -> Completion {
-        let pending = self.pending.take().expect("one reply per command");
+        let (pending, from) = self.pending.take().expect("one reply per command");
         let edit_finished = match pending {
             Pending::Edit(id) => Some(id),
             _ => None,
@@ -309,7 +313,7 @@ impl Commands {
             Pending::Start { cancelled: true } => Ok(Effects::default()),
             _ => self.apply(result, session, now),
         };
-        Completion { edit_finished, result }
+        Completion { from, edit_finished, result }
     }
 
     fn apply(
@@ -347,7 +351,7 @@ impl Commands {
             Ok(Reply::Relinked(moved, read)) => {
                 if let Some((from, to)) = moved {
                     let (old, new) = (refs::local(from), refs::local(to));
-                    for job in &mut self.queue {
+                    for (job, _) in &mut self.queue {
                         job.retarget(&old, &new);
                     }
                     self.refresh(session, read, now);
@@ -473,7 +477,7 @@ mod tests {
                 Arc::from([(TrackRef { provider: "remote".into(), id: name.into() }, None)]),
             )
         };
-        commands.queue.extend([Job::Play(id, None), add("a"), add("b")]);
+        commands.queue.extend([Job::Play(id, None), add("a"), add("b")].map(|job| (job, None)));
         for _ in 0..2 {
             commands.dispatch(&mut session, &handle, &tx, Instant::now());
             finish(&mut commands, &mut session)?;
@@ -484,12 +488,14 @@ mod tests {
         finish(&mut commands, &mut session)?;
         assert!(session.player().queue().is_empty());
         assert_eq!(handle.call(move |db| playlists::entries(db, id))??.len(), 2);
-        commands.queue.push_back(Job::Play(id, None));
+        commands.queue.push_back((Job::Play(id, None), None));
         commands.dispatch(&mut session, &handle, &tx, Instant::now());
         commands.cancel_start();
         finish(&mut commands, &mut session)?;
         assert!(session.bound().is_none());
-        commands.queue.extend([Job::Play(id, None), Job::Play(id, Some(EntryId(99)))]);
+        commands
+            .queue
+            .extend([Job::Play(id, None), Job::Play(id, Some(EntryId(99)))].map(|job| (job, None)));
         for _ in 0..2 {
             commands.dispatch(&mut session, &handle, &tx, Instant::now());
             finish(&mut commands, &mut session)?;
@@ -537,17 +543,18 @@ mod tests {
             let seek =
                 Command::SeekTo(session.player().queue().current_id().unwrap(), Duration::ZERO);
             session.play_snapshot(vec![entry("b")], None);
-            commands.queue.push_back(Job::Play(id, None));
+            commands.queue.push_back((Job::Play(id, None), None));
             commands.run(
+                None,
                 Command::Queue(QueueEdit::Push(source, EntryId(1))),
                 &mut session,
                 &library,
             );
             assert!(session.player().queue().stack().is_empty());
-            commands.run(seek, &mut session, &library);
-            commands.run(clear, &mut session, &library);
+            commands.run(None, seek, &mut session, &library);
+            commands.run(None, clear, &mut session, &library);
             assert_eq!(session.player().queue().current().unwrap().track.id, "b");
-            assert!(matches!(commands.queue.pop_front(), Some(Job::Play(..))));
+            assert!(matches!(commands.queue.pop_front(), Some((Job::Play(..), _))));
             let player = session.shutdown();
             let restored = Session::restore(player, store.handle())?;
             assert_eq!(restored.player().queue().current().unwrap().track.id, "b");
@@ -561,12 +568,13 @@ mod tests {
         with_commands(|store, library, mut session, id| {
             let handle = store.handle();
             let mut commands = Commands::default();
-            commands.queue.push_back(Job::Play(id, None));
-            commands.run(Command::Playback(Playback::ReloadAudio), &mut session, &library);
-            assert!(matches!(commands.queue.pop_front(), Some(Job::Play(..))));
+            commands.queue.push_back((Job::Play(id, None), None));
+            commands.run(None, Command::Playback(Playback::ReloadAudio), &mut session, &library);
+            assert!(matches!(commands.queue.pop_front(), Some((Job::Play(..), _))));
             let (tx, rx) = std::sync::mpsc::channel();
+            let front = Some(FrontId::next());
             let mut execute = |command| {
-                let started = commands.run(command, &mut session, &library);
+                let started = commands.run(front, command, &mut session, &library);
                 commands.dispatch(&mut session, &handle, &tx, Instant::now());
                 let AppEvent::Stored(reply) = rx.recv_timeout(Duration::from_secs(2)).unwrap()
                 else {
@@ -574,6 +582,7 @@ mod tests {
                 };
                 let completion = commands.complete(*reply, &mut session, Instant::now());
                 assert_eq!(completion.edit_finished, started);
+                assert_eq!(completion.from, front);
                 completion.result
             };
             let created = execute(Command::CreatePlaylist { name: "list".into() })?;
@@ -599,6 +608,7 @@ mod tests {
             store.close();
             assert_eq!(
                 commands.run(
+                    None,
                     Command::RemoveEntry { id, entry: EntryId(1) },
                     &mut session,
                     &library

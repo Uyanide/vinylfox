@@ -8,6 +8,7 @@ mod consts;
 mod cover;
 mod credentials;
 mod event;
+mod front;
 #[cfg(windows)]
 mod hidden_window;
 mod http;

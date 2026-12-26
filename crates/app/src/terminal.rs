@@ -24,7 +24,7 @@ use ratatui::layout::Position;
 use ratatui::{Frame, Terminal};
 
 use crate::consts::APP_NAME;
-use crate::event::AppEvent;
+use crate::event::{AppEvent, FrontId};
 use crate::terminal::output::Output;
 use crate::worker::Worker;
 
@@ -155,14 +155,14 @@ pub struct Screen {
 
 impl Screen {
     /// After `enter`, and after everything else that writes to the terminal.
-    pub fn start(events: Sender<AppEvent>) -> Result<Self> {
+    pub fn start(front: FrontId, events: Sender<AppEvent>) -> Result<Self> {
         let pending = Pending::default();
         let tui = Terminal::new(CrosstermBackend::new(pending.clone()))?;
-        Ok(Self { tui, pending, last: None, output: Output::spawn(write_frame, events)? })
+        Ok(Self { tui, pending, last: None, output: Output::spawn(front, write_frame, events)? })
     }
 
     /// Draws a frame, or returns false when the terminal is still reading the last one;
-    /// `AppEvent::Output` tells when to try again.
+    /// `FrontEvent::Output` tells when to try again.
     ///
     /// A wide character drawn over the left half of another makes the terminal blank that one's
     /// right half, which both buffers hold alike, so ratatui never repaints it.
