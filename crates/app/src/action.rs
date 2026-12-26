@@ -31,6 +31,11 @@ pub(crate) struct Effects {
     pub relinked: Option<TrackRef>,
 }
 
+pub(crate) struct Completion {
+    pub edit_finished: Option<PlaylistId>,
+    pub result: Result<Effects>,
+}
+
 impl Effects {
     fn playlists(feedback: Feedback) -> Self {
         Self { feedback: Some(feedback), playlists_changed: true, ..Self::default() }
@@ -143,28 +148,34 @@ impl Commands {
         }
     }
 
+    /// Returns the playlist whose displayed entries must wait for this edit.
     pub fn run(
         &mut self,
         command: Command,
         session: &mut Session,
         library: &Library,
-        ui: &mut ui::Ui,
-    ) {
+    ) -> Option<PlaylistId> {
         if matches!(command, Command::Playback(Playback::ReloadAudio))
             && !session.player().can_reload_audio()
         {
-            return;
+            return None;
         }
         if interrupts_start(&command) {
             self.cancel_start();
             session.cancel_station_start();
         }
         let job = match command {
-            Command::Playback(playback) => return run_playback(playback, session),
-            Command::Rescan => return library.rescan(),
+            Command::Playback(playback) => {
+                run_playback(playback, session);
+                return None;
+            }
+            Command::Rescan => {
+                library.rescan();
+                return None;
+            }
             Command::Lyrics(track, edit) => {
                 if session.relinking() {
-                    return;
+                    return None;
                 }
                 if let store::lyrics::Edit::Offset(value) = &edit
                     && let Some(Job::Lyrics(t, store::lyrics::Edit::Offset(last))) =
@@ -172,34 +183,41 @@ impl Commands {
                     && *t == track
                 {
                     *last = *value;
-                    return;
+                    return None;
                 }
                 Job::Lyrics(track, edit)
             }
             Command::ToggleFavorite(track) => Job::Toggle(track),
             Command::Queue(edit) => {
-                return match edit {
+                match edit {
                     QueueEdit::Pick(id) => session.pick(id),
                     QueueEdit::PlayNow(id) => session.play_next_now(id),
                     QueueEdit::Push(id) => session.push_entry(id),
                     QueueEdit::Remove(id) => session.remove_next(id),
                     QueueEdit::Skip(id) => session.skip(id),
                     QueueEdit::Clear => session.clear_queue(),
-                };
+                }
+                return None;
             }
             Command::PlayFilter { tracks, start, name } => {
-                return session.play_filter(&tracks.0, start, name);
+                session.play_filter(&tracks.0, start, name);
+                return None;
             }
             Command::Station { provider, id, name } => {
-                return session.play_station(provider, id, name);
+                session.play_station(provider, id, name);
+                return None;
             }
-            Command::LeaveStation => return session.leave_station(),
+            Command::LeaveStation => {
+                session.leave_station();
+                return None;
+            }
             Command::PlaySearch { tracks, start, source } => {
-                return session.play_search(tracks.0, start, source);
+                session.play_search(tracks.0, start, source);
+                return None;
             }
             Command::PushTrack(track, info) => {
                 session.push_next(track, info.map(|s| s.0));
-                return;
+                return None;
             }
             Command::SaveSmart { name, filter } => Job::Create(name, Some(filter)),
             Command::CreatePlaylist { name } => Job::Create(name, None),
@@ -212,10 +230,9 @@ impl Commands {
             Command::Relink { lost, to } => Job::Relink(lost, to),
             Command::ClearHistory => Job::ClearHistory,
         };
-        if let Some(id) = job.editing() {
-            ui.edit_started(id);
-        }
+        let edit_started = job.editing();
         self.queue.push_back(job);
+        edit_started
     }
 
     pub fn dispatch(
@@ -261,18 +278,26 @@ impl Commands {
         &mut self,
         result: Result<Reply>,
         session: &mut Session,
-        ui: Option<&mut ui::Ui>,
+        now: Instant,
+    ) -> Completion {
+        let pending = self.pending.take().expect("one reply per command");
+        let edit_finished = match pending {
+            Pending::Edit(id) => Some(id),
+            _ => None,
+        };
+        let result = match pending {
+            Pending::Start { cancelled: true } => Ok(Effects::default()),
+            _ => self.apply(result, session, now),
+        };
+        Completion { edit_finished, result }
+    }
+
+    fn apply(
+        &mut self,
+        result: Result<Reply>,
+        session: &mut Session,
         now: Instant,
     ) -> Result<Effects> {
-        match self.pending.take().expect("one reply per command") {
-            Pending::Start { cancelled: true } => return Ok(Effects::default()),
-            Pending::Edit(id) => {
-                if let Some(ui) = ui {
-                    ui.edit_finished(id);
-                }
-            }
-            _ => {}
-        }
         Ok(match result {
             Err(err) => {
                 if session.relinking() {
@@ -419,7 +444,7 @@ mod tests {
             let AppEvent::Stored(reply) = rx.recv_timeout(Duration::from_secs(2))? else {
                 panic!()
             };
-            commands.complete(*reply, session, None, Instant::now())?;
+            commands.complete(*reply, session, Instant::now()).result?;
             Ok(())
         };
         let add = |name: &str| {
@@ -475,21 +500,19 @@ mod tests {
         );
         let mut session = Session::restore(player, handle.clone())?;
         let mut commands = Commands::default();
-        let local: Arc<dyn provider::Provider> =
-            Arc::new(library::local::LocalProvider::new(Connection::open_in_memory()?));
-        let providers = provider::Providers::from([(local.id(), local)]);
-        let mut ui = ui::Ui::new(&config::Config::default(), None, &providers);
         commands.queue.push_back(Job::Play(id, None));
-        commands.run(Command::Playback(Playback::ReloadAudio), &mut session, &library, &mut ui);
+        commands.run(Command::Playback(Playback::ReloadAudio), &mut session, &library);
         assert!(matches!(commands.queue.pop_front(), Some(Job::Play(..))));
         let (tx, rx) = std::sync::mpsc::channel();
         let mut execute = |command| {
-            commands.run(command, &mut session, &library, &mut ui);
+            let started = commands.run(command, &mut session, &library);
             commands.dispatch(&mut session, &handle, &tx, Instant::now());
             let AppEvent::Stored(reply) = rx.recv_timeout(Duration::from_secs(2)).unwrap() else {
                 panic!()
             };
-            commands.complete(*reply, &mut session, Some(&mut ui), Instant::now())
+            let completion = commands.complete(*reply, &mut session, Instant::now());
+            assert_eq!(completion.edit_finished, started);
+            completion.result
         };
         let created = execute(Command::CreatePlaylist { name: "list".into() })?;
         assert!(created.playlists_changed && !created.details_changed);
@@ -512,7 +535,15 @@ mod tests {
         let duplicate = execute(add)?;
         assert!(!duplicate.playlists_changed && !duplicate.details_changed);
         store.close();
-        assert!(execute(Command::CreatePlaylist { name: "other".into() }).is_err());
+        assert_eq!(
+            commands.run(Command::RemoveEntry { id, entry: EntryId(1) }, &mut session, &library),
+            Some(id)
+        );
+        commands.dispatch(&mut session, &handle, &tx, Instant::now());
+        let AppEvent::Stored(reply) = rx.recv_timeout(Duration::from_secs(2))? else { panic!() };
+        let completion = commands.complete(*reply, &mut session, Instant::now());
+        assert_eq!(completion.edit_finished, Some(id));
+        assert!(completion.result.is_err());
         Ok(())
     }
 }

@@ -412,7 +412,7 @@ fn drain(
         }
         while let Ok(event) = rx.recv() {
             if let AppEvent::Stored(reply) = event {
-                if let Err(err) = commands.complete(*reply, session, None, Instant::now()) {
+                if let Err(err) = commands.complete(*reply, session, Instant::now()).result {
                     tracing::warn!("store command failed during shutdown: {err:#}");
                 }
                 break;
@@ -642,16 +642,13 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let db = dir.path().join(crate::consts::DB_FILE_NAME);
         let conn = store::open(&db)?;
-        let local: Arc<dyn Provider> = Arc::new(LocalProvider::new(store::open_reader(&db)?));
-        let providers = Providers::from([(local.id(), local)]);
         let config = Config::default();
-        let mut ui = Ui::new(&config, None, &providers);
         let (tx, rx) = mpsc::channel();
         let (store, library, worker) = start_library(conn, &db, &config.library, tx.clone())?;
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         let player = Player::new(
             None,
-            providers,
+            Providers::default(),
             runtime.handle().clone(),
             Arc::new(|_| panic!()),
             fastrand::Rng::new(),
@@ -661,7 +658,7 @@ mod tests {
         let track = TrackRef { provider: "remote".into(), id: "song".into() };
         for ms in [100, 200, 300, 400] {
             let cmd = ui::action::Command::Lyrics(track.clone(), store::lyrics::Edit::Offset(ms));
-            commands.run(cmd, &mut session, &library, &mut ui);
+            commands.run(cmd, &mut session, &library);
             commands.dispatch(&mut session, &store.handle(), &tx, Instant::now());
             assert_eq!(commands.offset(&track), Some(ms));
         }

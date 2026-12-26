@@ -187,7 +187,9 @@ impl MainLoop<'_> {
             Outcome::Quit => self.quit = Some(QuitReason::Key),
             Outcome::Redraw => {}
             Outcome::Run(command) => {
-                self.commands.run(command, self.session, self.library, self.ui)
+                if let Some(id) = self.commands.run(command, self.session, self.library) {
+                    self.ui.edit_started(id);
+                }
             }
             Outcome::Ignored => return,
         }
@@ -195,7 +197,11 @@ impl MainLoop<'_> {
     }
 
     fn stored(&mut self, reply: Result<crate::action::Reply>, now: Instant) {
-        match self.commands.complete(reply, self.session, Some(self.ui), now) {
+        let completion = self.commands.complete(reply, self.session, now);
+        if let Some(id) = completion.edit_finished {
+            self.ui.edit_finished(id);
+        }
+        match completion.result {
             Ok(effects) => {
                 if let Some((track, settings)) = effects.lyrics {
                     self.model.lyrics.saved(track, settings);
@@ -231,13 +237,7 @@ impl MainLoop<'_> {
             AppEvent::Media(request) => {
                 if let Some(action) = request.action(self.session, self.model.details(self.session))
                 {
-                    self.commands.run(
-                        ui::action::Command::Playback(action),
-                        self.session,
-                        self.library,
-                        self.ui,
-                    );
-                    self.dirty = true;
+                    self.apply(Outcome::Run(ui::action::Command::Playback(action)), now);
                 }
             }
             // What it waits for is still to be drawn.
