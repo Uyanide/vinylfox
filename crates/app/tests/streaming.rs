@@ -113,6 +113,19 @@ fn accept(listener: &TcpListener, path: usize, offset: usize) -> TcpStream {
     socket
 }
 
+/// Starts a response that does not state its length. A probe that knows it reads the file's end
+/// first and waits there, so a stated one makes a part served depend on which was faster.
+fn send_part(socket: &mut TcpStream, part: &[u8]) {
+    write!(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
+    send_chunk(socket, part);
+}
+
+fn send_chunk(socket: &mut TcpStream, data: &[u8]) {
+    write!(socket, "{:x}\r\n", data.len()).unwrap();
+    socket.write_all(data).unwrap();
+    socket.write_all(b"\r\n").unwrap();
+}
+
 fn disk(dir: &tempfile::TempDir, cap: u64) -> Cache {
     #[expect(deprecated, reason = "ring keeps release binaries independent of system AWS-LC")]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -217,15 +230,15 @@ fn choosing_the_lined_up_track_keeps_its_download() {
         assert_eq!(rig.player.lined_up(), Some(&script_track("song")));
         let mut socket = accept(&listener, 0, 0);
         drop(listener);
-        write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", data.len()).unwrap();
-        let sent = if opened { data.len() / 2 } else { 0 };
-        socket.write_all(&data[..sent]).unwrap();
+        let sent = if opened { data.len() / 2 } else { 1 };
+        send_part(&mut socket, &data[..sent]);
         if opened {
             rig.pump();
         }
         rig.player.next();
         rig.audio.clear();
-        socket.write_all(&data[sent..]).unwrap();
+        send_chunk(&mut socket, &data[sent..]);
+        send_chunk(&mut socket, &[]);
         rig.pump();
         rig.render(SINE);
         assert_eq!(remote.calls.load(Ordering::Relaxed), 1);
@@ -302,10 +315,7 @@ fn adjacent_plays_share_an_unfinished_download() {
         drop(listener);
         let data = std::fs::read(engine_fixture("sine.flac")).unwrap();
         // Hold the last chunk until the first track is heard and its successor requested.
-        write!(socket, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n", data.len())
-            .unwrap();
-        socket.write_all(&data).unwrap();
-        socket.write_all(b"\r\n").unwrap();
+        send_part(&mut socket, &data);
         rig.pump();
         rig.render_raw(CHUNK);
         assert!(rig.player.resolving());
@@ -470,9 +480,7 @@ fn refresh_failures_reach_the_matching_probe_or_decoder() {
                 let mut socket = accept(&listener, 0, 0);
                 if late {
                     let sent = data.len() * 3 / 4;
-                    write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", data.len())
-                        .unwrap();
-                    socket.write_all(&data[..sent]).unwrap();
+                    send_part(&mut socket, &data[..sent]);
                     rig.render(CHUNK);
                     assert_eq!(rig.started(), 1);
                     drop(socket);
