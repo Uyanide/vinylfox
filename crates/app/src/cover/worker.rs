@@ -187,7 +187,6 @@ impl Artist {
         let runtime = self.fetcher.runtime.clone();
         let mut seq = 0;
         let mut current = None;
-        let mut location = None;
         while let Some(work) = runtime.block_on(self.wait(seq)) {
             let request = match work {
                 Work::Request(request) => request,
@@ -215,33 +214,30 @@ impl Artist {
                     Control::Closed => return,
                 }
                 current = request.targets.current.clone();
-                if let Some(export) = &mut self.export {
-                    export.clear();
-                }
-                location = self
-                    .current
-                    .bytes
-                    .as_deref()
-                    .and_then(|bytes| self.export.as_mut()?.write(bytes));
             }
-            if !self.publish(request, location.clone()) {
+            if !self.publish(request) {
                 return;
             }
         }
     }
 
-    fn publish(&mut self, request: Request, location: Option<Location>) -> bool {
+    fn publish(&mut self, request: Request) -> bool {
         let seq = request.seq;
         if let Some(size) = request.size {
             self.slots.retain(|slot| *slot != size);
             self.slots.insert(0, size);
             self.slots.truncate(KEPT_SLOTS);
         }
+        let image = request.size.and_then(|size| self.current.encode(size, &self.caps));
+        let location = self
+            .export
+            .as_mut()
+            .and_then(|export| export.location(request.targets.track(), &self.current));
         let reply = Reply {
             location,
             seq,
             source: self.current.generation,
-            image: request.size.and_then(|size| self.current.encode(size, &self.caps)),
+            image,
             accent: self.current.accent,
         };
         if self.tx.send(AppEvent::Cover(reply)).is_err() {

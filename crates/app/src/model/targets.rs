@@ -17,6 +17,10 @@ pub(crate) struct Targets {
 }
 
 impl Targets {
+    pub fn track(&self) -> Option<&TrackRef> {
+        self.current.as_ref().map(|target| &target.track)
+    }
+
     fn new_target(&mut self, track: &TrackRef) -> Target {
         self.seq += 1;
         Target { track: track.clone(), seq: self.seq }

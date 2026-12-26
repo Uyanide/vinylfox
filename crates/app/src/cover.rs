@@ -158,8 +158,12 @@ impl Cover {
     }
 
     pub fn follow(&mut self, targets: &Targets) {
-        let changed = self.wanted.targets.current != targets.current;
-        if changed {
+        let wanted = &self.wanted.targets;
+        if wanted.current == targets.current && wanted.next == targets.next {
+            return;
+        }
+        // A new generation of the same track refreshes the published artwork in place.
+        if wanted.track() != targets.track() {
             self.location = None;
             let ready = self.next.take_if(|ready| Some(&ready.target) == targets.current.as_ref());
             self.accent = ready.as_ref().and_then(|ready| ready.accent);
@@ -175,14 +179,11 @@ impl Cover {
                 None => self.drop_images(0),
             }
         }
-        let ahead = self.wanted.targets.next != targets.next;
-        if ahead {
+        if self.wanted.targets.next != targets.next {
             self.next = None;
         }
-        if changed || ahead {
-            self.wanted.targets = targets.clone();
-            self.request();
-        }
+        self.wanted.targets = targets.clone();
+        self.request();
     }
 
     /// Takes the next track's artwork, unless another track follows by now.
@@ -323,7 +324,7 @@ pub enum Location {
 /// panels cache images by URL.
 struct Export {
     dir: PathBuf,
-    file: Option<tempfile::NamedTempFile>,
+    file: Option<(TrackRef, u64, tempfile::NamedTempFile)>,
 }
 
 impl Export {
@@ -339,13 +340,22 @@ impl Export {
         Self { dir, file: None }
     }
 
-    fn clear(&mut self) {
-        self.file = None;
+    fn location(&mut self, track: Option<&TrackRef>, cache: &Cache) -> Option<Location> {
+        if let Some((old, generation, file)) = &self.file
+            && Some(old) == track
+            && *generation == cache.generation
+        {
+            return Some(Location::File(file.path().to_owned()));
+        }
+        self.file = track
+            .zip(cache.bytes.as_deref())
+            .and_then(|(track, bytes)| Some((track.clone(), cache.generation, self.write(bytes)?)));
+        self.file.as_ref().map(|(_, _, file)| Location::File(file.path().to_owned()))
     }
 
     /// The suffix names the format: readers such as SMTC go by it rather than the content.
     /// An image of no known format is not exported, as nothing could show it.
-    fn write(&mut self, bytes: &[u8]) -> Option<Location> {
+    fn write(&self, bytes: &[u8]) -> Option<tempfile::NamedTempFile> {
         let format = image::guess_format(bytes).ok()?;
         let suffix = format!(".{}", format.extensions_str().first()?);
         let written = std::fs::create_dir_all(&self.dir).and_then(|()| {
@@ -353,17 +363,7 @@ impl Export {
             file.write_all(bytes)?;
             Ok(file)
         });
-        match written {
-            Ok(file) => {
-                let location = Location::File(file.path().to_owned());
-                self.file = Some(file);
-                Some(location)
-            }
-            Err(err) => {
-                tracing::warn!(%err, "cannot export cover");
-                None
-            }
-        }
+        written.inspect_err(|err| tracing::warn!(%err, "cannot export cover")).ok()
     }
 }
 
@@ -634,6 +634,78 @@ mod tests {
         assert!(disk.artwork(&track("b")).is_none());
         drop(cover);
         worker.finish(Instant::now() + wait);
+        Ok(())
+    }
+
+    #[test]
+    fn local_refresh_keeps_the_published_cover_until_replaced() -> anyhow::Result<()> {
+        use std::{
+            fs,
+            time::{Duration, Instant},
+        };
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("music");
+        fs::create_dir(&root)?;
+        fs::write(root.join("track.flac"), include_bytes!("../tests/fixtures/audio/flac16.flac"))?;
+        let image = root.join("cover.png");
+        fs::write(&image, RED)?;
+        let db = dir.path().join("store.db");
+        let store = store::Store::spawn(store::open(&db)?)?;
+        library::sync(&store.handle(), &[root], &[], &Default::default())?;
+        let reader = store::open_reader(&db)?;
+        let track =
+            store::refs::local(reader.query_row("SELECT id FROM tracks", [], |r| r.get(0))?);
+        let local: Arc<dyn provider::Provider> =
+            Arc::new(library::local::LocalProvider::new(reader));
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).build()?;
+        let (tx, rx) = mpsc::channel();
+        let (mut cover, worker) = Cover::spawn(
+            Some(dir.path()),
+            None,
+            capabilities(ProtocolType::Halfblocks, ColorDepth::Truecolor),
+            Providers::from([(local.id(), local)]),
+            runtime.handle().clone(),
+            tx,
+        )?;
+        let wait = Duration::from_secs(3);
+        let receive = |cover: &mut Cover| -> anyhow::Result<()> {
+            let AppEvent::Cover(reply) = rx.recv_timeout(wait)? else { unreachable!() };
+            cover.receive(reply);
+            Ok(())
+        };
+        let mut targets = Targets::default();
+        targets.follow(Some(&track), None);
+        cover.draw(&mut Buffer::empty(SLOT), place(SLOT), &[]);
+        cover.follow(&targets);
+        receive(&mut cover)?;
+        let mut refresh = |cover: &mut Cover| -> anyhow::Result<()> {
+            let accent = cover.art().accent.unwrap();
+            let published = cover.location().unwrap().clone();
+            targets.invalidate(true);
+            targets.follow(Some(&track), None);
+            cover.follow(&targets);
+            assert!(cover.art().shown);
+            assert_eq!(cover.art().accent, Some(accent));
+            assert_eq!(cover.location(), Some(&published));
+            receive(cover)
+        };
+        let original = cover.location().unwrap().clone();
+        let red = cover.art().accent;
+        refresh(&mut cover)?;
+        assert_eq!(cover.location(), Some(&original));
+        fs::write(&image, BLUE)?;
+        refresh(&mut cover)?;
+        let Location::File(path) = cover.location().unwrap();
+        assert_eq!(fs::read(path)?, BLUE);
+        assert_ne!(cover.art().accent, red);
+        fs::remove_file(&image)?;
+        refresh(&mut cover)?;
+        assert!(!cover.art().shown);
+        assert!(cover.art().accent.is_none());
+        assert!(cover.location().is_none());
+        drop(cover);
+        worker.finish(Instant::now() + wait);
+        store.close();
         Ok(())
     }
 
