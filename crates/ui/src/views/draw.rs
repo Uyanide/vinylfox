@@ -53,7 +53,9 @@ impl Ui {
         let mut playing = Now::of(view.playback.as_ref(), view.details, view.position);
         self.live_bitrate.apply(&mut playing);
         let page_area = if self.page == Page::Play {
-            let page_area = chrome::play(frame, area, view.config, theme, &mut self.targets);
+            let global = chrome::global_hints(&view.config.keymap, self.can_detach);
+            let page_area =
+                chrome::play(frame, area, view.config, global, theme, &mut self.targets);
             self.draw_playback(frame, page_area, &playing, view, theme);
             page_area
         } else {
@@ -168,12 +170,13 @@ impl Ui {
             }),
             _ => None,
         };
+        let global = chrome::global_hints(&view.config.keymap, self.can_detach);
         let mut hints = if self.page == Page::Discover {
-            self.discover.hints(&view.config.keymap)
+            self.discover.hints(&view.config.keymap, global)
         } else if self.page == Page::Search {
-            self.search.prepare(height - 2, &view.config.keymap)
+            self.search.prepare(height - 2, &view.config.keymap, global)
         } else {
-            chrome::hints(self.page, listed, self.local.scannable(), view.config)
+            chrome::hints(self.page, listed, self.local.scannable(), view.config, global)
         };
         if self.page == Page::Queue
             && matches!(

@@ -398,10 +398,14 @@ impl MainLoop<'_> {
         }
     }
 
+    fn can_detach(&self) -> bool {
+        self.lifetime != Lifetime::OwnTerminal
+    }
+
     /// Hands a terminal back to its shell and goes on without it.
     fn detach(&mut self, id: FrontId, now: Instant) {
         let Some(at) = self.fronts.iter().position(|front| front.id == id) else { return };
-        if self.lifetime == Lifetime::OwnTerminal {
+        if !self.can_detach() {
             let refusal = ui::strings::CANNOT_DETACH.into();
             self.fronts[at].ui.notify(refusal, Tone::Attention, now);
             self.fronts[at].dirty = true;
@@ -541,6 +545,7 @@ impl MainLoop<'_> {
                     now,
                 ) {
                     Ok((mut front, worker)) => {
+                        front.ui.set_can_detach(self.can_detach());
                         if self.config_error.is_some() {
                             let notice = ui::strings::CONFIG_INVALID.into();
                             front.ui.notify(notice, Tone::Attention, now);

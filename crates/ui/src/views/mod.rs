@@ -190,6 +190,7 @@ pub struct Ui {
     cell: CellSize,
     /// The Play page's visualizer while `ui.spectrum` is on and the terminal can show it.
     field: Option<field::Field>,
+    can_detach: bool,
 }
 
 impl Ui {
@@ -271,6 +272,7 @@ impl Ui {
             canvas: Canvas::default(),
             cell: CellSize::default(),
             field: None,
+            can_detach: false,
         }
     }
 
@@ -279,6 +281,11 @@ impl Ui {
         self.dark_background = dark;
         self.canvas = canvas;
         self.field = None;
+    }
+
+    /// Whether the player can go on without this terminal; hinted only if so.
+    pub fn set_can_detach(&mut self, can_detach: bool) {
+        self.can_detach = can_detach;
     }
 
     pub fn set_cell(&mut self, cell: CellSize) {

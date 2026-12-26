@@ -18,7 +18,6 @@ use crate::views::theme::{
     CONTENT_INSET, GAP, LABEL_GAP, LABEL_INSET, LABEL_PADDING, SPACING, Theme,
 };
 
-pub const GLOBAL_HINTS: [Action; 3] = [Action::Quit, Action::Settings, Action::Help];
 /// Rows of a cover placeholder's vertical arms; the horizontal ones span twice as many
 /// cells, so both look alike in cells twice as tall as wide.
 const CORNER_ROWS: u16 = 2;
@@ -30,7 +29,7 @@ const CORNER_ROWS: u16 = 2;
 fn hinted(page: Page, listed: bool, scannable: bool) -> &'static [Action] {
     match page {
         // Play's controls are on the page itself.
-        Page::Play => &[Action::LyricsEarlier, Action::LyricsLater, Action::Lyrics],
+        Page::Play => &[Action::Lyrics],
         // Row actions sit in the pane titles, beside what they act on.
         Page::Queue if listed => &[Action::SwitchPane, Action::Locate, Action::ClearQueue],
         Page::Local => match (listed, scannable) {
@@ -370,12 +369,13 @@ pub fn play(
     frame: &mut Frame,
     area: Rect,
     config: &config::Config,
+    global: Vec<Hint>,
     theme: Theme,
     targets: &mut Targets,
 ) -> Rect {
     tabs(frame, area, Page::Play, &config.keymap, theme, targets);
     let right = area.right().saturating_sub(LABEL_INSET);
-    box_hints(frame, area, hints(Page::Play, true, true, config), theme, right, targets);
+    box_hints(frame, area, hints(Page::Play, true, true, config, global), theme, right, targets);
     Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area }
 }
 
@@ -410,12 +410,27 @@ fn tabs(
     }
 }
 
-pub fn hints(page: Page, listed: bool, scannable: bool, config: &config::Config) -> Vec<Hint> {
+/// Hints of what acts on every page, for a page to put after its own.
+pub fn global_hints(keymap: &Keymap, can_detach: bool) -> Vec<Hint> {
+    [Action::Quit, Action::Detach, Action::Settings, Action::Help]
+        .into_iter()
+        .filter(|&action| can_detach || action != Action::Detach)
+        .filter_map(|action| Hint::of(keymap, action, strings::action(action)))
+        .collect()
+}
+
+pub fn hints(
+    page: Page,
+    listed: bool,
+    scannable: bool,
+    config: &config::Config,
+    global: Vec<Hint>,
+) -> Vec<Hint> {
     hinted(page, listed, scannable)
         .iter()
-        .chain(&GLOBAL_HINTS)
         .filter(|&&action| super::available(action, config.lyrics.enabled))
         .filter_map(|&action| Hint::of(&config.keymap, action, strings::action(action)))
+        .chain(global)
         .collect()
 }
 
@@ -581,13 +596,25 @@ mod tests {
     fn only_play_hints_lyrics_before_quit() {
         let config = config::Config::default();
         for page in Page::ALL {
-            let items = hints(page, true, true, &config);
+            let global = global_hints(&config.keymap, true);
+            let items = hints(page, true, true, &config, global);
             let at = |action| items.iter().position(|hint| hint.keys == config.keymap.keys(action));
             if page == Page::Play {
                 assert_eq!(at(Action::Lyrics).unwrap() + 1, at(Action::Quit).unwrap());
             } else {
                 assert_eq!(at(Action::Lyrics), None);
             }
+        }
+    }
+
+    #[test]
+    fn detaching_is_hinted_only_where_it_works() {
+        let keymap = &config::Config::default().keymap;
+        for can_detach in [true, false] {
+            let hinted = global_hints(keymap, can_detach)
+                .iter()
+                .any(|hint| hint.keys == keymap.keys(Action::Detach));
+            assert_eq!(hinted, can_detach);
         }
     }
 

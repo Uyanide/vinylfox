@@ -66,7 +66,7 @@ impl Browser {
 }
 
 impl Search {
-    fn hints(&self, keys: &Keymap) -> Vec<Hint> {
+    fn hints(&self, keys: &Keymap, global: Vec<Hint>) -> Vec<Hint> {
         let b = &self.sources[self.active];
         let mut hints = Vec::new();
         if self.focused {
@@ -87,7 +87,7 @@ impl Search {
             } else if b.before.is_some() && keys.keys(Action::Expand).is_empty() {
                 hints.push(fixed(input::LEAVE_KEY, strings::COLLAPSE));
             }
-            for action in [Action::Search, Action::Expand].into_iter().chain(chrome::GLOBAL_HINTS) {
+            for action in [Action::Search, Action::Expand] {
                 if action != Action::Expand {
                     hints.extend(hint(keys, action, strings::action(action)));
                 } else if b.before.is_some() && b.sub.is_none() {
@@ -96,16 +96,17 @@ impl Search {
                     hints.extend(hint(keys, action, strings::EXPAND));
                 }
             }
+            hints.extend(global);
         }
         hints
     }
 
-    pub fn prepare(&mut self, height: u16, keys: &Keymap) -> Vec<Hint> {
+    pub fn prepare(&mut self, height: u16, keys: &Keymap, global: Vec<Hint>) -> Vec<Hint> {
         let b = &mut self.sources[self.active];
         if b.sub.is_none() {
             b.layout(usize::from(height) - INPUT_HEIGHT);
         }
-        self.hints(keys)
+        self.hints(keys, global)
     }
 
     #[expect(clippy::too_many_arguments, reason = "one draw call, one place it is made from")]

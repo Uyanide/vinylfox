@@ -98,8 +98,9 @@ fn discovery_pages_return_to_their_own_cursor() {
     empty.key(Char('6'));
     let screen = empty.draw(100, 30);
     assert!(screen.contains(strings::NO_BROWSE));
-    for action in crate::views::chrome::GLOBAL_HINTS {
-        assert!(screen.lines().last().unwrap().contains(strings::action(action)), "{screen}");
+    let footer = screen.lines().last().unwrap();
+    for hint in crate::views::chrome::global_hints(&empty.config.keymap, false) {
+        assert!(footer.contains(hint.label), "{screen}");
     }
     let mut f = Fixture::new(true);
     f.key(Char('6'));

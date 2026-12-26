@@ -21,7 +21,7 @@ use ratatui::{
 };
 
 impl Discover {
-    pub fn hints(&self, keys: &Keymap) -> Vec<Hint> {
+    pub fn hints(&self, keys: &Keymap, global: Vec<Hint>) -> Vec<Hint> {
         let mut hints = Vec::new();
         if let Some(tree) = self.sources.get(self.active) {
             if tree.right() || tree.nodes[&tree.left].parent.is_some() {
@@ -44,9 +44,7 @@ impl Discover {
                 ));
             }
         }
-        hints.extend(
-            chrome::GLOBAL_HINTS.into_iter().filter_map(|a| Hint::of(keys, a, strings::action(a))),
-        );
+        hints.extend(global);
         hints
     }
 
