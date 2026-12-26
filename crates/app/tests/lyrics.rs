@@ -112,7 +112,7 @@ fn choose_adjust_restore_offline_and_reload() {
     let view = View {
         config: &config,
         config_file: "".as_ref(),
-        session: Some(&rig.player),
+        playback: Some(rig.player.view()),
         details: None,
         rows: None,
         total: None,

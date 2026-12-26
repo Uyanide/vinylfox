@@ -125,7 +125,7 @@ impl Ui {
         let scope = action.scope();
         let rows = view.rows.unwrap_or(&NO_ROWS);
         let done = if self.page == Page::Queue && matches!(scope, Scope::List | Scope::Queue) {
-            self.queue.key(action, view.session, rows)
+            self.queue.key(action, view.playback.as_ref(), rows)
         } else if self.page == Page::Search && matches!(scope, Scope::List | Scope::Search) {
             self.search.key(action, rows)
         } else if self.page == Page::Discover && matches!(scope, Scope::List | Scope::Discover) {
@@ -201,8 +201,8 @@ impl Ui {
             Action::Shuffle => playback(Playback::ToggleShuffle),
             Action::Repeat => playback(Playback::CycleRepeat),
             Action::Lyrics | Action::LyricsEarlier | Action::LyricsLater => {
-                let Some(session) = view.session else { return Outcome::Ignored };
-                let Some(pick) = session.player().queue().current() else {
+                let Some(playback) = view.playback.as_ref() else { return Outcome::Ignored };
+                let Some(pick) = playback.queue.current() else {
                     self.notify(strings::NOT_PLAYING.into(), Tone::Plain, now);
                     return Outcome::Redraw;
                 };
@@ -218,7 +218,7 @@ impl Ui {
                     );
                     return self.open(Overlay::Lyrics(Box::new(picker)));
                 }
-                if session.relinking() {
+                if playback.relinking {
                     return Outcome::Ignored;
                 }
                 let Some(state) = view.lyric_state else { return Outcome::Ignored };

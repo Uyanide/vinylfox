@@ -194,7 +194,7 @@ pub(super) fn empty(config: &config::Config) -> View<'_> {
     View {
         config,
         config_file: Path::new(""),
-        session: None,
+        playback: None,
         details: None,
         position: None,
         lyrics: None,

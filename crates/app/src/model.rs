@@ -234,7 +234,7 @@ impl Model {
         View {
             config,
             config_file,
-            session: Some(session),
+            playback: Some(session.view()),
             details: self.details(session),
             position: self.position,
             lyrics: self.lyrics.view(),

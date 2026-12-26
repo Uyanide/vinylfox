@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::views::field::Field;
-use playback::player::Phase;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Position;
 
@@ -11,10 +10,10 @@ impl Ui {
     /// while some of it shows, while something is heard and until it comes to rest.
     pub fn animating(&self, view: &View) -> bool {
         self.page == Page::Play
-            && self
-                .field
-                .as_ref()
-                .is_some_and(|field| field.shown && (audible(view).is_some() || !field.is_still()))
+            && self.field.as_ref().is_some_and(|field| {
+                field.shown
+                    && (view.playback.as_ref().and_then(|p| p.audio).is_some() || !field.is_still())
+            })
     }
 
     /// Draws the frame; `cover` draws the artwork where this frame places it, given the windows
@@ -50,7 +49,7 @@ impl Ui {
             chrome::too_small(frame, area, theme);
             return;
         }
-        let mut playing = Now::of(view.session, view.details, view.position);
+        let mut playing = Now::of(view.playback.as_ref(), view.details, view.position);
         self.live_bitrate.apply(&mut playing);
         let page_area = if self.page == Page::Play {
             let page_area = chrome::play(frame, area, view.config, theme, &mut self.targets);
@@ -155,15 +154,15 @@ impl Ui {
 
     fn footer(&mut self, view: &View, height: u16) -> chrome::Footer {
         let listed = match self.page {
-            Page::Queue => queue::listed(view.session),
+            Page::Queue => queue::listed(view.playback.as_ref()),
             Page::Local => self.local.listed(),
             _ => true,
         };
         let counts = match self.page {
             Page::Local => self.local.counts(),
             Page::Playlists => self.playlists.counts(),
-            Page::Queue => view.session.filter(|_| listed).map(|session| {
-                let queue = session.player().queue();
+            Page::Queue => view.playback.as_ref().filter(|_| listed).map(|playback| {
+                let queue = playback.queue;
                 strings::list_counts(queue.entries().len(), view.total)
             }),
             _ => None,
@@ -177,7 +176,7 @@ impl Ui {
         };
         if self.page == Page::Queue
             && matches!(
-                view.session.and_then(|s| s.source()),
+                view.playback.as_ref().and_then(|s| s.source),
                 Some(playback::Source::Station { .. })
             )
             && let Some(h) = chrome::Hint::of(
@@ -220,7 +219,7 @@ impl Ui {
                 frame,
                 content,
                 columns,
-                view.session,
+                view.playback.as_ref(),
                 rows,
                 keys,
                 theme,
@@ -232,7 +231,7 @@ impl Ui {
                 content,
                 columns,
                 plan.list_pane,
-                view.session,
+                view.playback.as_ref(),
                 rows,
                 keys,
                 theme,
@@ -246,8 +245,7 @@ impl Ui {
                 self.search.draw(frame, content, columns, view, keys, theme, wanted, targets)
             }
             Page::Local => {
-                let current =
-                    view.session.and_then(|s| s.player().queue().current()).map(|pick| &pick.track);
+                let current = view.current_track();
                 self.local.draw(
                     frame,
                     content,
@@ -275,17 +273,11 @@ impl Ui {
         if field.glow.as_ref().is_none_or(|glow| !glow.suits(theme)) {
             field.glow = Some(theme.glow(self.canvas, self.dark_background));
         }
-        field.advance(audible(view), Instant::now());
+        field.advance(view.playback.as_ref().and_then(|p| p.audio), Instant::now());
         let mut keep = self.targets.windows().to_vec();
         keep.extend(self.cover.at);
         field.draw(buf, area, &keep, view.config.ui.spectrum_gain);
     }
-}
-
-/// The engine while it plays something; paused or stopped, nothing more is heard.
-fn audible<'a>(view: &View<'a>) -> Option<&'a engine::Engine> {
-    let player = view.session?.player();
-    (player.phase() == Phase::Loaded && player.is_running()).then(|| player.engine()).flatten()
 }
 
 /// Fills the cover square and the lyrics area, which the layout reserves whatever the track has.

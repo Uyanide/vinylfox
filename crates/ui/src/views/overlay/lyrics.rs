@@ -432,10 +432,7 @@ impl Picker {
     }
 
     pub fn poll(&mut self, view: &View) -> Outcome {
-        let current = view.session.and_then(|s| s.player().queue().current());
-        if current.map(|p| &p.track) != Some(&self.track)
-            || self.online != view.config.lyrics.online
-        {
+        if view.current_track() != Some(&self.track) || self.online != view.config.lyrics.online {
             return Outcome::Close;
         }
         let Some(state) = view.lyric_state else { return Outcome::Close };
@@ -741,7 +738,7 @@ mod tests {
         View {
             config,
             config_file: "".as_ref(),
-            session: None,
+            playback: None,
             details: None,
             position: None,
             lyrics: None,

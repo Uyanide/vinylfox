@@ -14,7 +14,7 @@ use crate::views::table::{self, Look};
 use crate::views::text;
 use crate::views::theme::{GAP, Theme};
 use ::queue::{EntryId, Origin};
-use playback::session::Session;
+use playback::session::PlaybackView;
 
 /// The pages an empty playlist points to, with the action that adds tracks there.
 const ADD_ON: [(Page, Action); 2] =
@@ -29,7 +29,7 @@ impl PlaylistsPage {
         area: Rect,
         columns: &[(Column, u16)],
         list_pane: bool,
-        session: Option<&Session>,
+        playback: Option<&PlaybackView<'_>>,
         known: &Rows,
         keymap: &Keymap,
         theme: Theme,
@@ -41,7 +41,7 @@ impl PlaylistsPage {
         }
         let selected = self.selected().map(|(playlist, _)| playlist.clone());
         let bound = selected.as_ref().is_some_and(|playlist| {
-            session.and_then(|s| s.source()).and_then(|source| source.bound()) == Some(playlist.id)
+            playback.and_then(|s| s.source).and_then(|source| source.bound()) == Some(playlist.id)
         });
         // Each pane has its own column, title line included, so a title reads as its pane's
         // and the playlist's name as the entries pane's.
@@ -63,7 +63,7 @@ impl PlaylistsPage {
             targets.add(entries_area, Target::Pane(mouse::Pane::Entries));
             let keys = (known, keymap);
             self.title_line(frame, entries_area, Pane::Entries, name, keys, theme, targets);
-            let current = current(session, bound);
+            let current = current(playback, bound);
             let body = body(entries_area);
             let (known, keys) = (known, keymap);
             self.draw_entries(frame, body, columns, current, known, keys, theme, wanted, targets);
@@ -346,8 +346,8 @@ enum Current<'a> {
     None,
 }
 
-fn current(session: Option<&Session>, bound: bool) -> Current<'_> {
-    let Some(pick) = session.and_then(|session| session.player().queue().current()) else {
+fn current<'a>(playback: Option<&PlaybackView<'a>>, bound: bool) -> Current<'a> {
+    let Some(pick) = playback.and_then(|playback| playback.queue.current()) else {
         return Current::None;
     };
     match (bound, pick.origin) {

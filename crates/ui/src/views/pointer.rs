@@ -91,7 +91,8 @@ impl Ui {
             }
             Target::Action(action) => self.page_action(action, view, now),
             Target::Seek => {
-                if Now::of(view.session, view.details, view.position).duration().is_none() {
+                if Now::of(view.playback.as_ref(), view.details, view.position).duration().is_none()
+                {
                     return Outcome::Ignored;
                 }
                 self.targets.grab(target);
@@ -133,7 +134,7 @@ impl Ui {
     /// would.
     fn point(&mut self, pane: Pane, at: Option<usize>, view: &View) {
         match (pane, &mut self.overlay) {
-            (Pane::NextUp | Pane::Queue, _) => self.queue.point(pane, at, view.session),
+            (Pane::NextUp | Pane::Queue, _) => self.queue.point(pane, at, view.playback.as_ref()),
             (Pane::Playlists | Pane::Entries, _) => self.playlists.point(pane, at),
             (Pane::Local, _) => self.local.point(at),
             (Pane::SearchGroup(_) | Pane::SearchList, _) => self.search.point(pane, at),
@@ -179,13 +180,13 @@ impl Ui {
 }
 
 fn current(view: &View) -> Option<::queue::ItemId> {
-    view.session?.player().queue().current_id()
+    view.playback.as_ref()?.queue.current_id()
 }
 
 /// The seek to where `at` falls along the progress bar drawn in `area`; `None` without a
 /// track to seek in.
 fn seek(area: Rect, at: Position, view: &View) -> Option<Outcome> {
-    let duration = Now::of(view.session, view.details, view.position).duration()?;
+    let duration = Now::of(view.playback.as_ref(), view.details, view.position).duration()?;
     let to = mouse::seek_to(duration, mouse::share(area, at.x));
     Some(Outcome::Run(Command::Playback(Playback::SeekTo(to))))
 }
@@ -194,7 +195,7 @@ fn seek(area: Rect, at: Position, view: &View) -> Option<Outcome> {
 /// is there already.
 fn set_volume(area: Rect, at: Position, view: &View) -> Option<Outcome> {
     let percent = mouse::volume_percent(mouse::share(area, at.x));
-    let current = Now::of(view.session, view.details, view.position).volume;
+    let current = Now::of(view.playback.as_ref(), view.details, view.position).volume;
     (mouse::volume_percent(f64::from(current)) != percent)
         .then_some(Outcome::Run(Command::Playback(Playback::SetVolume(f32::from(percent) / 100.0))))
 }
@@ -204,6 +205,7 @@ mod tests {
     use super::*;
     use crate::views::settings::Settings;
     use crossterm::event::KeyModifiers;
+    use playback::session::Session;
 
     const WIDTH: u16 = 100;
     const HEIGHT: u16 = 30;
@@ -214,7 +216,7 @@ mod tests {
         let view = View {
             config: &config,
             config_file: "".as_ref(),
-            session: None,
+            playback: None,
             details: None,
             position: None,
             lyrics: None,
@@ -293,7 +295,7 @@ mod tests {
         f.ui.targets.add(Rect::new(0, 0, 11, 1), Target::Seek);
         let mut mouse = |session: &Session, kind| {
             let v = View {
-                session: Some(session),
+                playback: Some(session.view()),
                 details: Some(&details),
                 ..fixture::empty(&f.config)
             };
@@ -322,7 +324,7 @@ mod tests {
             0,
             playback::Source::Search { name: "s".into() },
         );
-        let view = View { session: Some(&session), ..fixture::empty(&f.config) };
+        let view = View { playback: Some(session.view()), ..fixture::empty(&f.config) };
         let target = Target::Action(Action::Like);
         let click =
             |ui: &mut Ui| ui.click(Rect::default(), target, Position::default(), &view, f.now);

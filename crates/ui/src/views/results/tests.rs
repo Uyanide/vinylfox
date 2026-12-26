@@ -133,7 +133,7 @@ fn station_card_shows_the_preference_while_the_queue_stays_sequential() {
     );
     session.set_shuffle(true);
     assert!(!session.player().queue().shuffle());
-    assert!(crate::views::Now::of(Some(&session), None, None).shuffle);
+    assert!(crate::views::Now::of(Some(&session.view()), None, None).shuffle);
 }
 
 #[test]

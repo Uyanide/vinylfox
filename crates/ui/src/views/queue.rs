@@ -20,7 +20,7 @@ use crate::views::page::Page;
 use crate::views::strings;
 use crate::views::table::{self, Look};
 use ::queue::{Ahead, EntryId, Origin, Queue, SourceEntry, StackEntry, StackId};
-use playback::session::Session;
+use playback::session::PlaybackView;
 use playback::state::Source;
 
 use crate::views::theme::Theme;
@@ -34,9 +34,9 @@ const QUEUE_MIN_ROWS: u16 = 3;
 const CHOOSE_ON: [Page; 3] = [Page::Search, Page::Playlists, Page::Local];
 
 /// Whether the page has anything to list: the queue's entries, or a track playing.
-pub fn listed(session: Option<&Session>) -> bool {
-    session.is_some_and(|session| {
-        let queue = session.player().queue();
+pub fn listed(playback: Option<&PlaybackView<'_>>) -> bool {
+    playback.is_some_and(|playback| {
+        let queue = playback.queue;
         !queue.is_empty() || queue.current().is_some()
     })
 }
@@ -166,8 +166,13 @@ impl QueuePage {
     }
 
     /// Focuses `pane` and, given a row, puts its cursor there.
-    pub fn point(&mut self, pane: mouse::Pane, at: Option<usize>, session: Option<&Session>) {
-        let Some(queue) = session.map(|session| session.player().queue()) else { return };
+    pub fn point(
+        &mut self,
+        pane: mouse::Pane,
+        at: Option<usize>,
+        playback: Option<&PlaybackView<'_>>,
+    ) {
+        let Some(queue) = playback.map(|playback| playback.queue) else { return };
         self.focus = if pane == mouse::Pane::NextUp { Pane::NextUp } else { Pane::Queue };
         let Some(at) = at else { return };
         match self.focus {
@@ -183,17 +188,22 @@ impl QueuePage {
         }
     }
 
-    pub fn key(&mut self, action: Action, session: Option<&Session>, rows: &Rows) -> Done {
-        let Some(queue) = session.map(|session| session.player().queue()) else {
+    pub fn key(
+        &mut self,
+        action: Action,
+        playback: Option<&PlaybackView<'_>>,
+        rows: &Rows,
+    ) -> Done {
+        let Some(queue) = playback.map(|playback| playback.queue) else {
             return Done::Page(Outcome::Ignored);
         };
         if action == Action::LeaveStation
-            && matches!(session.and_then(Session::source), Some(playback::Source::Station { .. }))
+            && matches!(playback.and_then(|s| s.source), Some(playback::Source::Station { .. }))
         {
             return Done::Page(Outcome::Run(Command::LeaveStation));
         }
         if action == Action::ClearQueue {
-            if !listed(session) {
+            if !listed(playback) {
                 return Done::Page(Outcome::Ignored);
             }
             let message = strings::CONFIRM_CLEAR_QUEUE.to_owned();
@@ -291,21 +301,21 @@ impl QueuePage {
         frame: &mut Frame,
         area: Rect,
         columns: &[(Column, u16)],
-        session: Option<&Session>,
+        playback: Option<&PlaybackView<'_>>,
         known: &Rows,
         keymap: &Keymap,
         theme: Theme,
         wanted: &mut Vec<TrackRef>,
         targets: &mut Targets,
     ) {
-        let Some(session) = session.filter(|&session| listed(Some(session))) else {
+        let Some(playback) = playback.filter(|&playback| listed(Some(playback))) else {
             let key = |page: Page| keymap.keys(page.action()).first().copied();
             let pages = CHOOSE_ON.map(|page| (key(page), page));
             let guide = strings::choose_tracks(&pages);
             chrome::empty(frame, area, strings::QUEUE_EMPTY, &guide, theme, targets);
             return;
         };
-        let queue = session.player().queue();
+        let queue = playback.queue;
         let next = self.resolve(queue);
         table::header(frame, area, area.y, columns, theme);
         // Below the header: 待播's title and rows, then the queue's title and rows.
@@ -346,7 +356,7 @@ impl QueuePage {
             let selected = focused && at == self.next_up.selected();
             let is_current = shown == Row::Current;
             let queued = matches!(shown, Row::Stack(_));
-            let failed = session.marked_unavailable(track)
+            let failed = playback.unavailable.contains(track)
                 || (is_current && current.is_some_and(|id| queue.failed(id)));
             let look = Look { current: is_current, queued, failed, selected, ..Look::default() };
             row(y, track, look);
@@ -358,7 +368,7 @@ impl QueuePage {
         for (y, at) in (queue_area.y..queue_area.bottom()).zip(window) {
             targets.add(Rect { y, height: 1, ..area }, Target::Row(mouse::Pane::Queue, at));
             let entry = &entries[at];
-            let failed = queue.failed(entry.id) || session.marked_unavailable(&entry.track);
+            let failed = queue.failed(entry.id) || playback.unavailable.contains(&entry.track);
             let look = Look {
                 current: current == Some(entry.id),
                 queued: false,
@@ -374,7 +384,7 @@ impl QueuePage {
         }
 
         let selected = next.at(self.next_up.selected());
-        let titles = self.titles(session, selected, keymap);
+        let titles = self.titles(playback, selected, keymap);
         for ((title, hints), y) in titles.into_iter().zip([next_title, queue_title]) {
             title.draw(frame, area, y, hints.into_iter().flatten(), theme, targets);
         }
@@ -382,11 +392,11 @@ impl QueuePage {
 
     fn titles(
         &self,
-        session: &Session,
+        playback: &PlaybackView<'_>,
         selected: Option<Row>,
         keymap: &Keymap,
     ) -> [(Title, [Option<Hint>; 3]); 2] {
-        let queue = session.player().queue();
+        let queue = playback.queue;
         let hint = |action, label| Hint::of(keymap, action, label);
         let mut state = Vec::new();
         if queue.shuffle() {
@@ -420,7 +430,7 @@ impl QueuePage {
         let next = (title, hints);
 
         let mut state = Vec::new();
-        match session.source() {
+        match playback.source {
             Some(source) if source.bound().is_some() => state.push(strings::BOUND),
             Some(Source::Deleted { .. }) => state.push(strings::DELETED),
             _ => {}
@@ -433,7 +443,7 @@ impl QueuePage {
                 add_to,
             ],
         };
-        let name = strings::source(session.source());
+        let name = strings::source(playback.source);
         let title = Title {
             name,
             state: state.join(strings::SEPARATOR),

@@ -131,7 +131,7 @@ impl Search {
             theme,
             wanted,
             rows: view.rows.unwrap_or(&NO_ROWS),
-            current: view.session.and_then(|s| s.player().queue().current()).map(|p| &p.track),
+            current: view.current_track(),
             focused: !self.focused,
         };
         if let Some(sub) = &mut b.sub {

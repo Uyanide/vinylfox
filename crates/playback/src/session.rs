@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use crate::listen::Listen;
-use crate::player::{Notice, Player, PlayerEvent};
+use crate::player::{Notice, Phase, Player, PlayerEvent};
 use crate::state::{self, Saved, Source, Write};
 use anyhow::Result;
 use provider::TrackRef;
@@ -57,6 +57,39 @@ pub struct Session {
     source_writes: u64,
     while_unread: Option<Snapshots>,
     saves: SaveStatus,
+}
+
+#[derive(Clone, Copy)]
+pub struct PlaybackView<'a> {
+    pub queue: &'a Queue,
+    pub source: Option<&'a Source>,
+    pub unavailable: &'a HashSet<TrackRef>,
+    pub provider_name: Option<&'static str>,
+    pub relinking: bool,
+    pub volume: f32,
+    pub shuffle: bool,
+    pub enabled: bool,
+    pub running: bool,
+    pub buffering: bool,
+    pub phase: Phase,
+    pub heard: Option<&'a engine::TrackInfo>,
+    pub bitrate: Option<u32>,
+    pub audio: Option<Audio<'a>>,
+    #[cfg(feature = "test-support")]
+    pub resolving: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct Audio<'a>(&'a engine::Engine);
+
+impl Audio<'_> {
+    pub fn output_rate(self) -> u32 {
+        self.0.output_rate()
+    }
+
+    pub fn heard(self, into: &mut [[f32; 2]]) {
+        self.0.heard(into);
+    }
 }
 
 impl Session {
@@ -386,8 +419,31 @@ impl Session {
         self.player
     }
 
-    pub fn marked_unavailable(&self, track: &TrackRef) -> bool {
-        self.unavailable.contains(track)
+    pub fn view(&self) -> PlaybackView<'_> {
+        let player = self.player();
+        let queue = player.queue();
+        let phase = player.phase();
+        let running = player.is_running();
+        PlaybackView {
+            queue,
+            source: self.source(),
+            unavailable: &self.unavailable,
+            provider_name: queue
+                .current()
+                .and_then(|pick| provider::provider_name(player.providers(), &pick.track.provider)),
+            relinking: self.relinking(),
+            volume: self.volume(),
+            shuffle: self.shuffle(),
+            enabled: player.engine().is_some(),
+            running,
+            buffering: player.buffering(),
+            phase,
+            heard: player.heard_info(),
+            bitrate: player.bitrate(),
+            audio: player.engine().filter(|_| phase == Phase::Loaded && running).map(Audio),
+            #[cfg(feature = "test-support")]
+            resolving: player.resolving(),
+        }
     }
 
     pub fn player(&self) -> &Player {

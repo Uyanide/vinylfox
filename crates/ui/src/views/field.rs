@@ -157,23 +157,23 @@ pub struct Field {
 }
 
 impl Field {
-    /// Follows what `engine` heard, or lets the field decay when it is `None`.
+    /// Lets the field decay while playback is silent.
     ///
     /// Never reads ahead of what is heard: that would hide the lag rather than shorten it.
-    pub fn advance(&mut self, engine: Option<&engine::Engine>, now: Instant) {
-        if let Some(engine) = engine
-            && self.analysis.as_ref().is_none_or(|[left, _]| left.rate() != engine.output_rate())
+    pub fn advance(&mut self, audio: Option<playback::session::Audio<'_>>, now: Instant) {
+        if let Some(audio) = audio
+            && self.analysis.as_ref().is_none_or(|[left, _]| left.rate() != audio.output_rate())
         {
-            let rate = engine.output_rate();
+            let rate = audio.output_rate();
             self.analysis = Some([Spectrum::new(rate), Spectrum::new(rate)]);
         }
         let Some(analysis) = &mut self.analysis else { return };
-        if let Some(engine) = engine {
+        if let Some(audio) = audio {
             self.heard.resize(analysis[0].window_len(), [0.0; 2]);
-            engine.heard(&mut self.heard);
+            audio.heard(&mut self.heard);
         }
         for (side, spectrum) in analysis.iter_mut().enumerate() {
-            let heard = engine.map(|_| {
+            let heard = audio.map(|_| {
                 self.channel.clear();
                 self.channel.extend(self.heard.iter().map(|frame| frame[side]));
                 self.channel.as_slice()

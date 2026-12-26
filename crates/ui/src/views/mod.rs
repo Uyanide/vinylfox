@@ -63,7 +63,7 @@ use crate::views::theme::{CONTENT_INSET, Theme};
 use config::{Config, Setting, Value};
 use library::SyncReport;
 use library::catalog::{Catalog, Filtered};
-use playback::session::Session;
+use playback::session::PlaybackView;
 use provider::Providers;
 use provider::TrackRef;
 use store::playlists::{Playlist, PlaylistId, Refusal};
@@ -111,7 +111,7 @@ use page::Done;
 pub struct View<'a> {
     pub config: &'a Config,
     pub config_file: &'a Path,
-    pub session: Option<&'a Session>,
+    pub playback: Option<PlaybackView<'a>>,
     /// What the store holds about the current track, once looked up.
     pub details: Option<&'a Details>,
     pub position: Option<std::time::Duration>,
@@ -136,7 +136,7 @@ pub struct CoverArt {
 
 impl View<'_> {
     fn current_track(&self) -> Option<&TrackRef> {
-        self.session?.player().queue().current().map(|pick| &pick.track)
+        self.playback.as_ref()?.queue.current().map(|pick| &pick.track)
     }
 }
 

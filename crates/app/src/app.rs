@@ -501,7 +501,7 @@ mod tests {
         event_loop(
             |ui, view, _, _| {
                 assert!(!ui.animating(view));
-                let buffering = view.session.unwrap().player().buffering();
+                let buffering = view.playback.as_ref().unwrap().buffering;
                 if buffering && !stalled {
                     stalled = true;
                     let mut socket = server.accept()?;
@@ -570,7 +570,7 @@ mod tests {
                     assert!(!held || repainted, "a held up repaint stays due");
                     return Ok(true);
                 }
-                if !held || view.session.unwrap().volume() == volume {
+                if !held || view.playback.as_ref().unwrap().volume == volume {
                     held = true;
                     return Ok(false);
                 }

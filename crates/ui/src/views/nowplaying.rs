@@ -16,7 +16,7 @@ use crate::views::theme::{GROUP_GAP, LABEL_GAP, SPACING, Theme};
 use crate::views::{strings, text};
 use ::queue::Repeat;
 use playback::player::Phase;
-use playback::session::Session;
+use playback::session::PlaybackView;
 use store::read::Details;
 
 /// Title; artists with album.
@@ -99,22 +99,21 @@ impl LiveBitrate {
 
 impl Now {
     pub fn of(
-        session: Option<&Session>,
+        playback: Option<&PlaybackView<'_>>,
         details: Option<&Details>,
         position: Option<Duration>,
     ) -> Self {
-        let Some(session) = session else { return Self::default() };
-        let player = session.player();
-        let queue = player.queue();
-        let track = queue.current().map(|pick| {
-            let state = match player.phase() {
+        let Some(playback) = playback else { return Self::default() };
+        let queue = playback.queue;
+        let track = queue.current().map(|_| {
+            let state = match playback.phase {
                 Phase::Idle => State::Stopped,
-                _ if player.is_running() && player.buffering() => State::Buffering,
+                _ if playback.running && playback.buffering => State::Buffering,
                 Phase::Loading => State::Loading,
-                Phase::Loaded if !player.is_running() => State::Paused,
+                Phase::Loaded if !playback.running => State::Paused,
                 Phase::Loaded => State::Playing,
             };
-            let heard = player.heard_info();
+            let heard = playback.heard;
             let stored = details.and_then(|details| details.info.as_ref());
             Track {
                 details: details.cloned(),
@@ -124,20 +123,17 @@ impl Now {
                     .and_then(|info| info.duration)
                     .or_else(|| stored.and_then(|info| info.duration)),
                 quality: heard.and_then(|info| info.quality),
-                bitrate: player.bitrate(),
-                provider: strings::provider(provider::provider_name(
-                    player.providers(),
-                    &pick.track.provider,
-                )),
+                bitrate: playback.bitrate,
+                provider: strings::provider(playback.provider_name),
             }
         });
         Self {
-            playback: player.engine().is_some(),
+            playback: playback.enabled,
             track,
-            running: player.is_running(),
-            shuffle: session.shuffle(),
+            running: playback.running,
+            shuffle: playback.shuffle,
             repeat: queue.repeat(),
-            volume: session.volume(),
+            volume: playback.volume,
         }
     }
 

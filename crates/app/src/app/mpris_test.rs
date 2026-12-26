@@ -166,12 +166,12 @@ fn mpris_round_trip() -> Result<()> {
     let mut crossed = false;
     let reason = event_loop(
         |_, view, _, _| {
-            let player = view.session.unwrap().player();
+            let player = view.playback.as_ref().unwrap();
             // The fixture lasts 600 ms. Cross the boundary from 400 ms once its repeat is ready.
             if !crossed
-                && player.queue().repeat() == queue::Repeat::One
-                && player.is_running()
-                && !player.resolving()
+                && player.queue.repeat() == queue::Repeat::One
+                && player.running
+                && !player.resolving
             {
                 output.render(10_000);
                 crossed = true;

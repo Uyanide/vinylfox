@@ -73,7 +73,7 @@ impl Discover {
             theme,
             wanted,
             rows: view.rows.unwrap_or(&NO_ROWS),
-            current: view.session.and_then(|s| s.player().queue().current()).map(|p| &p.track),
+            current: view.current_track(),
             focused: !tree.right(),
         };
         if let Some(area) = left {
