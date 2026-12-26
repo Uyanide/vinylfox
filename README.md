@@ -101,18 +101,18 @@ cargo install --locked --path crates/app
 
 运行 `vinylfox`, 按 `,` 打开设置, 在「曲库」中添加音乐目录, 或在「网易云」中登录.
 
-| 按键 | 作用 |
-|---|---|
-| `1` - `6` | 切换页面 |
-| `p` `<` `>` | 播放/暂停, 上一曲, 下一曲 |
-| `←` `→` | 快退, 快进 |
-| `-` `=` | 音量 |
-| `s` `r` `l` | 随机, 循环, 收藏 |
-| `enter` `a` `A` | 播放, 插播, 加入歌单 |
-| `/` | 在搜索页输入关键词 |
-| `?` | 全部按键 |
-| `q` | 退出并停止播放 |
-| `Q` | 离开界面, 在后台继续播放 (Linux, macOS) |
+| 按键            | 作用                                    |
+| --------------- | --------------------------------------- |
+| `1` - `6`       | 切换页面                                |
+| `p` `<` `>`     | 播放/暂停, 上一曲, 下一曲               |
+| `←` `→`         | 快退, 快进                              |
+| `-` `=`         | 音量                                    |
+| `s` `r` `l`     | 随机, 循环, 收藏                        |
+| `enter` `a` `A` | 播放, 插播, 加入歌单                    |
+| `/`             | 在搜索页输入关键词                      |
+| `?`             | 全部按键                                |
+| `q`             | 退出并停止播放                          |
+| `Q`             | 离开界面, 在后台继续播放 (Linux, macOS) |
 
 封面在支持 Kitty, Sixel 或 iTerm2 图像协议的终端中显示为图片, 其他终端用色块代替. 频谱需要 truecolor 支持.
 
@@ -120,17 +120,18 @@ cargo install --locked --path crates/app
 
 在 Linux 和 macOS 上, 播放器可以脱离终端运行. 再次运行 `vinylfox` 就会回到它的界面, 也可以同时在多个终端中打开.
 
-| 命令 | 作用 |
-|---|---|
+| 命令                  | 作用                                           |
+| --------------------- | ---------------------------------------------- |
 | `vinylfox background` | 在后台启动播放器, 或让正在运行的播放器留在后台 |
-| `vinylfox headless` | 不使用终端, 在前台运行, 适合由服务管理器启动 |
-| `vinylfox kill` | 停止播放器 |
+| `vinylfox headless`   | 不使用终端, 在前台运行, 适合由服务管理器启动   |
+| `vinylfox kill`       | 停止播放器                                     |
 
-前两个命令可加 `--play`, 从上次的位置开始播放. 没有打开界面时, 用媒体键或系统媒体面板控制.
+- 前两个命令可加 `--play`, 从上次的位置开始播放.
+- 没有打开界面时, 可用媒体键或系统媒体面板控制播放.
+- 直接关闭最后一个终端窗口时, 除非播放器已留在后台, 否则会停止播放. 若要总是继续播放, 在设置中打开「关闭终端后继续」.
+- 更新程序后再次运行 `vinylfox`, 后台的播放器会换成新版本并接着播放.
 
-直接关闭最后一个终端窗口时, 除非播放器已留在后台, 否则会停止播放. 若要总是继续播放, 在设置中打开「关闭终端后继续」. 更新程序后再次运行 `vinylfox`, 后台的播放器会换成新版本并接着播放.
-
-使用 systemd 时, 可将 [vinylfox.service](assets/vinylfox.service) 放入 `~/.config/systemd/user`, 按安装位置修改其中的路径, 然后启用:
+使用 systemd 时, 可将 [vinylfox.service](assets/vinylfox.service) 放入 `~/.config/systemd/user` 或等效位置, 按安装位置修改其中的路径, 然后启用:
 
 ```bash
 systemctl --user enable --now vinylfox
@@ -148,11 +149,11 @@ redraw = []               # 取消绑定
 
 每个操作的配置名见帮助 (`?`).
 
-| | 配置 | 数据 |
-|---|---|---|
-| Linux | `~/.config/vinylfox` | `~/.local/share/vinylfox` |
-| macOS | `~/Library/Application Support/vinylfox` | 同左 |
-| Windows | `%APPDATA%\vinylfox` | `%LOCALAPPDATA%\vinylfox` |
+|         | 配置                                     | 数据                      |
+| ------- | ---------------------------------------- | ------------------------- |
+| Linux   | `~/.config/vinylfox`                     | `~/.local/share/vinylfox` |
+| macOS   | `~/Library/Application Support/vinylfox` | 同左                      |
+| Windows | `%APPDATA%\vinylfox`                     | `%LOCALAPPDATA%\vinylfox` |
 
 数据目录包含曲库索引, 歌单, 播放记录, 缓存, 日志和登录凭据. 用 `--config` 和 `--data-dir` 指定其他位置. 同一数据目录只能运行一个播放器.
 
