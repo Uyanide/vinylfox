@@ -140,13 +140,9 @@ fn mpris_round_trip() -> Result<()> {
         .map(|i| Entry { id: EntryId(i), track: store::refs::local(id), info: None })
         .collect();
     session.play_snapshot(entries, None);
-    let mut ui = Ui::new(&config, None, &providers);
-    let (lookup, reader) = Lookup::spawn(
-        store::open_reader(&db)?,
-        provider::provider_names(&providers),
-        handle.clone(),
-        tx.clone(),
-    )?;
+    let mut ui = Ui::new(&config, None, provider::profiles(&providers));
+    let (lookup, reader) =
+        Lookup::spawn(store::open_reader(&db)?, providers.clone(), handle.clone(), tx.clone())?;
     let caps = terminal::probe::Capabilities {
         picker: ratatui_image::picker::Picker::halfblocks(),
         canvas: ui::Canvas::default(),

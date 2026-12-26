@@ -171,7 +171,6 @@ impl Application {
         saved: Restore,
     ) -> Result<QuitReason> {
         let (providers, warnings) = audio_providers(db, &config)?;
-        let names = provider::provider_names(&providers);
         let cache = crate::http::streaming()
             .inspect_err(|err| tracing::warn!(%err, "HTTP unavailable"))
             .ok()
@@ -209,7 +208,7 @@ impl Application {
             std::env::var_os(crate::consts::LOG_ENV_VAR)
                 .filter(|s| !s.is_empty())
                 .map(|_| crate::consts::LOG_ENV_VAR),
-            &providers,
+            provider::profiles(&providers),
         );
         if active.protects_unread_queue() {
             ui.notify(ui::strings::QUEUE_UNREAD.into(), Tone::Attention, Instant::now());
@@ -228,7 +227,7 @@ impl Application {
 
         let (lookup, worker) = Lookup::spawn(
             store::open_reader(db)?,
-            names,
+            providers.clone(),
             self.runtime.handle().clone(),
             self.tx.clone(),
         )?;
@@ -373,15 +372,15 @@ fn lyric_chain(store: StoreHandle, providers: &Providers) -> Result<Chain> {
         .values()
         .filter(|p| p.lyrics().is_some() || p.lyrics_search().is_some())
         .cloned()
-        .map(Source::Audio)
+        .map(Source::audio)
         .collect();
     sources.sort_by_key(|s| (s.id() != store::LOCAL_PROVIDER, s.id()));
     match crate::http::client() {
-        Ok(client) => sources.push(Source::Service {
-            id: lrclib::ID,
-            name: lrclib::NAME,
-            search: Arc::new(lrclib::Lrclib::new(client)),
-        }),
+        Ok(client) => sources.push(Source::service(
+            lrclib::ID,
+            lrclib::NAME,
+            Arc::new(lrclib::Lrclib::new(client)),
+        )),
         Err(err) => tracing::warn!(%err, "cannot initialize lyric service"),
     }
     for (i, source) in sources.iter().enumerate() {
@@ -464,11 +463,11 @@ mod tests {
             tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         let (lookup, reader) = Lookup::spawn(
             store::open_reader(&db)?,
-            Default::default(),
+            providers.clone(),
             runtime.handle().clone(),
             tx.clone(),
         )?;
-        let mut ui = Ui::new(&config, None, &providers);
+        let mut ui = Ui::new(&config, None, provider::profiles(&providers));
         let (engine, _output) = Engine::with_test_output(44100, |_| {})?;
         let cache =
             playback::cache::Cache::new(dir.path().into(), 0, crate::http::fixture::client()?);
@@ -545,11 +544,11 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         let (lookup, reader) = Lookup::spawn(
             store::open_reader(&db)?,
-            provider::provider_names(&providers),
+            providers.clone(),
             runtime.handle().clone(),
             tx.clone(),
         )?;
-        let mut ui = Ui::new(&config, None, &providers);
+        let mut ui = Ui::new(&config, None, provider::profiles(&providers));
         let player = Player::new(
             None,
             providers,
@@ -693,7 +692,7 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().build()?;
         let (lookup, reader) = Lookup::spawn(
             store::open_reader(&db)?,
-            provider::provider_names(&providers),
+            providers.clone(),
             runtime.handle().clone(),
             tx.clone(),
         )?;
@@ -708,7 +707,7 @@ mod tests {
         }
         tx.send(AppEvent::Quit(QuitReason::Signal("test"))).unwrap();
         let (store, library, thread) = start_library(conn, &db, &config.library, tx.clone())?;
-        let mut ui = Ui::new(&config, None, &providers);
+        let mut ui = Ui::new(&config, None, provider::profiles(&providers));
         let now = Instant::now();
         ui.playlists_listed(0, Some(summaries), now);
         ui.entries_read(0, id, crate::reader::EntriesRead::Found(entries, Total::default()), now);

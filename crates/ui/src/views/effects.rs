@@ -88,7 +88,7 @@ impl Ui {
                     let state = self.accounts.get_mut(id).expect("registered account");
                     state.auth_seq += 1;
                     effects.push(Effect::Query(Query::Search(crate::search::Request::Auth {
-                        provider: self.providers[id].clone(),
+                        provider: id,
                         action,
                         seq: state.auth_seq,
                     })));

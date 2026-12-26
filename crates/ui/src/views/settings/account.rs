@@ -6,7 +6,7 @@ impl Settings {
         if self.row.selected() != 0 {
             return None;
         }
-        Some(self.current().provider?.auth()?.account())
+        self.current().provider?.account()
     }
 
     pub(in crate::views) fn account_changed(&mut self) -> bool {

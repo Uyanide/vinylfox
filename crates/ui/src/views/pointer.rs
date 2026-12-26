@@ -228,7 +228,7 @@ mod tests {
         let local: std::sync::Arc<dyn provider::Provider> = std::sync::Arc::new(
             library::local::LocalProvider::new(store::open(":memory:".as_ref()).unwrap()),
         );
-        let mut ui = Ui::new(&config, None, &[(local.id(), local)].into());
+        let mut ui = Ui::new(&config, None, provider::profiles(&[(local.id(), local)].into()));
         let mut term =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(WIDTH, HEIGHT)).unwrap();
         let now = Instant::now();

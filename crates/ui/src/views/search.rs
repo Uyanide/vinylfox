@@ -19,7 +19,7 @@ use super::{Outcome, strings};
 use crate::rows::Rows;
 use crate::search::{Reply, Request};
 use library::search::{Hits, SearchIndex};
-use provider::Providers;
+use provider::Profiles;
 use store::LOCAL_PROVIDER;
 use store::playlists::{self, Playlist};
 
@@ -43,13 +43,11 @@ enum LocalPending {
 }
 
 impl Search {
-    pub fn new(providers: &Providers) -> Self {
+    pub fn new(providers: &Profiles) -> Self {
         let mut sources = vec![Browser::new(providers[LOCAL_PROVIDER].clone())];
         let mut remote: Vec<_> = providers
             .values()
-            .filter(|p| {
-                p.id() != LOCAL_PROVIDER && p.search().is_some_and(|s| !s.kinds().is_empty())
-            })
+            .filter(|p| p.id() != LOCAL_PROVIDER && !p.search_kinds().is_empty())
             .collect();
         remote.sort_by_key(|p| p.id());
         sources.extend(remote.into_iter().cloned().map(Browser::new));

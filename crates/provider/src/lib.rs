@@ -13,6 +13,46 @@ use std::time::Duration;
 
 /// The providers available this run, by id.
 pub type Providers = HashMap<&'static str, Arc<dyn Provider>>;
+pub type Profiles = HashMap<&'static str, Profile>;
+
+pub fn profiles(providers: &Providers) -> Profiles {
+    providers.iter().map(|(&id, p)| (id, Profile(p.clone()))).collect()
+}
+
+/// Capabilities and live account state visible to a client that delegates requests.
+#[derive(Clone)]
+pub struct Profile(Arc<dyn Provider>);
+
+impl Profile {
+    pub fn id(&self) -> &'static str {
+        self.0.id()
+    }
+    pub fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    pub fn has_library(&self) -> bool {
+        self.0.library().is_some()
+    }
+    pub fn can_browse(&self) -> bool {
+        self.0.browse().is_some()
+    }
+    pub fn search_kinds(&self) -> &[SearchKind] {
+        self.0.search().map_or(&[], Search::kinds)
+    }
+    pub fn personalization_hint(&self) -> Option<&'static str> {
+        self.0.stations()?.personalization_hint()
+    }
+    pub fn supports_auth(&self) -> bool {
+        self.0.auth().is_some()
+    }
+    pub fn account(&self) -> Option<Account> {
+        Some(self.0.auth()?.account())
+    }
+    pub fn account_epoch(&self) -> u64 {
+        self.0.account_epoch()
+    }
+}
+
 /// Their names as the UI shows them, by id.
 pub type ProviderNames = HashMap<&'static str, &'static str>;
 

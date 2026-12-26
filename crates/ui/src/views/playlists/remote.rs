@@ -1,6 +1,6 @@
 use super::*;
 use crate::search::{Job, Request, Response};
-use provider::Providers;
+use provider::Profiles;
 use provider::{Collection, SavedCollection, SearchTrack};
 
 #[derive(Debug)]
@@ -22,15 +22,15 @@ pub(super) struct Saved {
 pub(super) use crate::views::catalog::Status as Load;
 
 impl PlaylistsPage {
-    pub fn with_providers(providers: &Providers) -> Self {
+    pub fn with_providers(providers: &Profiles) -> Self {
         let mut page = Self::new();
         page.remote = providers
             .values()
-            .filter(|p| p.library().is_some())
+            .filter(|p| p.has_library())
             .map(|p| Group { id: p.id(), name: p.name(), lists: vec![], status: Load::Pending })
             .collect();
         page.remote.sort_by_key(|g| g.id);
-        page.sources = provider::provider_names(providers);
+        page.sources = providers.values().map(|p| (p.id(), p.name())).collect();
         page
     }
 
@@ -85,7 +85,7 @@ impl PlaylistsPage {
         self.anchor = self.selected().map(|(p, _)| p.id);
     }
 
-    pub fn remote_requests(&mut self, providers: &Providers, out: &mut Vec<Request>) {
+    pub fn remote_requests(&mut self, providers: &Profiles, out: &mut Vec<Request>) {
         let selected = self.remote_row();
         for (index, g) in self.remote.iter_mut().enumerate() {
             g.status.send(&mut self.remote_seq, &providers[g.id], || Job::Library, out);

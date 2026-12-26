@@ -699,7 +699,7 @@ mod tests {
         let view = view(&config, &result);
         let track = TrackRef { provider: "local".into(), id: "1".into() };
         let mut picker = Picker::new(track, Sources::new(vec![]), &view);
-        let source = Source::Audio(std::sync::Arc::new(library::local::LocalProvider::new(
+        let source = Source::audio(std::sync::Arc::new(library::local::LocalProvider::new(
             store::open(":memory:".as_ref()).unwrap(),
         )));
         picker.services = vec![source.clone(), source];
@@ -740,7 +740,7 @@ mod tests {
         view.lyric_state = Some(state);
         let id = TrackRef { provider: "local".into(), id: "1".into() };
         let mut picker = Picker::new(id, Sources::new(vec![]), &view);
-        let source = Source::Audio(std::sync::Arc::new(library::local::LocalProvider::new(
+        let source = Source::audio(std::sync::Arc::new(library::local::LocalProvider::new(
             store::open(":memory:".as_ref()).unwrap(),
         )));
         let document = |origin| provider::LyricDocument {
@@ -849,7 +849,7 @@ mod tests {
         let id = TrackRef { provider: "local".into(), id: "1".into() };
         let sources = Sources::new(vec![]);
         let mut picker = Picker::new(id, sources, &view(&config, &result));
-        let source = Source::Audio(std::sync::Arc::new(library::local::LocalProvider::new(
+        let source = Source::audio(std::sync::Arc::new(library::local::LocalProvider::new(
             store::open(":memory:".as_ref()).unwrap(),
         )));
         let group =

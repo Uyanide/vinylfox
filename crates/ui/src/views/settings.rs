@@ -38,7 +38,7 @@ const GROUPS: &[&[Setting]] = &[
 struct Category<'a> {
     name: &'static str,
     keys: &'a [Setting],
-    provider: Option<&'a dyn provider::Provider>,
+    provider: Option<&'a provider::Profile>,
 }
 
 impl Category<'_> {
@@ -77,7 +77,7 @@ fn fields(schema: &'static Schema) -> impl Iterator<Item = Setting> {
 struct Service {
     name: &'static str,
     keys: Vec<Setting>,
-    account: Option<std::sync::Arc<dyn provider::Provider>>,
+    account: Option<provider::Profile>,
 }
 
 #[derive(Default)]
@@ -110,7 +110,7 @@ impl Settings {
         log_override: Option<&'static str>,
         sources: Vec<String>,
         config: &Config,
-        providers: &provider::Providers,
+        providers: &provider::Profiles,
     ) -> Self {
         let mut services = std::collections::BTreeMap::new();
         for schema in schemas(config) {
@@ -119,7 +119,7 @@ impl Settings {
                 Service { name: schema.title, keys: fields(schema).collect(), account: None },
             );
         }
-        for p in providers.values().filter(|p| p.auth().is_some()) {
+        for p in providers.values().filter(|p| p.supports_auth()) {
             services
                 .entry(p.id())
                 .or_insert_with(|| Service { name: p.name(), keys: vec![], account: None })
@@ -148,7 +148,7 @@ impl Settings {
             return Category { name: s::CATEGORIES[index], keys, provider: None };
         }
         let service = &self.services[index - GROUPS.len()];
-        Category { name: service.name, keys: &service.keys, provider: service.account.as_deref() }
+        Category { name: service.name, keys: &service.keys, provider: service.account.as_ref() }
     }
     fn current(&self) -> Category<'_> {
         self.group(self.category.selected())
@@ -399,7 +399,7 @@ impl Settings {
                 };
                 (shown, pending)
             } else {
-                let state = match group.provider.unwrap().auth().unwrap().account() {
+                let state = match group.provider.unwrap().account().unwrap() {
                     Account::SignedOut => s::SIGNED_OUT.to_owned(),
                     Account::SigningIn(_) => s::SIGNING_IN.to_owned(),
                     Account::SignedIn(name) => name,

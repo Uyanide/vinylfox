@@ -64,7 +64,7 @@ use config::{Config, Setting, Value};
 use library::SyncReport;
 use library::catalog::{Catalog, Filtered};
 use playback::session::PlaybackView;
-use provider::Providers;
+use provider::Profiles;
 use provider::TrackRef;
 use store::playlists::{Playlist, PlaylistId, Refusal};
 use store::read::Candidate;
@@ -164,7 +164,7 @@ pub struct Ui {
     queue: QueuePage,
     discover: discover::Discover,
     accounts: std::collections::HashMap<&'static str, AccountState>,
-    providers: Providers,
+    providers: Profiles,
     search: search::Search,
     playlists: PlaylistsPage,
     /// A command to run ahead of the next key's.
@@ -222,7 +222,7 @@ impl Ui {
         }
     }
 
-    pub fn new(config: &Config, log_override: Option<&'static str>, providers: &Providers) -> Self {
+    pub fn new(config: &Config, log_override: Option<&'static str>, providers: Profiles) -> Self {
         let names = providers
             .values()
             .map(|p| p.name())
@@ -242,13 +242,13 @@ impl Ui {
             queue: QueuePage::default(),
             accounts: providers
                 .values()
-                .filter(|p| p.auth().is_some())
+                .filter(|p| p.supports_auth())
                 .map(|p| (p.id(), AccountState { epoch: p.account_epoch(), auth_seq: 0 }))
                 .collect(),
-            providers: providers.clone(),
-            discover: discover::Discover::new(providers),
-            search: search::Search::new(providers),
-            playlists: PlaylistsPage::with_providers(providers),
+            discover: discover::Discover::new(&providers),
+            search: search::Search::new(&providers),
+            playlists: PlaylistsPage::with_providers(&providers),
+            providers,
             queued: None,
             lyric_services: None,
             local: LocalPage::default(),

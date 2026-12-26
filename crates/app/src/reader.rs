@@ -6,8 +6,8 @@ mod search;
 use crate::event::AppEvent;
 use crate::worker::Worker;
 use library::catalog::Catalog;
-use provider::ProviderNames;
 use provider::TrackRef;
+use provider::{ProviderNames, Providers};
 use rusqlite::Connection;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -43,6 +43,7 @@ enum Read {
 
 pub struct Lookup {
     jobs: Sender<Read>,
+    providers: Providers,
     latest: Arc<Latest>,
     runtime: Handle,
     tx: Sender<AppEvent>,
@@ -57,13 +58,14 @@ impl Drop for Lookup {
 impl Lookup {
     pub fn spawn(
         conn: Connection,
-        names: ProviderNames,
+        providers: Providers,
         runtime: Handle,
         tx: Sender<AppEvent>,
     ) -> std::io::Result<(Self, Worker)> {
         let (jobs, rx) = mpsc::channel();
         let latest = Arc::new(Latest::default());
-        let lookup = Self { jobs, latest: latest.clone(), runtime, tx: tx.clone() };
+        let names = provider::provider_names(&providers);
+        let lookup = Self { providers, jobs, latest: latest.clone(), runtime, tx: tx.clone() };
         let worker = Worker::spawn("reader", move || {
             for job in rx {
                 if latest.stopped.load(Ordering::Relaxed) {
@@ -139,7 +141,7 @@ impl Lookup {
 
     fn search(&self, request: ui::search::Request) {
         let tx = self.tx.clone();
-        search::run(request, &self.runtime, move |r| {
+        search::run(request, &self.providers, &self.runtime, move |r| {
             let _ = tx.send(AppEvent::Searched(r));
         });
     }
@@ -257,7 +259,7 @@ mod tests {
         // An empty database has no tracks table.
         let (lookup, reader) = Lookup::spawn(
             Connection::open_in_memory().unwrap(),
-            ProviderNames::default(),
+            Providers::default(),
             runtime.handle().clone(),
             tx,
         )
@@ -285,7 +287,7 @@ mod tests {
         store::migrate(&mut conn, store::MIGRATIONS)?;
         let id = playlists::favorites(&conn)?;
         let (lookup, reader) =
-            Lookup::spawn(conn, ProviderNames::default(), runtime.handle().clone(), tx)?;
+            Lookup::spawn(conn, Providers::default(), runtime.handle().clone(), tx)?;
         let (release, gate) = mpsc::channel();
         lookup.jobs.send(Read::Barrier(gate)).unwrap();
         lookup.entries(1, id);

@@ -120,7 +120,7 @@ impl Fixture {
         if let Some(mock) = remote {
             providers.insert("mock", Arc::new(mock));
         }
-        let mut ui = Ui::new(&Default::default(), None, &providers);
+        let mut ui = Ui::new(&Default::default(), None, provider::profiles(&providers));
         ui.set_index(Arc::new(index));
         ui.set_catalog(Arc::new(catalog));
         ui.playlists_listed(0, Some(lists), Instant::now());
@@ -166,18 +166,17 @@ impl Fixture {
                 Reply::Local { seq, hits: index.search(&query) }
             }
             Request::Auth { provider, action, seq } => {
-                let auth = provider.auth().unwrap();
+                let auth = self.providers[provider].auth().unwrap();
                 let future = auth.act(action);
                 let epoch = auth.epoch();
-                let provider = provider.id();
                 Reply::Auth { provider, epoch, seq, result: self.runtime.block_on(future) }
             }
             Request::Remote { provider, epoch, seq, job } => Reply::Remote {
-                provider: provider.id(),
+                provider,
                 destination: Destination::of(&job),
                 epoch,
                 seq,
-                result: self.runtime.block_on(job.fetch(provider.as_ref())),
+                result: self.runtime.block_on(job.fetch(self.providers[provider].as_ref())),
             },
         }
     }

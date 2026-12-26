@@ -4,13 +4,17 @@ use provider::Error;
 use tokio::runtime::Handle;
 use ui::search::{Destination, Reply, Request};
 
-pub(super) fn run(request: Request, runtime: &Handle, send: impl FnOnce(Reply) + Send + 'static) {
+pub(super) fn run(
+    request: Request,
+    providers: &provider::Providers,
+    runtime: &Handle,
+    send: impl FnOnce(Reply) + Send + 'static,
+) {
     match request {
         Request::Auth { provider, action, seq } => {
-            let auth = provider.auth().expect("registered account");
+            let auth = providers[provider].auth().expect("registered account");
             let future = auth.act(action);
             let epoch = auth.epoch();
-            let provider = provider.id();
             runtime.spawn(async move {
                 let result = future.await;
                 if let Err(err) = &result {
@@ -35,12 +39,13 @@ pub(super) fn run(request: Request, runtime: &Handle, send: impl FnOnce(Reply) +
         }
         Request::Remote { provider, epoch, seq, job } => {
             let destination = Destination::of(&job);
+            let source = providers[provider].clone();
             runtime.spawn(async move {
-                let result = job.fetch(provider.as_ref()).await;
+                let result = job.fetch(source.as_ref()).await;
                 if let Err(err) = &result {
-                    tracing::warn!(provider = provider.id(), "content request failed: {err}");
+                    tracing::warn!(provider, "content request failed: {err}");
                 }
-                send(Reply::Remote { provider: provider.id(), destination, epoch, seq, result });
+                send(Reply::Remote { provider, destination, epoch, seq, result });
             });
         }
     }

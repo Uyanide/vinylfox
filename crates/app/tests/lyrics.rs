@@ -87,7 +87,7 @@ fn choose_adjust_restore_offline_and_reload() {
     rig.render(CHUNK);
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
     let service = Arc::new(Service::default());
-    let source = Source::Service { id: "test", name: "test", search: service.clone() };
+    let source = Source::service("test", "test", service.clone());
     let chain = Chain::new(library.store(), vec![source]);
     let run_on = |chain: &Chain, online, reload| {
         let mut prepared = Prepared::default();
@@ -104,10 +104,10 @@ fn choose_adjust_restore_offline_and_reload() {
     config.lyrics.online = false;
     let files = Arc::new(Service { files: true, ..Default::default() });
     let mut picker = chain.clone();
-    picker.sources.list.push(Source::Service { id: "files", name: "files", search: files.clone() });
+    picker.sources.list.push(Source::service("files", "files", files.clone()));
     let local: Arc<dyn provider::Provider> =
         Arc::new(library::local::LocalProvider::new(store::open_reader(&library.db()).unwrap()));
-    let mut ui = Ui::new(&config, None, &[(local.id(), local)].into());
+    let mut ui = Ui::new(&config, None, provider::profiles(&[(local.id(), local)].into()));
     ui.enable_lyrics(picker.sources.clone());
     let view = View {
         config: &config,

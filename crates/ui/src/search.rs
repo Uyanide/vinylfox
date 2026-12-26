@@ -1,14 +1,14 @@
 //! Background requests for search, discovery, account collections and sign-in.
 
 use library::search::{Hits, SearchIndex};
+use provider::Error;
 pub use provider::catalog::{Job, Response};
-use provider::{Error, Provider};
 use std::sync::Arc;
 
 pub enum Request {
-    Auth { provider: Arc<dyn Provider>, action: provider::AuthAction, seq: u64 },
+    Auth { provider: &'static str, action: provider::AuthAction, seq: u64 },
     Local { index: Arc<SearchIndex>, query: String, seq: u64 },
-    Remote { provider: Arc<dyn Provider>, epoch: u64, seq: u64, job: Job },
+    Remote { provider: &'static str, epoch: u64, seq: u64, job: Job },
 }
 
 #[derive(Debug)]

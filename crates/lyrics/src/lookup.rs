@@ -19,36 +19,47 @@ use tokio::sync::oneshot;
 const MATCHER_VERSION: u32 = 1;
 
 #[derive(Clone)]
-pub enum Source {
+pub struct Source(Backend);
+
+#[derive(Clone)]
+enum Backend {
     Audio(Arc<dyn Provider>),
     Service { id: &'static str, name: &'static str, search: Arc<dyn LyricsSearch> },
 }
 
 impl Source {
+    pub fn audio(provider: Arc<dyn Provider>) -> Self {
+        Self(Backend::Audio(provider))
+    }
+
+    pub fn service(id: &'static str, name: &'static str, search: Arc<dyn LyricsSearch>) -> Self {
+        Self(Backend::Service { id, name, search })
+    }
+
     pub fn id(&self) -> &'static str {
-        match self {
-            Self::Audio(p) => p.id(),
-            Self::Service { id, .. } => id,
+        match &self.0 {
+            Backend::Audio(p) => p.id(),
+            Backend::Service { id, .. } => id,
         }
     }
     pub fn name(&self) -> &'static str {
-        match self {
-            Self::Audio(p) => p.name(),
-            Self::Service { name, .. } => name,
+        match &self.0 {
+            Backend::Audio(p) => p.name(),
+            Backend::Service { name, .. } => name,
         }
     }
     pub(crate) async fn for_account<T>(
         &self,
         request: impl std::future::Future<Output = Result<T, provider::Error>>,
     ) -> Result<T, provider::Error> {
-        match self {
-            Self::Audio(p) => provider::for_account(p.as_ref(), request).await,
-            Self::Service { .. } => request.await,
+        match &self.0 {
+            Backend::Audio(p) => provider::for_account(p.as_ref(), request).await,
+            Backend::Service { .. } => request.await,
         }
     }
 
     pub(crate) async fn own(&self, id: &str) -> Result<LyricAnswer, provider::Error> {
-        let Source::Audio(provider) = self else {
+        let Backend::Audio(provider) = &self.0 else {
             return Ok(LyricAnswer::Documents(Vec::new()));
         };
         match provider.lyrics() {
@@ -62,9 +73,9 @@ impl Source {
     }
 
     pub(crate) fn search(&self) -> Option<&dyn LyricsSearch> {
-        match self {
-            Self::Audio(p) => p.lyrics_search(),
-            Self::Service { search, .. } => Some(search.as_ref()),
+        match &self.0 {
+            Backend::Audio(p) => p.lyrics_search(),
+            Backend::Service { search, .. } => Some(search.as_ref()),
         }
     }
 }
@@ -256,8 +267,8 @@ impl Sources {
             .into_iter()
             .chain(self.list.iter().filter(move |s| first.is_none_or(|f| f.id() != s.id())))
             .flat_map(move |source| {
-                let own = match source {
-                    Source::Audio(p) if source.id() == provider => {
+                let own = match &source.0 {
+                    Backend::Audio(p) if source.id() == provider => {
                         p.lyrics().map(|api| api.access())
                     }
                     _ => None,
@@ -526,7 +537,7 @@ mod tests {
         let store = store::Store::spawn(conn).unwrap();
         let cancel = Cancellation::default();
         let fake = Fake { cancel: Some(cancel.clone()), ..Default::default() };
-        let chain = Chain::new(store.handle(), vec![Source::Audio(Arc::new(fake))]);
+        let chain = Chain::new(store.handle(), vec![Source::audio(Arc::new(fake))]);
         let track = store::refs::local(1);
         chain.run(&track, true, true, cancel, |_| {}).await;
         assert_eq!(
@@ -544,10 +555,7 @@ mod tests {
         let fake = Arc::new(Fake::default());
         let chain = Chain::new(
             store.handle(),
-            vec![
-                Source::Service { id: "other", name: "Other", search: fake.clone() },
-                Source::Audio(fake.clone()),
-            ],
+            vec![Source::service("other", "Other", fake.clone()), Source::audio(fake.clone())],
         );
         let track = store::refs::local(1);
         let preferred = chain.configured(Some(&["other".into(), "local".into()]));
@@ -584,7 +592,7 @@ mod tests {
         conn.execute("UPDATE tracks SET title='song'", []).unwrap();
         let store = store::Store::spawn(conn).unwrap();
         let fake = Arc::new(Fake::default());
-        let chain = Chain::new(store.handle(), vec![Source::Audio(fake.clone())]);
+        let chain = Chain::new(store.handle(), vec![Source::audio(fake.clone())]);
         let track = store::refs::local(1);
         let run = |online| chain.run(&track, online, false, Cancellation::default(), |_| {});
         assert_eq!(run(false).await.status, Status::Offline);

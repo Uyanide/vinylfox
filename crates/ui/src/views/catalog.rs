@@ -115,7 +115,7 @@ impl Status {
     pub(super) fn send(
         &mut self,
         seq: &mut u64,
-        provider: &std::sync::Arc<dyn provider::Provider>,
+        provider: &provider::Profile,
         job: impl FnOnce() -> crate::search::Job,
         out: &mut Vec<crate::search::Request>,
     ) {
@@ -126,7 +126,7 @@ impl Status {
         *self = Self::Loading(*seq);
         out.push(crate::search::Request::Remote {
             epoch: provider.account_epoch(),
-            provider: provider.clone(),
+            provider: provider.id(),
             seq: *seq,
             job: job(),
         });

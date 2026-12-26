@@ -6,8 +6,7 @@ use crate::views::strings;
 use crate::views::{Done, Outcome, keys::Action, list::List, mouse};
 use library::search::Hits;
 use playback::state::Source;
-use provider::{Provider, SearchKind as Kind, SearchTrack};
-use std::sync::Arc;
+use provider::{Profile, SearchKind as Kind, SearchTrack};
 use store::refs;
 
 const PAGE_SIZE: usize = 30;
@@ -16,7 +15,7 @@ pub(super) const GROUP_ORDER: [Kind; 4] =
     [Kind::Tracks, Kind::Albums, Kind::Artists, Kind::Playlists];
 
 pub(super) struct Browser {
-    pub(super) provider: Arc<dyn Provider>,
+    pub(super) provider: Profile,
     pub(super) query: String,
     pub(super) groups: Vec<Group>,
     pub(super) selected: usize,
@@ -28,7 +27,7 @@ pub(super) struct Browser {
 }
 
 impl Browser {
-    pub(super) fn new(provider: Arc<dyn Provider>) -> Self {
+    pub(super) fn new(provider: Profile) -> Self {
         Self {
             provider,
             query: String::new(),
@@ -107,9 +106,9 @@ impl Browser {
         if self.query.is_empty() {
             return;
         }
-        let Some(search) = self.provider.search() else { return };
+        let kinds = self.provider.search_kinds();
         for kind in GROUP_ORDER {
-            if search.kinds().contains(&kind) {
+            if kinds.contains(&kind) {
                 let rows = match kind {
                     Kind::Tracks => Items::Tracks(Vec::new()),
                     _ => Items::Named(Vec::new()),

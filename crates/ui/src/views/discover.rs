@@ -20,10 +20,9 @@ use crate::{
 };
 use model::{RowsKind, Section};
 use playback::Source;
-use provider::{Collection, Provider, Providers, SearchKind};
+use provider::{Collection, Profile, Profiles, SearchKind};
 use std::{
     collections::{HashMap, VecDeque},
-    sync::Arc,
     time::{Duration, Instant},
 };
 use store::LOCAL_PROVIDER;
@@ -60,7 +59,7 @@ struct Tree {
     next_id: usize,
     left: usize,
     focus: Focus,
-    provider: Arc<dyn Provider>,
+    provider: Profile,
     seq: u64,
     preview: Option<(usize, Instant)>,
     collections: VecDeque<usize>,
@@ -187,7 +186,7 @@ impl Node {
 }
 
 impl Tree {
-    fn new(provider: Arc<dyn Provider>) -> Self {
+    fn new(provider: Profile) -> Self {
         let root = Node::new(provider.name().into(), None, Job::Sections(None));
         Self {
             nodes: HashMap::from([(0, root)]),
@@ -426,9 +425,9 @@ impl Tree {
 }
 
 impl Discover {
-    pub fn new(providers: &Providers) -> Self {
+    pub fn new(providers: &Profiles) -> Self {
         let mut sources: Vec<_> =
-            providers.values().filter(|p| p.browse().is_some()).cloned().map(Tree::new).collect();
+            providers.values().filter(|p| p.can_browse()).cloned().map(Tree::new).collect();
         sources.sort_by_key(|s| (s.provider.id() != LOCAL_PROVIDER, s.provider.id()));
         Self { sources, active: 0 }
     }
