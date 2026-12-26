@@ -33,7 +33,7 @@ use clap::Parser;
 
 use provider::settings::Section;
 
-use crate::cli::Cli;
+use crate::cli::{Cli, Verb};
 use crate::consts::{DB_FILE_NAME, LOG_DIR_NAME};
 use crate::paths::Paths;
 
@@ -79,7 +79,11 @@ fn run(cli: Cli) -> Result<()> {
     if cli.debug_panic {
         spawn_debug_panic();
     }
-    app::run(conn, &db, loaded.config, &paths.config_file)
+    let start = match cli.verb {
+        None => app::Start { terminal: true, play: false },
+        Some(Verb::Headless { play }) => app::Start { terminal: false, play },
+    };
+    app::run(conn, &db, loaded.config, &paths.config_file, start)
 }
 
 #[cfg(debug_assertions)]

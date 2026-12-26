@@ -1,18 +1,46 @@
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 #[derive(Debug, Default, Parser)]
 #[command(version, about)]
 pub struct Cli {
     /// Config file to read instead of the platform default.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", global = true)]
     pub config: Option<PathBuf>,
     /// Data directory to use instead of the platform default.
-    #[arg(long, value_name = "DIR")]
+    #[arg(long, value_name = "DIR", global = true)]
     pub data_dir: Option<PathBuf>,
     /// Panic on a background thread shortly after startup.
     #[cfg(debug_assertions)]
     #[arg(long, hide = true)]
     pub debug_panic: bool,
+    #[command(subcommand)]
+    pub verb: Option<Verb>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+pub enum Verb {
+    /// Run without a terminal until a signal or the media controls end it.
+    Headless {
+        /// Resume playing where the last run stopped.
+        #[arg(long)]
+        play: bool,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_are_taken_on_either_side_of_the_subcommand() {
+        for args in
+            [["--data-dir", "d", "headless", "--play"], ["headless", "--play", "--data-dir", "d"]]
+        {
+            let cli = Cli::try_parse_from(["app"].into_iter().chain(args)).unwrap();
+            assert_eq!(cli.data_dir, Some("d".into()));
+            assert_eq!(cli.verb, Some(Verb::Headless { play: true }));
+        }
+    }
 }

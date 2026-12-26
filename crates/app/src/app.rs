@@ -118,11 +118,21 @@ fn audio_providers(db: &Path, _settings: &Config) -> Result<(Providers, Vec<Unav
     )
 }
 
+/// How the app starts.
+#[derive(Debug, Clone, Copy)]
+pub struct Start {
+    /// Shows in the terminal this process runs in.
+    pub terminal: bool,
+    /// Plays at once; otherwise the last session waits, paused.
+    pub play: bool,
+}
+
 pub fn run(
     conn: rusqlite::Connection,
     db: &Path,
     config: Config,
     config_file: &Path,
+    start: Start,
 ) -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -144,7 +154,7 @@ pub fn run(
         media: None,
         host: None,
     };
-    let result = app.open(db, config, config_file, saved);
+    let result = app.open(db, config, config_file, saved, start);
     app.shutdown(result)
 }
 
@@ -169,6 +179,7 @@ impl Application {
         config: Config,
         config_file: &Path,
         saved: Restore,
+        start: Start,
     ) -> Result<QuitReason> {
         let (providers, warnings) = audio_providers(db, &config)?;
         let cache = crate::http::streaming()
@@ -193,6 +204,9 @@ impl Application {
             &self.runtime,
             &self.tx,
         ));
+        if start.play {
+            active.play();
+        }
 
         event::spawn_signals(&self.runtime, self.tx.clone())?;
         let (lookup, worker) = Lookup::spawn(
@@ -227,14 +241,16 @@ impl Application {
             self.runtime.handle(),
             self.tx.clone(),
         );
-        let id = FrontId::next();
-        let (opened, tx) = (self.tx.clone(), self.tx.clone());
-        self.host = Some(Host::start(
-            move |info, frames| {
-                let _ = opened.send(AppEvent::Opened(Box::new(Opened { id, info, frames })));
-            },
-            move |message| tx.send(AppEvent::Front(id, FrontEvent::Terminal(message))).is_ok(),
-        )?);
+        if start.terminal {
+            let id = FrontId::next();
+            let (opened, tx) = (self.tx.clone(), self.tx.clone());
+            self.host = Some(Host::start(
+                move |info, frames| {
+                    let _ = opened.send(AppEvent::Opened(Box::new(Opened { id, info, frames })));
+                },
+                move |message| tx.send(AppEvent::Front(id, FrontEvent::Terminal(message))).is_ok(),
+            )?);
+        }
         event_loop(
             Vec::new(),
             (config, config_file),
