@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::Mode;
 use rustix::process::umask;
 
@@ -54,6 +55,13 @@ impl Listener {
         let listener = UnixListener::bind(&path);
         umask(mask);
         Ok(Self { listener: listener?, path })
+    }
+
+    /// Leaves the connection queued for the server to accept.
+    pub fn client_waiting(&self, timeout: Duration) -> bool {
+        let mut fds = [PollFd::new(&self.listener, PollFlags::IN)];
+        let timeout = Timespec::try_from(timeout).unwrap();
+        !matches!(poll(&mut fds, Some(&timeout)), Ok(0))
     }
 }
 

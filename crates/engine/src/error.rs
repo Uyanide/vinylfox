@@ -3,7 +3,7 @@ use std::io;
 
 #[derive(Debug)]
 pub enum Error {
-    /// No output device could be opened.
+    /// Output initialization failed.
     Output(String),
     /// The source cannot be played: its input kind, format, codec or channel layout.
     Unsupported(String),
@@ -40,5 +40,11 @@ impl From<symphonia::core::errors::Error> for Error {
             E::Unsupported(what) => Self::Unsupported(what.into()),
             other => Self::Decode(other.to_string()),
         }
+    }
+}
+
+impl From<cpal::Error> for Error {
+    fn from(err: cpal::Error) -> Self {
+        Self::Output(err.to_string())
     }
 }

@@ -1,10 +1,8 @@
 [Unit]
 Description=VinylFox music player
-# Playback needs an audio output at the start.
-After=pipewire.service wireplumber.service pipewire-pulse.service pulseaudio.service
 
 [Service]
-ExecStart=/usr/bin/vinylfox headless
+ExecStart=/usr/bin/vinylfox headless --wait-for-output
 Restart=on-failure
 
 [Install]

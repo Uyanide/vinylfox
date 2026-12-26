@@ -96,6 +96,7 @@ fn start(cli: Cli) -> Result<ExitCode> {
         start::reach(&paths, &exe, request, play, player)
     };
     let bind = || server::Listener::bind(&paths.data_dir);
+    let wait_for_output = matches!(cli.verb, Some(Verb::Headless { wait_for_output: true, .. }));
     let (lock, listener, lifetime, play) = match cli.verb {
         None => match reach(Request::Attach, cli.play)? {
             Reached::Player(stream) => {
@@ -125,7 +126,7 @@ fn start(cli: Cli) -> Result<ExitCode> {
             config::load(&paths.config_file, paths.config_explicit, SECTIONS)?;
             return Ok(ExitCode::SUCCESS);
         }
-        Some(Verb::Headless { play }) => {
+        Some(Verb::Headless { play, .. }) => {
             let lock = paths::lock_data_dir(&paths.data_dir)?;
             let listener = bind().with_context(|| no_socket(&paths))?;
             (lock, Some(listener), Lifetime::Kept, play)
@@ -145,7 +146,7 @@ fn start(cli: Cli) -> Result<ExitCode> {
         config_explicit: paths.config_explicit,
     };
     let serve = listener.map(|listener| (listener, identity));
-    match run(&cli, &paths, app::Start { lock, lifetime, play, serve })? {
+    match run(&cli, &paths, app::Start { lock, lifetime, play, serve, wait_for_output })? {
         Some((restart, lock)) => Err(start::exec(&paths, &restart, lock)),
         None => Ok(ExitCode::SUCCESS),
     }

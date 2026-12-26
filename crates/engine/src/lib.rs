@@ -40,7 +40,7 @@ use provider::{AudioQuality, Source};
 pub use error::Error;
 pub use gain::{ReplayGainMode, ReplayGainSettings};
 pub use measure::measure;
-pub use output::{OutputConfig, OutputDevice, devices, hosts};
+pub use output::{OUTPUT_RETRY, OutputConfig, OutputDevice, devices, hosts};
 pub use probe::{Probe, Tags, attached_image, probe};
 pub use tap::HEARD_MAX;
 #[cfg(any(test, feature = "test-support"))]

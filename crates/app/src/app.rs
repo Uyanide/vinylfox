@@ -134,6 +134,8 @@ pub struct Start {
     /// Lets terminals of other processes attach.
     #[cfg(unix)]
     pub serve: Option<(Listener, Identity)>,
+    #[cfg(unix)]
+    pub wait_for_output: bool,
     /// Plays at once; otherwise the last session waits, paused.
     pub play: bool,
 }
@@ -146,6 +148,10 @@ pub fn run(
     mut start: Start,
 ) -> Result<Option<(Restart, DataLock)>> {
     let (tx, rx) = mpsc::channel();
+    let watch = crate::config_watch::ConfigWatch::start(config_file, tx.clone())
+        .inspect_err(|err| tracing::warn!("changes of the config file are not watched: {err}"))
+        .ok();
+    let engine = start_engine(&config.playback, &start, &tx);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(RUNTIME_WORKERS)
         .thread_name("tokio")
@@ -168,7 +174,7 @@ pub fn run(
         #[cfg(unix)]
         server: None,
     };
-    let result = app.open(db, config, config_file, saved, &mut start);
+    let result = app.open(db, config, (config_file, watch), saved, engine, &mut start);
     app.shutdown(result, start.lock)
 }
 
@@ -194,8 +200,9 @@ impl Application {
         &mut self,
         db: &Path,
         config: Config,
-        config_file: &Path,
+        (config_file, watch): (&Path, Option<crate::config_watch::ConfigWatch>),
         saved: Restore,
+        engine: Option<Engine>,
         start: &mut Start,
     ) -> Result<QuitReason> {
         let (providers, warnings) = audio_providers(db, &config)?;
@@ -217,7 +224,7 @@ impl Application {
             &self.store,
             saved,
             providers.clone(),
-            &config.playback,
+            engine,
             &self.runtime,
             &self.tx,
         ));
@@ -244,9 +251,6 @@ impl Application {
             Some(lyrics.sources.clone()),
             self.runtime.handle().clone(),
         );
-        let watch = crate::config_watch::ConfigWatch::start(config_file, self.tx.clone())
-            .inspect_err(|err| tracing::warn!("changes of the config file are not watched: {err}"))
-            .ok();
         let handle = self.store.handle();
         let media = self.media.insert(crate::media::Publisher::start(
             config.playback.media_controls.then(std::process::id),
@@ -403,27 +407,60 @@ impl Application {
     }
 }
 
+fn start_engine(
+    config: &PlaybackConfig,
+    #[cfg_attr(not(unix), expect(unused_variables))] start: &Start,
+    tx: &Sender<AppEvent>,
+) -> Option<Engine> {
+    let output = OutputConfig { device: config.device().map(str::to_owned), ..Default::default() };
+    let open = || {
+        let tx = tx.clone();
+        Engine::start(&output, move |event| {
+            let _ = tx.send(AppEvent::Player(PlayerEvent::Engine(event)));
+        })
+    };
+    #[cfg(unix)]
+    let result = match &start.serve {
+        Some((listener, _)) if start.wait_for_output => {
+            wait_for_output(open, || listener.client_waiting(engine::OUTPUT_RETRY))
+        }
+        _ => open(),
+    };
+    #[cfg(not(unix))]
+    let result = open();
+    let engine = result.inspect_err(|err| tracing::error!("playback unavailable: {err:#}")).ok()?;
+    engine.set_replaygain(crate::settings::replaygain(&config.replaygain));
+    Some(engine)
+}
+
+#[cfg(unix)]
+fn wait_for_output<T>(
+    mut open: impl FnMut() -> Result<T, engine::Error>,
+    mut client_waiting: impl FnMut() -> bool,
+) -> Result<T, engine::Error> {
+    let mut result = open();
+    if let Err(err) = &result {
+        tracing::warn!("waiting for audio output: {err}");
+    }
+    while result.is_err() {
+        let client = client_waiting();
+        result = open();
+        if client {
+            break;
+        }
+    }
+    result
+}
+
 fn start_playback(
     cache: Option<playback::cache::Cache>,
     store: &Store,
     saved: Restore,
     providers: Providers,
-    config: &PlaybackConfig,
+    engine: Option<Engine>,
     runtime: &Runtime,
     tx: &mpsc::Sender<AppEvent>,
 ) -> Session {
-    let engine_tx = tx.clone();
-    let engine = Engine::start(
-        &OutputConfig { device: config.device().map(str::to_owned), ..Default::default() },
-        move |event| {
-            let _ = engine_tx.send(AppEvent::Player(PlayerEvent::Engine(event)));
-        },
-    )
-    .inspect_err(|err| tracing::error!("playback unavailable: {err:#}"))
-    .ok();
-    if let Some(engine) = &engine {
-        engine.set_replaygain(crate::settings::replaygain(&config.replaygain));
-    }
     let feed_tx = tx.clone();
     let feed = Arc::new(move |event| {
         let _ = feed_tx.send(AppEvent::Player(event));
@@ -525,6 +562,18 @@ mod tests {
     use ui::Ui;
 
     const SIZE: Size = Size::new(80, 24);
+
+    #[cfg(unix)]
+    #[test]
+    fn output_wait_retries_until_success_or_one_last_attempt_for_a_client() {
+        let failed = || Err::<(), _>(engine::Error::Output(String::new()));
+        let mut attempts = [failed(), failed(), Ok(())].into_iter();
+        wait_for_output(|| attempts.next().unwrap(), || false).unwrap();
+
+        let mut attempts = [failed(), failed()].into_iter();
+        assert!(wait_for_output(|| attempts.next().unwrap(), || true).is_err());
+        assert_eq!(attempts.len(), 0);
+    }
 
     /// A terminal that takes every frame at once.
     pub(super) fn front<'a>(

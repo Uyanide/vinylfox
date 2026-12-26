@@ -45,7 +45,7 @@ pub fn devices(host: Option<&str>) -> Result<Vec<OutputDevice>, Error> {
 
 /// Devices a stream can be pinned to, with their ids.
 fn listed(host: &cpal::Host) -> Result<Vec<(DeviceId, cpal::Device)>, Error> {
-    let devices = host.output_devices().map_err(|err| Error::Output(err.to_string()))?;
+    let devices = host.output_devices()?;
     let pipewire = is_pipewire(host);
     Ok(devices
         .filter_map(|device| {
@@ -101,19 +101,33 @@ pub fn select(config: &OutputConfig) -> Result<(Target, Option<String>), Error> 
         Some((id, device)) => (Some(id), device),
         None => (None, default_device(&host)?),
     };
-    let rate =
-        chosen.default_output_config().map_err(|err| Error::Output(err.to_string()))?.sample_rate();
+    let rate = chosen.default_output_config()?.sample_rate();
     Ok((Target { host: config.host.clone(), device, rate }, missing))
 }
 
 /// A fresh host every time: some hosts list devices only as of their creation.
 pub(super) fn open_host(name: Option<&str>) -> Result<cpal::Host, Error> {
-    let Some(name) = name else { return Ok(cpal::default_host()) };
+    let Some(name) = name else {
+        // cpal 0.18 caches even an absent PipeWire socket. Opening the host directly
+        // lets libpipewire find a server started since that first lookup.
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "dragonfly",
+            target_os = "freebsd",
+            target_os = "netbsd"
+        ))]
+        if !cpal::platform::PipeWireHost::is_available()
+            && let Ok(host) = cpal::host_from_id(cpal::HostId::PipeWire)
+        {
+            return Ok(host);
+        }
+        return Ok(cpal::default_host());
+    };
     let id = cpal::available_hosts()
         .into_iter()
         .find(|id| id.name().eq_ignore_ascii_case(name))
         .ok_or_else(|| Error::Output(format!("unknown audio host {name}")))?;
-    cpal::host_from_id(id).map_err(|err| Error::Output(err.to_string()))
+    Ok(cpal::host_from_id(id)?)
 }
 
 pub(super) fn find(host: &cpal::Host, id: &str) -> Option<cpal::Device> {

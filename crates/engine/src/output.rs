@@ -41,7 +41,7 @@ const DEVICE_SETTLE_POLL: Duration = Duration::from_millis(10);
 /// Wait before rebuilding a lost stream on the default device.
 const REBUILD_DELAY: Duration = Duration::from_millis(100);
 /// Wait between rebuild attempts while no device can be opened.
-const REBUILD_RETRY: Duration = Duration::from_secs(1);
+pub const OUTPUT_RETRY: Duration = Duration::from_secs(1);
 
 /// Keeps the stream alive and watched until dropped.
 pub struct Output {
@@ -238,7 +238,7 @@ impl Supervisor {
                     true => tracing::debug!("cannot rebuild output: {err}"),
                 }
                 self.failing = true;
-                self.retry_at = now + REBUILD_RETRY;
+                self.retry_at = now + OUTPUT_RETRY;
             }
         }
     }
@@ -291,21 +291,19 @@ impl Supervisor {
         let shared = Arc::clone(&self.shared);
         let mut renderer = Renderer::new(&shared);
         let (beat, epoch) = (Arc::clone(&self.beat), self.epoch);
-        let stream = device
-            .build_output_stream(
-                config,
-                move |data: &mut [f32], _: &OutputCallbackInfo| {
-                    beat.store(epoch.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                    renderer.render(&shared, data, false);
-                },
-                move |err: cpal::Error| {
-                    let (kind, message) = (err.kind(), err.to_string());
-                    let _ = notices.send(Notice::Error { generation, kind, message });
-                },
-                None,
-            )
-            .map_err(|err| Error::Output(err.to_string()))?;
-        stream.play().map_err(|err| Error::Output(err.to_string()))?;
+        let stream = device.build_output_stream(
+            config,
+            move |data: &mut [f32], _: &OutputCallbackInfo| {
+                beat.store(epoch.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                renderer.render(&shared, data, false);
+            },
+            move |err: cpal::Error| {
+                let (kind, message) = (err.kind(), err.to_string());
+                let _ = notices.send(Notice::Error { generation, kind, message });
+            },
+            None,
+        )?;
+        stream.play()?;
         let name = device.description().map(|d| d.to_string()).unwrap_or_default();
         tracing::info!("output on {name} at {} Hz", self.shared.rate);
         self.built = Instant::now();

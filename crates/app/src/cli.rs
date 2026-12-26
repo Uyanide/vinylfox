@@ -50,6 +50,12 @@ pub enum Verb {
     },
     /// Run without a terminal until a signal or the media controls end it.
     Headless {
+        /// Retry audio initialization until it succeeds or a client connects.
+        /// On connection, try once more and start even if playback is unavailable.
+        /// A missing configured device still falls back to the system default.
+        #[cfg(unix)]
+        #[arg(long)]
+        wait_for_output: bool,
         /// Resume playing where the last run stopped.
         #[arg(long)]
         play: bool,
@@ -81,7 +87,7 @@ mod tests {
         {
             let cli = Cli::try_parse_from(["app"].into_iter().chain(args)).unwrap();
             assert_eq!(cli.data_dir, Some("d".into()));
-            assert_eq!(cli.verb, Some(Verb::Headless { play: true }));
+            assert!(matches!(cli.verb, Some(Verb::Headless { play: true, .. })));
         }
     }
 
