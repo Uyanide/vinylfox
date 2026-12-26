@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The tracks' artwork and how the terminal shows it.
+type Covers = (Artwork, Cover);
+
 pub(super) fn event_loop(
     // Returns false when it could not draw yet; `AppEvent::Output` follows once it can.
     draw: impl FnMut(&mut Ui, &View, &mut Cover, bool) -> Result<bool>,
@@ -10,10 +13,10 @@ pub(super) fn event_loop(
     (tx, rx): (&Sender<AppEvent>, &Receiver<AppEvent>),
     session: &mut Session,
     (library, store, commands): (&Library, &StoreHandle, &mut Commands),
-    (lookup, lyrics, cover, media): (
+    (lookup, lyrics, (artwork, cover), media): (
         &Lookup,
         Option<(Chain, Handle)>,
-        Cover,
+        Covers,
         Option<&mut crate::media::Publisher>,
     ),
 ) -> Result<QuitReason> {
@@ -34,6 +37,7 @@ pub(super) fn event_loop(
         store,
         commands,
         lookup,
+        artwork,
         cover,
         media,
         model,
@@ -58,6 +62,7 @@ struct MainLoop<'a> {
     store: &'a StoreHandle,
     commands: &'a mut Commands,
     lookup: &'a Lookup,
+    artwork: Artwork,
     cover: Cover,
     media: Option<&'a mut crate::media::Publisher>,
     model: crate::model::Model,
@@ -135,7 +140,15 @@ impl MainLoop<'_> {
         }
         self.dirty |= self.model.rows.retry_due(now);
         self.model.lyrics.configure(&self.config.lyrics);
-        self.model.refresh(self.session, self.lookup, &mut self.cover, self.tx, now);
+        self.model.refresh(
+            self.session,
+            self.lookup,
+            &mut self.artwork,
+            self.cover.side(),
+            self.tx,
+            now,
+        );
+        self.cover.follow(self.artwork.arts());
         self.model.position = self.session.player().position();
         if let Some(media) = self.media.as_deref_mut() {
             media.set_presence(self.config.playback.discord_status);
@@ -143,7 +156,7 @@ impl MainLoop<'_> {
                 self.session,
                 self.model.details(self.session),
                 self.model.position,
-                self.cover.location(),
+                self.artwork.location(),
             );
         }
         self.dirty |= self.model.lyrics.tick(self.model.position, self.commands);
@@ -256,6 +269,8 @@ impl MainLoop<'_> {
                 self.repaint = true;
                 self.dirty = true;
             }
+            AppEvent::Artwork(reply) => self.artwork.receive(reply),
+            AppEvent::NextArtwork(art) => self.artwork.receive_next(art),
             AppEvent::Cover(reply) => self.dirty |= self.cover.receive(reply),
             AppEvent::NextCover(ready) => self.cover.receive_next(ready),
             AppEvent::Stored(reply) => self.stored(*reply, now),

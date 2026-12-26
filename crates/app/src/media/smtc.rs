@@ -8,7 +8,7 @@
 use super::{Request, Snapshot, Status, Track};
 use crate::{
     action::Playback,
-    cover::Location,
+    artwork::Location,
     event::AppEvent,
     hidden_window::{self, HiddenWindow, WindowHandle},
     worker::Worker,

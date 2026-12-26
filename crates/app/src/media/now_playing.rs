@@ -10,7 +10,7 @@
 //! Objective-C here runs in a pool of its own.
 
 use super::{Request, Snapshot, Status, Track};
-use crate::{action::Playback, cover::Location, event::AppEvent};
+use crate::{action::Playback, artwork::Location, event::AppEvent};
 use block2::RcBlock;
 use objc2::{
     AnyThread, MainThreadMarker,

@@ -20,7 +20,7 @@ mod smtc;
 
 use crate::{
     action::{Command, Playback},
-    cover::Location,
+    artwork::Location,
     event::AppEvent,
 };
 use discord::Discord;

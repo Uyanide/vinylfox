@@ -3,8 +3,8 @@
 use super::{Request, Snapshot, Status, Track};
 use crate::{
     action::Playback,
+    artwork::Location,
     consts::APP_NAME,
-    cover::Location,
     event::{AppEvent, QuitReason},
 };
 use queue::{ItemId, Repeat};

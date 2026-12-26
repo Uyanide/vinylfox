@@ -143,12 +143,7 @@ fn mpris_round_trip() -> Result<()> {
     let mut ui = Ui::new(&config, None, provider::profiles(&providers));
     let (lookup, reader) =
         Lookup::spawn(store::open_reader(&db)?, providers.clone(), handle.clone(), tx.clone())?;
-    let caps = terminal::probe::Capabilities {
-        picker: ratatui_image::picker::Picker::halfblocks(),
-        canvas: ui::Canvas::default(),
-    };
-    let (cover, worker) =
-        Cover::spawn(Some(dir.path()), None, caps, providers.clone(), handle.clone(), tx.clone())?;
+    let artwork = Artwork::spawn(Some(dir.path()), None, providers.clone(), handle, tx.clone());
     let pid = std::process::id();
     let start =
         |pid| crate::media::Publisher::start(Some(pid), providers.clone(), handle, tx.clone());
@@ -181,7 +176,7 @@ fn mpris_round_trip() -> Result<()> {
         (&tx, &rx),
         &mut session,
         (&library, &store.handle(), &mut Commands::default()),
-        (&lookup, None, cover, Some(&mut media)),
+        (&lookup, None, (artwork, Cover::default()), Some(&mut media)),
     )?;
     let response = runtime.block_on(test)?.context("D-Bus client timed out")?;
     response??;
@@ -189,7 +184,6 @@ fn mpris_round_trip() -> Result<()> {
     drop(lookup);
     let deadline = Instant::now() + THREAD_JOIN_TIMEOUT;
     reader.finish(deadline);
-    worker.finish(deadline);
     drop(session.shutdown());
     store.close();
     Ok(())

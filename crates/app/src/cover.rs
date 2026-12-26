@@ -1,5 +1,5 @@
-//! Current artwork. A worker reads, decodes and encodes it; the main thread draws the encoded
-//! cells into the slot the UI lays out.
+//! Artwork as one terminal shows it. A worker decodes and encodes it; the main thread draws the
+//! encoded cells into the slot the UI lays out.
 //!
 //! The next track's artwork is made ready the same way ahead of time, so a track
 //! change shows it in the same frame.
@@ -10,30 +10,20 @@ mod worker;
 
 pub use color::dark;
 
-use std::{
-    io::Write,
-    path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-        mpsc::Sender,
-    },
-};
+use std::sync::{Arc, mpsc::Sender};
 
 use image::DynamicImage;
-use provider::Providers;
-use provider::{ArtworkSource, TrackRef};
 use ratatui::{
     buffer::Buffer,
     layout::{Rect, Size},
     widgets::Widget,
 };
 use ratatui_image::{FontSize, Image, Resize, picker::ProtocolType, picker::cap_parser::Parser};
-use tokio::{runtime::Handle, sync::watch, task::JoinSet};
+use tokio::{runtime::Handle, sync::watch};
 use ui::{Accent, CoverArt, CoverPlace};
 
 use crate::{
-    consts::COVER_DIR_NAME,
+    artwork::{Art, Arts, Loaded},
     event::AppEvent,
     model::{Target, Targets},
     terminal::probe::{Capabilities, CellTracker, ColorDepth},
@@ -48,6 +38,8 @@ const KEPT_SLOTS: usize = 2;
 struct Request {
     seq: u64,
     targets: Targets,
+    current: Option<Art>,
+    next: Option<Art>,
     size: Option<Size>,
     /// The cell to encode for, once the terminal resized.
     cell: Option<FontSize>,
@@ -64,7 +56,6 @@ pub struct Ready {
 
 #[derive(Debug)]
 pub struct Reply {
-    location: Option<Location>,
     seq: u64,
     /// The artwork generation the image and accent belong to.
     source: u64,
@@ -98,9 +89,7 @@ struct Shown {
 
 #[derive(Default)]
 pub struct Cover {
-    location: Option<Location>,
-    /// Holds the latest request only. Dropping it also wakes a worker awaiting a remote
-    /// response.
+    /// Holds the latest request only.
     jobs: Option<watch::Sender<Request>>,
     wanted: Request,
     next: Option<Ready>,
@@ -109,6 +98,8 @@ pub struct Cover {
     /// Encodings of the current artwork, most recent first.
     images: Vec<Shown>,
     accent: Option<Accent>,
+    /// The cell at startup.
+    probed: Option<FontSize>,
     tracker: Option<CellTracker>,
     /// Kitty deletions of dropped images, sent with the next cell drawn.
     deletions: String,
@@ -116,24 +107,25 @@ pub struct Cover {
 
 /// The widest slot's side in pixels; slots are square. The same cached image serves every
 /// slot, including after a page switch.
-fn cover_side(caps: &Capabilities) -> u32 {
-    u32::from(ui::MAX_COVER_WIDTH) * u32::from(caps.picker.font_size().width)
+fn cover_side(cell: FontSize) -> u32 {
+    u32::from(ui::MAX_COVER_WIDTH) * u32::from(cell.width)
 }
 
 impl Cover {
-    /// With `export`, the data dir, the current artwork is also kept where media controls
-    /// can point the OS to it.
     pub fn spawn(
-        export: Option<&Path>,
-        disk: Option<playback::cache::Cache>,
         caps: Capabilities,
-        providers: Providers,
         runtime: Handle,
         tx: Sender<AppEvent>,
     ) -> std::io::Result<(Self, Worker)> {
-        let tracker = CellTracker::new(caps.picker.font_size());
-        let (jobs, worker) = worker::start(export, disk, caps, providers, runtime, tx)?;
-        Ok((Self { jobs: Some(jobs), tracker, ..Self::default() }, worker))
+        let cell = caps.picker.font_size();
+        let (jobs, worker) = worker::start(caps, runtime, tx)?;
+        let tracker = CellTracker::new(cell);
+        Ok((Self { jobs: Some(jobs), probed: Some(cell), tracker, ..Self::default() }, worker))
+    }
+
+    /// The side in pixels of the largest artwork this terminal shows.
+    pub fn side(&self) -> Option<u32> {
+        self.wanted.cell.or(self.probed).map(cover_side)
     }
 
     /// The cell's size after the terminal resized, which a font change does too; the next
@@ -151,20 +143,27 @@ impl Cover {
     }
 
     #[cfg(test)]
-    fn refresh(&mut self, current: Option<&TrackRef>, next: Option<&TrackRef>) {
-        let mut targets = self.wanted.targets.clone();
-        targets.follow(current, next);
-        self.follow(&targets);
+    fn refresh(&mut self, current: Option<&provider::TrackRef>, next: Option<&provider::TrackRef>) {
+        let Request { targets, current: art, next: ahead, .. } = &self.wanted;
+        let mut arts = Arts { targets: targets.clone(), current: art.clone(), next: ahead.clone() };
+        arts.targets.follow(current, next);
+        self.follow(&arts);
     }
 
-    pub fn follow(&mut self, targets: &Targets) {
-        let wanted = &self.wanted.targets;
-        if wanted.current == targets.current && wanted.next == targets.next {
+    pub fn follow(&mut self, arts: &Arts) {
+        fn id(art: &Option<Art>) -> Option<(&Target, u64)> {
+            art.as_ref().map(|art| (&art.target, art.loaded.generation))
+        }
+        let (wanted, targets) = (&self.wanted.targets, &arts.targets);
+        if wanted.current == targets.current
+            && wanted.next == targets.next
+            && id(&self.wanted.current) == id(&arts.current)
+            && id(&self.wanted.next) == id(&arts.next)
+        {
             return;
         }
         // A new generation of the same track refreshes the published artwork in place.
         if wanted.track() != targets.track() {
-            self.location = None;
             let ready = self.next.take_if(|ready| Some(&ready.target) == targets.current.as_ref());
             self.accent = ready.as_ref().and_then(|ready| ready.accent);
             match ready {
@@ -183,6 +182,8 @@ impl Cover {
             self.next = None;
         }
         self.wanted.targets = targets.clone();
+        self.wanted.current.clone_from(&arts.current);
+        self.wanted.next.clone_from(&arts.next);
         self.request();
     }
 
@@ -214,7 +215,6 @@ impl Cover {
         if reply.seq != self.wanted.seq {
             return false;
         }
-        self.location = reply.location;
         let mut changed = reply.accent != self.accent;
         self.accent = reply.accent;
         if reply.source != self.source {
@@ -239,11 +239,6 @@ impl Cover {
             }
         }
         changed
-    }
-
-    /// Where the current artwork can be read from outside, once the worker exported it.
-    pub fn location(&self) -> Option<&Location> {
-        self.location.as_ref()
     }
 
     pub fn art(&self) -> CoverArt {
@@ -315,58 +310,6 @@ impl Cover {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum Location {
-    File(PathBuf),
-}
-
-/// The current artwork as a file of its own directory, a new name per track: OS media
-/// panels cache images by URL.
-struct Export {
-    dir: PathBuf,
-    file: Option<(TrackRef, u64, tempfile::NamedTempFile)>,
-}
-
-impl Export {
-    fn new(data: &Path) -> Self {
-        let data = std::path::absolute(data).unwrap_or_else(|_| data.to_owned());
-        let dir = data.join(COVER_DIR_NAME);
-        // The data lock keeps other instances out, so whatever is here a crash left behind.
-        if let Err(err) = std::fs::remove_dir_all(&dir)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(%err, "cannot clear exported covers");
-        }
-        Self { dir, file: None }
-    }
-
-    fn location(&mut self, track: Option<&TrackRef>, cache: &Cache) -> Option<Location> {
-        if let Some((old, generation, file)) = &self.file
-            && Some(old) == track
-            && *generation == cache.generation
-        {
-            return Some(Location::File(file.path().to_owned()));
-        }
-        self.file = track
-            .zip(cache.bytes.as_deref())
-            .and_then(|(track, bytes)| Some((track.clone(), cache.generation, self.write(bytes)?)));
-        self.file.as_ref().map(|(_, _, file)| Location::File(file.path().to_owned()))
-    }
-
-    /// The suffix names the format: readers such as SMTC go by it rather than the content.
-    /// An image of no known format is not exported, as nothing could show it.
-    fn write(&self, bytes: &[u8]) -> Option<tempfile::NamedTempFile> {
-        let format = image::guess_format(bytes).ok()?;
-        let suffix = format!(".{}", format.extensions_str().first()?);
-        let written = std::fs::create_dir_all(&self.dir).and_then(|()| {
-            let mut file = tempfile::Builder::new().suffix(&suffix).tempfile_in(&self.dir)?;
-            file.write_all(bytes)?;
-            Ok(file)
-        });
-        written.inspect_err(|err| tracing::warn!(%err, "cannot export cover")).ok()
-    }
-}
-
 fn decode(bytes: &[u8]) -> Option<DynamicImage> {
     image::load_from_memory(bytes)
         .inspect_err(|err| tracing::warn!(%err, "cannot decode artwork"))
@@ -375,7 +318,7 @@ fn decode(bytes: &[u8]) -> Option<DynamicImage> {
 
 /// The image no larger than the widest slot shows it.
 fn bounded(image: DynamicImage, caps: &Capabilities) -> Arc<DynamicImage> {
-    let side = cover_side(caps);
+    let side = cover_side(caps.picker.font_size());
     Arc::new(if image.width() > side || image.height() > side {
         image.thumbnail(side, side)
     } else {
@@ -386,7 +329,7 @@ fn bounded(image: DynamicImage, caps: &Capabilities) -> Arc<DynamicImage> {
 /// One artwork and what was made of it; clones share the pixels.
 #[derive(Clone, Default)]
 struct Cache {
-    /// Unique to the bytes; tells the main thread a new artwork from a new encoding.
+    /// The one of `Loaded`; tells the main thread a new artwork from a new encoding.
     generation: u64,
     bytes: Option<Arc<[u8]>>,
     source: Option<Arc<DynamicImage>>,
@@ -396,16 +339,15 @@ struct Cache {
 }
 
 impl Cache {
-    fn load(bytes: Option<Vec<u8>>, caps: &Capabilities) -> Self {
-        static GENERATIONS: AtomicU64 = AtomicU64::new(1);
-        let generation = GENERATIONS.fetch_add(1, Ordering::Relaxed);
+    fn load(art: &Loaded, caps: &Capabilities) -> Self {
         let mut accent = None;
-        let source = bytes.as_ref().and_then(|bytes| {
+        let source = art.bytes.as_deref().and_then(|bytes| {
             let image = decode(bytes)?;
             accent = accent::extract(&image, caps.canvas.rgb(), caps.canvas.depth());
             Some(bounded(image, caps))
         });
-        Self { generation, bytes: bytes.map(Into::into), source, encoded: Vec::new(), accent }
+        let Loaded { generation, bytes } = art.clone();
+        Self { generation, bytes, source, encoded: Vec::new(), accent }
     }
 
     /// Starts over from the bytes for another cell size; it stays the same artwork.
@@ -414,19 +356,9 @@ impl Cache {
         self.source = self.bytes.as_deref().and_then(decode).map(|image| bounded(image, caps));
     }
 
-    /// The artwork `bytes` hold: this one when they are the same.
-    fn of(&self, bytes: Vec<u8>, caps: &Capabilities) -> Self {
-        if self.bytes.as_deref() == Some(&bytes[..]) {
-            self.clone()
-        } else {
-            Self::load(Some(bytes), caps)
-        }
-    }
-
+    #[cfg(test)]
     fn replace(&mut self, bytes: Option<Vec<u8>>, caps: &Capabilities) {
-        if bytes.as_deref() != self.bytes.as_deref() {
-            *self = Self::load(bytes, caps);
-        }
+        *self = Self::load(&Loaded::new(bytes), caps);
     }
 
     fn encode(&mut self, slot: Size, caps: &Capabilities) -> Option<Arc<Encoded>> {
@@ -502,8 +434,8 @@ fn quantize(color: ratatui::style::Color) -> ratatui::style::Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use provider::TrackRef;
     use ratatui_image::picker::Picker;
-    use std::sync::mpsc;
 
     const RED: &[u8] = include_bytes!("../tests/fixtures/artwork/red.png");
     const BLUE: &[u8] = include_bytes!("../tests/fixtures/artwork/blue.png");
@@ -525,187 +457,71 @@ mod tests {
 
     fn reply(seq: u64, cache: &mut Cache, slot: Rect, caps: &Capabilities) -> Reply {
         let image = cache.encode(slot.as_size(), caps);
-        Reply { location: None, seq, source: cache.generation, image, accent: cache.accent }
+        Reply { seq, source: cache.generation, image, accent: cache.accent }
     }
 
     #[test]
-    fn dropping_cover_cancels_a_redirected_download() -> anyhow::Result<()> {
-        use std::time::{Duration, Instant};
-        let wait = Duration::from_secs(3);
-        let (server, provider) = crate::http::fixture::Server::start()?;
-        let runtime =
-            tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-        let (tx, rx) = mpsc::channel();
-        let dir = tempfile::tempdir()?;
-        let client = crate::http::fixture::client()?;
-        let disk = playback::cache::Cache::new(dir.path().into(), 0, client);
+    fn a_track_change_shows_the_prepared_cover_and_a_refresh_keeps_it() -> anyhow::Result<()> {
+        use crate::consts::TEST_WAIT;
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        let (tx, rx) = std::sync::mpsc::channel();
         let caps = capabilities(ProtocolType::Halfblocks, ColorDepth::Truecolor);
-        let (mut cover, worker) = Cover::spawn(
-            None,
-            Some(disk),
-            caps,
-            Providers::from([(provider.id(), provider)]),
-            runtime.handle().clone(),
-            tx,
-        )?;
-        cover.refresh(Some(&TrackRef { provider: "remote".into(), id: "1".into() }), None);
-        write!(
-            server.accept()?,
-            "HTTP/1.1 302 Found\r\nLocation: /image\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        )?;
-        let _stalled = server.accept()?;
-        drop(cover);
-        assert!(matches!(rx.recv_timeout(wait), Err(mpsc::RecvTimeoutError::Disconnected)));
-        worker.finish(Instant::now() + wait);
-        Ok(())
-    }
-
-    #[test]
-    fn the_next_artwork_is_fetched_once_beside_the_current_and_shown_at_once() -> anyhow::Result<()>
-    {
-        use std::time::{Duration, Instant};
-        let wait = Duration::from_secs(3);
-        let (server, provider) = crate::http::fixture::Server::start()?;
-        let runtime =
-            tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-        let (tx, rx) = mpsc::channel();
-        let dir = tempfile::tempdir()?;
-        let disk = playback::cache::Cache::new(
-            dir.path().into(),
-            1024 * 1024,
-            crate::http::fixture::client()?,
-        );
-        let (mut cover, worker) = Cover::spawn(
-            None,
-            Some(disk.clone()),
-            capabilities(ProtocolType::Halfblocks, ColorDepth::Truecolor),
-            Providers::from([(provider.id(), provider)]),
-            runtime.handle().clone(),
-            tx,
-        )?;
-        let track = |id: &str| TrackRef { provider: "remote".into(), id: id.into() };
-        let answer = |mut socket: std::net::TcpStream, bytes: &[u8]| {
-            let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length:";
-            write!(socket, "{head} {}\r\n\r\n", bytes.len())?;
-            socket.write_all(bytes)
+        let (mut cover, worker) = Cover::spawn(caps, runtime.handle().clone(), tx)?;
+        let track = |id: &str| TrackRef { provider: "test".into(), id: id.into() };
+        let art = |target: &Option<Target>, loaded: &Loaded| {
+            Some(Art { target: target.clone().unwrap(), loaded: loaded.clone() })
         };
-        // Handles one event; whether it was the next track's artwork.
-        let turn = |cover: &mut Cover| match rx.recv_timeout(wait)? {
-            AppEvent::Cover(reply) => {
-                cover.receive(reply);
-                anyhow::Ok(false)
+        // Handles replies until the worker answered the latest request in full.
+        let settle = |cover: &mut Cover| -> anyhow::Result<()> {
+            loop {
+                match rx.recv_timeout(TEST_WAIT)? {
+                    AppEvent::Cover(reply) => _ = cover.receive(reply),
+                    AppEvent::NextCover(ready) => cover.receive_next(ready),
+                    _ => unreachable!(),
+                }
+                let wanted = &cover.wanted;
+                let sized = cover.images.iter().any(|s| Some(s.image.slot) == wanted.size);
+                let ahead = cover.next.as_ref().is_some_and(|next| next.images.len() == 2);
+                if sized && (ahead || wanted.next.is_none()) {
+                    return Ok(());
+                }
             }
-            AppEvent::NextCover(ready) => {
-                cover.receive_next(ready);
-                Ok(true)
-            }
-            _ => unreachable!(),
         };
+        let (red, blue) = (Loaded::new(Some(RED.to_vec())), Loaded::new(Some(BLUE.to_vec())));
+        let mut arts = Arts::default();
+        arts.targets.follow(Some(&track("a")), Some(&track("b")));
+        arts.current = art(&arts.targets.current, &red);
         let mut buf = Buffer::empty(SLOT);
+        cover.follow(&arts);
+        for slot in [SLOT, CARD] {
+            cover.draw(&mut buf, place(slot), &[]);
+            settle(&mut cover)?;
+        }
+        let accent = cover.art().accent;
+        arts.next = art(&arts.targets.next, &blue);
+        cover.follow(&arts);
+        settle(&mut cover)?;
 
-        runtime.block_on(disk.cache_artwork(&track("a"), BLUE.to_vec()));
-        cover.draw(&mut buf, place(SLOT), &[]);
-        cover.refresh(Some(&track("a")), Some(&track("b")));
-        answer(server.accept()?, RED)?;
-        assert!(!turn(&mut cover)?);
-        // The next one's server stalls; the current one still follows its slot.
-        let stalled = server.accept()?;
-        cover.draw(&mut buf, place(CARD), &[]);
-        assert!(!turn(&mut cover)?);
-        assert_eq!(cover.images.len(), 2);
+        arts.targets.follow(Some(&track("b")), None);
+        arts.current = arts.next.take();
+        cover.follow(&arts);
+        assert_eq!(cover.images.len(), 2, "both slots at once");
+        assert!(cover.art().accent.is_some() && cover.art().accent != accent);
 
-        // Current before it arrived: the same request answers.
-        cover.refresh(Some(&track("b")), Some(&track("c")));
-        assert!(!cover.art().shown);
-        answer(stalled, BLUE)?;
-        assert!(!turn(&mut cover)?);
+        // Read again: the old artwork stands in until the new one is there.
+        arts.targets.invalidate(false);
+        arts.targets.follow(Some(&track("b")), None);
+        cover.follow(&arts);
         assert!(cover.art().shown);
-
-        answer(server.accept()?, RED)?;
-        assert!(turn(&mut cover)?);
-        let blue = cover.art().accent;
-        cover.refresh(Some(&track("c")), None);
-        assert!(cover.art().shown && cover.art().accent != blue, "without waiting for a reply");
-        assert_eq!(cover.images.len(), 2, "both slots");
-        assert!(!turn(&mut cover)?);
-        assert_eq!(cover.images.len(), 2);
-
-        assert_eq!(disk.artwork(&track("a")).as_deref(), Some(BLUE));
-        assert!(disk.artwork(&track("b")).is_none());
-        drop(cover);
-        worker.finish(Instant::now() + wait);
-        Ok(())
-    }
-
-    #[test]
-    fn local_refresh_keeps_the_published_cover_until_replaced() -> anyhow::Result<()> {
-        use std::{
-            fs,
-            time::{Duration, Instant},
-        };
-        let dir = tempfile::tempdir()?;
-        let root = dir.path().join("music");
-        fs::create_dir(&root)?;
-        fs::write(root.join("track.flac"), include_bytes!("../tests/fixtures/audio/flac16.flac"))?;
-        let image = root.join("cover.png");
-        fs::write(&image, RED)?;
-        let db = dir.path().join("store.db");
-        let store = store::Store::spawn(store::open(&db)?)?;
-        library::sync(&store.handle(), &[root], &[], &Default::default())?;
-        let reader = store::open_reader(&db)?;
-        let track =
-            store::refs::local(reader.query_row("SELECT id FROM tracks", [], |r| r.get(0))?);
-        let local: Arc<dyn provider::Provider> =
-            Arc::new(library::local::LocalProvider::new(reader));
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).build()?;
-        let (tx, rx) = mpsc::channel();
-        let (mut cover, worker) = Cover::spawn(
-            Some(dir.path()),
-            None,
-            capabilities(ProtocolType::Halfblocks, ColorDepth::Truecolor),
-            Providers::from([(local.id(), local)]),
-            runtime.handle().clone(),
-            tx,
-        )?;
-        let wait = Duration::from_secs(3);
-        let receive = |cover: &mut Cover| -> anyhow::Result<()> {
-            let AppEvent::Cover(reply) = rx.recv_timeout(wait)? else { unreachable!() };
+        arts.current = art(&arts.targets.current, &Loaded::new(None));
+        cover.follow(&arts);
+        while cover.art().shown {
+            let AppEvent::Cover(reply) = rx.recv_timeout(TEST_WAIT)? else { continue };
             cover.receive(reply);
-            Ok(())
-        };
-        let mut targets = Targets::default();
-        targets.follow(Some(&track), None);
-        cover.draw(&mut Buffer::empty(SLOT), place(SLOT), &[]);
-        cover.follow(&targets);
-        receive(&mut cover)?;
-        let mut refresh = |cover: &mut Cover| -> anyhow::Result<()> {
-            let accent = cover.art().accent.unwrap();
-            let published = cover.location().unwrap().clone();
-            targets.invalidate(true);
-            targets.follow(Some(&track), None);
-            cover.follow(&targets);
-            assert!(cover.art().shown);
-            assert_eq!(cover.art().accent, Some(accent));
-            assert_eq!(cover.location(), Some(&published));
-            receive(cover)
-        };
-        let original = cover.location().unwrap().clone();
-        let red = cover.art().accent;
-        refresh(&mut cover)?;
-        assert_eq!(cover.location(), Some(&original));
-        fs::write(&image, BLUE)?;
-        refresh(&mut cover)?;
-        let Location::File(path) = cover.location().unwrap();
-        assert_eq!(fs::read(path)?, BLUE);
-        assert_ne!(cover.art().accent, red);
-        fs::remove_file(&image)?;
-        refresh(&mut cover)?;
-        assert!(!cover.art().shown);
+        }
         assert!(cover.art().accent.is_none());
-        assert!(cover.location().is_none());
         drop(cover);
-        worker.finish(Instant::now() + wait);
-        store.close();
+        worker.join_for_test();
         Ok(())
     }
 
@@ -722,13 +538,7 @@ mod tests {
         assert!(!cover.art().shown);
         assert!(cover.art().accent.is_none());
         cover.refresh(Some(&track("a")), None);
-        assert!(!cover.receive(Reply {
-            location: None,
-            seq: 2,
-            source: 9,
-            image: None,
-            accent: None
-        }));
+        assert!(!cover.receive(Reply { seq: 2, source: 9, image: None, accent: None }));
         assert!(!cover.art().shown);
         cache.replace(Some(RED.to_vec()), &caps);
         assert!(cover.receive(reply(3, &mut cache, SLOT, &caps)));
@@ -738,13 +548,7 @@ mod tests {
         assert!(cover.art().accent.is_none());
         cache.replace(None, &caps);
         assert!(!cover.receive(reply(4, &mut cache, SLOT, &caps)));
-        assert!(!cover.receive(Reply {
-            location: None,
-            seq: 3,
-            source: 1,
-            image: None,
-            accent: None
-        }));
+        assert!(!cover.receive(Reply { seq: 3, source: 1, image: None, accent: None }));
         assert!(!cover.art().shown);
     }
 

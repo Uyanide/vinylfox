@@ -97,7 +97,8 @@ impl Model {
         &mut self,
         session: &Session,
         lookup: &Lookup,
-        cover: &mut crate::cover::Cover,
+        artwork: &mut crate::artwork::Artwork,
+        side: Option<u32>,
         tx: &Sender<AppEvent>,
         now: Instant,
     ) {
@@ -112,7 +113,7 @@ impl Model {
         let next = session.player().lined_up().filter(|_| !session.relinking());
         self.targets.follow(current, next);
         self.lyrics.refresh(&self.targets, tx);
-        cover.follow(&self.targets);
+        artwork.follow(&self.targets, side);
         let snapshot = current.is_some_and(|track| track.provider != store::LOCAL_PROVIDER);
         if current != self.asked.as_ref() && !(snapshot && session.relinking()) {
             self.details_retry = None;
@@ -296,7 +297,7 @@ mod tests {
         let (lookup, reader) =
             Lookup::spawn(store::open_reader(&db)?, Default::default(), handle, tx.clone())?;
         let mut model = Model::default();
-        let mut cover = crate::cover::Cover::default();
+        let mut artwork = crate::artwork::Artwork::default();
         let wait = Duration::from_secs(3);
         for id in ["first", "deferred"] {
             let (release, gate) = mpsc::channel();
@@ -320,7 +321,7 @@ mod tests {
             model.snapshots_changed(store.handle().snapshot_revision());
             let mut request = |session: &Session| {
                 let now = Instant::now();
-                model.refresh(session, &lookup, &mut cover, &tx, now);
+                model.refresh(session, &lookup, &mut artwork, None, &tx, now);
                 model.request_rows(session, &lookup, vec![track.clone()], now);
             };
             request(&session);

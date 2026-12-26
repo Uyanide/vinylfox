@@ -1,6 +1,7 @@
 //! Main loop and ordered shutdown.
 
 use crate::action::Commands;
+use crate::artwork::Artwork;
 use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
 use crate::cover::Cover;
 use crate::event::{self, AppEvent, QuitReason};
@@ -240,14 +241,15 @@ impl Application {
             self.runtime.handle(),
             self.tx.clone(),
         ));
-        let (cover, worker) = Cover::spawn(
+        let artwork = Artwork::spawn(
             db.parent().filter(|_| media.reads_cover_file()),
             cache,
-            capabilities,
             providers,
-            self.runtime.handle().clone(),
+            self.runtime.handle(),
             self.tx.clone(),
-        )?;
+        );
+        let (cover, worker) =
+            Cover::spawn(capabilities, self.runtime.handle().clone(), self.tx.clone())?;
         self.workers.push(worker);
         event_loop(
             |ui, view, cover, repaint| {
@@ -265,7 +267,7 @@ impl Application {
             (&self.tx, &self.rx),
             active,
             (&self.library, &handle, &mut self.commands),
-            (&lookup, Some(lyrics), cover, Some(media)),
+            (&lookup, Some(lyrics), (artwork, cover), Some(media)),
         )
     }
 
@@ -518,7 +520,7 @@ mod tests {
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut Commands::default()),
-            (&lookup, None, Cover::default(), None),
+            (&lookup, None, Default::default(), None),
         )?;
         library.stop();
         drop(lookup);
@@ -583,7 +585,7 @@ mod tests {
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut Commands::default()),
-            (&lookup, None, Cover::default(), None),
+            (&lookup, None, Default::default(), None),
         );
         assert!(repainted);
         assert_eq!(result.unwrap_err().to_string(), "closed");
@@ -744,7 +746,7 @@ mod tests {
             (&tx, &rx),
             &mut session,
             (&library, &store.handle(), &mut commands),
-            (&lookup, None, Cover::default(), None),
+            (&lookup, None, Default::default(), None),
         );
         assert!(commands.busy());
         assert!(draws >= 6);

@@ -2,6 +2,7 @@
 
 pub mod action;
 mod app;
+mod artwork;
 mod cli;
 mod consts;
 mod cover;

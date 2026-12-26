@@ -36,6 +36,8 @@ pub enum AppEvent {
     Resize,
     /// The terminal took the frame that kept the loop from drawing, or the write failed.
     Output(std::io::Result<()>),
+    Artwork(crate::artwork::Reply),
+    NextArtwork(crate::artwork::Art),
     Cover(crate::cover::Reply),
     NextCover(crate::cover::Ready),
     Quit(QuitReason),
