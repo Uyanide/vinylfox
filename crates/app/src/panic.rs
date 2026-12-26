@@ -1,4 +1,4 @@
-use crate::terminal;
+use crate::terminal::host;
 use std::backtrace::Backtrace;
 use std::thread;
 use std::time::Instant;
@@ -11,8 +11,8 @@ const PANIC_EXIT_CODE: i32 = 101;
 /// Terminal restore comes first so the shell stays usable even if logging fails.
 pub fn install() {
     std::panic::set_hook(Box::new(|info| {
-        terminal::restore();
-        terminal::await_restored(Instant::now() + terminal::RESTORE_TIMEOUT);
+        host::restore();
+        host::await_restored(Instant::now() + host::RESTORE_TIMEOUT);
         let payload = info
             .payload()
             .downcast_ref::<&str>()

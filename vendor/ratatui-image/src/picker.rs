@@ -233,6 +233,18 @@ impl Picker {
         }
     }
 
+    /// Create a picker for a terminal another process queried.
+    pub fn from_known(protocol_type: ProtocolType, font_size: FontSize, is_tmux: bool) -> Self {
+        Self {
+            font_size,
+            background_color: None,
+            protocol_type,
+            is_tmux,
+            retried: false,
+            capabilities: Vec::new(),
+        }
+    }
+
     /// Returns the current protocol type.
     pub fn protocol_type(&self) -> ProtocolType {
         self.protocol_type

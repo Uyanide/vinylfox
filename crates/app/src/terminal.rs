@@ -1,131 +1,72 @@
-pub mod output;
-pub mod probe;
+//! The core's picture of a terminal: what it can show, and the frames drawn for it. `host` and
+//! `probe` are the other half, which touches the terminal itself.
+
+pub mod host;
+mod probe;
 
 use std::cell::RefCell;
 use std::io::{self, Write};
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
-use crossterm::cursor::{Hide, MoveTo, Show};
-use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-};
-use crossterm::terminal::{
-    BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen,
-    disable_raw_mode, enable_raw_mode,
-};
-use crossterm::{execute, queue};
+use anyhow::Result;
+use config::{Colors, Graphics, TerminalConfig};
+use crossterm::cursor::MoveTo;
+use crossterm::queue;
+use crossterm::terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate};
 use ratatui::backend::CrosstermBackend;
 use ratatui::buffer::{Buffer, Cell, CellDiffOption, CellWidth};
-use ratatui::layout::Position;
-use ratatui::{Frame, Terminal};
+use ratatui::layout::{Position, Rect, Size};
+use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
+use ratatui_image::picker::{Picker, ProtocolType};
+use ui::Canvas;
+use ui::colors::ColorDepth;
 
 use crate::consts::APP_NAME;
-use crate::event::{AppEvent, FrontId};
-use crate::terminal::output::Output;
-use crate::worker::Worker;
+use crate::link::TerminalInfo;
 
-/// How long the process waits for the terminal to take its normal state back. A slow one first
-/// reads the frame being written; one that reads nothing is left as it is.
-pub const RESTORE_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Who the terminal belongs to.
-#[derive(Clone, Copy, PartialEq)]
-enum Owner {
-    Shell,
-    /// Raw mode and the alternate screen are on.
-    App,
-    /// On its way back to the shell.
-    Restoring,
+/// What to draw with, once the settings applied to what the terminal reported.
+pub struct Capabilities {
+    pub picker: Picker,
+    pub canvas: Canvas,
 }
 
-static OWNER: Mutex<Owner> = Mutex::new(Owner::Shell);
-static RESTORED: Condvar = Condvar::new();
-
-/// Never held while writing, so asking who owns the terminal does not wait for it.
-fn owner() -> MutexGuard<'static, Owner> {
-    OWNER.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Starts returning the terminal to its normal state; safe to call any number of times.
-///
-/// A thread of its own does it, as the terminal may not be reading; `await_restored` waits.
-pub fn restore() {
-    {
-        let mut owner = owner();
-        if *owner != Owner::App {
-            return;
+impl Capabilities {
+    pub fn resolve(config: &TerminalConfig, info: &TerminalInfo) -> Self {
+        let detected = info.graphics;
+        let graphics = match config.graphics {
+            Graphics::Auto => detected,
+            Graphics::Kitty => ProtocolType::Kitty,
+            Graphics::Sixel => ProtocolType::Sixel,
+            Graphics::Iterm2 => ProtocolType::Iterm2,
+            Graphics::Halfblocks => ProtocolType::Halfblocks,
+        };
+        if graphics != detected {
+            tracing::warn!(?detected, forced = ?graphics, "overriding terminal graphics protocol");
         }
-        *owner = Owner::Restoring;
+        let depth = match config.colors {
+            Colors::Auto => info.depth,
+            Colors::Truecolor => ColorDepth::Truecolor,
+            Colors::Indexed => ColorDepth::Indexed,
+            Colors::Ansi => ColorDepth::Ansi,
+        };
+        let mut picker = Picker::from_known(graphics, info.cell, info.tmux);
+        let canvas = Canvas::resolve(config.background, info.colors, depth);
+        if graphics == ProtocolType::Halfblocks {
+            // Halfblocks discard alpha after filtering the padding into edge pixels.
+            let [r, g, b] = canvas.rgb();
+            picker.set_background_color(Some([r, g, b, u8::MAX]));
+        }
+        tracing::info!(
+            elapsed = ?info.probe.elapsed, tmux = info.tmux, retried = info.probe.retried,
+            fallback = info.probe.fallback, ?detected, ?graphics,
+            cell = %format_args!("{}x{}", info.cell.width, info.cell.height),
+            osc10 = ?info.colors.foreground, osc11 = ?info.colors.background,
+            background = ?canvas.rgb(), colors = ?canvas.depth(),
+            "terminal probe"
+        );
+        Self { picker, canvas }
     }
-    if let Err(err) = std::thread::Builder::new().name("restore".into()).spawn(write_restore) {
-        tracing::warn!("cannot restore the terminal in the background: {err}");
-        write_restore();
-    }
-}
-
-/// Errors are ignored: after a hangup the terminal may already be gone.
-///
-/// Raw mode ends last: before, the terminal would echo mouse reports and translate newlines
-/// in the frame still being written.
-fn write_restore() {
-    // Waits for the frame being written to end.
-    let mut stdout = io::stdout().lock();
-    let _ = execute!(
-        stdout,
-        EndSynchronizedUpdate,
-        DisableMouseCapture,
-        DisableBracketedPaste,
-        LeaveAlternateScreen,
-        Show
-    );
-    let _ = disable_raw_mode();
-    drop(stdout);
-    *owner() = Owner::Shell;
-    RESTORED.notify_all();
-}
-
-/// Waits until a started `restore` is done, at most until `deadline`; returns whether it is.
-///
-/// Past the deadline it ends raw mode itself, which needs no reading terminal.
-pub fn await_restored(deadline: Instant) -> bool {
-    let timeout = deadline.saturating_duration_since(Instant::now());
-    let (owner, _) = RESTORED
-        .wait_timeout_while(owner(), timeout, |owner| *owner == Owner::Restoring)
-        .unwrap_or_else(PoisonError::into_inner);
-    let restored = *owner != Owner::Restoring;
-    drop(owner);
-    if !restored {
-        let _ = disable_raw_mode();
-    }
-    restored
-}
-
-/// Takes over the terminal; marked so once raw mode is on, so a later failure is undone and a
-/// failed start (no tty) writes nothing to stdout.
-pub fn enter() -> Result<()> {
-    enable_raw_mode().context("cannot set up the terminal")?;
-    *owner() = Owner::App;
-    // Without bracketed paste, pasted text arrives as keys and fires their actions.
-    // Mouse capture reports motion too, which hover needs.
-    execute!(io::stdout(), EnterAlternateScreen, Hide, EnableBracketedPaste, EnableMouseCapture)?;
-    Ok(())
-}
-
-/// Writes a frame unless the terminal was handed back (a panic on another thread restores it
-/// before the process ends).
-fn write_frame(frame: &[u8]) -> io::Result<()> {
-    // Held from the ownership check through the last write, so the restore cannot land
-    // mid-frame.
-    let mut stdout = io::stdout().lock();
-    if *owner() != Owner::App {
-        return Ok(());
-    }
-    stdout.write_all(frame)?;
-    stdout.flush()
 }
 
 /// Collects a frame's bytes until it is complete.
@@ -144,25 +85,29 @@ impl Write for Pending {
     }
 }
 
-/// Draws frames in memory and leaves writing them to the output thread.
+/// Draws frames in memory for a terminal elsewhere.
 pub struct Screen {
     tui: Terminal<CrosstermBackend<Pending>>,
     pending: Pending,
     /// The last frame, to compare the next one against.
     last: Option<Buffer>,
-    output: Output,
+    frames: Sender<Vec<u8>>,
+}
+
+/// A blank screen of a given size: any other viewport asks this process's own terminal for it.
+fn blank(size: Size, pending: &Pending) -> io::Result<Terminal<CrosstermBackend<Pending>>> {
+    let viewport = Viewport::Fixed(Rect::from((Position::ORIGIN, size)));
+    Terminal::with_options(CrosstermBackend::new(pending.clone()), TerminalOptions { viewport })
 }
 
 impl Screen {
-    /// After `enter`, and after everything else that writes to the terminal.
-    pub fn start(front: FrontId, events: Sender<AppEvent>) -> Result<Self> {
+    /// For a terminal that shows nothing yet; whole frames go to `frames`.
+    pub fn new(size: Size, frames: Sender<Vec<u8>>) -> io::Result<Self> {
         let pending = Pending::default();
-        let tui = Terminal::new(CrosstermBackend::new(pending.clone()))?;
-        Ok(Self { tui, pending, last: None, output: Output::spawn(front, write_frame, events)? })
+        Ok(Self { tui: blank(size, &pending)?, pending, last: None, frames })
     }
 
-    /// Draws a frame, or returns false when the terminal is still reading the last one;
-    /// `FrontEvent::Output` tells when to try again.
+    /// Draws a frame; `repaint` first clears the terminal, which has that size now.
     ///
     /// A wide character drawn over the left half of another makes the terminal blank that one's
     /// right half, which both buffers hold alike, so ratatui never repaints it.
@@ -175,18 +120,13 @@ impl Screen {
     /// The synchronized update hides the places the cursor passes while drawing.
     pub fn draw(
         &mut self,
-        repaint: bool,
+        repaint: Option<Size>,
         render: impl FnOnce(&mut Frame) -> Option<Position>,
-    ) -> Result<bool> {
-        if !self.output.ready() {
-            return Ok(false);
-        }
-        let Self { tui, pending, last, output } = self;
-        if repaint {
-            // Fullscreen resize clears both the screen and the diff baseline. Terminal::clear
-            // queries the cursor position, racing the input thread for the reply.
-            let size = tui.size()?;
-            tui.resize(ratatui::layout::Rect::new(0, 0, size.width, size.height))?;
+    ) -> Result<()> {
+        let Self { tui, pending, last, frames } = self;
+        if let Some(size) = repaint {
+            queue!(pending, Clear(ClearType::All))?;
+            *tui = blank(size, pending)?;
             *last = None;
         }
         let mut caret = None;
@@ -204,13 +144,9 @@ impl Screen {
             queue!(pending, MoveTo(x, y), EndSynchronizedUpdate)?;
         }
         *last = Some(completed.buffer.clone());
-        output.send(pending.0.take());
-        Ok(true)
-    }
-
-    /// Lets the output thread end after the frame it is writing.
-    pub fn close(self) -> Worker {
-        self.output.close()
+        // A terminal half that is gone says so itself.
+        let _ = frames.send(pending.0.take());
+        Ok(())
     }
 }
 
@@ -260,8 +196,10 @@ pub fn report(message: &str) {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::layout::Rect;
+    use config::Background;
     use ratatui::style::Style;
+    use ratatui_image::FontSize;
+    use ui::TerminalColors;
 
     use super::*;
 
@@ -290,5 +228,84 @@ mod tests {
         rewrite_orphans(&prev, &mut next);
         let marked: Vec<_> = next.content.iter().map(|cell| cell.diff_option).collect();
         assert_eq!(marked[2..], [CellDiffOption::AlwaysUpdate, CellDiffOption::None]);
+    }
+
+    fn info(colors: TerminalColors) -> TerminalInfo {
+        TerminalInfo {
+            graphics: ProtocolType::Halfblocks,
+            cell: FontSize::new(10, 20),
+            tmux: false,
+            colors,
+            depth: ColorDepth::Truecolor,
+            size: Size::new(80, 24),
+            probe: Default::default(),
+        }
+    }
+
+    #[test]
+    fn halfblocks_blend_partial_rows_into_the_resolved_background() {
+        use ratatui::{style::Color, widgets::Widget};
+        use ratatui_image::{Image, Resize};
+
+        let colors = TerminalColors { background: Some([u8::MAX; 3]), ..Default::default() };
+        let caps = Capabilities::resolve(&TerminalConfig::default(), &info(colors));
+        // Three columns of square art leave the lower half of the second row empty.
+        let area = Rect::new(0, 0, 3, 2);
+        let image = image::DynamicImage::new_rgb8(60, 60);
+        let proto = caps.picker.new_protocol(image, area.as_size(), Resize::Scale(None)).unwrap();
+        let mut cells = Buffer::empty(area);
+        Image::new(&proto).render(area, &mut cells);
+        let edge = &cells[(1, 1)];
+        let lower = if edge.symbol() == "▄" { edge.fg } else { edge.bg };
+        assert!(matches!(lower, Color::Rgb(200.., 200.., 200..)));
+    }
+
+    #[test]
+    fn overrides_are_independent_and_survive_a_missing_reply() {
+        let rgb = [21, 33, 54];
+        let config = TerminalConfig { graphics: Graphics::Kitty, ..Default::default() };
+        let reported = TerminalColors { background: Some(rgb), ..Default::default() };
+        let info = TerminalInfo { depth: ColorDepth::Indexed, ..info(reported) };
+        let result = Capabilities::resolve(&config, &info);
+        assert_eq!(result.picker.protocol_type(), ProtocolType::Kitty);
+        assert_eq!(result.canvas.rgb(), rgb);
+        assert_eq!(result.canvas.depth(), ColorDepth::Indexed);
+
+        let config = TerminalConfig {
+            background: Background::Light,
+            colors: Colors::Ansi,
+            ..Default::default()
+        };
+        let info = TerminalInfo { graphics: ProtocolType::Sixel, ..info };
+        let result = Capabilities::resolve(&config, &info);
+        assert_eq!(result.picker.protocol_type(), ProtocolType::Sixel);
+        assert_eq!(
+            result.canvas,
+            Canvas::resolve(Background::Light, info.colors, ColorDepth::Ansi)
+        );
+    }
+
+    #[test]
+    fn frames_have_the_size_given_and_a_repaint_draws_everything_again() {
+        let (tx, frames) = std::sync::mpsc::channel();
+        let mut screen = Screen::new(Size::new(3, 2), tx).unwrap();
+        let mut draw = |repaint| {
+            let mut size = None;
+            screen
+                .draw(repaint, |frame| {
+                    size = Some(frame.area().as_size());
+                    frame.buffer_mut().set_string(0, 0, "x", Style::new());
+                    None
+                })
+                .unwrap();
+            (size.unwrap(), String::from_utf8(frames.try_recv().unwrap()).unwrap())
+        };
+        let (size, first) = draw(None);
+        assert_eq!(size, Size::new(3, 2));
+        assert!(first.contains('x') && !first.contains("\x1b[2J"));
+        assert!(!draw(None).1.contains('x'));
+        let (size, again) = draw(Some(Size::new(5, 4)));
+        assert_eq!(size, Size::new(5, 4));
+        assert!(again.starts_with("\x1b[2J") && again.contains('x'));
     }
 }

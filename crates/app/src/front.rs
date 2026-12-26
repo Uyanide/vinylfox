@@ -3,17 +3,19 @@
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use ratatui::layout::Size;
 use ui::{Ui, View};
 
 use crate::{
     cover::Cover,
     event::{FrontEvent, FrontId},
+    link::ToCore,
     reader::Queries,
 };
 
-/// Draws a frame, or returns false when the terminal cannot take one yet;
-/// `FrontEvent::Output` follows once it can. The flag asks to clear the terminal first.
-pub type Draw<'a> = Box<dyn FnMut(&mut Ui, &View, &mut Cover, bool) -> Result<bool> + 'a>;
+/// Draws a frame and sends it; `ToCore::Drawn` follows once the terminal took it. A size asks to
+/// clear the terminal first, which has that size now.
+pub type Draw<'a> = Box<dyn FnMut(&mut Ui, &View, &mut Cover, Option<Size>) -> Result<()> + 'a>;
 
 pub struct Front<'a> {
     pub id: FrontId,
@@ -21,6 +23,9 @@ pub struct Front<'a> {
     pub cover: Cover,
     pub queries: Queries,
     draw: Draw<'a>,
+    size: Size,
+    /// The terminal has yet to take the last frame.
+    writing: bool,
     pub dirty: bool,
     pub repaint: bool,
     animating: bool,
@@ -35,13 +40,21 @@ pub struct Front<'a> {
 pub type Clock = (Option<u64>, bool);
 
 impl<'a> Front<'a> {
-    pub fn new(id: FrontId, ui: Ui, cover: Cover, queries: Queries, draw: Draw<'a>) -> Self {
+    pub fn new(
+        (id, size): (FrontId, Size),
+        ui: Ui,
+        cover: Cover,
+        queries: Queries,
+        draw: Draw<'a>,
+    ) -> Self {
         Self {
             id,
             ui,
             cover,
             queries,
             draw,
+            size,
+            writing: false,
             dirty: true,
             repaint: false,
             animating: false,
@@ -61,9 +74,13 @@ impl<'a> Front<'a> {
 
     /// Draws the frame due; false when it stays due as the terminal is still busy.
     pub fn draw(&mut self, view: &View, clock: Clock, now: Instant, rate: u16) -> Result<bool> {
-        if !(self.draw)(&mut self.ui, view, &mut self.cover, self.repaint)? {
+        // Not drawn and then dropped: its cells would stay in the baseline the next frame is
+        // compared against, and never reach the terminal.
+        if self.writing {
             return Ok(false);
         }
+        (self.draw)(&mut self.ui, view, &mut self.cover, self.repaint.then_some(self.size))?;
+        self.writing = true;
         self.dirty = false;
         self.repaint = false;
         self.shown = clock;
@@ -85,30 +102,29 @@ impl<'a> Front<'a> {
         }
     }
 
-    /// Takes a reply or a change of this terminal; input goes through `Ui::update`.
-    pub fn receive(
-        &mut self,
-        event: FrontEvent,
-        config: &config::Config,
-        now: Instant,
-    ) -> Result<()> {
+    /// Takes a reply or a change of this terminal; the main loop handles input and the end.
+    pub fn receive(&mut self, event: FrontEvent, config: &config::Config, now: Instant) {
         match event {
-            FrontEvent::Input(_) => {}
-            // What it waits for is still to be drawn.
-            FrontEvent::Output(result) => return Ok(result?),
-            FrontEvent::Resize => {
-                if let Some(cell) = self.cover.resized() {
+            FrontEvent::Terminal(ToCore::Input(_) | ToCore::Closed) => {}
+            FrontEvent::Terminal(ToCore::Drawn) => {
+                self.writing = false;
+                return;
+            }
+            FrontEvent::Terminal(ToCore::Resize { size, cell }) => {
+                self.size = size;
+                if let Some(cell) = cell {
+                    self.cover.resized(cell);
                     self.ui.set_cell(ui::CellSize::new(cell.width, cell.height));
                 }
                 self.repaint = true;
             }
             FrontEvent::Cover(reply) => {
                 self.dirty |= self.cover.receive(reply);
-                return Ok(());
+                return;
             }
             FrontEvent::NextCover(ready) => {
                 self.cover.receive_next(ready);
-                return Ok(());
+                return;
             }
             FrontEvent::Devices(seq, devices) => {
                 if seq == self.device_seq {
@@ -119,7 +135,7 @@ impl<'a> Front<'a> {
                     if self.listing {
                         self.queries.devices(self.device_seq);
                     }
-                    return Ok(());
+                    return;
                 }
             }
             FrontEvent::Searched(reply) => self.ui.searched(reply, now),
@@ -131,6 +147,5 @@ impl<'a> Front<'a> {
             FrontEvent::Candidates { request, found } => self.ui.candidates(request, found),
         }
         self.dirty = true;
-        Ok(())
     }
 }

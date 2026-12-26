@@ -20,13 +20,13 @@ use ratatui::{
 };
 use ratatui_image::{FontSize, Image, Resize, picker::ProtocolType, picker::cap_parser::Parser};
 use tokio::{runtime::Handle, sync::watch};
-use ui::{Accent, CoverArt, CoverPlace};
+use ui::{Accent, CoverArt, CoverPlace, colors::ColorDepth};
 
 use crate::{
     artwork::{Art, Arts, Loaded},
     event::{AppEvent, FrontEvent, FrontId},
     model::{Target, Targets},
-    terminal::probe::{Capabilities, CellTracker, ColorDepth},
+    terminal::Capabilities,
     worker::Worker,
 };
 
@@ -100,7 +100,6 @@ pub struct Cover {
     accent: Option<Accent>,
     /// The cell at startup.
     probed: Option<FontSize>,
-    tracker: Option<CellTracker>,
     /// Kitty deletions of dropped images, sent with the next cell drawn.
     deletions: String,
 }
@@ -120,8 +119,7 @@ impl Cover {
     ) -> std::io::Result<(Self, Worker)> {
         let cell = caps.picker.font_size();
         let (jobs, worker) = worker::start(front, caps, runtime, tx)?;
-        let tracker = CellTracker::new(cell);
-        Ok((Self { jobs: Some(jobs), probed: Some(cell), tracker, ..Self::default() }, worker))
+        Ok((Self { jobs: Some(jobs), probed: Some(cell), ..Self::default() }, worker))
     }
 
     /// The side in pixels of the largest artwork this terminal shows.
@@ -129,18 +127,16 @@ impl Cover {
         self.wanted.cell.or(self.probed).map(cover_side)
     }
 
-    /// The cell's size after the terminal resized, which a font change does too; the next
-    /// draw asks for encodings that fit it.
+    /// Takes the cell's size after the terminal resized, which a font change does too; the
+    /// next draw asks for encodings that fit it.
     ///
     /// Until they come, images made of cells stay on screen; the others, of a fixed size in
     /// pixels, are left out.
-    pub fn resized(&mut self) -> Option<FontSize> {
-        let cell = self.tracker.as_ref()?.read()?;
+    pub fn resized(&mut self, cell: FontSize) {
         if self.wanted.cell != Some(cell) {
             self.wanted.cell = Some(cell);
             self.wanted.size = None;
         }
-        Some(cell)
     }
 
     #[cfg(test)]

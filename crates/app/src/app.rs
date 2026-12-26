@@ -6,8 +6,12 @@ use crate::consts::{RUNTIME_SHUTDOWN, THREAD_JOIN_TIMEOUT};
 use crate::cover::Cover;
 use crate::event::{self, AppEvent, FrontEvent, FrontId, QuitReason};
 use crate::front::Front;
+use crate::link::ToCore;
 use crate::reader::Lookup;
-use crate::terminal;
+use crate::terminal::{
+    Capabilities, Screen,
+    host::{self, Host},
+};
 use anyhow::Result;
 use config::{Config, PlaybackConfig};
 use engine::{Engine, OutputConfig};
@@ -23,7 +27,6 @@ use provider::Provider;
 use provider::Providers;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use store::{self, Store, StoreHandle};
@@ -139,11 +142,10 @@ pub fn run(
         library,
         workers: vec![thread],
         store,
-        stop: Arc::default(),
         commands: Commands::default(),
         session: None,
         media: None,
-        screen: None,
+        host: None,
     };
     let result = app.open(db, config, config_file, saved);
     app.shutdown(result)
@@ -157,11 +159,10 @@ struct Application {
     library: Library,
     workers: Vec<crate::worker::Worker>,
     store: Store,
-    stop: Arc<AtomicBool>,
     commands: Commands,
     session: Option<Session>,
     media: Option<crate::media::Publisher>,
-    screen: Option<terminal::Screen>,
+    host: Option<Host>,
 }
 
 impl Application {
@@ -197,16 +198,14 @@ impl Application {
         ));
 
         event::spawn_signals(&self.runtime, self.tx.clone())?;
-        terminal::enter()?;
-        let capabilities = terminal::probe::run(&config.terminal);
         let id = FrontId::next();
-        let screen = self.screen.insert(terminal::Screen::start(id, self.tx.clone())?);
-        self.workers.push(event::spawn_input(
-            id,
-            self.tx.clone(),
-            Arc::clone(&self.stop),
-            terminal::probe::LateReplies::new(&capabilities.picker),
-        )?);
+        let tx = self.tx.clone();
+        let (info, frames, host) = Host::start(move |message| {
+            tx.send(AppEvent::Front(id, FrontEvent::Terminal(message))).is_ok()
+        })?;
+        self.host = Some(host);
+        let capabilities = Capabilities::resolve(&config.terminal, &info);
+        let mut screen = Screen::new(info.size, frames)?;
         let mut ui = Ui::new(
             &config,
             std::env::var_os(crate::consts::LOG_ENV_VAR)
@@ -225,9 +224,8 @@ impl Application {
             );
         }
         let canvas = capabilities.canvas;
-        let cell = capabilities.picker.font_size();
         ui.set_terminal(canvas, crate::cover::dark(canvas.rgb()));
-        ui.set_cell(ui::CellSize::new(cell.width, cell.height));
+        ui.set_cell(ui::CellSize::new(info.cell.width, info.cell.height));
 
         let (lookup, worker) = Lookup::spawn(
             store::open_reader(db)?,
@@ -254,18 +252,19 @@ impl Application {
         let (cover, worker) =
             Cover::spawn(id, capabilities, self.runtime.handle().clone(), self.tx.clone())?;
         self.workers.push(worker);
-        let draw = Box::new(|ui: &mut Ui, view: &ui::View, cover: &mut Cover, repaint| {
-            screen.draw(repaint, |frame| {
-                // Only once the frame that clears the screen is drawn: images marked unsent
-                // before it could be dropped without being freed.
-                if repaint {
-                    cover.repaint();
-                }
-                ui.draw(frame, view, |buf, place, windows| cover.draw(buf, place, windows))
-            })
-        });
+        let draw =
+            Box::new(move |ui: &mut Ui, view: &ui::View, cover: &mut Cover, repaint: Option<_>| {
+                screen.draw(repaint, |frame| {
+                    // Only once the frame that clears the screen is drawn: images marked unsent
+                    // before it could be dropped without being freed.
+                    if repaint.is_some() {
+                        cover.repaint();
+                    }
+                    ui.draw(frame, view, |buf, place, windows| cover.draw(buf, place, windows))
+                })
+            });
         event_loop(
-            vec![Front::new(id, ui, cover, lookup.queries(id), draw)],
+            vec![Front::new((id, info.size), ui, cover, lookup.queries(id), draw)],
             (config, config_file),
             (&self.tx, &self.rx),
             active,
@@ -276,13 +275,14 @@ impl Application {
 
     fn shutdown(mut self, result: Result<QuitReason>) -> Result<()> {
         let quitting = Instant::now();
-        self.stop.store(true, Ordering::SeqCst);
         self.library.stop();
         if let Some(media) = &mut self.media {
             media.stop();
         }
-        let output = self.screen.map(terminal::Screen::close);
-        terminal::restore();
+        if let Some(host) = &self.host {
+            host.stop();
+        }
+        host::restore();
         let stopping = Instant::now();
         if let Some(active) = &mut self.session {
             drain(&mut self.commands, active, &self.store.handle(), &self.tx, &self.rx);
@@ -305,14 +305,19 @@ impl Application {
         self.store.close();
         let closed = Instant::now();
         // Last, so a terminal that reads slowly or not at all delays no save.
-        let deadline = quitting + terminal::RESTORE_TIMEOUT;
-        if !terminal::await_restored(deadline) {
+        if !host::await_restored(quitting + host::RESTORE_TIMEOUT) {
             tracing::warn!("the terminal did not take its restoration in time");
         }
-        if let Some(output) = output {
-            output.finish(deadline);
-        }
+        let failure = self.host.and_then(|host| {
+            let failure = host.failure();
+            host.finish(quitting);
+            failure
+        });
         let restored = Instant::now();
+        let result = match (result, failure) {
+            (Ok(QuitReason::TerminalClosed), Some(err)) => Err(err.into()),
+            (result, _) => result,
+        };
         let elapsed = restored - quitting;
         let phases = [
             ("stop", stopping - quitting),
@@ -447,12 +452,24 @@ mod tests {
     use crate::consts::TEST_WAIT;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use provider::TrackRef;
+    use ratatui::layout::Size;
     use store::playlists;
     use store::refs::Total;
 
-    fn front<'a>(lookup: &Lookup, ui: Ui, draw: crate::front::Draw<'a>) -> Front<'a> {
-        let id = FrontId::next();
-        Front::new(id, ui, Cover::default(), lookup.queries(id), draw)
+    const SIZE: Size = Size::new(80, 24);
+
+    /// A terminal that takes every frame at once.
+    pub(super) fn front<'a>(
+        (id, ui): (FrontId, Ui),
+        lookup: &Lookup,
+        tx: &'a Sender<AppEvent>,
+        mut draw: impl FnMut(&mut Ui, &ui::View) -> Result<()> + 'a,
+    ) -> Front<'a> {
+        let draw = Box::new(move |ui: &mut Ui, view: &ui::View, _: &mut Cover, _| {
+            draw(ui, view)?;
+            Ok(tx.send(AppEvent::Front(id, FrontEvent::Terminal(ToCore::Drawn)))?)
+        });
+        Front::new((id, SIZE), ui, Cover::default(), lookup.queries(id), draw)
     }
 
     fn services(lookup: &Lookup) -> Services<'_> {
@@ -511,7 +528,7 @@ mod tests {
         });
         let mut stalled = false;
         let mut recovered = false;
-        let draw = Box::new(|ui: &mut Ui, view: &ui::View, _: &mut Cover, _| {
+        let draw = |ui: &mut Ui, view: &ui::View| {
             assert!(!ui.animating(view));
             let buffering = view.playback.as_ref().unwrap().buffering;
             if buffering && !stalled {
@@ -524,10 +541,10 @@ mod tests {
                 recovered = true;
                 tx.send(AppEvent::Quit(QuitReason::Signal("done"))).unwrap();
             }
-            Ok(true)
-        });
+            Ok(())
+        };
         event_loop(
-            vec![front(&lookup, ui, draw)],
+            vec![front((FrontId::next(), ui), &lookup, &tx, draw)],
             (config, dir.path()),
             (&tx, &rx),
             &mut session,
@@ -573,38 +590,35 @@ mod tests {
         let mut session = Session::restore(player, store.handle())?;
         let volume = session.volume();
         let started = Instant::now();
-        let (mut held, mut repainted) = (false, false);
         let other = Ui::new(&config, None, provider::profiles(&providers));
         let id = FrontId::next();
-        let to = |event| tx.send(AppEvent::Front(id, event)).unwrap();
-        to(FrontEvent::Resize);
-        to(FrontEvent::Input(ui::Input::Key(KeyCode::Char('-').into())));
+        let to = |id, message| {
+            tx.send(AppEvent::Front(id, FrontEvent::Terminal(message))).unwrap();
+        };
+        let wider = Size::new(100, 30);
         // Of a terminal that left.
-        let failed = std::io::Error::other("gone");
-        tx.send(AppEvent::Front(FrontId::next(), FrontEvent::Output(Err(failed)))).unwrap();
-        let draw = Box::new(|_: &mut Ui, view: &ui::View, _: &mut Cover, repaint: bool| {
+        to(FrontId::next(), ToCore::Closed);
+        to(id, ToCore::Resize { size: wider, cell: None });
+        to(id, ToCore::Input(ui::Input::Key(KeyCode::Char('-').into())));
+        let mut drawn = Vec::new();
+        let draw = Box::new(|_: &mut Ui, view: &ui::View, _: &mut Cover, repaint: Option<_>| {
+            drawn.push((repaint, view.playback.as_ref().unwrap().volume != volume));
+            if repaint.is_some() {
+                to(id, ToCore::Closed);
+            }
+            Ok(())
+        });
+        let watch = |_: &mut Ui, view: &ui::View| {
             assert!(started.elapsed() < TEST_WAIT);
-            if repainted || !repaint {
-                assert!(!held || repainted, "a held up repaint stays due");
-                return Ok(true);
+            if view.playback.as_ref().unwrap().volume != volume {
+                to(id, ToCore::Drawn);
             }
-            if !held || view.playback.as_ref().unwrap().volume == volume {
-                held = true;
-                return Ok(false);
-            }
-            repainted = true;
-            to(FrontEvent::Output(Err(std::io::Error::other("closed"))));
-            Ok(true)
-        });
-        let mut quieter = false;
-        let watch = Box::new(|_: &mut Ui, view: &ui::View, _: &mut Cover, _| {
-            quieter |= view.playback.as_ref().unwrap().volume != volume;
-            Ok(true)
-        });
+            Ok(())
+        };
         let result = event_loop(
             vec![
-                Front::new(id, ui, Cover::default(), lookup.queries(id), draw),
-                front(&lookup, other, watch),
+                Front::new((id, SIZE), ui, Cover::default(), lookup.queries(id), draw),
+                front((FrontId::next(), other), &lookup, &tx, watch),
             ],
             (config, dir.path()),
             (&tx, &rx),
@@ -612,8 +626,8 @@ mod tests {
             (&library, &store.handle(), &mut Commands::default()),
             services(&lookup),
         );
-        assert!(repainted && quieter);
-        assert_eq!(result.unwrap_err().to_string(), "closed");
+        assert!(matches!(result, Ok(QuitReason::TerminalClosed)));
+        assert_eq!(drawn, [(None, false), (Some(wider), true)]);
         library.stop();
         drop(lookup);
         worker.join_for_test();
@@ -767,16 +781,14 @@ mod tests {
             tx.clone(),
         )?;
         let id = FrontId::next();
-        for key in [
+        let mut keys = [
             KeyCode::Char('4').into(),
             KeyCode::Tab.into(),
             KeyEvent::new(KeyCode::Char('J'), KeyModifiers::SHIFT),
             KeyCode::Down.into(),
             KeyEvent::new(KeyCode::Char('K'), KeyModifiers::SHIFT),
-        ] {
-            tx.send(AppEvent::Front(id, FrontEvent::Input(ui::Input::Key(key)))).unwrap();
-        }
-        tx.send(AppEvent::Quit(QuitReason::Signal("test"))).unwrap();
+        ]
+        .into_iter();
         let (store, library, thread) = start_library(conn, &db, &config.library, tx.clone())?;
         let mut ui = Ui::new(&config, None, provider::profiles(&providers));
         let now = Instant::now();
@@ -802,15 +814,20 @@ mod tests {
         })?;
         blocked.recv_timeout(TEST_WAIT)?;
         let mut draws = 0;
-        let draw = Box::new(|ui: &mut Ui, _: &ui::View, _: &mut Cover, _| {
+        let draw = |ui: &mut Ui, _: &ui::View| {
             draws += 1;
             // The next loop tick must expire this notice even with a write in flight.
             let expired = Instant::now() - Duration::from_secs(60);
             ui.notify("expired".into(), Tone::Plain, expired);
-            Ok(true)
-        });
+            Ok(tx.send(match keys.next() {
+                Some(key) => {
+                    AppEvent::Front(id, FrontEvent::Terminal(ToCore::Input(ui::Input::Key(key))))
+                }
+                None => AppEvent::Quit(QuitReason::Signal("test")),
+            })?)
+        };
         let result = event_loop(
-            vec![Front::new(id, ui, Cover::default(), lookup.queries(id), draw)],
+            vec![front((id, ui), &lookup, &tx, draw)],
             (Config::default(), dir.path()),
             (&tx, &rx),
             &mut session,

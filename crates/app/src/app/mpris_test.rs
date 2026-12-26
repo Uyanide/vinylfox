@@ -3,6 +3,7 @@ use anyhow::{Context, ensure};
 use futures_util::StreamExt;
 use queue::EntryId;
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use store::playlists::Entry;
 use tokio::time::{sleep, timeout};
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy};
@@ -154,7 +155,7 @@ fn mpris_round_trip() -> Result<()> {
         result
     });
     let mut crossed = false;
-    let draw = Box::new(|_: &mut Ui, view: &ui::View, _: &mut Cover, _| {
+    let draw = |_: &mut Ui, view: &ui::View| {
         let player = view.playback.as_ref().unwrap();
         // The fixture lasts 600 ms. Cross the boundary from 400 ms once its repeat is ready.
         if !crossed
@@ -167,12 +168,12 @@ fn mpris_round_trip() -> Result<()> {
         } else {
             output.render(64);
         }
-        Ok(true)
-    });
+        Ok(())
+    };
     let id = FrontId::next();
     let ui = Ui::new(&config, None, provider::profiles(&providers));
     let reason = event_loop(
-        vec![Front::new(id, ui, Cover::default(), lookup.queries(id), draw)],
+        vec![super::tests::front((id, ui), &lookup, &tx, draw)],
         (config, dir.path()),
         (&tx, &rx),
         &mut session,

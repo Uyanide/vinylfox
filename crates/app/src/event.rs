@@ -1,18 +1,16 @@
-//! Events merged into the main loop: terminal input, OS signals, library and playback.
+//! Events merged into the main loop: terminals, OS signals, library and playback.
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 
 use anyhow::Result;
-use crossterm::event::{self, Event};
 use provider::TrackRef;
 use tokio::runtime::Runtime;
 
-use crate::consts::INPUT_POLL;
+use crate::link::ToCore;
 use crate::reader::{Candidate, Details, EntriesRead};
-use crate::worker::Worker;
 use library::SyncReport;
 use library::catalog::{Catalog, Filtered};
 use library::search::SearchIndex;
@@ -83,11 +81,7 @@ impl FrontId {
 
 #[derive(Debug)]
 pub enum FrontEvent {
-    Input(ui::Input),
-    /// Size is read at draw time.
-    Resize,
-    /// The terminal took the frame that kept the loop from drawing, or the write failed.
-    Output(std::io::Result<()>),
+    Terminal(ToCore),
     Cover(crate::cover::Reply),
     NextCover(crate::cover::Ready),
     Devices(u64, Option<Vec<engine::OutputDevice>>),
@@ -123,8 +117,7 @@ pub enum QuitReason {
     )]
     MediaControls,
     Signal(&'static str),
-    /// Terminal input failed, e.g. the terminal was closed.
-    InputClosed,
+    TerminalClosed,
 }
 
 impl fmt::Display for QuitReason {
@@ -133,47 +126,9 @@ impl fmt::Display for QuitReason {
             Self::Key => f.write_str("quit key"),
             Self::MediaControls => f.write_str("media controls"),
             Self::Signal(name) => f.write_str(name),
-            Self::InputClosed => f.write_str("terminal input closed"),
+            Self::TerminalClosed => f.write_str("terminal closed"),
         }
     }
-}
-
-/// Reads terminal input until `stop` is set; polls so it can be joined.
-///
-/// A hangup can make crossterm spin inside `poll` forever, past any join deadline
-/// [code: crossterm-0.29.0/src/event/source/unix/mio.rs, `try_read` inner loop].
-pub fn spawn_input(
-    front: FrontId,
-    tx: Sender<AppEvent>,
-    stop: Arc<AtomicBool>,
-    mut replies: crate::terminal::probe::LateReplies,
-) -> Result<Worker> {
-    let reader = move || {
-        while !stop.load(Ordering::SeqCst) {
-            let event = match event::poll(INPUT_POLL) {
-                Ok(false) => continue,
-                Ok(true) => event::read(),
-                Err(err) => Err(err),
-            };
-            let event = match event {
-                Ok(Event::Key(key)) if replies.consumes(key) => continue,
-                Ok(Event::Key(key)) => FrontEvent::Input(ui::Input::Key(key)),
-                Ok(Event::Paste(text)) => FrontEvent::Input(ui::Input::Paste(text)),
-                Ok(Event::Mouse(mouse)) => FrontEvent::Input(ui::Input::Mouse(mouse)),
-                Ok(Event::Resize(..)) => FrontEvent::Resize,
-                Ok(_) => continue,
-                Err(err) => {
-                    tracing::warn!("terminal input failed: {err}");
-                    let _ = tx.send(AppEvent::Quit(QuitReason::InputClosed));
-                    return;
-                }
-            };
-            if tx.send(AppEvent::Front(front, event)).is_err() {
-                return;
-            }
-        }
-    };
-    Ok(Worker::spawn("input", reader)?)
 }
 
 /// Turns termination signals into `Quit`.

@@ -86,7 +86,7 @@ impl MainLoop<'_> {
             }
 
             match event {
-                Ok(event) => self.event(event, now)?,
+                Ok(event) => self.event(event, now),
                 Err(RecvTimeoutError::Timeout) => self.tick(now),
                 Err(RecvTimeoutError::Disconnected) => anyhow::bail!("all event sources stopped"),
             }
@@ -265,18 +265,25 @@ impl MainLoop<'_> {
         self.redraw();
     }
 
-    fn event(&mut self, event: AppEvent, now: Instant) -> Result<()> {
+    fn event(&mut self, event: AppEvent, now: Instant) {
         if let AppEvent::Front(id, event) = event {
             // Its terminal may have left meanwhile.
             let Some(at) = self.fronts.iter().position(|front| front.id == id) else {
-                return Ok(());
+                return;
             };
-            if let FrontEvent::Input(input) = event {
-                self.update_front(at, ui::Step::Input(input), now);
-                return Ok(());
+            match event {
+                FrontEvent::Terminal(ToCore::Input(input)) => {
+                    self.update_front(at, ui::Step::Input(input), now);
+                }
+                FrontEvent::Terminal(ToCore::Closed) => {
+                    self.quit = Some(QuitReason::TerminalClosed);
+                }
+                event => {
+                    self.tick(now);
+                    self.fronts[at].receive(event, &self.config, now);
+                }
             }
-            self.tick(now);
-            return self.fronts[at].receive(event, &self.config, now);
+            return;
         }
         self.tick(now);
         match event {
@@ -341,6 +348,5 @@ impl MainLoop<'_> {
                 self.redraw();
             }
         }
-        Ok(())
     }
 }

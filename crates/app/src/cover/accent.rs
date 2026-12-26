@@ -6,7 +6,7 @@ use image::DynamicImage;
 use ui::Accent;
 
 use super::color::{contrast, linear_from_oklab, luminance, nearest_oklab, oklab, srgb};
-use crate::terminal::probe::ColorDepth;
+use ui::colors::ColorDepth;
 
 const EDGE: u32 = 64;
 const HUE_BINS: usize = 24;

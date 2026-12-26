@@ -12,6 +12,7 @@ mod front;
 #[cfg(windows)]
 mod hidden_window;
 mod http;
+mod link;
 mod logging;
 mod media;
 mod model;
