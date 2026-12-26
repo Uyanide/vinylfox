@@ -75,6 +75,7 @@ fn applicable(command: &Command, session: &Session) -> bool {
     let queue = session.player().queue();
     match *command {
         Command::Playback(Playback::ReloadAudio) => session.player().can_reload_audio(),
+        Command::SeekTo(item, _) => queue.current_id() == Some(item),
         Command::Queue(
             QueueEdit::Pick(source, id) | QueueEdit::Push(source, id) | QueueEdit::Skip(source, id),
         ) => source == queue.source_id() && queue.entry(id).is_some(),
@@ -91,6 +92,7 @@ fn applicable(command: &Command, session: &Session) -> bool {
 fn interrupts_start(command: &Command) -> bool {
     match command {
         Command::PlayPlaylist { .. }
+        | Command::SeekTo(..)
         | Command::PlayFilter { .. }
         | Command::Station { .. }
         | Command::PlaySearch { .. }
@@ -104,8 +106,7 @@ fn interrupts_start(command: &Command) -> bool {
             | Playback::Next
             | Playback::Previous
             | Playback::SeekBackward
-            | Playback::SeekForward
-            | Playback::SeekTo(_),
+            | Playback::SeekForward,
         ) => true,
         Command::Playback(
             Playback::SetRepeat(_)
@@ -182,6 +183,10 @@ impl Commands {
         let job = match command {
             Command::Playback(playback) => {
                 run_playback(playback, session);
+                return None;
+            }
+            Command::SeekTo(_, to) => {
+                session.seek(to);
                 return None;
             }
             Command::Rescan => {
@@ -407,7 +412,6 @@ pub fn run_playback(playback: Playback, session: &mut Session) {
             };
             session.seek(to);
         }
-        Playback::SeekTo(to) => session.seek(to),
         Playback::VolumeDown => session.set_volume(volume_step(session.volume(), -1.0)),
         Playback::VolumeUp => session.set_volume(volume_step(session.volume(), 1.0)),
         Playback::SetVolume(level) => session.set_volume(level),
@@ -530,6 +534,8 @@ mod tests {
             session.play_snapshot(vec![entry("a")], None);
             let source = session.player().queue().source_id();
             let clear = Command::Queue(QueueEdit::Clear(source));
+            let seek =
+                Command::SeekTo(session.player().queue().current_id().unwrap(), Duration::ZERO);
             session.play_snapshot(vec![entry("b")], None);
             commands.queue.push_back(Job::Play(id, None));
             commands.run(
@@ -538,6 +544,7 @@ mod tests {
                 &library,
             );
             assert!(session.player().queue().stack().is_empty());
+            commands.run(seek, &mut session, &library);
             commands.run(clear, &mut session, &library);
             assert_eq!(session.player().queue().current().unwrap().track.id, "b");
             assert!(matches!(commands.queue.pop_front(), Some(Job::Play(..))));

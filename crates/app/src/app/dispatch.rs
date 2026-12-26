@@ -235,9 +235,10 @@ impl MainLoop<'_> {
             AppEvent::Input(input) => self.update(ui::Step::Input(input), now),
             AppEvent::Quit(reason) => self.quit = Some(reason),
             AppEvent::Media(request) => {
-                if let Some(action) = request.action(self.session, self.model.details(self.session))
+                if let Some(command) =
+                    request.command(self.session, self.model.details(self.session))
                 {
-                    self.apply(Outcome::Run(ui::action::Command::Playback(action)), now);
+                    self.apply(Outcome::Run(command), now);
                 }
             }
             // What it waits for is still to be drawn.

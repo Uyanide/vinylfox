@@ -18,7 +18,11 @@ mod now_playing;
 #[cfg(windows)]
 mod smtc;
 
-use crate::{action::Playback, cover::Location, event::AppEvent};
+use crate::{
+    action::{Command, Playback},
+    cover::Location,
+    event::AppEvent,
+};
 use discord::Discord;
 use engine::Token;
 use playback::{player::Phase, session::Session};
@@ -55,31 +59,33 @@ pub enum Request {
 
 impl Request {
     /// The command to run, or `None` when the request does not apply to the current state.
-    pub fn action(self, session: &Session, details: Option<&Details>) -> Option<Playback> {
+    pub fn command(self, session: &Session, details: Option<&Details>) -> Option<Command> {
         let player = session.player();
         let end = length(session, details);
         let past_end = |to: Duration| end.is_some_and(|end| to > end);
         let action = match self {
             Self::Control(action) => action,
             Self::SeekTo(item, to) => {
-                // A queued next can have taken effect since the backend checked the item.
-                if player.queue().current_id() != Some(item) || past_end(to) {
+                if past_end(to) {
                     return None;
                 }
                 player.position()?;
-                Playback::SeekTo(to)
+                return Some(Command::SeekTo(item, to));
             }
             Self::SeekBy { by, backward } => {
                 let at = player.position()?;
                 let to = if backward { at.saturating_sub(by) } else { at.saturating_add(by) };
-                if past_end(to) { Playback::Next } else { Playback::SeekTo(to) }
+                if !past_end(to) {
+                    return Some(Command::SeekTo(player.queue().current_id()?, to));
+                }
+                Playback::Next
             }
         };
         match action {
             Playback::Play if player.is_running() => None,
             Playback::Pause if !player.is_running() => None,
             Playback::Next if !player.can_next() => None,
-            _ => Some(action),
+            _ => Some(Command::Playback(action)),
         }
     }
 }

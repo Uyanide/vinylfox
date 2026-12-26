@@ -134,6 +134,7 @@ impl Clicks {
 #[derive(Debug, Default)]
 pub struct Targets {
     pub track: Option<provider::TrackRef>,
+    pub item: Option<::queue::ItemId>,
     /// Windows drawn over the page this frame, which what is drawn after the frame (the cover
     /// image) has to leave clear.
     windows: Vec<Rect>,

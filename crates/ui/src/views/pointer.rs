@@ -39,7 +39,7 @@ impl Ui {
                 let Some(held) = self.targets.release() else { return unchanged };
                 let seeking = self.seeking.take();
                 let done = match held {
-                    (area, Target::Seek) if seeking.is_some() && seeking == current(view) => {
+                    (area, Target::Seek) if seeking.is_some() && seeking == view.current_item() => {
                         seek(area, at, view)
                     }
                     (area, Target::Volume) => set_volume(area, at, view),
@@ -90,13 +90,14 @@ impl Ui {
                 Outcome::Ignored
             }
             Target::Action(action) => self.page_action(action, view, now),
+            Target::Seek if self.targets.item != view.current_item() => Outcome::Ignored,
             Target::Seek => {
                 if Now::of(view.playback.as_ref(), view.details, view.position).duration().is_none()
                 {
                     return Outcome::Ignored;
                 }
                 self.targets.grab(target);
-                self.seeking = current(view);
+                self.seeking = view.current_item();
                 Outcome::Redraw
             }
             Target::Volume => {
@@ -179,16 +180,12 @@ impl Ui {
     }
 }
 
-fn current(view: &View) -> Option<::queue::ItemId> {
-    view.playback.as_ref()?.queue.current_id()
-}
-
 /// The seek to where `at` falls along the progress bar drawn in `area`; `None` without a
 /// track to seek in.
 fn seek(area: Rect, at: Position, view: &View) -> Option<Outcome> {
     let duration = Now::of(view.playback.as_ref(), view.details, view.position).duration()?;
     let to = mouse::seek_to(duration, mouse::share(area, at.x));
-    Some(Outcome::Run(Command::Playback(Playback::SeekTo(to))))
+    Some(Outcome::Run(Command::SeekTo(view.current_item()?, to)))
 }
 
 /// Sets the volume to where `at` falls along the volume bar drawn in `area`; `None` when it
@@ -292,6 +289,7 @@ mod tests {
             row: 0,
             modifiers: crossterm::event::KeyModifiers::NONE,
         };
+        f.ui.targets.item = s.player().queue().current_id();
         f.ui.targets.add(Rect::new(0, 0, 11, 1), Target::Seek);
         let mut mouse = |session: &Session, kind| {
             let v = View {
@@ -301,8 +299,11 @@ mod tests {
             };
             f.ui.mouse(ev(kind), &v, f.now)
         };
-        mouse(&s, MouseEventKind::Down(MouseButton::Left));
         let before = s.player().queue().current_id();
+        mouse(&s, MouseEventKind::Down(MouseButton::Left));
+        assert!(matches!(mouse(&s, MouseEventKind::Up(MouseButton::Left)),
+            Outcome::Run(Command::SeekTo(item, _)) if Some(item) == before));
+        mouse(&s, MouseEventKind::Down(MouseButton::Left));
         s.next();
         assert_ne!(before, s.player().queue().current_id());
         assert_eq!(mouse(&s, MouseEventKind::Up(MouseButton::Left)), Outcome::Redraw);

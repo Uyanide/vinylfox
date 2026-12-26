@@ -135,6 +135,10 @@ pub struct CoverArt {
 }
 
 impl View<'_> {
+    fn current_item(&self) -> Option<::queue::ItemId> {
+        self.playback.as_ref()?.queue.current_id()
+    }
+
     fn current_track(&self) -> Option<&TrackRef> {
         self.playback.as_ref()?.queue.current().map(|pick| &pick.track)
     }

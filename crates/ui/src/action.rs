@@ -6,13 +6,14 @@ use std::time::Duration;
 
 use provider::TrackRef;
 
-use ::queue::{EntryId, SourceId, StackId};
+use ::queue::{EntryId, ItemId, SourceId, StackId};
 use store::filter::{Dimension, FilterSet};
 use store::playlists::{Added, PlaylistId, Refusal};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Playback(Playback),
+    SeekTo(ItemId, Duration),
     Rescan,
     ToggleFavorite(TrackRef),
     Lyrics(TrackRef, store::lyrics::Edit),
@@ -170,7 +171,6 @@ pub enum Playback {
     Previous,
     SeekBackward,
     SeekForward,
-    SeekTo(Duration),
     VolumeDown,
     VolumeUp,
     SetVolume(f32),
