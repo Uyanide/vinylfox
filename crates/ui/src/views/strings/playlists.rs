@@ -18,7 +18,7 @@ pub fn playlist_name(playlist: &Playlist) -> &str {
 }
 
 pub const HISTORY_EMPTY: &str = "还没有播放记录";
-pub const CONFIRM_CLEAR_HISTORY: &str = "清空播放记录? 曲目仍留在曲库中";
+pub const CONFIRM_CLEAR_HISTORY: &str = "清空播放记录?";
 pub const HISTORY_CLEARED: &str = "已清空播放记录";
 /// Refuses to play a track of the history that left the library.
 pub const TRACK_GONE: &str = "这首曲目已不在曲库中";
@@ -85,7 +85,7 @@ pub fn deleted(name: &str) -> String {
 
 /// Asks before a playlist goes; its tracks stay in the library.
 pub fn confirm_delete(name: &str) -> String {
-    format!("删除歌单「{name}」? 曲目仍留在曲库中")
+    format!("删除歌单「{name}」?")
 }
 
 pub const ADD_TO_PLAYLIST: &str = "加入歌单";

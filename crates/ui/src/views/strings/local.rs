@@ -32,9 +32,9 @@ pub const REGROUP_STARTED: &str = "开始重新拆分艺人";
 pub const REGROUPED: &str = "艺人拆分完成";
 pub fn sync_failed(failure: SyncFailure) -> &'static str {
     match failure {
-        SyncFailure::Regroup => "艺人拆分失败, 原因见日志",
-        SyncFailure::Scan => "曲库扫描失败, 原因见日志",
-        SyncFailure::Read => "曲库读取失败, 原因见日志",
+        SyncFailure::Regroup => "艺人拆分失败",
+        SyncFailure::Scan => "曲库扫描失败",
+        SyncFailure::Read => "曲库读取失败",
     }
 }
 
@@ -59,5 +59,5 @@ pub fn scan_done(stats: &SyncStats) -> String {
 
 /// Offline roots, folders and files a sync could not read; what was indexed there stays.
 pub fn unreachable(count: usize) -> String {
-    format!("{count} 处文件或目录无法读取, 原有曲目保留")
+    format!("{count} 处文件或目录无法读取")
 }

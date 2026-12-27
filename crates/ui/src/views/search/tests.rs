@@ -335,7 +335,7 @@ fn wrong_kind_fails_its_request_and_late_pages_are_discarded() {
     f.deliver(vec![tracks]);
     let screen = f.draw(120, 30);
     assert!(
-        screen.contains("搜索失败, 原因见日志")
+        screen.contains("搜索失败")
             && screen.contains("Band")
             && !screen.contains("Song99"),
         "{screen}"
@@ -362,7 +362,7 @@ fn remote_switch_submit_retry_and_page() {
     // The failed page leaves the fetched rows in place and retries past the last one.
     let failure = f.draw(120, 30);
     assert!(
-        failure.contains("搜索失败, 原因见日志")
+        failure.contains("搜索失败")
             && failure.contains("down 重试")
             && failure.contains("Song29")
             && !failure.contains("secret"),

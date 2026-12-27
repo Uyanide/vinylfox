@@ -75,12 +75,12 @@ fn press(key: Option<Key>, what: &str) -> Vec<Phrase> {
     vec![Phrase::Word("按 ".to_owned()), Phrase::Key(key), Phrase::Word(format!(" {what}"))]
 }
 
-pub const QUEUE_UNREAD: &str = "无法读取播放队列, 更换来源前保留原队列且不保存新改动";
-pub const QUEUE_SAVE_FAILED: &str = "播放状态保存失败, 原因见日志";
+pub const QUEUE_UNREAD: &str = "无法读取播放队列";
+pub const QUEUE_SAVE_FAILED: &str = "播放状态保存失败";
 pub const CANNOT_DETACH: &str = "这里无法转入后台";
 pub const CONFIG_APPLIED: &str = "已应用配置文件的改动";
-pub const CONFIG_INVALID: &str = "配置文件有误, 改动未生效, 原因见日志";
-pub const SAVE_FAILED: &str = "设置保存失败, 原因见日志";
+pub const CONFIG_INVALID: &str = "配置文件有误, 改动未生效";
+pub const SAVE_FAILED: &str = "设置保存失败";
 
 pub fn provider_unavailable(name: &str) -> String {
     format!("{name} 初始化失败，本次运行不可用")

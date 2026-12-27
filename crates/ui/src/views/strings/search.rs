@@ -35,7 +35,7 @@ pub fn search_failure(error: &provider::Error) -> &'static str {
         provider::Error::Transient(_) => "搜索失败: 服务暂时不可用",
         provider::Error::SignInRequired | provider::Error::Expired(_) => super::SIGN_IN_REQUIRED,
         provider::Error::PersonalizationDisabled | provider::Error::Other(_) => {
-            "搜索失败, 原因见日志"
+            "搜索失败"
         }
     }
 }

@@ -18,7 +18,7 @@ pub fn too_small(width: u16, height: u16, min_width: u16, min_height: u16) -> St
 }
 
 /// Something the user asked for failed; the reason went to the log.
-pub const COMMAND_FAILED: &str = "操作失败, 原因见日志";
+pub const COMMAND_FAILED: &str = "操作失败";
 
 pub const HELP_TITLE: &str = "按键";
 /// Leads the help's query line.
