@@ -40,4 +40,4 @@ pub fn mark(mark: Mark) -> &'static str {
     }
 }
 
-pub const NOT_PUSHABLE: &str = "这首曲目无法播放, 不能插播";
+pub const NOT_PUSHABLE: &str = "这首曲目无法播放，不能插播";

@@ -62,7 +62,7 @@ pub const ALL_TRACKS: &str = "全部曲目";
 pub fn filter_part(dimension: Dimension, excluded: bool, values: &[String]) -> (String, String) {
     let excluded = if excluded { "排除 " } else { "" };
     (
-        format!("{}: ", self::dimension(dimension)),
+        format!("{}：", self::dimension(dimension)),
         format!("{excluded}{}", values.join(VALUE_JOINER)),
     )
 }

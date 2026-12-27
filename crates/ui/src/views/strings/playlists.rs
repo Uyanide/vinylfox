@@ -18,7 +18,7 @@ pub fn playlist_name(playlist: &Playlist) -> &str {
 }
 
 pub const HISTORY_EMPTY: &str = "还没有播放记录";
-pub const CONFIRM_CLEAR_HISTORY: &str = "清空播放记录?";
+pub const CONFIRM_CLEAR_HISTORY: &str = "清空播放记录？";
 pub const HISTORY_CLEARED: &str = "已清空播放记录";
 /// Refuses to play a track of the history that left the library.
 pub const TRACK_GONE: &str = "这首曲目已不在曲库中";
@@ -59,7 +59,7 @@ pub fn add_tracks_on(pages: &[(Option<Key>, Page, Key)]) -> Vec<Phrase> {
 }
 
 pub const SAVE_SMART_TITLE: &str = "存为智能歌单";
-pub const PLAYLIST_NAME_PROMPT: &str = "名称: ";
+pub const PLAYLIST_NAME_PROMPT: &str = "名称：";
 pub fn smart_saved(name: &str) -> String {
     format!("已保存智能歌单「{name}」")
 }
@@ -85,7 +85,7 @@ pub fn deleted(name: &str) -> String {
 
 /// Asks before a playlist goes; its tracks stay in the library.
 pub fn confirm_delete(name: &str) -> String {
-    format!("删除歌单「{name}」?")
+    format!("删除歌单「{name}」？")
 }
 
 pub const ADD_TO_PLAYLIST: &str = "加入歌单";
@@ -94,8 +94,8 @@ pub const NO_OTHER_PLAYLISTS: &str = "没有其他可加入的歌单";
 /// The picker's line on what it adds: a track by its title, several by their count.
 pub fn adding(title: Option<&str>, count: usize) -> String {
     match title {
-        Some(title) => format!("将「{title}」加入:"),
-        None => format!("将 {count} 首曲目加入:"),
+        Some(title) => format!("将「{title}」加入："),
+        None => format!("将 {count} 首曲目加入："),
     }
 }
 
@@ -109,12 +109,12 @@ pub fn added(name: &str, added: usize, present: usize, gone: usize) -> String {
         (added, _) => parts.push(format!("已将 {added} 首加入「{name}」")),
     }
     match (added, present, gone) {
-        (0, 1, 0) => parts.push(format!("已在「{name}」中, 已跳过")),
+        (0, 1, 0) => parts.push(format!("已在「{name}」中，已跳过")),
         (_, 0, _) => {}
-        (_, present, _) => parts.push(format!("{present} 首已在歌单中, 已跳过")),
+        (_, present, _) => parts.push(format!("{present} 首已在歌单中，已跳过")),
     }
     if gone > 0 {
         parts.push(format!("{gone} 首已不在曲库中"));
     }
-    parts.join(", ")
+    parts.join("，")
 }

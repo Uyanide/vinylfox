@@ -15,9 +15,9 @@ pub fn notice(notice: &Notice, providers: &provider::Profiles) -> String {
         Notice::SignInRequired { .. } => super::SIGN_IN_REQUIRED.into(),
         Notice::Unreachable => "暂时无法连接音乐平台".to_owned(),
         Notice::Unplayable { .. } => "有曲目无法播放".to_owned(),
-        Notice::NothingPlayable => "没有可播放的曲目, 已停止".to_owned(),
-        Notice::DeviceMissing { requested } => format!("找不到输出设备 {requested}, 改用默认设备"),
-        Notice::DeviceLost { .. } => "输出设备断开, 已暂停. 继续播放将使用默认设备".to_owned(),
+        Notice::NothingPlayable => "没有可播放的曲目，已停止".to_owned(),
+        Notice::DeviceMissing { requested } => format!("找不到输出设备 {requested}，改用默认设备"),
+        Notice::DeviceLost { .. } => "输出设备断开，已暂停。继续播放将使用默认设备".to_owned(),
     }
 }
 

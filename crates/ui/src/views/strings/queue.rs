@@ -66,4 +66,4 @@ pub fn source(source: Option<&Source>) -> String {
 }
 
 /// Asks before the queue is emptied: playback stops and the source goes with it.
-pub const CONFIRM_CLEAR_QUEUE: &str = "清空队列并停止播放? ";
+pub const CONFIRM_CLEAR_QUEUE: &str = "清空队列并停止播放？";

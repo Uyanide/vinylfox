@@ -142,5 +142,5 @@ pub const SIGNING_IN: &str = "正在登录";
 pub const PASTE: &str = "请粘贴登录凭据";
 pub const SCAN: &str = "请扫码登录";
 pub const SCAN_OR_PASTE: &str = "请扫码或粘贴登录凭据";
-pub const SCANNED: &str = "已扫码, 请确认登录";
+pub const SCANNED: &str = "已扫码，请确认登录";
 pub const QR_SMALL: &str = "请放大终端以显示二维码";

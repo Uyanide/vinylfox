@@ -79,7 +79,7 @@ pub const QUEUE_UNREAD: &str = "无法读取播放队列";
 pub const QUEUE_SAVE_FAILED: &str = "播放状态保存失败";
 pub const CANNOT_DETACH: &str = "这里无法转入后台";
 pub const CONFIG_APPLIED: &str = "已应用配置文件的改动";
-pub const CONFIG_INVALID: &str = "配置文件有误, 改动未生效";
+pub const CONFIG_INVALID: &str = "配置文件有误，改动未生效";
 pub const SAVE_FAILED: &str = "设置保存失败";
 
 pub fn provider_unavailable(name: &str) -> String {
@@ -118,10 +118,10 @@ mod tests {
     fn scan_done_names_only_what_changed() {
         assert_eq!(
             scan_done(&SyncStats { unchanged: 5, ..SyncStats::default() }),
-            "扫描完成, 曲库没有变化"
+            "扫描完成，曲库没有变化"
         );
         let stats = SyncStats { read: 2, lost: 1, ..SyncStats::default() };
-        assert_eq!(scan_done(&stats), "扫描完成: 读取 2 · 缺失 1");
+        assert_eq!(scan_done(&stats), "扫描完成：读取 2 · 缺失 1");
     }
 
     #[test]

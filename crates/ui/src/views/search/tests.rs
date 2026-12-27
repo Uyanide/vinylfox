@@ -335,9 +335,7 @@ fn wrong_kind_fails_its_request_and_late_pages_are_discarded() {
     f.deliver(vec![tracks]);
     let screen = f.draw(120, 30);
     assert!(
-        screen.contains("搜索失败")
-            && screen.contains("Band")
-            && !screen.contains("Song99"),
+        screen.contains("搜索失败") && screen.contains("Band") && !screen.contains("Song99"),
         "{screen}"
     );
     let b = &f.ui.search.sources[1];

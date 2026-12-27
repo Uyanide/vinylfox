@@ -31,12 +31,10 @@ pub fn remote_search(has_query: bool) -> Vec<Phrase> {
 
 pub fn search_failure(error: &provider::Error) -> &'static str {
     match error {
-        provider::Error::Unplayable(_) => "搜索失败: 内容不可用",
-        provider::Error::Transient(_) => "搜索失败: 服务暂时不可用",
+        provider::Error::Unplayable(_) => "搜索失败：内容不可用",
+        provider::Error::Transient(_) => "搜索失败：服务暂时不可用",
         provider::Error::SignInRequired | provider::Error::Expired(_) => super::SIGN_IN_REQUIRED,
-        provider::Error::PersonalizationDisabled | provider::Error::Other(_) => {
-            "搜索失败"
-        }
+        provider::Error::PersonalizationDisabled | provider::Error::Other(_) => "搜索失败",
     }
 }
 

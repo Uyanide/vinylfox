@@ -1,7 +1,7 @@
 pub const RELINK_TITLE: &str = "重新关联";
 /// The relink dialog's line on the track whose references move.
 pub fn relink_from(title: &str) -> String {
-    format!("将「{title}」的引用关联到:")
+    format!("将「{title}」的引用关联到：")
 }
 
 pub const LOOKING_UP: &str = "查找中";
@@ -22,8 +22,8 @@ pub const PICKING_TARGET: &str = "选择要关联到的曲目";
 /// Asks before references move to a track picked from the list, which may be an unrelated
 /// song.
 pub fn confirm_relink(from: &str, to: &str) -> String {
-    format!("将「{from}」的所有引用改为「{to}」?")
+    format!("将「{from}」的所有引用改为「{to}」？")
 }
 
 pub const RELINKED: &str = "已重新关联";
-pub const RELINK_REFUSED: &str = "无法重新关联: 曲目已变化";
+pub const RELINK_REFUSED: &str = "无法重新关联：曲目已变化";

@@ -10,7 +10,7 @@ pub fn marked_count(count: usize) -> String {
 
 pub const NO_ROOTS: &str = "未配置曲库目录";
 pub fn add_roots(key: Option<Key>) -> Vec<Phrase> {
-    press(key, "打开设置, 添加曲库目录")
+    press(key, "打开设置，添加曲库目录")
 }
 
 pub const ROOTS_OFFLINE: &str = "曲库目录都无法访问";
@@ -27,7 +27,7 @@ pub fn rescan_when(when: &str, key: Option<Key>) -> Vec<Phrase> {
 }
 
 pub const RESCAN_STARTED: &str = "开始重新扫描曲库";
-pub const NO_ROOTS_TO_SCAN: &str = "未配置曲库目录, 无法扫描";
+pub const NO_ROOTS_TO_SCAN: &str = "未配置曲库目录，无法扫描";
 pub const REGROUP_STARTED: &str = "开始重新拆分艺人";
 pub const REGROUPED: &str = "艺人拆分完成";
 pub fn sync_failed(failure: SyncFailure) -> &'static str {
@@ -51,9 +51,9 @@ pub fn scan_done(stats: &SyncStats) -> String {
     .map(|(label, count)| format!("{label} {count}"))
     .collect();
     if parts.is_empty() {
-        "扫描完成, 曲库没有变化".to_owned()
+        "扫描完成，曲库没有变化".to_owned()
     } else {
-        format!("扫描完成: {}", parts.join(SEPARATOR))
+        format!("扫描完成：{}", parts.join(SEPARATOR))
     }
 }
 
