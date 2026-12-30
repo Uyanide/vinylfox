@@ -161,9 +161,19 @@ fn stepping_over_gaps_uses_the_displayed_phrase_start() {
     assert_eq!(t.neighbor(Some(1), true), Some(0));
     assert_eq!(t.neighbor(Some(2), false), None);
     let end = Duration::from_millis(5500);
-    let first = &t.groups()[0];
-    assert_eq!(first.start(300, end), Some(Duration::from_millis(500)));
-    assert_eq!(first.start(900, end), None);
-    assert_eq!(t.groups()[2].start(300, end), None);
-    assert_eq!(t.current(first.start(-300, end), -300), Some(0));
+    assert_eq!(t.start(0, 300, end), Some(Duration::from_millis(500)));
+    assert_eq!(t.start(0, 900, end), Some(Duration::ZERO));
+    assert_eq!(t.start(0, 900, Duration::ZERO), None);
+    assert_eq!(t.start(0, 3800, end), None, "a gap has already started");
+    assert_eq!(t.start(2, 300, end), None);
+    assert_eq!(t.current(t.start(0, -300, end), -300), Some(0));
+}
+
+#[test]
+fn only_the_phrase_active_at_zero_can_seek_there() {
+    let t = parse("[offset:200]\n[0:00]a\n[0:00.1]b\n[0:02]c", None).unwrap();
+    let end = Duration::from_secs(3);
+    assert_eq!(t.start(0, 100, end), None);
+    assert_eq!(t.start(1, 100, end), Some(Duration::ZERO));
+    assert_eq!(t.current(t.start(1, 100, end), 100), Some(1));
 }

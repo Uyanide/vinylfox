@@ -38,16 +38,6 @@ pub struct Cursor {
 }
 
 impl Group {
-    /// Playback time of this phrase under the same offset as `Timeline::cursor`.
-    pub fn start(&self, offset: i64, duration: Duration) -> Option<Duration> {
-        if self.lines.is_empty() {
-            return None;
-        }
-        let ms = u64::try_from(i128::from(self.at) - i128::from(offset)).ok()?;
-        let at = Duration::from_millis(ms);
-        (at < duration).then_some(at)
-    }
-
     /// Exclusive byte end of the sung prefix: cumulative, as one tick can span several short
     /// words. Plain lines light up as a whole.
     ///
@@ -68,6 +58,17 @@ pub struct Timeline(Vec<Group>);
 impl Timeline {
     pub fn groups(&self) -> &[Group] {
         &self.0
+    }
+
+    /// Earliest playable position of a phrase under the same offset as `cursor`.
+    pub fn start(&self, index: usize, offset: i64, duration: Duration) -> Option<Duration> {
+        let group = self.0.get(index)?;
+        if group.lines.is_empty() || self.0.get(index + 1).is_some_and(|next| next.at <= offset) {
+            return None;
+        }
+        let at =
+            Duration::from_millis(if group.at > offset { group.at.abs_diff(offset) } else { 0 });
+        (at < duration).then_some(at)
     }
 
     /// The neighboring phrase across any gaps. `None` starts before the first timestamp.

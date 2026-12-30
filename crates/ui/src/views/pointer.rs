@@ -309,8 +309,8 @@ mod tests {
         let (mut session, _out, details) = playing(&f);
         let result = ResultSet {
             timeline: lyrics::parse(
-                "[0:01]a<0:02>b\n[0:03]\n[0:05]1234567890\n[0:09]end",
-                Some("[0:01]A"),
+                "[0:00]a<0:02>b\n[0:03]\n[0:05]1234567890\n[0:09]end",
+                Some("[0:00]A"),
             ),
             ..Default::default()
         };
@@ -360,7 +360,7 @@ mod tests {
         let jump = |ms| {
             Outcome::Run(Command::SeekTo(v.current_item().unwrap(), Duration::from_millis(ms)))
         };
-        assert_eq!(f.ui.mouse(click, &v, f.now), jump(900));
+        assert_eq!(f.ui.mouse(click, &v, f.now), jump(0));
         let down = mouse(MouseEventKind::ScrollDown);
         f.ui.mouse(down, &v, f.now);
         assert_eq!(draw(&mut f.ui, &v)[(0, 0)].symbol(), "1");
@@ -368,6 +368,10 @@ mod tests {
         assert_eq!(draw(&mut f.ui, &v)[(1, 2)].symbol(), "0");
         assert_eq!(f.ui.mouse(click, &v, f.now), jump(4900));
         assert_eq!(f.ui.key(crossterm::event::KeyCode::Char(']').into(), &v, f.now), jump(4900));
+        let mut later = View { playback: Some(session.view()), ..view() };
+        later.clock.at = Some(Duration::from_secs(5));
+        later.lyrics.as_mut().unwrap().cursor = timeline.cursor(later.clock.at, offset);
+        assert_eq!(f.ui.key(crossterm::event::KeyCode::Char('[').into(), &later, f.now), jump(0));
         let mut replaced = View { playback: Some(session.view()), ..view() };
         replaced.lyrics.as_mut().unwrap().revision += 1;
         assert!(!matches!(f.ui.mouse(click, &replaced, f.now), Outcome::Run(_)));

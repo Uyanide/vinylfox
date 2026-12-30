@@ -6,7 +6,7 @@ use super::{
     strings::lyrics as s,
     theme::{SPACING, Theme},
 };
-use lyrics::{Cursor, Group};
+use lyrics::{Cursor, Group, Timeline};
 use ratatui::{
     Frame,
     layout::{Alignment, Rect},
@@ -37,8 +37,8 @@ impl Seek {
         })
     }
 
-    fn target(self, group: &Group) -> Option<Outcome> {
-        let at = group.start(self.offset, self.duration)?;
+    fn target(self, timeline: &Timeline, index: usize) -> Option<Outcome> {
+        let at = timeline.start(index, self.offset, self.duration)?;
         Some(Outcome::Run(Command::SeekTo(self.item, at)))
     }
 }
@@ -46,7 +46,7 @@ impl Seek {
 pub(super) fn step(view: &View, previous: bool) -> Option<Outcome> {
     let lyrics = view.lyrics?;
     let i = lyrics.timeline.neighbor(lyrics.cursor.map(|c| c.group), previous)?;
-    Seek::of(view)?.target(&lyrics.timeline.groups()[i])
+    Seek::of(view)?.target(lyrics.timeline, i)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,7 +97,7 @@ impl Viewport {
         if self.shown? != Identity::of(view)? {
             return None;
         }
-        Seek::of(view)?.target(view.lyrics?.timeline.groups().get(i)?)
+        Seek::of(view)?.target(view.lyrics?.timeline, i)
     }
 
     pub fn scroll(&mut self, view: &View, up: bool, now: Instant) -> Outcome {
@@ -256,7 +256,7 @@ impl Panel {
                 Rect::new(area.x + indent, y + n as u16, width, 1)
             };
             let mut hover = false;
-            if self.seek.and_then(|seek| seek.target(&groups[i])).is_some() {
+            if self.seek.and_then(|seek| seek.target(lyrics.timeline, i)).is_some() {
                 for (n, line) in lines.iter().enumerate() {
                     let rect = row(n, line);
                     targets.add(rect, Target::Phrase(i));
@@ -319,7 +319,6 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lyrics::Timeline;
     fn draw(
         frame: &mut Frame,
         lyrics: (&Timeline, Option<Cursor>),
