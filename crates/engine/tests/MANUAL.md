@@ -26,12 +26,13 @@ what to type; `i` prints the position.
    move on after a few beeps; after the last file, `queue finished`.
 2. `play "$dir/beeps-44100.flac"`, then:
    - `p`: sound stops at once; `i` twice a second apart shows the same position. `p` again
-     resumes from there.
+     resumes from there. Check the stream in the system mixer: a brief pause keeps it,
+     a pause longer than 5 s releases it, and resuming opens it at the held position.
    - `s 5`: the next beep is the sixth (pitch jumps accordingly); `i` shows about 5 s.
    - `s 0`: back to the lowest beep.
    - `v 0.2`: quieter within a beep, without a click; `v 1` restores.
-   - `x`: silence at once, no `Ended` printed, `i` prints `None`.
-3. `play "$dir/beeps-48000.flac"`, then `s 100`: `Ended` at once, `queue finished`.
+   - `x`: silence at once, no `Ended` printed, `i` prints `None`. The stream disappears.
+3. `play "$dir/beeps-48000.flac"`, then `s 100`: `Ended` at once, `queue finished`. The stream disappears.
 4. `play "$dir/speakers.flac"`: left, right, both (center), a low hum on both (LFE), left
    (quieter), right (quieter), in that order. Surround and LFE play quieter than the fronts by
    design: the downmix never clips.

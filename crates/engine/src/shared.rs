@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::consts::OUTPUT_CHANNELS;
 use crate::tap::Tap;
-use crate::timeline::Timeline;
+use crate::timeline::{Activity, Timeline};
 use crate::{Event, Position};
 
 /// Length of the linear volume ramp; avoids clicks on change.
@@ -77,9 +77,10 @@ impl Shared {
     }
 
     /// Applies reached timeline marks and sends their events.
-    pub fn report(&self) {
-        drop(self.settle());
+    pub fn report(&self) -> Activity {
+        let activity = self.settle().0.activity(self.paused.load(Ordering::Relaxed));
         self.deliver();
+        activity
     }
 
     /// The current track and position, after applying the marks reached so far.

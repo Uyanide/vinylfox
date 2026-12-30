@@ -18,12 +18,18 @@ use cpal::{BufferSize, ErrorKind, OutputCallbackInfo, StreamConfig};
 
 use crate::consts::OUTPUT_CHANNELS;
 use crate::shared::{Renderer, Shared};
+use crate::timeline::Activity;
 use crate::{Error, Event};
 
 /// Callback period requested from every host, in frames (~21 ms at 48 kHz).
 ///
 /// The host default is unsafe: PulseAudio then asks for ~2 s at once, more than the ring holds.
 pub const PERIOD_FRAMES: u32 = 1024;
+
+/// Keep a stream through brief pauses.
+const PAUSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The last callback hands frames to the host before the device plays them.
+const DRAIN_TIME: Duration = Duration::from_millis(500);
 
 // Device loss
 /// Callback silence that counts as a lost pinned device; ALSA bridges can stall silently.
@@ -43,13 +49,14 @@ const REBUILD_DELAY: Duration = Duration::from_millis(100);
 /// Wait between rebuild attempts while no device can be opened.
 pub const OUTPUT_RETRY: Duration = Duration::from_secs(1);
 
-/// Keeps the stream alive and watched until dropped.
+/// Owns the output thread for the lifetime of the engine.
 pub struct Output {
     notices: Sender<Notice>,
     thread: Option<JoinHandle<()>>,
 }
 
 enum Notice {
+    Activity(Activity),
     /// From the error callback of the stream built as `generation`.
     Error {
         generation: u64,
@@ -61,26 +68,23 @@ enum Notice {
 
 impl Output {
     pub fn start(target: Target, shared: Arc<Shared>) -> Result<Self, Error> {
-        let (ready_tx, ready_rx) = mpsc::channel();
         let (notices, rx) = mpsc::channel();
         let mut supervisor = Supervisor::new(target, shared, notices.clone());
         let thread = std::thread::Builder::new()
             .name("output".into())
-            .spawn(move || match supervisor.build() {
-                Ok(()) => {
-                    let _ = ready_tx.send(Ok(()));
-                    supervisor.run(&rx);
-                }
-                Err(err) => {
-                    let _ = ready_tx.send(Err(err));
-                }
-            })
+            .spawn(move || supervisor.run(&rx))
             .map_err(|err| Error::Output(err.to_string()))?;
-        let output = Self { notices, thread: Some(thread) };
-        match ready_rx.recv() {
-            Ok(Ok(())) => Ok(output),
-            Ok(Err(err)) => Err(err),
-            Err(_) => Err(Error::Output("output thread died".into())),
+        Ok(Self { notices, thread: Some(thread) })
+    }
+
+    pub fn activity_sender(&self) -> impl FnMut(Activity) + use<> {
+        let notices = self.notices.clone();
+        let mut last = Activity::Idle;
+        move |activity| {
+            if activity != last {
+                last = activity;
+                let _ = notices.send(Notice::Activity(activity));
+            }
         }
     }
 }
@@ -144,9 +148,20 @@ impl Supervisor {
     }
 
     fn run(&mut self, notices: &Receiver<Notice>) {
+        let mut activity = Activity::Idle;
+        let mut since = Instant::now();
         loop {
             let poll = if self.watch.is_checking() { DEVICE_SETTLE_POLL } else { WATCHDOG_POLL };
-            match notices.recv_timeout(poll) {
+            let notice = if self.stream.is_none() && activity != Activity::Playing {
+                notices.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                notices.recv_timeout(poll)
+            };
+            match notice {
+                Ok(Notice::Activity(next)) => {
+                    activity = next;
+                    since = Instant::now();
+                }
                 Ok(Notice::Error { generation, kind, message }) => {
                     if generation == self.generation && self.stream.is_some() {
                         self.on_error(kind, message);
@@ -156,10 +171,19 @@ impl Supervisor {
                 Err(RecvTimeoutError::Timeout) => {}
             }
             let now = Instant::now();
+            // Resume can reach the renderer before the next timeline report.
+            if release_due(activity, now.duration_since(since))
+                && (activity != Activity::Paused || self.shared.paused.load(Ordering::Relaxed))
+            {
+                self.drop_stream();
+                continue;
+            }
             self.refresh(now);
             self.check_default(now);
             self.check_callbacks(now);
-            self.retry(now);
+            if activity == Activity::Playing && !self.shared.paused.load(Ordering::Relaxed) {
+                self.retry(now);
+            }
         }
     }
 
@@ -232,6 +256,7 @@ impl Supervisor {
         }
         match self.build() {
             Ok(()) => self.failing = false,
+            Err(err) if self.target.device.is_some() => self.lose(err.to_string(), self.consumed()),
             Err(err) => {
                 match self.failing {
                     false => tracing::warn!("cannot rebuild output, retrying: {err}"),
@@ -246,11 +271,15 @@ impl Supervisor {
     /// Pauses, drops the stream and schedules a rebuild on the default device.
     fn lose(&mut self, why: String, consumed: u64) {
         self.pause(why, consumed);
+        self.drop_stream();
+        self.target.device = None;
+        self.retry_at = Instant::now() + REBUILD_DELAY;
+    }
+
+    fn drop_stream(&mut self) {
         self.stream = None;
         self.ended = false;
         self.watch.cancel();
-        self.target.device = None;
-        self.retry_at = Instant::now() + REBUILD_DELAY;
     }
 
     /// `consumed` is the frame count when the loss was first noticed.
@@ -311,6 +340,14 @@ impl Supervisor {
         self.watch.reset(device_ids(&host).unwrap_or_default());
         self.refresh_at = self.built + DEVICE_REFRESH;
         Ok(())
+    }
+}
+
+fn release_due(activity: Activity, elapsed: Duration) -> bool {
+    match activity {
+        Activity::Playing | Activity::Waiting => false,
+        Activity::Paused => elapsed >= PAUSE_TIMEOUT,
+        Activity::Idle => elapsed >= DRAIN_TIME,
     }
 }
 
@@ -388,6 +425,16 @@ impl DefaultWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_sustained_pause_or_a_drained_output_releases_the_device() {
+        assert!(!release_due(Activity::Paused, PAUSE_TIMEOUT - WATCHDOG_POLL));
+        assert!(release_due(Activity::Paused, PAUSE_TIMEOUT));
+        assert!(!release_due(Activity::Playing, PAUSE_TIMEOUT));
+        assert!(!release_due(Activity::Waiting, PAUSE_TIMEOUT));
+        assert!(!release_due(Activity::Idle, Duration::ZERO));
+        assert!(release_due(Activity::Idle, DRAIN_TIME));
+    }
 
     fn ids(names: &[&str]) -> HashSet<String> {
         names.iter().map(|&name| name.to_owned()).collect()

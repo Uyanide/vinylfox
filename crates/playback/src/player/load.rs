@@ -52,7 +52,7 @@ impl Player {
                     engine.seek(at);
                 }
             }
-            _ => engine.stop(),
+            _ => engine.stop_for_load(),
         }
         if !matches!(start, Start::Paused) {
             engine.play();

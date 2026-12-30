@@ -31,7 +31,7 @@ pub enum Command {
     SkipTo(Token),
     Seek(Duration),
     SetReplayGain(ReplayGainSettings),
-    Stop,
+    Stop { replacing: bool },
     Quit,
 }
 
@@ -39,7 +39,10 @@ impl Command {
     /// Whether a read under way is given up for it: only when it replaces the decode position,
     /// as the others go on with the demuxer, which a failed read can break.
     pub fn interrupts(&self) -> bool {
-        matches!(self, Self::Load(..) | Self::SkipTo(_) | Self::Seek(_) | Self::Stop | Self::Quit)
+        matches!(
+            self,
+            Self::Load(..) | Self::SkipTo(_) | Self::Seek(_) | Self::Stop { .. } | Self::Quit
+        )
     }
 }
 
@@ -145,11 +148,11 @@ impl Decoder {
             Command::SkipTo(token) => self.skip_to(token),
             Command::Seek(to) => self.seek_heard(to),
             Command::SetReplayGain(settings) => self.set_replaygain(settings),
-            Command::Stop => {
+            Command::Stop { replacing } => {
                 self.flush();
                 self.clear();
                 self.stopped = true;
-                self.mark(self.written(), Mark::Idle);
+                self.mark(self.written(), if replacing { Mark::Waiting } else { Mark::Idle });
             }
             Command::Quit => unreachable!("handled by the loop"),
         }

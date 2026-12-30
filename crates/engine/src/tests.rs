@@ -330,6 +330,31 @@ fn replaygain_changes_ramp_the_decoded_track_and_retune_the_next() {
 }
 
 #[test]
+fn output_follows_the_heard_track_through_pause_replacement_and_end() {
+    use crate::timeline::Activity;
+
+    let (mut engine, mut output, _) = engine();
+    assert_eq!(engine.shared.report(), Activity::Idle);
+    engine.pause();
+    engine.load(source("ramp-48000.flac"));
+    output.render(0);
+    assert_eq!(engine.shared.report(), Activity::Paused);
+
+    engine.play();
+    output.render(1);
+    assert_eq!(engine.shared.report(), Activity::Playing);
+    engine.stop_for_load();
+    output.render(0);
+    assert_eq!(engine.shared.report(), Activity::Waiting);
+    engine.load(source("ramp-48000.flac"));
+    engine.set_next(source("ramp-48000.flac"));
+    output.render(RAMP_FRAMES);
+    assert_eq!(engine.shared.report(), Activity::Playing);
+    output.render_to_end();
+    assert_eq!(engine.shared.report(), Activity::Idle);
+}
+
+#[test]
 fn pause_holds_and_stop_silences() {
     let (mut engine, mut output, events) = engine();
     let token = engine.load(source("ramp-48000.flac"));
@@ -345,6 +370,7 @@ fn pause_holds_and_stop_silences() {
 
     engine.stop();
     assert!(output.render(4800).iter().all(|&s| s == 0.0));
+    assert_eq!(engine.shared.report(), timeline::Activity::Idle);
     assert_eq!(engine.position(), None);
 
     let missing = engine.load(source("missing.flac"));

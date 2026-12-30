@@ -144,7 +144,7 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Opens the configured output device, playing at its rate; `events` is called from engine
+    /// Selects the output rate and opens the stream on playback; `events` is called from engine
     /// threads.
     pub fn start(
         config: &OutputConfig,
@@ -152,8 +152,9 @@ impl Engine {
     ) -> Result<Self, Error> {
         let (target, missing) = output::select(config)?;
         let (mut engine, producer) = Self::new(target.rate, Arc::new(events));
-        engine.output = Some(Output::start(target, Arc::clone(&engine.shared))?);
-        engine.spawn_reporter()?;
+        let output = Output::start(target, Arc::clone(&engine.shared))?;
+        engine.spawn_reporter(&output)?;
+        engine.output = Some(output);
         engine.spawn_decoder(producer)?;
         if let Some(requested) = missing {
             tracing::warn!("output device {requested} not found, using the default");
@@ -196,7 +197,8 @@ impl Engine {
         Ok(())
     }
 
-    fn spawn_reporter(&mut self) -> Result<(), Error> {
+    fn spawn_reporter(&mut self, output: &Output) -> Result<(), Error> {
+        let mut update = output.activity_sender();
         let (stop, stop_rx) = mpsc::channel::<()>();
         let shared = Arc::clone(&self.shared);
         let mut underruns = 0;
@@ -206,7 +208,7 @@ impl Engine {
                 while let Err(mpsc::RecvTimeoutError::Timeout) =
                     stop_rx.recv_timeout(REPORT_INTERVAL)
                 {
-                    shared.report();
+                    update(shared.report());
                     let total = shared.underrun_frames.load(Ordering::Relaxed);
                     if total != underruns {
                         tracing::debug!("output underrun: {} frames", total - underruns);
@@ -300,7 +302,12 @@ impl Engine {
 
     /// Stops playback and drops the next track; no `Ended` follows.
     pub fn stop(&self) {
-        self.send(Command::Stop);
+        self.send(Command::Stop { replacing: false });
+    }
+
+    /// Stops the current track while keeping an open stream for the pending load.
+    pub fn stop_for_load(&self) {
+        self.send(Command::Stop { replacing: true });
     }
 
     /// The track being heard and the position within it.

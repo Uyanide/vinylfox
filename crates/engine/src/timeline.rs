@@ -27,7 +27,17 @@ pub enum Mark {
     Failed(Error),
     /// A track could not be opened; nothing plays.
     Rejected { token: Token, error: Error },
+    /// The caller is resolving a replacement.
+    Waiting,
     /// Nothing plays (stopped).
+    Idle,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Activity {
+    Playing,
+    Waiting,
+    Paused,
     Idle,
 }
 
@@ -43,6 +53,7 @@ pub struct Timeline {
     rate: u32,
     marks: VecDeque<(u64, Mark)>,
     current: Option<Current>,
+    waiting: bool,
     /// `(frame where the audio of these bytes ends, compressed bytes)`, not yet heard.
     bytes: VecDeque<(u64, u64)>,
     /// Bytes heard within the last `BITRATE_WINDOW` of the current track.
@@ -52,7 +63,7 @@ pub struct Timeline {
 impl Timeline {
     pub fn new(rate: u32) -> Self {
         let (marks, bytes, heard) = (VecDeque::new(), VecDeque::new(), VecDeque::new());
-        Self { rate, marks, current: None, bytes, heard }
+        Self { rate, marks, current: None, waiting: false, bytes, heard }
     }
 
     pub fn push(&mut self, frame: u64, mark: Mark) {
@@ -112,6 +123,7 @@ impl Timeline {
         let (frame, mark) = self.marks.pop_front().expect("front exists");
         // Every mark starts a new stretch of audio: a track, a seek target, or none.
         self.heard.clear();
+        self.waiting = matches!(mark, Mark::Waiting);
         match mark {
             Mark::Start { token, info } => {
                 self.current = Some(Current { token, base: Duration::ZERO, frame });
@@ -137,7 +149,16 @@ impl Timeline {
                 self.current = None;
                 events.push(Event::Failed { token, error });
             }
-            Mark::Idle => self.current = None,
+            Mark::Idle | Mark::Waiting => self.current = None,
+        }
+    }
+
+    pub fn activity(&self, paused: bool) -> Activity {
+        match (self.current.is_some(), self.waiting, paused) {
+            (false, false, _) => Activity::Idle,
+            (_, _, true) => Activity::Paused,
+            (_, true, _) => Activity::Waiting,
+            _ => Activity::Playing,
         }
     }
 
