@@ -78,9 +78,13 @@ impl Shared {
 
     /// Applies reached timeline marks and sends their events.
     pub fn report(&self) -> Activity {
-        let activity = self.settle().0.activity(self.paused.load(Ordering::Relaxed));
+        let activity = self.activity();
         self.deliver();
         activity
+    }
+
+    pub fn activity(&self) -> Activity {
+        self.settle().0.activity(self.paused.load(Ordering::Relaxed))
     }
 
     /// The current track and position, after applying the marks reached so far.

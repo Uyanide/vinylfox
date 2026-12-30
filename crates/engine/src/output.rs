@@ -26,8 +26,8 @@ use crate::{Error, Event};
 /// The host default is unsafe: PulseAudio then asks for ~2 s at once, more than the ring holds.
 pub const PERIOD_FRAMES: u32 = 1024;
 
-/// Keep a stream through brief pauses.
-const PAUSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Keep a stream through brief pauses and track replacements.
+const KEEP_OPEN: Duration = Duration::from_secs(5);
 /// The last callback hands frames to the host before the device plays them.
 const DRAIN_TIME: Duration = Duration::from_millis(500);
 
@@ -119,8 +119,8 @@ struct Supervisor {
     refresh_at: Instant,
     /// Next rebuild attempt while no stream runs.
     retry_at: Instant,
-    /// A rebuild failed since the loss; later failures log quietly.
-    failing: bool,
+    /// The default device has one retry before playback pauses.
+    retrying: bool,
     /// The stream ended with its default device: WASAPI never moves a stream to the next.
     ///
     /// Kept until the change under check settles; a rebuild would restart the check.
@@ -142,7 +142,7 @@ impl Supervisor {
             built: now,
             refresh_at: now,
             retry_at: now,
-            failing: false,
+            retrying: false,
             ended: false,
         }
     }
@@ -159,6 +159,10 @@ impl Supervisor {
             };
             match notice {
                 Ok(Notice::Activity(next)) => {
+                    if self.retrying {
+                        self.retrying = false;
+                        self.retry_at = Instant::now();
+                    }
                     activity = next;
                     since = Instant::now();
                 }
@@ -255,24 +259,25 @@ impl Supervisor {
             return;
         }
         match self.build() {
-            Ok(()) => self.failing = false,
-            Err(err) if self.target.device.is_some() => self.lose(err.to_string(), self.consumed()),
-            Err(err) => {
-                match self.failing {
-                    false => tracing::warn!("cannot rebuild output, retrying: {err}"),
-                    true => tracing::debug!("cannot rebuild output: {err}"),
-                }
-                self.failing = true;
-                self.retry_at = now + OUTPUT_RETRY;
-            }
+            Ok(()) => self.retrying = false,
+            Err(err) => self.open_failed(err),
         }
     }
 
-    /// Pauses, drops the stream and schedules a rebuild on the default device.
+    fn open_failed(&mut self, err: Error) {
+        if self.target.device.is_some() || self.retrying {
+            self.retrying = false;
+            self.lose(err.to_string(), self.consumed());
+        } else {
+            tracing::warn!("cannot open output, retrying: {err}");
+            self.retrying = true;
+            self.retry_at = Instant::now() + OUTPUT_RETRY;
+        }
+    }
+
     fn lose(&mut self, why: String, consumed: u64) {
         self.pause(why, consumed);
         self.drop_stream();
-        self.target.device = None;
         self.retry_at = Instant::now() + REBUILD_DELAY;
     }
 
@@ -283,12 +288,18 @@ impl Supervisor {
     }
 
     /// `consumed` is the frame count when the loss was first noticed.
-    fn pause(&self, why: String, consumed: u64) {
+    fn pause(&mut self, why: String, consumed: u64) {
+        // Device errors can race the report of a stop or pause.
+        if matches!(self.shared.activity(), Activity::Idle | Activity::Paused) {
+            self.drop_stream();
+            return;
+        }
+        self.target.device = None;
         self.shared.paused.store(true, Ordering::Relaxed);
         // Audio handed to the device after the loss may have played on another one.
         let leaked = self.consumed().saturating_sub(consumed) as f64 / f64::from(self.shared.rate);
         tracing::warn!(
-            "output device lost ({why}), paused; {:.0} ms handed out after the loss",
+            "output unavailable ({why}), paused; {:.0} ms handed out after the loss",
             leaked * 1e3
         );
         self.shared.emit(Event::DeviceLost { reason: why });
@@ -345,8 +356,8 @@ impl Supervisor {
 
 fn release_due(activity: Activity, elapsed: Duration) -> bool {
     match activity {
-        Activity::Playing | Activity::Waiting => false,
-        Activity::Paused => elapsed >= PAUSE_TIMEOUT,
+        Activity::Playing => false,
+        Activity::Paused | Activity::Waiting => elapsed >= KEEP_OPEN,
         Activity::Idle => elapsed >= DRAIN_TIME,
     }
 }
@@ -427,13 +438,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_sustained_pause_or_a_drained_output_releases_the_device() {
-        assert!(!release_due(Activity::Paused, PAUSE_TIMEOUT - WATCHDOG_POLL));
-        assert!(release_due(Activity::Paused, PAUSE_TIMEOUT));
-        assert!(!release_due(Activity::Playing, PAUSE_TIMEOUT));
-        assert!(!release_due(Activity::Waiting, PAUSE_TIMEOUT));
+    fn brief_pauses_and_replacements_keep_the_stream() {
+        assert!(!release_due(Activity::Paused, KEEP_OPEN - WATCHDOG_POLL));
+        assert!(release_due(Activity::Paused, KEEP_OPEN));
+        assert!(!release_due(Activity::Playing, KEEP_OPEN));
+        assert!(!release_due(Activity::Waiting, KEEP_OPEN - WATCHDOG_POLL));
+        assert!(release_due(Activity::Waiting, KEEP_OPEN));
         assert!(!release_due(Activity::Idle, Duration::ZERO));
         assert!(release_due(Activity::Idle, DRAIN_TIME));
+    }
+
+    #[test]
+    fn unavailable_output_pauses_once_and_only_during_playback() {
+        let (mut engine, mut output, events) = crate::tests::engine();
+        let target = Target { host: None, device: None, rate: engine.output_rate() };
+        let mut supervisor = Supervisor::new(target, engine.shared.clone(), mpsc::channel().0);
+        engine.load(crate::tests::source("ramp-48000.flac"));
+        output.render(1);
+        assert!(matches!(events.try_recv(), Ok(Event::Started { .. })));
+
+        let fail = || Error::Output("busy".into());
+        supervisor.open_failed(fail());
+        assert!(!engine.is_paused());
+        supervisor.open_failed(fail());
+        assert!(engine.is_paused());
+        assert!(matches!(events.try_recv(), Ok(Event::DeviceLost { .. })));
+
+        supervisor.target.device = Some("headphones".into());
+        supervisor.on_error(ErrorKind::DeviceNotAvailable, "gone".into());
+        assert!(supervisor.target.device.is_some());
+        assert!(events.try_recv().is_err());
+        engine.play();
+        supervisor.open_failed(fail());
+        assert!(engine.is_paused());
+        assert!(supervisor.target.device.is_none());
+        assert!(matches!(events.try_recv(), Ok(Event::DeviceLost { .. })));
+
+        engine.play();
+        engine.stop();
+        output.render(0);
+        supervisor.on_error(ErrorKind::DeviceNotAvailable, "gone".into());
+        assert!(!engine.is_paused());
+        assert!(events.try_recv().is_err());
     }
 
     fn ids(names: &[&str]) -> HashSet<String> {

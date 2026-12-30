@@ -56,7 +56,7 @@ pub enum Notice {
     DeviceMissing {
         requested: String,
     },
-    /// The output device went away: playback paused and moved to the default device.
+    /// The output device is unavailable: playback paused and moved to the default device.
     DeviceLost {
         reason: String,
     },

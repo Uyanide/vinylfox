@@ -23,7 +23,7 @@ fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
 }
 
-fn source(name: &str) -> Source {
+pub(super) fn source(name: &str) -> Source {
     Source { input: Input::File(fixture(name)), segment: None, gain: ReplayGain::default() }
 }
 
@@ -35,7 +35,7 @@ fn ms(ms: u64) -> Duration {
     Duration::from_millis(ms)
 }
 
-fn engine() -> (Engine, TestOutput, Receiver<Event>) {
+pub(super) fn engine() -> (Engine, TestOutput, Receiver<Event>) {
     engine_at(RATE)
 }
 
@@ -351,6 +351,25 @@ fn output_follows_the_heard_track_through_pause_replacement_and_end() {
     output.render(RAMP_FRAMES);
     assert_eq!(engine.shared.report(), Activity::Playing);
     output.render_to_end();
+    assert_eq!(engine.shared.report(), Activity::Idle);
+}
+
+#[test]
+fn a_paused_replacement_stays_paused_until_cancelled_or_rejected() {
+    use crate::timeline::Activity;
+
+    let (mut engine, mut output, _) = engine();
+    engine.pause();
+    engine.stop_for_load();
+    output.render(0);
+    assert_eq!(engine.shared.report(), Activity::Paused);
+    engine.stop();
+    output.render(0);
+    assert_eq!(engine.shared.report(), Activity::Idle);
+
+    engine.stop_for_load();
+    engine.load(source("missing.flac"));
+    output.render(0);
     assert_eq!(engine.shared.report(), Activity::Idle);
 }
 

@@ -86,7 +86,7 @@ pub enum Event {
     Failed { token: Token, error: Error },
     /// The configured output device was missing at start; the default device plays instead.
     DeviceFallback { requested: String },
-    /// The output device went away: playback paused and moves to the default device,
+    /// The output device is unavailable: playback paused and moves to the default device,
     /// staying paused until `play`.
     DeviceLost { reason: String },
 }
@@ -305,7 +305,7 @@ impl Engine {
         self.send(Command::Stop { replacing: false });
     }
 
-    /// Stops the current track while keeping an open stream for the pending load.
+    /// Stops the current track while briefly keeping an open stream for the pending load.
     pub fn stop_for_load(&self) {
         self.send(Command::Stop { replacing: true });
     }

@@ -17,7 +17,9 @@ pub fn notice(notice: &Notice, providers: &provider::Profiles) -> String {
         Notice::Unplayable { .. } => "有曲目无法播放".to_owned(),
         Notice::NothingPlayable => "没有可播放的曲目，已停止".to_owned(),
         Notice::DeviceMissing { requested } => format!("找不到输出设备 {requested}，改用默认设备"),
-        Notice::DeviceLost { .. } => "输出设备断开，已暂停。继续播放将使用默认设备".to_owned(),
+        Notice::DeviceLost { .. } => {
+            "输出设备不可用，已暂停。继续播放将尝试使用默认设备".to_owned()
+        }
     }
 }
 
