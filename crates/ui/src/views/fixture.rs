@@ -210,7 +210,7 @@ pub(super) fn empty(config: &config::Config) -> View<'_> {
         config_file: Path::new(""),
         playback: None,
         details: None,
-        position: None,
+        clock: Default::default(),
         lyrics: None,
         lyric_state: None,
         rows: None,

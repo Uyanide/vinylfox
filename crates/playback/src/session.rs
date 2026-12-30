@@ -55,15 +55,12 @@ pub struct Session {
     dirty: bool,
     /// Counts the writes that carried the source's entries; the restored ones count as one.
     source_writes: u64,
-    seeks: u64,
     while_unread: Option<Snapshots>,
     saves: SaveStatus,
 }
 
 #[derive(Clone, Copy)]
 pub struct PlaybackView<'a> {
-    /// Accepted seeks, including jumps within a single lyric or clock tick.
-    pub seeks: u64,
     pub queue: &'a Queue,
     pub source: Option<&'a Source>,
     pub unavailable: &'a HashSet<TrackRef>,
@@ -121,7 +118,6 @@ impl Session {
             dirty: false,
             saves: SaveStatus::default(),
             source_writes: 1,
-            seeks: 0,
             while_unread: matches!(recovery, Recovery::Unread).then(Snapshots::new),
         }
     }
@@ -314,7 +310,6 @@ impl Session {
         if self.player.engine().is_none() || self.player.position().is_none() {
             return;
         }
-        self.seeks += 1;
         self.player.seek(to);
         self.write(&Snapshots::new(), Some(to));
     }
@@ -430,7 +425,6 @@ impl Session {
         let phase = player.phase();
         let running = player.is_running();
         PlaybackView {
-            seeks: self.seeks,
             queue,
             source: self.source(),
             unavailable: &self.unavailable,

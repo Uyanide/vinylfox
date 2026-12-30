@@ -94,16 +94,25 @@ fn seeks_land_on_target() {
     let token = engine.load(source("ramp-44100.flac"));
     output.render(4800);
     let target = Duration::from_millis(300);
+    let before = engine.position().unwrap();
+    let locked = engine.shared.consumer.lock().unwrap();
     engine.seek(target);
+    let pending = engine.position().unwrap();
+    assert!(pending.seeking);
+    assert_eq!((pending.at, pending.seeks), (before.at, before.seeks));
+    drop(locked);
     let frames = left(&output.render(4800));
     assert_ramp(&frames, EDGE..4000, target, "after seek");
     let position = engine.position().unwrap();
     assert_eq!(position.token, token);
+    assert!(!position.seeking);
+    assert_eq!(position.seeks, before.seeks + 1);
     let expected = target + Duration::from_millis(100);
     assert!(position.at.abs_diff(expected) < Duration::from_millis(1), "at {:?}", position.at);
 
     engine.seek(Duration::from_secs(5));
     output.render_to_end();
+    assert_eq!(engine.shared.timeline().pending_seeks, 0);
     let events: Vec<_> = events.try_iter().collect();
     assert!(matches!(events[..], [Event::Started { .. }, Event::Ended { token: t }] if t == token));
 }
@@ -697,7 +706,9 @@ fn changes_after_decoding_moved_on_replay_the_heard_track() {
                 (Duration::from_millis(100), None)
             }
         };
-        let frames = left(&output.render_to_end());
+        let mut frames = left(&output.render(1));
+        assert_eq!(engine.position().unwrap().seeks, u64::from(change == "seek"));
+        frames.extend(left(&output.render_to_end()));
         let rest = RAMP_FRAMES - (resume.as_secs_f64() * f64::from(RATE)) as usize;
         let expected = rest + if follower.is_some() { RAMP_FRAMES } else { 0 };
         assert_eq!(frames.len(), expected, "{change}: length");

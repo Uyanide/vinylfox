@@ -50,7 +50,7 @@ impl Ui {
             chrome::too_small(frame, area, theme);
             return;
         }
-        let mut playing = Now::of(view.playback.as_ref(), view.details, view.position);
+        let mut playing = Now::of(view.playback.as_ref(), view.details, view.clock.at);
         self.live_bitrate.apply(&mut playing);
         let page_area = if self.page == Page::Play {
             let global = chrome::global_hints(&view.config.keymap, self.can_detach);

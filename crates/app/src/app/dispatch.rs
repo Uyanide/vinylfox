@@ -190,7 +190,7 @@ impl MainLoop<'_> {
 
     fn draw(&mut self, at: usize) -> Result<()> {
         let now = Instant::now();
-        let clock = (self.model.position.map(|at| at.as_secs()), self.session.player().buffering());
+        let clock = (self.model.clock.at.map(|at| at.as_secs()), self.session.player().buffering());
         let front = &mut self.fronts[at];
         let view = self.model.view(&self.config, self.config_file, self.session, &front.cover);
         if !front.due(&view, clock, now) {
@@ -225,17 +225,17 @@ impl MainLoop<'_> {
         for front in &mut self.fronts {
             front.cover.follow(self.artwork.arts());
         }
-        self.model.position = self.session.player().position();
+        self.model.clock = self.session.player().clock();
         if let Some(media) = self.media.as_deref_mut() {
             media.set_presence(self.config.playback.discord_status);
             media.update(
                 self.session,
                 self.model.details(self.session),
-                self.model.position,
+                self.model.clock.at,
                 self.artwork.location(),
             );
         }
-        changed |= self.model.lyrics.tick(self.model.position, self.commands);
+        changed |= self.model.lyrics.tick(self.model.clock.at, self.commands);
         if changed {
             self.redraw();
         }

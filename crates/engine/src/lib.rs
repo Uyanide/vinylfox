@@ -96,6 +96,9 @@ pub struct Position {
     pub token: Token,
     /// Position within the track, as heard.
     pub at: Duration,
+    /// Explicit seeks heard within this load.
+    pub seeks: u64,
+    pub seeking: bool,
     /// Compressed bitrate of the last second heard; `None` until enough was heard.
     pub bitrate_kbps: Option<u32>,
 }
@@ -226,7 +229,10 @@ impl Engine {
             self.shared.interrupts.fetch_add(1, Ordering::Release);
         }
         self.shared.backlog.fetch_add(1, Ordering::SeqCst);
-        if self.commands.send(command).is_err() {
+        if let Err(failed) = self.commands.send(command) {
+            if matches!(failed.0, Command::Seek(_)) {
+                self.shared.timeline().pending_seeks -= 1;
+            }
             self.shared.backlog.fetch_sub(1, Ordering::SeqCst);
         }
     }
@@ -285,6 +291,7 @@ impl Engine {
 
     /// Seeks within the track being heard; past its end, the track ends.
     pub fn seek(&self, to: Duration) {
+        self.shared.timeline().pending_seeks += 1;
         self.send(Command::Seek(to));
     }
 

@@ -330,9 +330,12 @@ impl Decoder {
         let shared = Arc::clone(&self.shared);
         let consumer = shared.consumer.lock().unwrap_or_else(PoisonError::into_inner);
         // A seek after the end was heard finds nothing.
-        if let Some((index, _)) = self.locate(shared.consumed.load(Ordering::Acquire)) {
-            self.rewind(consumer, index, to, None);
+        if let Some((index, _)) = self.locate(shared.consumed.load(Ordering::Acquire))
+            && self.rewind(consumer, index, to, None)
+        {
+            return;
         }
+        shared.timeline().pending_seeks -= 1;
     }
 
     /// Tails, then the current track.
@@ -362,7 +365,8 @@ impl Decoder {
         index: usize,
         to: Duration,
         next: Option<Option<Loaded>>,
-    ) {
+    ) -> bool {
+        let explicit = next.is_none();
         self.flush_locked(consumer);
         let mut chain: Vec<Loaded> =
             self.tails.drain(..).map(|tail| tail.loaded).chain(self.current.take()).collect();
@@ -389,12 +393,14 @@ impl Decoder {
         if let Err(error) = self.prepare_resampler(heard.track.rate) {
             self.current = Some(heard);
             self.fail(error);
-            return;
+            return false;
         }
         self.current = Some(heard);
-        if !self.seek(to) && self.shared.interrupts.load(Ordering::Acquire) == 0 {
+        let landed = self.seek(to, explicit);
+        if !landed && self.shared.interrupts.load(Ordering::Acquire) == 0 {
             self.end_input();
         }
+        landed
     }
 
     /// Decodes one packet of the current track, or emits output left from the last one.
@@ -525,12 +531,12 @@ impl Decoder {
     }
 
     /// Seeks the current track; returns false when the seek failed, e.g. past the end.
-    fn seek(&mut self, to: Duration) -> bool {
+    fn seek(&mut self, to: Duration, explicit: bool) -> bool {
         let current = self.current.as_mut().expect("seeking the current track");
         current.restart = false;
         match current.track.seek(to) {
             Ok(()) => {
-                self.mark(self.written(), Mark::Seek { at: to });
+                self.mark(self.written(), Mark::Seek { at: to, explicit });
                 true
             }
             Err(err) => {

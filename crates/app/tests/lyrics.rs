@@ -123,7 +123,7 @@ fn choose_adjust_restore_offline_and_reload() {
             revision: 1,
         }),
         lyric_state: Some(State { result: &result, prepared: Some(&prepared), offset: 0 }),
-        position: rig.player.player().position(),
+        clock: rig.player.player().clock(),
         cover: Default::default(),
     };
     let update = |ui: &mut Ui, step: Step, view: &View| {

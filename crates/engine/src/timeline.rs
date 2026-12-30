@@ -20,7 +20,7 @@ pub enum Mark {
     /// A track starts playing from its beginning.
     Start { token: Token, info: TrackInfo },
     /// The current track continues from `at` after a seek.
-    Seek { at: Duration },
+    Seek { at: Duration, explicit: bool },
     /// The current track ran to its end.
     End,
     /// The current track stopped on an error.
@@ -43,6 +43,7 @@ pub enum Activity {
 
 struct Current {
     token: Token,
+    seeks: u64,
     /// Track position at `frame`; also where the bitrate window starts.
     base: Duration,
     frame: u64,
@@ -51,6 +52,7 @@ struct Current {
 pub struct Timeline {
     /// Output sample rate.
     rate: u32,
+    pub pending_seeks: u64,
     marks: VecDeque<(u64, Mark)>,
     current: Option<Current>,
     waiting: bool,
@@ -63,7 +65,7 @@ pub struct Timeline {
 impl Timeline {
     pub fn new(rate: u32) -> Self {
         let (marks, bytes, heard) = (VecDeque::new(), VecDeque::new(), VecDeque::new());
-        Self { rate, marks, current: None, waiting: false, bytes, heard }
+        Self { rate, pending_seeks: 0, marks, current: None, waiting: false, bytes, heard }
     }
 
     pub fn push(&mut self, frame: u64, mark: Mark) {
@@ -126,11 +128,15 @@ impl Timeline {
         self.waiting = matches!(mark, Mark::Waiting);
         match mark {
             Mark::Start { token, info } => {
-                self.current = Some(Current { token, base: Duration::ZERO, frame });
+                self.current = Some(Current { token, seeks: 0, base: Duration::ZERO, frame });
                 events.push(Event::Started { token, info });
             }
-            Mark::Seek { at } => {
+            Mark::Seek { at, explicit } => {
+                if explicit {
+                    self.pending_seeks -= 1;
+                }
                 if let Some(current) = &mut self.current {
+                    current.seeks += u64::from(explicit);
                     current.base = at;
                     current.frame = frame;
                 }
@@ -175,6 +181,12 @@ impl Timeline {
             let kbps = u128::from(bits) * u128::from(self.rate) / u128::from(span) / 1000;
             u32::try_from(kbps).unwrap_or(u32::MAX)
         });
-        Some(Position { token: current.token, at: current.base + played, bitrate_kbps })
+        Some(Position {
+            seeks: current.seeks,
+            seeking: self.pending_seeks != 0,
+            token: current.token,
+            at: current.base + played,
+            bitrate_kbps,
+        })
     }
 }

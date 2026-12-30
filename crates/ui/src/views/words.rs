@@ -27,7 +27,7 @@ struct Seek {
 impl Seek {
     fn of(view: &View) -> Option<Self> {
         let playback = view.playback.as_ref()?;
-        if !playback.enabled || view.position.is_none() {
+        if !playback.enabled || view.clock.at.is_none() {
             return None;
         }
         Some(Self {
@@ -53,21 +53,17 @@ pub(super) fn step(view: &View, previous: bool) -> Option<Outcome> {
 struct Identity {
     item: queue::ItemId,
     revision: u64,
-    seeks: u64,
 }
 
 impl Identity {
     fn of(view: &View) -> Option<Self> {
-        Some(Self {
-            item: view.current_item()?,
-            revision: view.lyrics?.revision,
-            seeks: view.playback.as_ref()?.seeks,
-        })
+        Some(Self { item: view.current_item()?, revision: view.lyrics?.revision })
     }
 }
 
 #[derive(Clone, Copy)]
 struct Browse {
+    seeks: u64,
     group: usize,
     row: usize,
     until: Instant,
@@ -89,10 +85,12 @@ impl Viewport {
 
     pub fn follow(&mut self, view: &View, now: Instant) -> bool {
         if self.shown.is_some() && self.shown != Identity::of(view) {
+            let browsing = self.browse.is_some();
             self.clear();
-            return true;
+            return browsing;
         }
-        self.browse.take_if(|b| now >= b.until).is_some()
+        !view.clock.seeking
+            && self.browse.take_if(|b| b.seeks != view.clock.seeks || now >= b.until).is_some()
     }
 
     pub fn click(&self, view: &View, i: usize) -> Option<Outcome> {
@@ -126,7 +124,7 @@ impl Viewport {
         };
         let until = now + FOLLOW_DELAY;
         if let Some((group, row)) = next {
-            self.browse = Some(Browse { group, row, until });
+            self.browse = Some(Browse { seeks: view.clock.seeks, group, row, until });
         } else if let Some(b) = &mut self.browse {
             b.until = until;
         }

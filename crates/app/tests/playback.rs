@@ -347,9 +347,13 @@ fn lyric_clock_follows_pause_seek_and_gapless_repeat() {
     rig.player.engine().unwrap().pause();
     rig.render(SEGMENT);
     assert_eq!(line(&rig), Some(1));
+    let before = rig.player.clock();
     rig.player.seek(Duration::ZERO);
     rig.player.play();
     rig.render(CHUNK * 4);
+    let after = rig.player.clock();
+    assert_eq!(after.seeks, before.seeks + 1);
+    assert!(!after.seeking);
     assert_eq!(line(&rig), Some(0));
     for _ in 0..SINE.div_ceil(CHUNK) {
         rig.render(CHUNK);

@@ -129,7 +129,7 @@ pub struct View<'a> {
     pub playback: Option<PlaybackView<'a>>,
     /// What the store holds about the current track, once looked up.
     pub details: Option<&'a Details>,
-    pub position: Option<std::time::Duration>,
+    pub clock: playback::player::Clock,
     pub lyrics: Option<LyricView<'a>>,
     pub lyric_state: Option<lyrics::lookup::State<'a>>,
     /// Rows of listed tracks looked up so far.

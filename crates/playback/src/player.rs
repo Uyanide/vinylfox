@@ -173,7 +173,16 @@ pub enum Phase {
     Loaded,
 }
 
+/// One sample of playback, so a seek cannot land between reading the position and its revision.
+#[derive(Clone, Copy, Default)]
+pub struct Clock {
+    pub at: Option<Duration>,
+    pub seeks: u64,
+    pub seeking: bool,
+}
+
 pub struct Player {
+    start_seeks: u64,
     engine: Option<Engine>,
     queue: Queue,
     providers: Providers,
@@ -202,6 +211,7 @@ impl Player {
         rng: fastrand::Rng,
     ) -> Self {
         Self {
+            start_seeks: 0,
             engine: engine.into(),
             queue: Queue::new(rng),
             providers,
@@ -398,12 +408,22 @@ impl Player {
 
     /// Position in the current track; before it is heard, where it will start.
     pub fn position(&self) -> Option<Duration> {
-        match &self.current {
+        self.clock().at
+    }
+
+    pub fn clock(&self) -> Clock {
+        let mut clock = Clock { seeks: self.start_seeks, ..Clock::default() };
+        clock.at = match &self.current {
             Current::Stopped => None,
             Current::Parked(at) => Some(*at),
             Current::Loading(loading) => Some(loading.start_at.unwrap_or_default()),
-            Current::Running(_) => self.heard_position().map(|position| position.at),
-        }
+            Current::Running(_) => self.heard_position().map(|position| {
+                clock.seeks += position.seeks;
+                clock.seeking = position.seeking;
+                position.at
+            }),
+        };
+        clock
     }
 
     /// Compressed bitrate of the last second of the current track heard.
@@ -584,8 +604,12 @@ impl Player {
         };
         match &mut self.current {
             Current::Stopped => {}
-            Current::Parked(at) => *at = to,
+            Current::Parked(at) => {
+                self.start_seeks += 1;
+                *at = to;
+            }
             Current::Loading(loading) => {
+                self.start_seeks += 1;
                 loading.start_at = Some(to);
                 // Once resolved, the start is the engine's; until then the resolve seeks.
                 if let Stage::Opening(_) = loading.load.stage {

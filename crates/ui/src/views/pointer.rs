@@ -95,7 +95,7 @@ impl Ui {
             Target::Action(action) => self.page_action(action, view, now),
             Target::Seek if self.targets.item != view.current_item() => Outcome::Ignored,
             Target::Seek => {
-                if Now::of(view.playback.as_ref(), view.details, view.position).duration().is_none()
+                if Now::of(view.playback.as_ref(), view.details, view.clock.at).duration().is_none()
                 {
                     return Outcome::Ignored;
                 }
@@ -193,7 +193,7 @@ impl Ui {
 /// The seek to where `at` falls along the progress bar drawn in `area`; `None` without a
 /// track to seek in.
 fn seek(area: Rect, at: Position, view: &View) -> Option<Outcome> {
-    let duration = Now::of(view.playback.as_ref(), view.details, view.position).duration()?;
+    let duration = Now::of(view.playback.as_ref(), view.details, view.clock.at).duration()?;
     let to = mouse::seek_to(duration, mouse::share(area, at.x));
     Some(Outcome::Run(Command::SeekTo(view.current_item()?, to)))
 }
@@ -202,7 +202,7 @@ fn seek(area: Rect, at: Position, view: &View) -> Option<Outcome> {
 /// is there already.
 fn set_volume(area: Rect, at: Position, view: &View) -> Option<Outcome> {
     let percent = mouse::volume_percent(mouse::share(area, at.x));
-    let current = Now::of(view.playback.as_ref(), view.details, view.position).volume;
+    let current = Now::of(view.playback.as_ref(), view.details, view.clock.at).volume;
     (mouse::volume_percent(f64::from(current)) != percent)
         .then_some(Outcome::Run(Command::Playback(Playback::SetVolume(f32::from(percent) / 100.0))))
 }
@@ -225,7 +225,7 @@ mod tests {
             config_file: "".as_ref(),
             playback: None,
             details: None,
-            position: None,
+            clock: Default::default(),
             lyrics: None,
             lyric_state: None,
             rows: None,
@@ -318,7 +318,7 @@ mod tests {
         let position = Some(Duration::from_secs(1));
         let offset = 100;
         let view = || View {
-            position,
+            clock: playback::player::Clock { at: position, ..Default::default() },
             details: Some(&details),
             lyrics: Some(LyricView {
                 timeline,
@@ -377,8 +377,14 @@ mod tests {
         f.ui.mouse(down, &v, f.now);
         f.ui.mouse(down, &v, f.now);
         assert_eq!(draw(&mut f.ui, &v)[(1, 2)].symbol(), "0");
+        let mut pending = view();
+        pending.clock.seeking = true;
+        pending.playback = Some(session.view());
+        f.now += Duration::from_secs(4);
+        f.ui.update(Step::Poll, &pending, f.now);
+        assert_eq!(draw(&mut f.ui, &pending)[(1, 2)].symbol(), "0");
         session.seek(Duration::from_millis(1100));
-        let v = View { playback: Some(session.view()), ..view() };
+        let v = View { clock: session.player().clock(), playback: Some(session.view()), ..view() };
         f.ui.update(Step::Poll, &v, f.now);
         assert_eq!(draw(&mut f.ui, &v)[(1, 2)].symbol(), "A");
     }

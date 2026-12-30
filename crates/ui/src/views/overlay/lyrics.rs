@@ -683,7 +683,7 @@ mod tests {
             config_file: "".as_ref(),
             playback: None,
             details: None,
-            position: None,
+            clock: Default::default(),
             lyrics: None,
             lyric_state: Some(lookup::State { result, prepared: None, offset: 0 }),
             rows: None,
