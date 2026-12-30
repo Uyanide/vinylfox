@@ -46,7 +46,7 @@ fn repeated_stamps_inline_lines_and_late_offset() {
     .unwrap();
     let [first, gap, last] = timeline.groups() else { panic!() };
     assert_eq!([first.at, gap.at, last.at], [-500, 500, 1500]);
-    assert_eq!(strings(&first.lines), ["A歌<live> [0:04]", "B"]);
+    assert_eq!(strings(&first.lines), ["A歌<live>", "B"]);
     assert!(gap.lines.is_empty());
     assert!(Arc::ptr_eq(&first.lines[0], &last.lines[0]));
 }
@@ -124,9 +124,24 @@ fn simultaneous_lines_advance_independently() {
 }
 
 #[test]
+fn inline_stamps_share_boundaries_and_leave_literal_brackets_intact() {
+    let t = parse(
+        "[0:01]春[00:01:50]风[0:02]\n\
+         [0:01]<0:01.2>甲[0:01.3][0:01.5]乙<0:02>\n\
+         [0:01]a[合唱][0:60][0:xx]<[0:01.5]b\n\
+         [0:01]x[0:02]y<0:01.5>z",
+        Some("[0:01]one[0:01.5] two[0:02]"),
+    )
+    .unwrap();
+    assert_eq!(prefixes(&t, 1499, 0), ["春", "甲", "a[合唱][0:60][0:xx]<", "xyz"]);
+    assert_eq!(prefixes(&t, 2000, 0), ["春风", "甲乙", "a[合唱][0:60][0:xx]<b", "xyz"]);
+    assert_eq!(strings(&t.groups()[0].translation), ["one two"]);
+}
+
+#[test]
 fn repeated_stamps_share_rhythm_but_identical_text_can_vary() {
     let t = timeline(&provider::LyricDocument {
-        original: "[offset:100]\n[0:03][0:01]a<0:03.5>b\n[0:05]ab\n[0:05]a<0:05.8>b".into(),
+        original: "[offset:100]\n[0:03][0:01]a[0:03.5]b\n[0:05]ab\n[0:05]a<0:05.8>b".into(),
         segment: Some(provider::Segment { start: Duration::from_millis(900), end: None }),
         ..Default::default()
     })

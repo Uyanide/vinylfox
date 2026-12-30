@@ -83,21 +83,22 @@ fn stamp(tag: &str) -> Option<i64> {
 }
 
 fn clean(text: &str, base: Option<i64>) -> (String, Option<Arc<[Word]>>) {
-    let mut parts = text.split('<');
     let mut out = String::new();
     let mut marks = Vec::new();
     let visible = |c: &char| !c.is_control();
-    out.extend(parts.next().unwrap().chars().filter(visible));
-    for part in parts {
-        if let Some((tag, tail)) = part.split_once('>')
+    for part in text.split_inclusive(['>', ']']) {
+        let candidate = part
+            .strip_suffix('>')
+            .and_then(|s| s.rsplit_once('<'))
+            .or_else(|| part.strip_suffix(']')?.rsplit_once('['));
+        if let Some((prefix, tag)) = candidate
             && let Some(at) = stamp(tag)
         {
+            out.extend(prefix.chars().filter(visible));
             if let Some(base) = base {
                 marks.push((out.len(), at - base));
             }
-            out.extend(tail.chars().filter(visible));
         } else {
-            out.push('<');
             out.extend(part.chars().filter(visible));
         }
     }
