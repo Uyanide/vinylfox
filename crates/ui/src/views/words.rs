@@ -1,7 +1,7 @@
 //! Timed phrases in the playback area shared by Play and the card.
 
 use super::text::{wrap, wrap_with};
-use super::{Command, LyricView, Now, Outcome, Target, Targets, View};
+use super::{Command, LyricView, Outcome, Target, Targets, View};
 use super::{
     strings::lyrics as s,
     theme::{SPACING, Theme},
@@ -32,7 +32,7 @@ impl Seek {
         }
         Some(Self {
             item: view.current_item()?,
-            duration: Now::track_duration(playback, view.details)?,
+            duration: view.track_duration()?,
             offset: view.lyric_state?.offset,
         })
     }
@@ -74,7 +74,6 @@ pub(super) struct Viewport {
     shown: Option<Identity>,
     /// A wheel burst starts from the frame on screen and can outpace subsequent draws.
     anchor: Option<usize>,
-    area: Rect,
     browse: Option<Browse>,
 }
 
@@ -100,10 +99,10 @@ impl Viewport {
         Seek::of(view)?.target(view.lyrics?.timeline, i)
     }
 
-    pub fn scroll(&mut self, view: &View, up: bool, now: Instant) -> Outcome {
-        let Some(lyrics) = view.lyrics else { return Outcome::Ignored };
+    pub fn scroll(&mut self, view: &View, area: Rect, up: bool, now: Instant) -> bool {
+        let Some(lyrics) = view.lyrics else { return false };
         if self.shown.is_none() || self.shown != Identity::of(view) {
-            return Outcome::Ignored;
+            return false;
         }
         let from = self.browse.map(|b| b.group).or(self.anchor);
         let row = self.browse.map_or(0, |b| b.row);
@@ -113,9 +112,9 @@ impl Viewport {
             g.lines
                 .iter()
                 .chain(translations)
-                .map(|s| wrap(s, usize::from(self.area.width)).len())
+                .map(|s| wrap(s, usize::from(area.width)).len())
                 .sum::<usize>()
-                .saturating_sub(usize::from(self.area.height))
+                .saturating_sub(usize::from(area.height))
         };
         let next = match from {
             Some(i) if up && row > 0 => Some((i, row - 1)),
@@ -123,12 +122,14 @@ impl Viewport {
             _ => lyrics.timeline.neighbor(from, up).map(|i| (i, if up { last(i) } else { 0 })),
         };
         let until = now + FOLLOW_DELAY;
-        if let Some((group, row)) = next {
-            self.browse = Some(Browse { seeks: view.clock.seeks, group, row, until });
-        } else if let Some(b) = &mut self.browse {
-            b.until = until;
-        }
-        Outcome::Redraw
+        let Some((group, row)) = next else {
+            if let Some(b) = &mut self.browse {
+                b.until = until;
+            }
+            return false;
+        };
+        self.browse = Some(Browse { seeks: view.clock.seeks, group, row, until });
+        true
     }
 
     pub fn draw(
@@ -150,7 +151,6 @@ impl Viewport {
         }
         self.shown = id;
         self.anchor = lyrics.cursor.map(|c| c.group);
-        self.area = area;
         targets.add(area, Target::Lyrics);
         let panel = Panel {
             theme,

@@ -57,7 +57,13 @@ impl Ui {
                         self.wheel(pane, action, view, now)
                     }
                     Some(Target::Lyrics | Target::Phrase(_)) if self.overlay.is_none() => {
-                        self.words.scroll(view, up, now)
+                        if let Some(area) = self.targets.area(Target::Lyrics)
+                            && self.words.scroll(view, area, up, now)
+                        {
+                            Outcome::Redraw
+                        } else {
+                            unchanged
+                        }
                     }
                     Some(Target::Volume) => {
                         // The level it sets shows, not where a click would set it.
@@ -95,8 +101,7 @@ impl Ui {
             Target::Action(action) => self.page_action(action, view, now),
             Target::Seek if self.targets.item != view.current_item() => Outcome::Ignored,
             Target::Seek => {
-                if Now::of(view.playback.as_ref(), view.details, view.clock.at).duration().is_none()
-                {
+                if view.track_duration().is_none() {
                     return Outcome::Ignored;
                 }
                 self.targets.grab(target);
@@ -193,7 +198,7 @@ impl Ui {
 /// The seek to where `at` falls along the progress bar drawn in `area`; `None` without a
 /// track to seek in.
 fn seek(area: Rect, at: Position, view: &View) -> Option<Outcome> {
-    let duration = Now::of(view.playback.as_ref(), view.details, view.clock.at).duration()?;
+    let duration = view.track_duration()?;
     let to = mouse::seek_to(duration, mouse::share(area, at.x));
     Some(Outcome::Run(Command::SeekTo(view.current_item()?, to)))
 }
@@ -202,7 +207,7 @@ fn seek(area: Rect, at: Position, view: &View) -> Option<Outcome> {
 /// is there already.
 fn set_volume(area: Rect, at: Position, view: &View) -> Option<Outcome> {
     let percent = mouse::volume_percent(mouse::share(area, at.x));
-    let current = Now::of(view.playback.as_ref(), view.details, view.clock.at).volume;
+    let current = view.playback.as_ref()?.volume;
     (mouse::volume_percent(f64::from(current)) != percent)
         .then_some(Outcome::Run(Command::Playback(Playback::SetVolume(f32::from(percent) / 100.0))))
 }
@@ -299,98 +304,164 @@ mod tests {
         (s, out, details)
     }
 
-    #[test]
-    fn lyric_browsing_and_seeking() {
-        use lyrics::lookup::{ResultSet, State};
-        use ratatui::{Terminal, backend::TestBackend};
-        use std::time::Duration;
+    use crossterm::event::KeyCode;
+    use lyrics::lookup::{ResultSet, State};
+    use ratatui::{Terminal, backend::TestBackend, layout::Alignment};
+    use std::time::Duration;
 
-        let mut f = fixture::Fixture::new(false);
-        let (mut session, _out, details) = playing(&f);
-        let result = ResultSet {
+    fn phrases() -> ResultSet {
+        ResultSet {
             timeline: lyrics::parse(
                 "[0:00]a<0:02>b\n[0:03]\n[0:05]1234567890\n[0:09]end",
                 Some("[0:00]A"),
             ),
             ..Default::default()
-        };
-        let timeline = result.timeline.as_ref().unwrap();
-        let position = Some(Duration::from_secs(1));
-        let offset = 100;
-        let view = || View {
-            clock: playback::player::Clock { at: position, ..Default::default() },
-            details: Some(&details),
-            lyrics: Some(LyricView {
-                timeline,
-                cursor: timeline.cursor(position, offset),
-                revision: 1,
-            }),
-            lyric_state: Some(State { result: &result, prepared: None, offset }),
-            ..fixture::empty(&f.config)
-        };
-        let theme = Theme::new(5);
-        let mut term = Terminal::new(TestBackend::new(3, 3)).unwrap();
-        let mut draw = |ui: &mut Ui, view: &View| {
-            ui.targets.clear(false);
-            term.draw(|frame| {
-                ui.words.draw(
-                    frame,
-                    frame.area(),
-                    view,
-                    theme,
-                    ratatui::layout::Alignment::Center,
-                    &mut ui.targets,
-                )
-            })
-            .unwrap()
-            .buffer
-            .clone()
-        };
-        let mouse = |kind| MouseEvent { kind, column: 1, row: 2, modifiers: KeyModifiers::NONE };
-        let v = View { playback: Some(session.view()), ..view() };
-        draw(&mut f.ui, &v);
-        f.ui.mouse(mouse(MouseEventKind::Moved), &v, f.now);
-        let buf = draw(&mut f.ui, &v);
-        for at in [(0, 1), (1, 1), (1, 2)] {
-            assert!(buf[at].modifier.contains(theme.lyric_hover().add_modifier));
         }
-        assert_ne!(buf[(0, 1)].fg, buf[(1, 1)].fg);
-        assert!(!buf[(0, 2)].modifier.contains(theme.lyric_hover().add_modifier));
+    }
+
+    fn lyric_view<'a>(
+        config: &'a Config,
+        session: &'a Session,
+        details: &'a Details,
+        result: &'a ResultSet,
+        seconds: u64,
+    ) -> View<'a> {
+        let timeline = result.timeline.as_ref().unwrap();
+        let at = Some(Duration::from_secs(seconds));
+        let offset = 100;
+        View {
+            playback: Some(session.view()),
+            clock: playback::player::Clock { at, ..Default::default() },
+            details: Some(details),
+            lyrics: Some(LyricView { timeline, cursor: timeline.cursor(at, offset), revision: 1 }),
+            lyric_state: Some(State { result, prepared: None, offset }),
+            ..fixture::empty(config)
+        }
+    }
+
+    fn draw_words(ui: &mut Ui, view: &View) -> ratatui::buffer::Buffer {
+        let mut term = Terminal::new(TestBackend::new(3, 3)).unwrap();
+        ui.targets.clear(false);
+        term.draw(|frame| {
+            ui.words.draw(
+                frame,
+                frame.area(),
+                view,
+                Theme::new(5),
+                Alignment::Center,
+                &mut ui.targets,
+            )
+        })
+        .unwrap()
+        .buffer
+        .clone()
+    }
+
+    fn mouse(kind: MouseEventKind) -> MouseEvent {
+        MouseEvent { kind, column: 1, row: 2, modifiers: KeyModifiers::NONE }
+    }
+
+    #[test]
+    fn lyric_clicks_and_keys_seek_only_to_playable_phrases() {
+        let mut f = fixture::Fixture::new(false);
+        let (session, _out, details) = playing(&f);
+        let result = phrases();
+        let view = |at| lyric_view(&f.config, &session, &details, &result, at);
+        let v = view(1);
+        let hover = Theme::new(5).lyric_hover().add_modifier;
         let click = mouse(MouseEventKind::Down(MouseButton::Left));
         let jump = |ms| {
             Outcome::Run(Command::SeekTo(v.current_item().unwrap(), Duration::from_millis(ms)))
         };
+        draw_words(&mut f.ui, &v);
+        f.ui.mouse(mouse(MouseEventKind::Moved), &v, f.now);
+        let buf = draw_words(&mut f.ui, &v);
+        for at in [(0, 1), (1, 1), (1, 2)] {
+            assert!(buf[at].modifier.contains(hover));
+        }
+        assert_ne!(buf[(0, 1)].fg, buf[(1, 1)].fg);
+        assert!(!buf[(0, 2)].modifier.contains(hover));
         assert_eq!(f.ui.mouse(click, &v, f.now), jump(0));
-        let down = mouse(MouseEventKind::ScrollDown);
-        f.ui.mouse(down, &v, f.now);
-        assert_eq!(draw(&mut f.ui, &v)[(0, 0)].symbol(), "1");
-        f.ui.mouse(down, &v, f.now);
-        assert_eq!(draw(&mut f.ui, &v)[(1, 2)].symbol(), "0");
+        f.ui.mouse(mouse(MouseEventKind::ScrollDown), &v, f.now);
+        draw_words(&mut f.ui, &v);
         assert_eq!(f.ui.mouse(click, &v, f.now), jump(4900));
-        assert_eq!(f.ui.key(crossterm::event::KeyCode::Char(']').into(), &v, f.now), jump(4900));
-        let mut later = View { playback: Some(session.view()), ..view() };
-        later.clock.at = Some(Duration::from_secs(5));
-        later.lyrics.as_mut().unwrap().cursor = timeline.cursor(later.clock.at, offset);
-        assert_eq!(f.ui.key(crossterm::event::KeyCode::Char('[').into(), &later, f.now), jump(0));
-        let mut replaced = View { playback: Some(session.view()), ..view() };
+        assert_eq!(f.ui.key(KeyCode::Char(']').into(), &v, f.now), jump(4900));
+        assert_eq!(f.ui.key(KeyCode::Char('[').into(), &view(5), f.now), jump(0));
+        let mut replaced = view(1);
         replaced.lyrics.as_mut().unwrap().revision += 1;
         assert!(!matches!(f.ui.mouse(click, &replaced, f.now), Outcome::Run(_)));
+
+        for enabled in [false, true] {
+            let mut unavailable = view(5);
+            unavailable.playback.as_mut().unwrap().enabled = enabled;
+            if enabled {
+                unavailable.details = None;
+            }
+            f.ui.mouse(mouse(MouseEventKind::Moved), &unavailable, f.now);
+            let buf = draw_words(&mut f.ui, &unavailable);
+            assert!(!buf[(1, 2)].modifier.contains(hover));
+            assert_eq!(f.ui.mouse(click, &unavailable, f.now), Outcome::Ignored);
+            for key in ['[', ']'] {
+                assert_eq!(
+                    f.ui.key(KeyCode::Char(key).into(), &unavailable, f.now),
+                    Outcome::Ignored
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wheel_browses_long_phrases_in_both_directions_until_hidden() {
+        let mut f = fixture::Fixture::new(false);
+        let (session, _out, details) = playing(&f);
+        let result = phrases();
+        let v = lyric_view(&f.config, &session, &details, &result, 1);
+        let down = mouse(MouseEventKind::ScrollDown);
+        let up = mouse(MouseEventKind::ScrollUp);
+        draw_words(&mut f.ui, &v);
+        assert_eq!(f.ui.mouse(up, &v, f.now), Outcome::Redraw, "new hover");
+        assert_eq!(f.ui.mouse(up, &v, f.now), Outcome::Ignored);
+        for _ in 0..3 {
+            f.ui.mouse(down, &v, f.now);
+        }
+        assert_eq!(draw_words(&mut f.ui, &v)[(0, 1)].symbol(), "e");
+        assert_eq!(f.ui.mouse(down, &v, f.now), Outcome::Ignored);
+        f.ui.mouse(up, &v, f.now);
+        assert_eq!(draw_words(&mut f.ui, &v)[(1, 2)].symbol(), "0");
+        f.ui.mouse(up, &v, f.now);
+        assert_eq!(draw_words(&mut f.ui, &v)[(0, 0)].symbol(), "1");
+        let mut small = Terminal::new(TestBackend::new(8, 4)).unwrap();
+        small
+            .draw(|frame| {
+                f.ui.draw(frame, &v, |_, _, _| {});
+            })
+            .unwrap();
+        assert_eq!(draw_words(&mut f.ui, &v)[(1, 2)].symbol(), "A");
+    }
+
+    #[test]
+    fn browsing_waits_for_a_seek_even_past_the_idle_deadline() {
+        let mut f = fixture::Fixture::new(false);
+        let (mut session, _out, details) = playing(&f);
+        let result = phrases();
+        let mut v = lyric_view(&f.config, &session, &details, &result, 1);
+        let down = mouse(MouseEventKind::ScrollDown);
+        draw_words(&mut f.ui, &v);
+        f.ui.mouse(down, &v, f.now);
         f.now += Duration::from_secs(4);
         f.ui.update(Step::Poll, &v, f.now);
-        assert_eq!(draw(&mut f.ui, &v)[(1, 2)].symbol(), "A");
+        assert_eq!(draw_words(&mut f.ui, &v)[(1, 2)].symbol(), "A");
         f.ui.mouse(down, &v, f.now);
-        f.ui.mouse(down, &v, f.now);
-        assert_eq!(draw(&mut f.ui, &v)[(1, 2)].symbol(), "0");
-        let mut pending = view();
-        pending.clock.seeking = true;
-        pending.playback = Some(session.view());
+        v.clock.seeking = true;
         f.now += Duration::from_secs(4);
-        f.ui.update(Step::Poll, &pending, f.now);
-        assert_eq!(draw(&mut f.ui, &pending)[(1, 2)].symbol(), "0");
+        f.ui.update(Step::Poll, &v, f.now);
+        assert_eq!(draw_words(&mut f.ui, &v)[(0, 0)].symbol(), "1");
+        f.ui.mouse(down, &v, f.now);
         session.seek(Duration::from_millis(1100));
-        let v = View { clock: session.player().clock(), playback: Some(session.view()), ..view() };
+        let mut v = lyric_view(&f.config, &session, &details, &result, 1);
+        v.clock = session.player().clock();
         f.ui.update(Step::Poll, &v, f.now);
-        assert_eq!(draw(&mut f.ui, &v)[(1, 2)].symbol(), "A");
+        assert_eq!(draw_words(&mut f.ui, &v)[(1, 2)].symbol(), "A");
     }
 
     #[test]

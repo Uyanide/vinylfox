@@ -154,6 +154,10 @@ impl View<'_> {
         self.playback.as_ref()?.queue.current_id()
     }
 
+    fn track_duration(&self) -> Option<std::time::Duration> {
+        Now::track_duration(self.playback.as_ref()?, self.details)
+    }
+
     fn current_track(&self) -> Option<&TrackRef> {
         self.playback.as_ref()?.queue.current().map(|pick| &pick.track)
     }

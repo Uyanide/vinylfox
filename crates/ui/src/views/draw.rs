@@ -30,6 +30,9 @@ impl Ui {
         cover: impl FnOnce(&mut Buffer, CoverPlace, &[Rect]),
     ) -> Option<Position> {
         self.draw_frame(frame, view);
+        if self.targets.area(Target::Lyrics).is_none() {
+            self.words.clear();
+        }
         cover(frame.buffer_mut(), self.cover, self.targets.windows());
         theme::fill_background(frame.buffer_mut(), self.canvas);
         self.targets.caret()

@@ -223,12 +223,15 @@ impl Targets {
         self.grab = Some(target);
     }
 
+    pub fn area(&self, target: Target) -> Option<Rect> {
+        self.drawn.iter().rev().find(|(_, drawn)| *drawn == Some(target)).map(|&(area, _)| area)
+    }
+
     /// The bar held, with where the last frame drew it: the frame shown is what the pointer
     /// acts on, a resize included. `None` while it holds none, or the frame drew no such bar.
     pub fn held(&self) -> Option<(Rect, Target)> {
         let target = self.grab?;
-        let &(area, _) = self.drawn.iter().rev().find(|(_, drawn)| *drawn == Some(target))?;
-        Some((area, target))
+        Some((self.area(target)?, target))
     }
 
     /// Lets go of the bar held, giving it as `held` does.
