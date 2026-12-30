@@ -75,7 +75,12 @@ fn available(action: Action, lyrics_enabled: bool) -> bool {
     lyrics_enabled
         || !(matches!(
             action,
-            Action::Lyrics | Action::LyricsEarlier | Action::LyricsLater | Action::ResetLyrics
+            Action::Lyrics
+                | Action::LyricsPrevious
+                | Action::LyricsNext
+                | Action::LyricsEarlier
+                | Action::LyricsLater
+                | Action::ResetLyrics
         ) || action.scope() == Scope::LyricsOverlay)
 }
 

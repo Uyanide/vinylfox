@@ -100,6 +100,8 @@ table! {
         repeat: Repeat ["r"],
         like: Like ["l"],
         lyrics: Lyrics ["y"],
+        lyrics_previous: LyricsPrevious ["["],
+        lyrics_next: LyricsNext ["]"],
         lyrics_earlier: LyricsEarlier ["("],
         lyrics_later: LyricsLater [")"],
     }

@@ -1,4 +1,7 @@
+//! Timed phrases in the playback area shared by Play and the card.
+
 use super::text::{wrap, wrap_with};
+use super::{Command, Now, Outcome, View};
 use super::{
     strings::lyrics as s,
     theme::{SPACING, Theme},
@@ -10,6 +13,22 @@ use ratatui::{
     text::{Line, Span},
 };
 use unicode_segmentation::UnicodeSegmentation;
+
+fn step_target(view: &View, group: &Group) -> Option<Outcome> {
+    let playback = view.playback.as_ref()?;
+    if !playback.enabled || view.position.is_none() {
+        return None;
+    }
+    let duration = Now::of(Some(playback), view.details, view.position).duration()?;
+    let at = group.start(view.lyric_state?.offset, duration)?;
+    Some(Outcome::Run(Command::SeekTo(view.current_item()?, at)))
+}
+
+pub(super) fn step(view: &View, previous: bool) -> Option<Outcome> {
+    let (timeline, cursor) = view.lyrics?;
+    let i = timeline.neighbor(cursor.map(|c| c.group), previous)?;
+    step_target(view, &timeline.groups()[i])
+}
 
 fn rows(
     group: &Group,

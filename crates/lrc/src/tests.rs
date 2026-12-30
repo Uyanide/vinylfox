@@ -152,3 +152,18 @@ fn repeated_stamps_share_rhythm_but_identical_text_can_vary() {
     assert_eq!(prefixes(&t, 4500, 0), ["a"]);
     assert!(Arc::ptr_eq(&t.groups()[0].timings[0].1, &t.groups()[1].timings[0].1));
 }
+
+#[test]
+fn stepping_over_gaps_uses_the_displayed_phrase_start() {
+    let t = parse("[offset:200]\n[0:01]a\n[0:01]b\n[0:04]\n[0:06]c", None).unwrap();
+    assert_eq!(t.neighbor(None, false), Some(0));
+    assert_eq!(t.neighbor(Some(0), false), Some(2));
+    assert_eq!(t.neighbor(Some(1), true), Some(0));
+    assert_eq!(t.neighbor(Some(2), false), None);
+    let end = Duration::from_millis(5500);
+    let first = &t.groups()[0];
+    assert_eq!(first.start(300, end), Some(Duration::from_millis(500)));
+    assert_eq!(first.start(900, end), None);
+    assert_eq!(t.groups()[2].start(300, end), None);
+    assert_eq!(t.current(first.start(-300, end), -300), Some(0));
+}

@@ -40,6 +40,8 @@ pub fn action(action: Action) -> &'static str {
         Action::Shuffle => "随机播放开关",
         Action::Repeat => "切换循环模式",
         Action::Lyrics => "歌词",
+        Action::LyricsPrevious => "跳至上一句歌词",
+        Action::LyricsNext => "跳至下一句歌词",
         Action::LyricsEarlier => "歌词提前",
         Action::LyricsLater => "歌词延后",
         Action::LyricsSearch => "搜索歌词",

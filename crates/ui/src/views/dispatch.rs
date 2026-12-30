@@ -196,6 +196,9 @@ impl Ui {
             Action::Previous => playback(Playback::Previous),
             Action::SeekBackward => playback(Playback::SeekBackward),
             Action::SeekForward => playback(Playback::SeekForward),
+            Action::LyricsPrevious | Action::LyricsNext => {
+                words::step(view, action == Action::LyricsPrevious).unwrap_or(Outcome::Ignored)
+            }
             Action::VolumeDown => playback(Playback::VolumeDown),
             Action::VolumeUp => playback(Playback::VolumeUp),
             Action::Shuffle => playback(Playback::ToggleShuffle),
