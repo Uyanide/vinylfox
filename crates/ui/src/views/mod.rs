@@ -115,6 +115,13 @@ pub enum Outcome {
 }
 
 use page::Done;
+#[derive(Clone, Copy)]
+pub struct LyricView<'a> {
+    pub timeline: &'a lyrics::Timeline,
+    pub cursor: Option<lyrics::Cursor>,
+    pub revision: u64,
+}
+
 /// What the pages show, owned elsewhere.
 pub struct View<'a> {
     pub config: &'a Config,
@@ -123,7 +130,7 @@ pub struct View<'a> {
     /// What the store holds about the current track, once looked up.
     pub details: Option<&'a Details>,
     pub position: Option<std::time::Duration>,
-    pub lyrics: Option<(&'a lyrics::Timeline, Option<lyrics::Cursor>)>,
+    pub lyrics: Option<LyricView<'a>>,
     pub lyric_state: Option<lyrics::lookup::State<'a>>,
     /// Rows of listed tracks looked up so far.
     pub rows: Option<&'a Rows>,
@@ -169,6 +176,7 @@ pub struct Ui {
     /// What the last frame drew that a click acts on.
     targets: Targets,
     clicks: Clicks,
+    words: words::Viewport,
     /// The same track may follow itself as a different entry.
     seeking: Option<::queue::ItemId>,
     cover: CoverPlace,
@@ -254,6 +262,7 @@ impl Ui {
             startup,
             targets: Targets::default(),
             clicks: Clicks::default(),
+            words: Default::default(),
             seeking: None,
             cover: CoverPlace::default(),
             live_bitrate: LiveBitrate::default(),

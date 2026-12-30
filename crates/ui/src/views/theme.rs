@@ -223,6 +223,10 @@ impl Theme {
         Style::new().fg(self.accent).add_modifier(Modifier::BOLD | Modifier::REVERSED)
     }
 
+    pub fn lyric_hover(self) -> Style {
+        Style::new().add_modifier(Modifier::UNDERLINED)
+    }
+
     /// A clickable element under the pointer.
     pub fn hover(self) -> Style {
         Style::new().fg(self.text).add_modifier(Modifier::REVERSED)

@@ -153,6 +153,9 @@ impl Ui {
         self.cover = areas.cover;
         block.draw(frame, areas.block, &mut self.targets);
         fill(frame, &areas, view, theme);
+        if let Some(area) = areas.lyrics {
+            self.words.draw(frame, area, view, theme, areas.align, &mut self.targets);
+        }
     }
 
     fn footer(&mut self, view: &View, height: u16) -> chrome::Footer {
@@ -298,6 +301,4 @@ fn fill(frame: &mut Frame, areas: &play::Areas, view: &View, theme: Theme) {
     {
         words::placeholder(frame, rect, message, theme, areas.align);
     }
-    let translation = view.config.ui.lyrics_translation;
-    words::draw(frame, areas.lyrics, view.lyrics, theme, translation, areas.align);
 }

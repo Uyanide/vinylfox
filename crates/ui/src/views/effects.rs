@@ -38,6 +38,9 @@ impl Ui {
         let mut effects = Vec::new();
         match step {
             Step::Poll => {
+                if self.words.follow(view, now) {
+                    effects.push(Effect::Input(Outcome::Redraw));
+                }
                 let outcome = self.poll_lyrics(view);
                 if outcome != Outcome::Ignored {
                     effects.push(Effect::Input(outcome));

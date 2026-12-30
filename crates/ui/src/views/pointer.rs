@@ -56,6 +56,9 @@ impl Ui {
                         let action = if up { Action::Up } else { Action::Down };
                         self.wheel(pane, action, view, now)
                     }
+                    Some(Target::Lyrics | Target::Phrase(_)) if self.overlay.is_none() => {
+                        self.words.scroll(view, up, now)
+                    }
                     Some(Target::Volume) => {
                         // The level it sets shows, not where a click would set it.
                         self.targets.point(None);
@@ -99,6 +102,13 @@ impl Ui {
                 self.targets.grab(target);
                 self.seeking = view.current_item();
                 Outcome::Redraw
+            }
+            Target::Lyrics => Outcome::Ignored,
+            Target::Phrase(i) => {
+                if self.overlay.is_some() {
+                    return Outcome::Ignored;
+                }
+                self.words.click(view, i).unwrap_or(Outcome::Ignored)
             }
             Target::Volume => {
                 self.targets.grab(target);
@@ -266,10 +276,9 @@ mod tests {
             }
         }
     }
-    #[test]
-    fn seek_release_does_not_cross_duplicate_entries() {
-        let mut f = fixture::Fixture::new(false);
-        let (e, _out) = engine::Engine::with_test_output(44100, |_| {}).unwrap();
+
+    fn playing(f: &fixture::Fixture) -> (Session, engine::TestOutput, Details) {
+        let (e, out) = engine::Engine::with_test_output(44100, |_| {}).unwrap();
         let p = playback::player::Player::new(
             e,
             f.providers.clone(),
@@ -287,6 +296,97 @@ mod tests {
             }),
             ..Default::default()
         };
+        (s, out, details)
+    }
+
+    #[test]
+    fn lyric_browsing_and_seeking() {
+        use lyrics::lookup::{ResultSet, State};
+        use ratatui::{Terminal, backend::TestBackend};
+        use std::time::Duration;
+
+        let mut f = fixture::Fixture::new(false);
+        let (mut session, _out, details) = playing(&f);
+        let result = ResultSet {
+            timeline: lyrics::parse(
+                "[0:01]a<0:02>b\n[0:03]\n[0:05]1234567890\n[0:09]end",
+                Some("[0:01]A"),
+            ),
+            ..Default::default()
+        };
+        let timeline = result.timeline.as_ref().unwrap();
+        let position = Some(Duration::from_secs(1));
+        let offset = 100;
+        let view = || View {
+            position,
+            details: Some(&details),
+            lyrics: Some(LyricView {
+                timeline,
+                cursor: timeline.cursor(position, offset),
+                revision: 1,
+            }),
+            lyric_state: Some(State { result: &result, prepared: None, offset }),
+            ..fixture::empty(&f.config)
+        };
+        let theme = Theme::new(5);
+        let mut term = Terminal::new(TestBackend::new(3, 3)).unwrap();
+        let mut draw = |ui: &mut Ui, view: &View| {
+            ui.targets.clear(false);
+            term.draw(|frame| {
+                ui.words.draw(
+                    frame,
+                    frame.area(),
+                    view,
+                    theme,
+                    ratatui::layout::Alignment::Center,
+                    &mut ui.targets,
+                )
+            })
+            .unwrap()
+            .buffer
+            .clone()
+        };
+        let mouse = |kind| MouseEvent { kind, column: 1, row: 2, modifiers: KeyModifiers::NONE };
+        let v = View { playback: Some(session.view()), ..view() };
+        draw(&mut f.ui, &v);
+        f.ui.mouse(mouse(MouseEventKind::Moved), &v, f.now);
+        let buf = draw(&mut f.ui, &v);
+        for at in [(0, 1), (1, 1), (1, 2)] {
+            assert!(buf[at].modifier.contains(theme.lyric_hover().add_modifier));
+        }
+        assert_ne!(buf[(0, 1)].fg, buf[(1, 1)].fg);
+        assert!(!buf[(0, 2)].modifier.contains(theme.lyric_hover().add_modifier));
+        let click = mouse(MouseEventKind::Down(MouseButton::Left));
+        let jump = |ms| {
+            Outcome::Run(Command::SeekTo(v.current_item().unwrap(), Duration::from_millis(ms)))
+        };
+        assert_eq!(f.ui.mouse(click, &v, f.now), jump(900));
+        let down = mouse(MouseEventKind::ScrollDown);
+        f.ui.mouse(down, &v, f.now);
+        assert_eq!(draw(&mut f.ui, &v)[(0, 0)].symbol(), "1");
+        f.ui.mouse(down, &v, f.now);
+        assert_eq!(draw(&mut f.ui, &v)[(1, 2)].symbol(), "0");
+        assert_eq!(f.ui.mouse(click, &v, f.now), jump(4900));
+        assert_eq!(f.ui.key(crossterm::event::KeyCode::Char(']').into(), &v, f.now), jump(4900));
+        let mut replaced = View { playback: Some(session.view()), ..view() };
+        replaced.lyrics.as_mut().unwrap().revision += 1;
+        assert!(!matches!(f.ui.mouse(click, &replaced, f.now), Outcome::Run(_)));
+        f.now += Duration::from_secs(4);
+        f.ui.update(Step::Poll, &v, f.now);
+        assert_eq!(draw(&mut f.ui, &v)[(1, 2)].symbol(), "A");
+        f.ui.mouse(down, &v, f.now);
+        f.ui.mouse(down, &v, f.now);
+        assert_eq!(draw(&mut f.ui, &v)[(1, 2)].symbol(), "0");
+        session.seek(Duration::from_millis(1100));
+        let v = View { playback: Some(session.view()), ..view() };
+        f.ui.update(Step::Poll, &v, f.now);
+        assert_eq!(draw(&mut f.ui, &v)[(1, 2)].symbol(), "A");
+    }
+
+    #[test]
+    fn seek_release_does_not_cross_duplicate_entries() {
+        let mut f = fixture::Fixture::new(false);
+        let (mut s, _out, details) = playing(&f);
         let ev = |kind| MouseEvent {
             kind,
             column: 5,

@@ -20,6 +20,9 @@ pub enum Target {
     Action(Action),
     /// Seeks the current track to where the click falls along the bar.
     Seek,
+    /// The wheel acts on the whole area, a click on the visible text of one phrase.
+    Lyrics,
+    Phrase(usize),
     /// Sets the volume to where the click falls along the bar.
     Volume,
     /// A list's row, by its index in the list: a click puts the list's cursor there.
@@ -95,7 +98,7 @@ impl Target {
     /// Whether it shows the pointer: hovered, or with the cell under it marked. Rows do not,
     /// as a reversed row would read as a second cursor.
     fn shows_pointer(self) -> bool {
-        !matches!(self, Self::Row(..) | Self::Pane(_))
+        !matches!(self, Self::Row(..) | Self::Pane(_) | Self::Lyrics)
     }
 
     /// Whether it marks the cell under the pointer, so moving along it redraws.

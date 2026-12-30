@@ -7,7 +7,7 @@ use crate::{
     model::{Target, Targets},
 };
 use lyrics::{
-    Cursor, Timeline,
+    Cursor,
     lookup::{Cancellation, Chain, Prepared, ResultSet, State, Status},
 };
 use provider::TrackRef;
@@ -22,6 +22,8 @@ pub struct Lyrics {
     /// The lookup whose replies count.
     seq: u64,
     last_seq: u64,
+    /// The lookup that supplied the visible timeline, retained during a refresh.
+    shown: u64,
     task: Option<JoinHandle<()>>,
     cancel: Cancellation,
     pending: bool,
@@ -147,7 +149,7 @@ impl Lyrics {
         self.task = Some(ahead.task);
         self.cancel = ahead.cancel;
         match ahead.result {
-            Some(result) => self.result = result,
+            Some(result) => self.show(result),
             None if self.prepared.is_some() => self.result.status = Status::Loading,
             None => {}
         }
@@ -218,6 +220,12 @@ impl Lyrics {
         Some((task, cancel))
     }
 
+    fn show(&mut self, result: ResultSet) {
+        self.shown = self.seq;
+        self.current = None;
+        self.result = result;
+    }
+
     pub fn receive(&mut self, reply: Reply) -> bool {
         if let Some(ahead) = self.ahead.as_mut().filter(|ahead| ahead.seq == reply.seq) {
             match reply.update {
@@ -239,10 +247,7 @@ impl Lyrics {
                     None => self.prepared = Some(prepared),
                 }
             }
-            Update::Done(result) => {
-                self.current = None;
-                self.result = result;
-            }
+            Update::Done(result) => self.show(result),
         }
         true
     }
@@ -298,8 +303,12 @@ impl Lyrics {
         Some(State { result: &self.result, prepared: self.prepared.as_ref(), offset: self.offset })
     }
 
-    pub fn view(&self) -> Option<(&Timeline, Option<Cursor>)> {
-        Some((self.result.timeline.as_ref()?, self.current))
+    pub fn view(&self) -> Option<ui::LyricView<'_>> {
+        Some(ui::LyricView {
+            timeline: self.result.timeline.as_ref()?,
+            cursor: self.current,
+            revision: self.shown,
+        })
     }
 }
 
@@ -384,6 +393,11 @@ mod tests {
         assert!(tick(&mut state, 100));
         state.follow(Some(&a));
         assert!(tick(&mut state, 0));
+        let shown = state.view().unwrap().revision;
+        state.request();
+        assert_eq!(state.view().unwrap().revision, shown);
+        assert!(state.receive(reply(state.seq)));
+        assert_ne!(state.view().unwrap().revision, shown);
         state.follow(Some(&b));
         assert!(state.view().is_none());
     }

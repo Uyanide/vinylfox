@@ -98,6 +98,10 @@ impl LiveBitrate {
 }
 
 impl Now {
+    pub fn track_duration(playback: &PlaybackView, details: Option<&Details>) -> Option<Duration> {
+        playback.heard.and_then(|info| info.duration).or_else(|| details?.info.as_ref()?.duration)
+    }
+
     pub fn of(
         playback: Option<&PlaybackView<'_>>,
         details: Option<&Details>,
@@ -114,14 +118,11 @@ impl Now {
                 Phase::Loaded => State::Playing,
             };
             let heard = playback.heard;
-            let stored = details.and_then(|details| details.info.as_ref());
             Track {
                 details: details.cloned(),
                 state,
                 position,
-                duration: heard
-                    .and_then(|info| info.duration)
-                    .or_else(|| stored.and_then(|info| info.duration)),
+                duration: Self::track_duration(playback, details),
                 quality: heard.and_then(|info| info.quality),
                 bitrate: playback.bitrate,
                 provider: strings::provider(playback.provider_name),

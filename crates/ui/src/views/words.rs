@@ -1,33 +1,174 @@
 //! Timed phrases in the playback area shared by Play and the card.
 
 use super::text::{wrap, wrap_with};
-use super::{Command, Now, Outcome, View};
+use super::{Command, LyricView, Now, Outcome, Target, Targets, View};
 use super::{
     strings::lyrics as s,
     theme::{SPACING, Theme},
 };
-use lyrics::{Cursor, Group, Timeline};
+use lyrics::{Cursor, Group};
 use ratatui::{
     Frame,
     layout::{Alignment, Rect},
     text::{Line, Span},
 };
+use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
-fn step_target(view: &View, group: &Group) -> Option<Outcome> {
-    let playback = view.playback.as_ref()?;
-    if !playback.enabled || view.position.is_none() {
-        return None;
+const FOLLOW_DELAY: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy)]
+struct Seek {
+    item: queue::ItemId,
+    duration: Duration,
+    offset: i64,
+}
+
+impl Seek {
+    fn of(view: &View) -> Option<Self> {
+        let playback = view.playback.as_ref()?;
+        if !playback.enabled || view.position.is_none() {
+            return None;
+        }
+        Some(Self {
+            item: view.current_item()?,
+            duration: Now::track_duration(playback, view.details)?,
+            offset: view.lyric_state?.offset,
+        })
     }
-    let duration = Now::of(Some(playback), view.details, view.position).duration()?;
-    let at = group.start(view.lyric_state?.offset, duration)?;
-    Some(Outcome::Run(Command::SeekTo(view.current_item()?, at)))
+
+    fn target(self, group: &Group) -> Option<Outcome> {
+        let at = group.start(self.offset, self.duration)?;
+        Some(Outcome::Run(Command::SeekTo(self.item, at)))
+    }
 }
 
 pub(super) fn step(view: &View, previous: bool) -> Option<Outcome> {
-    let (timeline, cursor) = view.lyrics?;
-    let i = timeline.neighbor(cursor.map(|c| c.group), previous)?;
-    step_target(view, &timeline.groups()[i])
+    let lyrics = view.lyrics?;
+    let i = lyrics.timeline.neighbor(lyrics.cursor.map(|c| c.group), previous)?;
+    Seek::of(view)?.target(&lyrics.timeline.groups()[i])
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    item: queue::ItemId,
+    revision: u64,
+    seeks: u64,
+}
+
+impl Identity {
+    fn of(view: &View) -> Option<Self> {
+        Some(Self {
+            item: view.current_item()?,
+            revision: view.lyrics?.revision,
+            seeks: view.playback.as_ref()?.seeks,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Browse {
+    group: usize,
+    row: usize,
+    until: Instant,
+}
+
+#[derive(Default)]
+pub(super) struct Viewport {
+    shown: Option<Identity>,
+    /// A wheel burst starts from the frame on screen and can outpace subsequent draws.
+    anchor: Option<usize>,
+    area: Rect,
+    browse: Option<Browse>,
+}
+
+impl Viewport {
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn follow(&mut self, view: &View, now: Instant) -> bool {
+        if self.shown.is_some() && self.shown != Identity::of(view) {
+            self.clear();
+            return true;
+        }
+        self.browse.take_if(|b| now >= b.until).is_some()
+    }
+
+    pub fn click(&self, view: &View, i: usize) -> Option<Outcome> {
+        if self.shown? != Identity::of(view)? {
+            return None;
+        }
+        Seek::of(view)?.target(view.lyrics?.timeline.groups().get(i)?)
+    }
+
+    pub fn scroll(&mut self, view: &View, up: bool, now: Instant) -> Outcome {
+        let Some(lyrics) = view.lyrics else { return Outcome::Ignored };
+        if self.shown.is_none() || self.shown != Identity::of(view) {
+            return Outcome::Ignored;
+        }
+        let from = self.browse.map(|b| b.group).or(self.anchor);
+        let row = self.browse.map_or(0, |b| b.row);
+        let last = |i: usize| {
+            let g = &lyrics.timeline.groups()[i];
+            let translations = g.translation.iter().filter(|_| view.config.ui.lyrics_translation);
+            g.lines
+                .iter()
+                .chain(translations)
+                .map(|s| wrap(s, usize::from(self.area.width)).len())
+                .sum::<usize>()
+                .saturating_sub(usize::from(self.area.height))
+        };
+        let next = match from {
+            Some(i) if up && row > 0 => Some((i, row - 1)),
+            Some(i) if !up && row < last(i) => Some((i, row + 1)),
+            _ => lyrics.timeline.neighbor(from, up).map(|i| (i, if up { last(i) } else { 0 })),
+        };
+        let until = now + FOLLOW_DELAY;
+        if let Some((group, row)) = next {
+            self.browse = Some(Browse { group, row, until });
+        } else if let Some(b) = &mut self.browse {
+            b.until = until;
+        }
+        Outcome::Redraw
+    }
+
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        view: &View,
+        theme: Theme,
+        align: Alignment,
+        targets: &mut Targets,
+    ) {
+        let Some(lyrics) = view.lyrics else { return };
+        if area.is_empty() {
+            return;
+        }
+        let id = Identity::of(view);
+        if self.shown != id {
+            self.browse = None;
+        }
+        self.shown = id;
+        self.anchor = lyrics.cursor.map(|c| c.group);
+        self.area = area;
+        targets.add(area, Target::Lyrics);
+        let panel = Panel {
+            theme,
+            align,
+            translation: view.config.ui.lyrics_translation,
+            seek: Seek::of(view),
+        };
+        panel.paint(frame, area, lyrics, &mut self.browse, targets);
+    }
+}
+
+struct Panel {
+    theme: Theme,
+    align: Alignment,
+    translation: bool,
+    seek: Option<Seek>,
 }
 
 fn rows(
@@ -36,7 +177,6 @@ fn rows(
     cursor: Option<Cursor>,
     theme: Theme,
     translation: bool,
-    align: Alignment,
 ) -> Vec<Line<'_>> {
     // A line style also paints the margins, which would mask the spectrum there.
     let mut rows = Vec::new();
@@ -44,7 +184,7 @@ fn rows(
         let end = cursor.map_or(0, |c| group.highlighted(i, c));
         rows.extend(wrap_with(line, usize::from(width), |start, row| {
             let sung = end.saturating_sub(start);
-            let line = if sung == 0 {
+            if sung == 0 {
                 Line::from(Span::styled(row, theme.text()))
             } else if sung < row.len()
                 && let Some((split, _)) = row.grapheme_indices(true).find(|(i, _)| *i >= sung)
@@ -56,8 +196,7 @@ fn rows(
                 ])
             } else {
                 Line::from(Span::styled(row, theme.current()))
-            };
-            line.alignment(align)
+            }
         }));
     }
     if translation {
@@ -65,7 +204,7 @@ fn rows(
             rows.extend(
                 wrap(line, usize::from(width))
                     .into_iter()
-                    .map(|row| Line::from(Span::styled(row, theme.detail())).alignment(align)),
+                    .map(|row| Line::from(Span::styled(row, theme.detail()))),
             );
         }
     }
@@ -83,67 +222,98 @@ pub fn placeholder(
     frame.render_widget(line, Rect::new(area.x, area.y + (area.height - 1) / 2, area.width, 1));
 }
 
-pub fn draw(
-    frame: &mut Frame,
-    area: Option<Rect>,
-    lyrics: Option<(&Timeline, Option<Cursor>)>,
-    theme: Theme,
-    translation: bool,
-    align: Alignment,
-) {
-    let (Some(area), Some((timeline, cursor))) = (area, lyrics) else { return };
-    if area.is_empty() {
-        return;
-    }
-    let middle = area.y + (area.height - 1) / 2;
-    let current = cursor.map(|c| c.group);
-    let groups = timeline.groups();
-    let gap = current.is_none_or(|i| groups[i].lines.is_empty());
-    if gap {
-        placeholder(frame, area, s::INTERLUDE, theme, align);
-    }
-    let mut paint = |line, y| frame.render_widget(line, Rect::new(area.x, y, area.width, 1));
-    let mut top = middle;
-    let mut y = if gap { middle + 1 + SPACING } else { middle };
-    'below: for (i, group) in groups.iter().enumerate().skip(current.unwrap_or(0)) {
-        if y >= area.bottom() {
-            break;
+impl Panel {
+    fn paint(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        lyrics: LyricView,
+        browse: &mut Option<Browse>,
+        targets: &mut Targets,
+    ) {
+        let groups = lyrics.timeline.groups();
+        let current = browse.map(|b| b.group).or_else(|| lyrics.cursor.map(|c| c.group));
+        let middle = area.y + (area.height - 1) / 2;
+        let gap = current.is_none_or(|i| groups[i].lines.is_empty());
+        if gap {
+            placeholder(frame, area, s::INTERLUDE, self.theme, self.align);
         }
-        if group.lines.is_empty() {
-            continue;
-        }
-        let progress = cursor.filter(|c| c.group == i);
-        let lines = rows(group, area.width, progress, theme, translation, align);
-        if progress.is_some() {
-            // Keep the first line steady until the group needs the space above it.
-            let height = u16::try_from(lines.len()).unwrap_or(u16::MAX).min(area.height);
-            top = middle.min(area.bottom() - height);
-            y = top;
-        }
-        for line in lines {
-            if y >= area.bottom() {
-                break 'below;
+        let lines = |i: usize| {
+            rows(
+                &groups[i],
+                area.width,
+                lyrics.cursor.filter(|c| c.group == i),
+                self.theme,
+                self.translation,
+            )
+        };
+        let mut paint = |i: usize, y, lines: &mut [Line<'_>]| {
+            let row = |n: usize, line: &Line<'_>| {
+                let width = u16::try_from(line.width()).unwrap_or(u16::MAX).min(area.width);
+                let indent = match self.align {
+                    Alignment::Center => (area.width - width) / 2,
+                    Alignment::Right => area.width - width,
+                    Alignment::Left => 0,
+                };
+                Rect::new(area.x + indent, y + n as u16, width, 1)
+            };
+            let mut hover = false;
+            if self.seek.and_then(|seek| seek.target(&groups[i])).is_some() {
+                for (n, line) in lines.iter().enumerate() {
+                    let rect = row(n, line);
+                    targets.add(rect, Target::Phrase(i));
+                    hover |= targets.hovered(rect);
+                }
             }
-            paint(line, y);
-            y += 1;
+            for (n, line) in lines.iter_mut().enumerate() {
+                if hover {
+                    for span in &mut line.spans {
+                        span.style = span.style.patch(self.theme.lyric_hover());
+                    }
+                }
+                frame.render_widget(&*line, row(n, line));
+            }
+        };
+        let mut top = middle;
+        let mut y = if gap { middle + 1 + SPACING } else { middle };
+        for (i, group) in groups.iter().enumerate().skip(current.unwrap_or(0)) {
+            if y >= area.bottom() {
+                break;
+            }
+            if group.lines.is_empty() {
+                continue;
+            }
+            let mut lines = lines(i);
+            let mut start = 0;
+            if current == Some(i) {
+                let height = lines.len().min(usize::from(area.height));
+                top = middle.min(area.bottom() - height as u16);
+                y = top;
+                if let Some(b) = browse {
+                    b.row = b.row.min(lines.len() - height);
+                    start = b.row;
+                }
+            }
+            let count = (lines.len() - start).min(usize::from(area.bottom() - y));
+            paint(i, y, &mut lines[start..start + count]);
+            y = (y + count as u16).saturating_add(SPACING);
         }
-        y += SPACING;
-    }
-
-    // A preview can end mid-phrase, but a trailing translation alone loses its context.
-    let mut y = top;
-    for group in groups[..current.unwrap_or(0)].iter().rev().filter(|g| !g.lines.is_empty()) {
-        if y <= area.y + SPACING {
-            break;
-        }
-        y -= SPACING;
-        let lines = rows(group, area.width, None, theme, translation, align);
-        if lines.len() > usize::from(y - area.y) {
-            break;
-        }
-        for line in lines.into_iter().rev() {
-            y -= 1;
-            paint(line, y);
+        // A preview can end mid-phrase, but a trailing translation alone loses its context.
+        let mut y = top;
+        for i in (0..current.unwrap_or(0)).rev() {
+            if y <= area.y + SPACING {
+                break;
+            }
+            if groups[i].lines.is_empty() {
+                continue;
+            }
+            y -= SPACING;
+            let mut lines = lines(i);
+            if lines.len() > usize::from(y - area.y) {
+                break;
+            }
+            y -= lines.len() as u16;
+            paint(i, y, &mut lines);
         }
     }
 }
@@ -151,7 +321,23 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use lyrics::Timeline;
+    fn draw(
+        frame: &mut Frame,
+        lyrics: (&Timeline, Option<Cursor>),
+        theme: Theme,
+        translation: bool,
+        align: Alignment,
+    ) {
+        let (timeline, cursor) = lyrics;
+        Panel { theme, translation, align, seek: None }.paint(
+            frame,
+            frame.area(),
+            LyricView { timeline, cursor, revision: 1 },
+            &mut None,
+            &mut Targets::default(),
+        );
+    }
     fn at(t: &Timeline, index: usize) -> Option<Cursor> {
         t.cursor(Some(Duration::from_millis(t.groups()[index].at as u64)), 0)
     }
@@ -175,8 +361,7 @@ mod tests {
                 .draw(|f| {
                     draw(
                         f,
-                        Some(f.area()),
-                        Some((timeline, at(timeline, current))),
+                        (timeline, at(timeline, current)),
                         Theme::new(5),
                         show,
                         Alignment::Center,
@@ -194,18 +379,8 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(8, 9)).unwrap();
         for sec in 0..=2 {
             let cursor = t.cursor(Some(Duration::from_secs(sec)), 0);
-            let frame = term
-                .draw(|f| {
-                    draw(
-                        f,
-                        Some(f.area()),
-                        Some((&t, cursor)),
-                        Theme::new(5),
-                        true,
-                        Alignment::Left,
-                    )
-                })
-                .unwrap();
+            let frame =
+                term.draw(|f| draw(f, (&t, cursor), Theme::new(5), true, Alignment::Left)).unwrap();
             for row in frame.buffer.content.chunks(8) {
                 assert_eq!(row[7], ratatui::buffer::Cell::EMPTY);
             }
@@ -219,9 +394,7 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(4, 11)).unwrap();
         for ms in [0, 1000, 2000, 999] {
             let cursor = t.cursor(Some(Duration::from_millis(ms)), 0);
-            let frame = term
-                .draw(|f| draw(f, Some(f.area()), Some((&t, cursor)), theme, true, Alignment::Left))
-                .unwrap();
+            let frame = term.draw(|f| draw(f, (&t, cursor), theme, true, Alignment::Left)).unwrap();
             let cell = |symbol: &str| {
                 frame.buffer.content.iter().find(|c| c.symbol() == symbol).unwrap().fg
             };
@@ -239,7 +412,7 @@ mod tests {
         for (text, cluster) in [("e<0:01>\u{301}x", "e\u{301}"), ("👩<0:01>‍🎤x", "👩‍🎤")]
         {
             let t = lyrics::parse(&format!("[0:00]{text}"), None).unwrap();
-            let lines = rows(&t.groups()[0], 8, at(&t, 0), Theme::new(5), false, Alignment::Left);
+            let lines = rows(&t.groups()[0], 8, at(&t, 0), Theme::new(5), false);
             assert_eq!(lines[0].spans[0].content, cluster);
             assert_eq!(lines[0].spans[1].content, "x");
         }
@@ -254,8 +427,7 @@ mod tests {
                 .draw(|f| {
                     draw(
                         f,
-                        Some(f.area()),
-                        Some((&t, index.and_then(|i| at(&t, i)))),
+                        (&t, index.and_then(|i| at(&t, i))),
                         Theme::new(5),
                         true,
                         Alignment::Center,

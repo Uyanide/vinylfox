@@ -117,7 +117,11 @@ fn choose_adjust_restore_offline_and_reload() {
         details: None,
         rows: None,
         total: None,
-        lyrics: Some((timeline, timeline.cursor(Some(Duration::ZERO), 0))),
+        lyrics: Some(ui::LyricView {
+            timeline,
+            cursor: timeline.cursor(Some(Duration::ZERO), 0),
+            revision: 1,
+        }),
         lyric_state: Some(State { result: &result, prepared: Some(&prepared), offset: 0 }),
         position: rig.player.player().position(),
         cover: Default::default(),

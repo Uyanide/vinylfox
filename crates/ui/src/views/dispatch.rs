@@ -339,6 +339,7 @@ impl Ui {
         {
             picker.targets(targets);
         }
+        self.words.clear();
         self.overlay = Some(overlay);
         // Only what it draws takes the pointer; what was hovered or held under it no longer
         // is.
@@ -358,6 +359,7 @@ impl Ui {
         if self.page == Page::Discover {
             self.discover.pause();
         }
+        self.words.clear();
         self.page = page;
         if page == Page::Search {
             self.search.show();
