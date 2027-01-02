@@ -74,6 +74,8 @@ jobs:
           sudo apt-get install -y libpipewire-0.3-dev libspa-0.2-dev libasound2-dev libclang-dev
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: check
 
       - name: Check vendored patches
         shell: bash
