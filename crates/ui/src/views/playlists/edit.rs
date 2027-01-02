@@ -66,7 +66,7 @@ impl PlaylistsPage {
         // The keys between moves settle them, so the pending moves are this entry's.
         let from = self.pending.map_or(from, |pending| pending.from);
         self.pending = Some(Pending { id: shown.id, entry, from, to, at: now });
-        self.entries.select(to);
+        self.entries.move_to(to);
         Outcome::Redraw
     }
 }

@@ -74,6 +74,19 @@ fn held_moves_make_one_write() {
 }
 
 #[test]
+fn a_moved_entry_scrolls_before_the_edge() {
+    let (mut page, seq, id) = opened();
+    let now = Instant::now();
+    let ids: Vec<u64> = (1..=20).collect();
+    page.entries_read(seq, id, EntriesRead::Found(entries(&ids), Total::default()), now);
+    assert_eq!(page.entries.window(20, 8), 0..8);
+    for _ in 0..5 {
+        page.key(Action::MoveDown, &Rows::default(), now);
+    }
+    assert_eq!(page.entries.window(20, 8), 1..9);
+}
+
+#[test]
 fn removal_waits_for_fresh_entries() {
     let (mut page, _, id) = opened();
     let now = Instant::now();

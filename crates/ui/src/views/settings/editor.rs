@@ -308,11 +308,11 @@ impl Editor {
                     }
                     Action::Decrease if at > 0 => {
                         items.swap(at, at - 1);
-                        cursor.select(at - 1);
+                        cursor.move_to(at - 1);
                     }
                     Action::Increase if at + 1 < items.len() => {
                         items.swap(at, at + 1);
-                        cursor.select(at + 1);
+                        cursor.move_to(at + 1);
                     }
                     _ => {
                         cursor.act(action, items.len(), |_| true);

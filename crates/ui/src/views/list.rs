@@ -19,7 +19,7 @@ pub struct List {
     viewport: usize,
     /// Put the window around the cursor at the next `window`, which knows its height.
     center: bool,
-    /// The cursor was put on its row by `select`, and has not moved by an action since.
+    /// The cursor was put on its row by `select`, and has not moved since.
     placed: bool,
 }
 
@@ -28,10 +28,17 @@ impl List {
         self.selected
     }
 
-    /// Puts the cursor on `at`; a row in view stays where it is on screen.
+    /// Puts the cursor on `at`, as a click does; a row in view stays where it is on screen.
     pub fn select(&mut self, at: usize) {
+        // Pages put the cursor back on its own row between a move and its draw.
+        self.placed |= at != self.selected;
         self.selected = at;
-        self.placed = true;
+    }
+
+    /// Moves the cursor to `at`, as when it carries its row along.
+    pub fn move_to(&mut self, at: usize) {
+        self.selected = at;
+        self.placed = false;
     }
 
     /// Moves the cursor onto a row `selectable` takes, the nearest after it first; for an
@@ -63,8 +70,7 @@ impl List {
             _ => return false,
         };
         if let Some(found) = found {
-            self.selected = found;
-            self.placed = false;
+            self.move_to(found);
         }
         true
     }
@@ -171,7 +177,8 @@ mod tests {
         list.select(7);
         assert_eq!(list.window(20, 8), 0..8);
         list.act(Action::Down, 20, |_| true);
-        assert_eq!(list.window(20, 8), 4..12);
+        list.select(8);
+        assert_eq!(list.window(20, 8), 4..12, "put back on the row it moved to");
     }
 
     #[test]
