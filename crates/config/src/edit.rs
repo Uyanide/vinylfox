@@ -423,4 +423,26 @@ mod tests {
         assert!(config.ui.spectrum);
         assert_eq!(fs::read_to_string(file).unwrap(), "log.level = 'bad'");
     }
+
+    /// As an editor or a virus scanner may hold it.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_open_fails_the_save_and_takes_the_next() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_SHARE_READ: u32 = 1;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        fs::write(&file, "").unwrap();
+        let mut config = Config::default();
+        let held =
+            fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&file).unwrap();
+        let mut save = || Setting::Spectrum.save(&mut config, &file, Value::Toggle(false));
+        assert!(save().is_err());
+        drop(held);
+        save().unwrap();
+        assert!(!config.ui.spectrum);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "[ui]\nspectrum = false\n");
+    }
 }

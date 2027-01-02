@@ -129,6 +129,18 @@ pub(super) const SCENARIOS: &[Scenario] = &[
         lost: None,
     },
     Scenario {
+        name: "change of letter case",
+        change: |root| fs::rename(root.join("a/x.flac"), root.join("a/X.flac")).unwrap(),
+        expect: &[KEEP, ("a/X.flac", Some("a/x.flac"))],
+        lost: None,
+    },
+    Scenario {
+        name: "rename of a directory",
+        change: |root| fs::rename(root.join("a"), root.join("b")).unwrap(),
+        expect: &[("b/keep.mp3", Some("a/keep.mp3")), ("b/x.flac", Some("a/x.flac"))],
+        lost: None,
+    },
+    Scenario {
         name: "delete",
         change: |root| fs::remove_file(root.join("a/x.flac")).unwrap(),
         expect: &[KEEP],
@@ -248,6 +260,25 @@ fn lost_track_returns_and_goes_with_its_last_reference() {
     };
     handle.call(unlike).unwrap().unwrap();
     assert!(!track_ids(&handle, &root).values().any(|&row| row == id));
+    store.close();
+}
+
+/// Such a name cannot be stored there.
+#[cfg(windows)]
+#[test]
+fn a_name_that_is_no_unicode_is_skipped_alone() {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = scenario_root(dir.path());
+    let name = OsString::from_wide(&[0xD800, u16::from(b'.'), 0x66, 0x6C, 0x61, 0x63]);
+    fs::copy(fixture("flac16.flac"), root.join(name)).unwrap();
+    let store = open_store(dir.path());
+    let handle = store.handle();
+    let roots = [root.clone()];
+    sync(&handle, &roots, &separators(), &AtomicBool::new(false)).unwrap().unwrap();
+    assert_eq!(track_ids(&handle, &root).len(), 2);
     store.close();
 }
 

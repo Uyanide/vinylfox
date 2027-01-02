@@ -142,4 +142,13 @@ mod tests {
         let err = lock_data_dir(&file).unwrap_err();
         assert!(format!("{err:#}").contains(&file.display().to_string()));
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_the_config_roams_by_default() {
+        let paths = Paths::resolve(&Cli::default()).unwrap();
+        let below = |var: &str| PathBuf::from(std::env::var_os(var).unwrap()).join(APP_NAME);
+        assert_eq!(paths.data_dir, below("LOCALAPPDATA"));
+        assert_eq!(paths.config_file, below("APPDATA").join(CONFIG_FILE_NAME));
+    }
 }

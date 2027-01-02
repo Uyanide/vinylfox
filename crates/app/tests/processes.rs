@@ -135,7 +135,11 @@ impl Place {
     }
 
     fn headless(&self) -> Process {
-        let child = spawn(&mut self.command(&["headless"]));
+        self.headless_from(&mut self.command(&["headless"]))
+    }
+
+    fn headless_from(&self, command: &mut Command) -> Process {
+        let child = spawn(command);
         until("the player's socket", || UnixStream::connect(self.socket()).ok());
         // Answered once it runs.
         assert!(self.run(&["background"]).status.success());
@@ -290,6 +294,34 @@ fn a_killed_terminal_and_a_killed_player_leave_nothing_in_the_way() {
     assert!(place.socket().exists());
     drop(player);
     let player = place.headless();
+    player.signal(Signal::TERM);
+    assert!(player.ended().success());
+}
+
+#[test]
+fn a_terminal_that_hangs_up_ends_its_player() {
+    let place = Place::new();
+    let terminal = place.terminal().shows(SHOWN);
+    terminal.process.signal(Signal::HUP);
+    assert!(terminal.process.ended().success());
+    until("the player to end", || place.free().then_some(()));
+    let log = fs::read_to_string(place.data.join("log/latest.log")).unwrap();
+    assert!(log.contains("quit: terminal closed"), "{log}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_player_without_a_session_bus_runs_all_the_same() {
+    let place = Place::new();
+    let config = place.dir.path().join("config.toml");
+    fs::write(config, "[lyrics]\nonline = false\n").unwrap();
+    let mut command = place.command(&["headless"]);
+    command.env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent");
+    let player = place.headless_from(&mut command);
+    until("a word on the bus", || {
+        let log = fs::read_to_string(place.data.join("log/latest.log")).unwrap();
+        log.contains("MPRIS unavailable").then_some(())
+    });
     player.signal(Signal::TERM);
     assert!(player.ended().success());
 }

@@ -461,13 +461,43 @@ mod tests {
         let (library, thread, _events) = spawn(&store, dir.path(), &root);
         wait_until("startup sync", STARTUP, || track_ids(&handle, &root).len() == 2);
         let id = reference(&handle, &root, REFERENCED);
-        let away = dir.path().join("away.flac");
+        // With the directory it is in: some systems tell of that alone.
+        let (within, away) = (root.join("a"), dir.path().join("away"));
         let settle = WATCH_DEBOUNCE + Duration::from_secs(1);
-        fs::rename(root.join(REFERENCED), &away).unwrap();
+        fs::rename(&within, &away).unwrap();
         wait_until("missing", settle, || lost_ids(&handle).contains_key(&id));
-        fs::rename(&away, root.join(REFERENCED)).unwrap();
+        fs::rename(&away, &within).unwrap();
         wait_until("returned", settle, || lost_ids(&handle).is_empty());
         assert_eq!(track_ids(&handle, &root)[Path::new(REFERENCED)], id);
+        library.stop();
+        thread.join().unwrap();
+        store.close();
+    }
+
+    #[test]
+    fn a_directory_of_many_files_comes_moves_and_goes() {
+        const MANY: usize = 100;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = scenario_root(dir.path());
+        let store = open_store(dir.path());
+        let handle = store.handle();
+        let (library, thread, _events) = spawn(&store, dir.path(), &root);
+        wait_until("startup sync", STARTUP, || track_ids(&handle, &root).len() == 2);
+        let before = track_ids(&handle, &root);
+        let (bulk, moved) = (root.join("bulk"), root.join("moved"));
+        let below = |dir: &str| {
+            track_ids(&handle, &root).keys().filter(|path| path.starts_with(dir)).count()
+        };
+        fs::create_dir(&bulk).unwrap();
+        for n in 0..MANY {
+            fs::copy(fixture("flac16.flac"), bulk.join(format!("{n}.flac"))).unwrap();
+        }
+        wait_until("copies", STARTUP, || below("bulk") == MANY);
+        fs::rename(&bulk, &moved).unwrap();
+        wait_until("renamed", STARTUP, || below("moved") == MANY && below("bulk") == 0);
+        fs::remove_dir_all(&moved).unwrap();
+        wait_until("deleted", STARTUP, || track_ids(&handle, &root) == before);
         library.stop();
         thread.join().unwrap();
         store.close();
