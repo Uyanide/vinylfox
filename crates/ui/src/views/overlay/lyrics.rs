@@ -162,7 +162,9 @@ impl Sections {
         let fit = |list: &mut List| {
             for entries in (1..=height).rev() {
                 let mut tried = list.clone();
-                let range = tried.window(self.count(), entries);
+                // A margin that grows with the entries can bring a heading back that then
+                // does not fit, leaving rows blank.
+                let range = tried.window_with_margin(self.count(), entries, 0);
                 if self.lines(&range, spacing) <= height || entries == 1 {
                     *list = tried;
                     return range;

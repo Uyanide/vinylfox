@@ -6,6 +6,9 @@ use std::ops::Range;
 
 use crate::views::keys::Action;
 
+/// Rows kept in view on either side of the cursor, as far as the list and the height allow.
+const SCROLL_MARGIN: usize = 3;
+
 #[derive(Debug, Clone, Default)]
 pub struct List {
     /// The row under the cursor.
@@ -16,6 +19,8 @@ pub struct List {
     viewport: usize,
     /// Put the window around the cursor at the next `window`, which knows its height.
     center: bool,
+    /// The cursor was put on its row by `select`, and has not moved by an action since.
+    placed: bool,
 }
 
 impl List {
@@ -23,8 +28,10 @@ impl List {
         self.selected
     }
 
+    /// Puts the cursor on `at`; a row in view stays where it is on screen.
     pub fn select(&mut self, at: usize) {
         self.selected = at;
+        self.placed = true;
     }
 
     /// Moves the cursor onto a row `selectable` takes, the nearest after it first; for an
@@ -57,20 +64,31 @@ impl List {
         };
         if let Some(found) = found {
             self.selected = found;
+            self.placed = false;
         }
         true
     }
 
     /// The rows to draw in `height` rows: the window moves only as far as keeps the cursor
-    /// in view, and never leaves blank rows below the last while more fit above.
+    /// `SCROLL_MARGIN` rows from its edges, and never leaves blank rows below the last while
+    /// more fit above.
     pub fn window(&mut self, len: usize, height: usize) -> Range<usize> {
+        self.window_with_margin(len, height, SCROLL_MARGIN)
+    }
+
+    /// `window` with a margin of its own.
+    pub fn window_with_margin(&mut self, len: usize, height: usize, margin: usize) -> Range<usize> {
         self.viewport = height;
+        let shown = (self.offset..self.offset + height).contains(&self.selected);
+        // Scrolling under a click would put another row under the second click of a double.
+        let margin =
+            if self.placed && shown { 0 } else { margin.min(height.saturating_sub(1) / 2) };
         if std::mem::take(&mut self.center) {
             self.offset = self.selected.saturating_sub(height / 2);
-        } else if self.selected < self.offset {
-            self.offset = self.selected;
-        } else if height > 0 && self.selected >= self.offset + height {
-            self.offset = self.selected + 1 - height;
+        } else if self.selected < self.offset + margin {
+            self.offset = self.selected.saturating_sub(margin);
+        } else if height > 0 && self.selected + margin >= self.offset + height {
+            self.offset = self.selected + margin + 1 - height;
         }
         self.offset = self.offset.min(len.saturating_sub(height));
         self.offset..(self.offset + height).min(len)
@@ -123,12 +141,37 @@ mod tests {
         let mut list = List::default();
         assert_eq!(list.window(10, 4), 0..4);
         list.select(6);
-        assert_eq!(list.window(10, 4), 3..7);
+        assert_eq!(list.window(10, 4), 4..8);
         list.act(Action::PageUp, 10, selectable);
         assert_eq!(list.selected(), 2);
-        assert_eq!(list.window(10, 4), 2..6);
+        assert_eq!(list.window(10, 4), 1..5);
         list.select(9);
         assert_eq!(list.window(10, 20), 0..10, "a taller view shows all");
+    }
+
+    #[test]
+    fn moves_keep_a_margin_up_to_the_ends_of_the_list() {
+        for height in 1..12 {
+            let mut list = List::default();
+            let margin = SCROLL_MARGIN.min((height - 1) / 2);
+            for action in [[Action::Down; 30], [Action::Up; 30]].concat() {
+                list.act(action, 20, |_| true);
+                let (at, shown) = (list.selected(), list.window(20, height));
+                assert!(shown.contains(&at) && shown.len() == height);
+                assert!(shown.start == 0 || at - shown.start >= margin, "{at}: {shown:?}");
+                assert!(shown.end == 20 || shown.end - 1 - at >= margin, "{at}: {shown:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_at_the_edge_scrolls_nothing() {
+        let mut list = List::default();
+        list.window(20, 8);
+        list.select(7);
+        assert_eq!(list.window(20, 8), 0..8);
+        list.act(Action::Down, 20, |_| true);
+        assert_eq!(list.window(20, 8), 4..12);
     }
 
     #[test]
