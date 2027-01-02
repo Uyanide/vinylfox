@@ -81,8 +81,8 @@ impl Library {
         let library = Self { tx, stop: stop.clone() };
         let store = handle.clone();
         Ok((library, move || {
-            let watch = || {
-                new_watcher(watcher_tx.clone())
+            let watch = |roots: &[PathBuf]| {
+                new_watcher(watcher_tx.clone(), roots)
                     .inspect_err(|err| tracing::warn!("library changes are not watched: {err}"))
                     .ok()
             };
@@ -118,9 +118,13 @@ struct LibraryThread {
 }
 
 impl LibraryThread {
-    fn run(mut self, rx: &Receiver<Request>, watch: impl Fn() -> Option<RecommendedWatcher>) {
+    fn run(
+        mut self,
+        rx: &Receiver<Request>,
+        watch: impl Fn(&[PathBuf]) -> Option<RecommendedWatcher>,
+    ) {
         // Changes during a sync queue up and trigger the next one, so watch before syncing.
-        let mut watcher = watch();
+        let mut watcher = watch(&self.roots);
         let mut pending: Option<Settings> = None;
         let mut first = true;
         let mut split_due = true;
@@ -132,7 +136,7 @@ impl LibraryThread {
             if let Some(config) = pending.take() {
                 if self.roots != config.roots {
                     self.roots = config.roots;
-                    watcher = watch();
+                    watcher = watch(&self.roots);
                     sync_due = true;
                     configured = true;
                 }
@@ -253,10 +257,11 @@ impl LibraryThread {
     }
 }
 
-fn new_watcher(tx: Sender<Request>) -> notify::Result<RecommendedWatcher> {
+fn new_watcher(tx: Sender<Request>, roots: &[PathBuf]) -> notify::Result<RecommendedWatcher> {
+    let roots = roots.to_owned();
     let handler = move |event: notify::Result<notify::Event>| {
         let relevant = match &event {
-            Ok(event) => relevant(event),
+            Ok(event) => relevant(event) && !beside(event, &roots),
             // Errors such as a queue overflow may hide changes; a sync catches up.
             Err(err) => {
                 tracing::warn!("file watcher: {err}");
@@ -285,15 +290,43 @@ fn relevant(event: &notify::Event) -> bool {
     }
 }
 
+/// Whether only neighbors of the roots changed, which the watch on a root's parent reports too.
+fn beside(event: &notify::Event, roots: &[PathBuf]) -> bool {
+    let name = |path: &Path| path.file_name().map(|name| name.to_string_lossy().to_lowercase());
+    // The parent lists a root as the disk spells it, which can differ in case from the config.
+    let is_root =
+        |path: &Path, root: &Path| path.parent() == root.parent() && name(path) == name(root);
+    cfg!(windows)
+        && !event.paths.is_empty()
+        && !event
+            .paths
+            .iter()
+            .any(|path| roots.iter().any(|root| path.starts_with(root) || is_root(path, root)))
+}
+
 /// Registers every online root again: a root replaced, moved back or remounted since the
 /// last sync has lost its watch, and the walk that follows covers any gap.
 ///
-/// Until the next sync nothing reports a root coming online, nor, as inotify watches
-/// directories, edits to a file outside the roots that a link leads to.
+/// Until the next sync nothing reports a root coming online, unless its parent is watched, nor,
+/// as inotify watches directories, edits to a file outside the roots that a link leads to.
 fn watch_roots(watcher: &mut RecommendedWatcher, roots: &[PathBuf]) {
-    for root in roots.iter().filter(|root| root.is_dir()) {
-        if let Err(err) = watcher.watch(root, RecursiveMode::Recursive) {
-            tracing::warn!("not watching {}: {err}", root.display());
+    let mut watch = |path: &Path, mode| {
+        if path.is_dir()
+            && let Err(err) = watcher.watch(path, mode)
+        {
+            tracing::warn!("not watching {}: {err}", path.display());
+        }
+    };
+    for root in roots {
+        watch(root, RecursiveMode::Recursive);
+    }
+    // Windows tells of a directory's own rename only through its parent
+    // [code: notify-9.0.1/src/windows.rs, `handle_event`].
+    if cfg!(windows) {
+        // A watch replaces an earlier one on the same path, and a root's sees more.
+        let parents = roots.iter().filter_map(|root| root.parent());
+        for parent in parents.filter(|parent| !roots.iter().any(|root| root == parent)) {
+            watch(parent, RecursiveMode::NonRecursive);
         }
     }
 }
@@ -400,6 +433,21 @@ mod tests {
         assert!(!relevant(&event(close, "download.part")));
         assert!(relevant(&event(write, "")), "a directory");
         assert!(relevant(&event(EventKind::Create(CreateKind::Any), "cover.jpg")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_root_counts_in_any_spelling_and_its_neighbors_do_not() {
+        let roots = [PathBuf::from(r"c:\users\a\MUSIC"), PathBuf::from(r"D:\")];
+        let beside = |path: &str| {
+            let kind = EventKind::Modify(ModifyKind::Name(notify::event::RenameMode::From));
+            beside(&notify::Event::new(kind).add_path(path.into()), &roots)
+        };
+        assert!(!beside(r"c:\users\a\Music"));
+        assert!(!beside(r"c:\users\a\MUSIC\b\c.flac"));
+        assert!(!beside(r"D:\c.flac"));
+        assert!(beside(r"c:\users\a\Music 2"));
+        assert!(beside(r"c:\users\a\notes.txt"));
     }
 
     #[test]
@@ -523,7 +571,7 @@ mod tests {
         };
         // A watcher event may coalesce with Configure and legitimately request a scan.
         // Isolate configuration here; the watcher tests exercise filesystem events.
-        let thread = std::thread::spawn(move || worker.run(&rx, || None));
+        let thread = std::thread::spawn(move || worker.run(&rx, |_| None));
         let next = || events.recv_timeout(STARTUP).unwrap();
         while !matches!(next(), LibraryEvent::Synced(_)) {}
         let mut settings = config(&root);
