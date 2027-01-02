@@ -1,6 +1,6 @@
 name: Test pack
 
-# Builds the player, the app, the guided checks and the test audio per platform for manual checks.
+# Builds the app and its guided checks per platform, for machines without a toolchain.
 on:
   workflow_dispatch:
 
@@ -10,32 +10,8 @@ env:
   RETENTION_DAYS: 3
 
 jobs:
-  audio:
-    name: audio files
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install ffmpeg and metaflac
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg flac
-
-      - name: Generate audio
-        run: |
-          crates/engine/tests/manual-audio.sh audio
-          crates/app/tests/manual-music.sh audio/music
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: audio
-          path: audio
-          retention-days: ${{ env.RETENTION_DAYS }}
-          if-no-files-found: error
-
   pack:
     name: ${{ matrix.os }}
-    needs: audio
     strategy:
       fail-fast: false
       matrix:
@@ -59,19 +35,14 @@ jobs:
           shared-key: check
           save-if: 'false'
 
-      - name: Build player and app
-        run: cargo build --release --locked --workspace --bins --example play --example check
+      - name: Build app and checks
+        run: cargo build --release --locked --workspace --bins --example check
 
       - name: Collect third-party notices
         shell: bash
         run: |
           ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/notices \
             "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA"
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: audio
-          path: pack/audio
 
       - name: Assemble pack
         shell: bash
@@ -80,17 +51,14 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
           app=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[].targets[] | select(.kind == ["bin"]) | .name')
-          cp "target/release/examples/play$exe" "target/release/examples/check$exe" \
-            "target/release/$app$exe" pack/
-          cp LICENSE target/THIRD-PARTY-NOTICES.txt pack/
-          cp crates/engine/tests/MANUAL.md pack/MANUAL.md
-          cp crates/engine/tests/PACK.md pack/README.md
-          mkdir pack/app
-          cp crates/app/tests/*.md pack/app/
-          ls -l pack pack/audio
           # An artifact holds what is below its path, not the folder itself.
-          mkdir dist
-          mv pack "dist/test-pack-$RUNNER_OS"
+          pack="dist/test-pack-$RUNNER_OS"
+          mkdir -p "$pack"
+          cp "target/release/examples/check$exe" "target/release/$app$exe" \
+            LICENSE target/THIRD-PARTY-NOTICES.txt "$pack"
+          cp crates/app/tests/MANUAL.md "$pack/README.md"
+          cp crates/app/tests/TERMINAL.md "$pack"
+          ls -l "$pack"
 
       - uses: actions/upload-artifact@v7
         with:

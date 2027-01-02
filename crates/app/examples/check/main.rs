@@ -2,15 +2,23 @@
 //! unplugging headphones or pressing a media key, and the program judges what came of it. Only
 //! what a person alone can see is asked as a question.
 //!
-//! `devices` drives the engine and listens to what the output devices play. `media` runs the
-//! player itself without a terminal and reads its log.
+//! `sound` and `devices` drive the engine and listen to what the output devices play; `sound`
+//! needs nobody. The others run the player itself, without a terminal or in this one, and read
+//! its log.
 
 #![allow(clippy::print_stdout, reason = "a command-line example: stdout is its interface")]
 
+mod account;
+mod close;
 mod desk;
 mod devices;
+mod discord;
+mod ear;
 mod fixture;
 mod media;
+mod player;
+mod sound;
+mod terminal;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -19,17 +27,31 @@ use anyhow::{Context, Result, bail};
 use desk::Desk;
 
 const USAGE: &str = "\
-usage: check devices [<audio host>]   switching and removing output devices
-       check media [<player>]         the system's media controls; <player> is the program
-                                      to run, by default the one built beside this";
+usage: check sound [<audio host>]     what reaches the output device; runs by itself
+       check devices [<audio host>]   switching and removing output devices
+       check media [<player>]         the system's media controls
+       check terminal [<player>]      colors and covers in the terminal this runs in
+       check close [<player>]         closing the terminal of a player; on Windows signing out
+       check discord [<player>]       what shows on the profile; needs the Discord client
+       check account [<player>]       signing in to NetEase; needs a test account
+<player> is the program to run, by default the one built beside this";
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let (group, target) = (args.next(), args.next());
     let mut desk = Desk::new();
     let result = match group.as_deref() {
+        Some("sound") => sound::run(&mut desk, target),
         Some("devices") => devices::run(&mut desk, target),
         Some("media") => player(target).and_then(|player| media::run(&mut desk, &player)),
+        Some("terminal") => player(target).and_then(|player| terminal::run(&mut desk, &player)),
+        Some("close") => player(target).and_then(|player| close::run(&mut desk, &player)),
+        #[cfg(windows)]
+        Some(close::SIGNED_OUT) if target.is_some() => {
+            close::signed_out(&mut desk, target.unwrap_or_default().as_ref())
+        }
+        Some("discord") => player(target).and_then(|player| discord::run(&mut desk, &player)),
+        Some("account") => player(target).and_then(|player| account::run(&mut desk, &player)),
         _ => {
             println!("{USAGE}");
             return ExitCode::FAILURE;

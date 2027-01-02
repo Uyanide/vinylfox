@@ -1,31 +1,20 @@
-//! Switching and removing output devices. Which device plays is heard by recording all of them,
-//! which cpal offers on every platform: no need to know which one is the default.
+//! Switching and removing output devices.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, StreamConfig};
+use anyhow::{Context, Result};
 use engine::{Engine, Event, OutputConfig};
 use provider::{Input, ReplayGain, Source};
 
 use crate::desk::{Desk, Verdict};
-use crate::fixture;
+use crate::{ear, fixture};
 
 const TONE_HZ: f64 = 440.0;
 /// Longer than anyone takes for the steps.
 const TONE_SECS: u32 = 900;
-/// How long the devices are recorded, and how much of the end is judged: a recording can start
-/// with silence.
-const LISTEN: Duration = Duration::from_millis(800);
-const JUDGED: f64 = 0.3;
-/// Share of the recorded energy that the tone has to make up, and the least amplitude.
-const TONE_SHARE: f64 = 0.5;
-const TONE_LEVEL: f64 = 1e-3;
 /// Time for a stream to start, and to tell a position that stands from one that moves.
 const SETTLE: Duration = Duration::from_millis(1500);
 /// By then a removal has been told by every host that tells it.
@@ -215,71 +204,7 @@ fn ids(host: Option<&str>) -> Result<BTreeSet<String>> {
     Ok(engine::devices(host)?.into_iter().map(|device| device.id).collect())
 }
 
-/// The devices that play the tone. The recording is made on the platform's first host, whichever
-/// plays: not every host records what a device plays.
+/// The devices that play the tone.
 fn playing() -> Result<Names> {
-    let host = cpal::default_host();
-    let mut recordings = Vec::new();
-    let mut refused = None;
-    for id in ids(None)? {
-        let device = id.parse().ok().and_then(|id| host.device_by_id(&id));
-        let Some(device) = device else { continue };
-        match record(&device) {
-            Ok(recording) => recordings.push((name(&id), recording)),
-            Err(err) => refused = Some(err),
-        }
-    }
-    if let Some(err) = refused.filter(|_| recordings.is_empty()) {
-        return Err(err.context("no output device can be recorded"));
-    }
-    std::thread::sleep(LISTEN);
-    Ok(recordings
-        .into_iter()
-        .filter(|(_, recording)| recording.has_tone())
-        .map(|(name, _)| name)
-        .collect())
-}
-
-struct Recording {
-    samples: Arc<Mutex<Vec<f32>>>,
-    rate: u32,
-    _stream: cpal::Stream,
-}
-
-fn record(device: &cpal::Device) -> Result<Recording> {
-    let config = device.default_output_config()?;
-    let (channels, rate) = (config.channels(), config.sample_rate());
-    ensure!(channels > 0, "a device without channels");
-    let samples = Arc::<Mutex<Vec<f32>>>::default();
-    let sink = Arc::clone(&samples);
-    let stream = device.build_input_stream(
-        StreamConfig { channels, sample_rate: rate, buffer_size: BufferSize::Default },
-        move |data: &[f32], _: &cpal::InputCallbackInfo| {
-            sink.lock().unwrap().extend(data.iter().step_by(channels.into()));
-        },
-        // A device that leaves while recorded plays nothing.
-        |_| {},
-        None,
-    )?;
-    stream.play()?;
-    Ok(Recording { samples, rate, _stream: stream })
-}
-
-impl Recording {
-    fn has_tone(&self) -> bool {
-        let samples = self.samples.lock().unwrap();
-        let judged = (f64::from(self.rate) * JUDGED) as usize;
-        let Some(start) = samples.len().checked_sub(judged) else { return false };
-        let step = std::f64::consts::TAU * TONE_HZ / f64::from(self.rate);
-        let (mut re, mut im, mut energy) = (0.0, 0.0, 0.0);
-        for (n, &sample) in samples[start..].iter().enumerate() {
-            let (sample, phase) = (f64::from(sample), step * n as f64);
-            re += sample * phase.cos();
-            im += sample * phase.sin();
-            energy += sample * sample;
-        }
-        let amplitude = 2.0 * re.hypot(im) / judged as f64;
-        let share = amplitude * amplitude / 2.0 / (energy / judged as f64);
-        amplitude > TONE_LEVEL && share > TONE_SHARE
-    }
+    Ok(ear::playing(TONE_HZ)?.into_iter().map(|id| name(&id)).collect())
 }

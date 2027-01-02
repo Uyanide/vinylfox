@@ -1,6 +1,6 @@
 //! The conversation with the person at the machine, and the results.
 
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 /// How often a step looks for what it waits for.
@@ -18,21 +18,54 @@ enum Outcome {
 }
 
 pub struct Desk {
+    /// Has one line read: the player needs the terminal for itself in between.
+    wanted: Sender<()>,
     lines: Receiver<String>,
+    /// Whether a line was wanted that did not come yet.
+    reading: bool,
     results: Vec<(String, Outcome)>,
 }
 
 impl Desk {
     pub fn new() -> Self {
         let (tx, lines) = mpsc::channel();
+        let (wanted, want) = mpsc::channel();
         std::thread::spawn(move || {
-            for line in std::io::stdin().lines().map_while(Result::ok) {
+            let mut stdin = std::io::stdin().lines();
+            while want.recv().is_ok() {
+                let Some(Ok(line)) = stdin.next() else { break };
                 if tx.send(line).is_err() {
                     break;
                 }
             }
         });
-        Self { lines, results: Vec::new() }
+        Self { wanted, lines, reading: false, results: Vec::new() }
+    }
+
+    fn line(&mut self, wait: Option<Duration>) -> Result<String, RecvTimeoutError> {
+        if !self.reading {
+            let _ = self.wanted.send(());
+            self.reading = true;
+        }
+        let line = match wait {
+            Some(wait) => self.lines.recv_timeout(wait),
+            None => self.lines.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        self.reading = line.is_err();
+        line
+    }
+
+    /// Says what to do in the player, which takes this terminal next. Returns whether to go on.
+    ///
+    /// Not after an `act`, which may leave a line wanted: the player would not get it.
+    pub fn brief(&mut self, name: &str, todo: &str) -> bool {
+        println!("\n> {todo}\n  (Enter: open the player, s: skip)");
+        debug_assert!(!self.reading, "a brief after an act");
+        let go = matches!(self.line(None), Ok(line) if line.trim() != "s");
+        if !go {
+            self.record(name, Outcome::Skipped);
+        }
+        go
     }
 
     /// Asks for `action` and waits until `judge` reaches a verdict. Returns whether it passed.
@@ -50,7 +83,7 @@ impl Desk {
                 Some(Verdict::Failed(why)) => break Outcome::Failed(why),
                 None => {}
             }
-            match self.lines.recv_timeout(POLL) {
+            match self.line(Some(POLL)) {
                 Ok(line) if line.trim() == "s" => break Outcome::Skipped,
                 Ok(line) if line.trim() == "f" => break Outcome::Failed("nothing seen".into()),
                 Ok(_) | Err(RecvTimeoutError::Timeout) => {}
@@ -65,7 +98,7 @@ impl Desk {
         println!("\n? {question}\n  (y / n, optionally with a remark; s: skip)");
         self.forget_typed();
         let outcome = loop {
-            let Ok(line) = self.lines.recv() else { break Outcome::Skipped };
+            let Ok(line) = self.line(None) else { break Outcome::Skipped };
             let (answer, remark) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
             match answer {
                 "y" => break Outcome::Passed,
@@ -96,8 +129,10 @@ impl Desk {
     }
 
     /// An answer typed ahead belongs to an earlier step.
-    fn forget_typed(&self) {
-        while self.lines.try_recv().is_ok() {}
+    fn forget_typed(&mut self) {
+        while self.lines.try_recv().is_ok() {
+            self.reading = false;
+        }
     }
 
     fn record(&mut self, name: &str, outcome: Outcome) -> bool {
