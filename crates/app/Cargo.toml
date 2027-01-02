@@ -51,6 +51,7 @@ tracing-subscriber.workspace = true
 cpal.workspace = true
 engine = { workspace = true, features = ["test-support"] }
 playback = { workspace = true, features = ["test-support"] }
+toml.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true

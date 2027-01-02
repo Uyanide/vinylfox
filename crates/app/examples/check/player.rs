@@ -66,6 +66,13 @@ pub fn log_of(data: &Path) -> PathBuf {
     data.join("log").join("latest.log")
 }
 
+/// A program for a person to type, from any folder.
+pub fn typed(program: &Path) -> String {
+    // PowerShell takes a quoted program for a text unless told to call it.
+    let call = if cfg!(windows) { "& " } else { "" };
+    format!("{call}\"{}\"", program.display())
+}
+
 pub struct Place {
     program: PathBuf,
     data: PathBuf,
@@ -128,10 +135,9 @@ impl Place {
     /// Has the player run with these `settings`, in TOML, on top of what every check needs. One
     /// that runs takes them over.
     pub fn configure(&self, settings: &str) -> Result<()> {
-        // Single quotes: a path can hold backslashes.
+        let root = toml::Value::from(self.music.display().to_string());
         let config = format!(
-            "[library]\nroots = ['{}']\n[log]\nlevel = 'debug'\n[lyrics]\nonline = false\n{settings}",
-            self.music.display()
+            "[library]\nroots = [{root}]\n[log]\nlevel = 'debug'\n[lyrics]\nonline = false\n{settings}"
         );
         Ok(fs::write(&self.config, config)?)
     }
@@ -158,11 +164,9 @@ impl Place {
 
     /// The command for a person to type in another terminal.
     pub fn typed(&self) -> String {
-        // PowerShell takes a quoted program for a text unless told to call it.
-        let call = if cfg!(windows) { "& " } else { "" };
         format!(
-            "{call}\"{}\" --config \"{}\" --data-dir \"{}\"",
-            self.program.display(),
+            "{} --config \"{}\" --data-dir \"{}\"",
+            typed(&self.program),
             self.config.display(),
             self.data.display()
         )

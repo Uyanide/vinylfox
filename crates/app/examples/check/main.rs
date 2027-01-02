@@ -67,7 +67,8 @@ fn main() -> ExitCode {
 /// folder of their own.
 fn player(given: Option<String>) -> Result<PathBuf> {
     if let Some(given) = given {
-        return Ok(given.into());
+        // Named to a person in another folder too.
+        return Ok(std::path::absolute(given)?);
     }
     let here = std::env::current_exe().context("cannot locate this program")?;
     let name = format!("{}{}", env!("CARGO_PKG_NAME"), std::env::consts::EXE_SUFFIX);

@@ -35,6 +35,7 @@ pub fn run(desk: &mut Desk, host: Option<String>) -> Result<()> {
     let tells_loss = host.as_deref().is_none_or(|host| !host.eq_ignore_ascii_case("PulseAudio"));
     println!("playing through {}", host.as_deref().unwrap_or("the default host"));
     println!("You need a removable output device, such as headphones, connected now.");
+    ear::tell_unheard()?;
 
     let dir = tempfile::tempdir()?;
     let file = dir.path().join("tone.wav");

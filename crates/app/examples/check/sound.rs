@@ -47,6 +47,7 @@ pub fn run(desk: &mut Desk, host: Option<String>) -> Result<()> {
     let host = host.or_else(|| hosts.first().map(|&host| host.to_owned()));
     println!("playing through {}", host.as_deref().unwrap_or("the default host"));
     println!("Nothing else may play. This takes about a minute and needs nobody.");
+    ear::tell_unheard()?;
 
     let dir = tempfile::tempdir()?;
     let stereo = |t: f64| [(LEFT_HZ * t).fract(), (RIGHT_HZ * t).fract()];

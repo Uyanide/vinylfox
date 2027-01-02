@@ -17,6 +17,31 @@ const JUDGED: f64 = 0.3;
 const TONE_SHARE: f64 = 0.5;
 const TONE_LEVEL: f64 = 1e-3;
 
+/// Whether recording `device` would take what its own input hears, a microphone perhaps, and not
+/// what it plays. cpal decides so on macOS and offers no other way
+/// [code: cpal-0.18.2/src/host/coreaudio/macos/device.rs, `build_input_stream_raw`].
+fn records_its_input(device: &cpal::Device) -> bool {
+    cfg!(target_os = "macos") && device.supports_input()
+}
+
+fn find(id: &str) -> Result<cpal::Device> {
+    let device = id.parse().ok().and_then(|id| cpal::default_host().device_by_id(&id));
+    device.with_context(|| format!("{id} is gone"))
+}
+
+/// Tells of the devices that cannot be heard, as steps with them would fail for no fault.
+pub fn tell_unheard() -> Result<()> {
+    for device in engine::devices(None)? {
+        if find(&device.id).is_ok_and(|device| records_its_input(&device)) {
+            println!(
+                "{} has an input of its own, so this cannot hear what it plays: use another one.",
+                device.id
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The ids of the devices that play a tone of `hz`.
 pub fn playing(hz: f64) -> Result<Vec<String>> {
     let mut recordings = Vec::new();
@@ -48,8 +73,8 @@ pub struct Recording {
 
 impl Recording {
     pub fn start(id: &str) -> Result<Self> {
-        let device = id.parse().ok().and_then(|id| cpal::default_host().device_by_id(&id));
-        let device = device.with_context(|| format!("{id} is gone"))?;
+        let device = find(id)?;
+        ensure!(!records_its_input(&device), "{id} has an input, which would be recorded instead");
         let config = device.default_output_config()?;
         let (channels, rate) = (config.channels(), config.sample_rate());
         ensure!(channels > 0, "a device without channels");

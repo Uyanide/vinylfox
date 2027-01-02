@@ -6,6 +6,8 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::desk::Desk;
+#[cfg(windows)]
+use crate::player::typed;
 use crate::player::{Place, quit_in_time};
 
 const CLOSED: &str = if cfg!(windows) { "console close" } else { "terminal closed" };
@@ -41,9 +43,10 @@ fn sign_out(program: &Path) -> Result<()> {
     place.configure("")?;
     println!(
         "\n> Signing out is left. In another terminal window run\n\n  {}\n\n  and start playing with \
-         p. Sign out of Windows with the player open, sign in again and run\n\n  check {SIGNED_OUT} \
-         \"{}\"\n",
+         p. Sign out of Windows with the player open, sign in again and run\n\n  {} \
+         {SIGNED_OUT} \"{}\"\n",
         place.typed(),
+        typed(&std::env::current_exe()?),
         dir.display()
     );
     Ok(())
