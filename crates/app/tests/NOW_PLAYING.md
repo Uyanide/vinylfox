@@ -2,6 +2,8 @@
 
 Run every step twice: in a debug build, then with `--release` added to `cargo run`. Debug builds check Objective-C message types and null receivers that release builds skip.
 
+`check media` guides through the steps on the controls themselves and judges them. From source: `cargo build --locked --bins --example check`, then `target/debug/examples/check media`.
+
 Put two tracks longer than 30 seconds with distinct titles and covers in a temporary music directory. Include a multi-artist track. Set `library.roots` in a temporary config to the absolute path of that directory. Have Bluetooth headphones with media buttons at hand, such as AirPods.
 
 1. Run `cargo run --locked -- --config FILE --data-dir "test #雪"` in a fresh directory under the workspace root. Open the local library with `5` and start the first track with Enter.

@@ -343,6 +343,20 @@ impl Publisher {
             return;
         }
         new.jumps = old.jumps + u64::from(jumped);
+        if self.controls.is_some() {
+            let entry = match new.item() {
+                Some(ItemId::Source(_, entry)) => Some(entry.0),
+                _ => None,
+            };
+            let (status, at, jumps) = (new.state.status, new.clock.position, new.jumps);
+            tracing::debug!(
+                ?status,
+                entry,
+                at = at.as_secs_f64(),
+                jumps,
+                "told the media controls"
+            );
+        }
         self.current = Arc::new(new);
         if self.presence {
             self.discord.publish(Some(Arc::clone(&self.current)));

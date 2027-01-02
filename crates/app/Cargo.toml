@@ -48,6 +48,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+cpal.workspace = true
 engine = { workspace = true, features = ["test-support"] }
 playback = { workspace = true, features = ["test-support"] }
 
@@ -75,3 +76,6 @@ windows.workspace = true
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 futures-util.workspace = true
 zbus = { workspace = true, features = ["proxy"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_Console", "Win32_System_Threading"] }

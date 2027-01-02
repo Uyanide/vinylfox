@@ -567,6 +567,7 @@ impl MainLoop<'_> {
             }
             AppEvent::Quit(reason) => self.quit = Some(reason),
             AppEvent::Media(request) => {
+                tracing::debug!(?request, "media control");
                 if let Some(command) =
                     request.command(self.session, self.model.details(self.session))
                 {

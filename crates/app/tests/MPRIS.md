@@ -2,6 +2,8 @@
 
 The automated test runs the main loop with the engine test output. Run it on an isolated bus with `dbus-run-session -- cargo test --locked --lib mpris_round_trip -- --ignored`.
 
+`check media` guides through the steps on the controls themselves and judges them. From source: `cargo build --locked --bins --example check`, then `target/debug/examples/check media`.
+
 For the desktop check, use a KDE Plasma or GNOME session with playerctl installed. Put two tracks longer than 30 seconds with distinct titles and covers in a temporary music directory. Include a multi-artist track. Set `library.roots` in a temporary config to the absolute path of that directory.
 
 1. Run `cargo run --locked -- --config FILE --data-dir "test #雪"` in a fresh directory under the workspace root. Open the local library with `5` and start the first track with Enter.

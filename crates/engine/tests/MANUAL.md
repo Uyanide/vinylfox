@@ -63,6 +63,9 @@ Once per host, with `beeps-44100.flac` as the file.
 3. `play --device <id> <file>` with an id from step 1 that is not the default: the beeps play
    on that device.
 
+`check devices` guides through steps 3 to 6 and judges them. From source, at the workspace root:
+`cargo build --locked --bins --example check`, then `target/debug/examples/check devices [<host>]`.
+
 The next steps need a removable device (USB or Bluetooth) next to a built-in one. Under
 PulseAudio, steps 4 and 6 instead move playback to another device silently, without
 `DeviceLost`: that host reports no loss.

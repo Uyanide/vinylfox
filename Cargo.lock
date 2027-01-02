@@ -4452,6 +4452,7 @@ dependencies = [
  "anyhow",
  "block2",
  "clap",
+ "cpal",
  "crossterm 0.29.0",
  "dirs",
  "fastrand",

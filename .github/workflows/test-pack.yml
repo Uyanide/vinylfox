@@ -1,6 +1,6 @@
 name: Test pack
 
-# Builds the player, the app and their test audio per platform for manual checks.
+# Builds the player, the app, the guided checks and the test audio per platform for manual checks.
 on:
   workflow_dispatch:
 
@@ -60,7 +60,7 @@ jobs:
           save-if: 'false'
 
       - name: Build player and app
-        run: cargo build --release --locked --workspace --bins --example play
+        run: cargo build --release --locked --workspace --bins --example play --example check
 
       - name: Collect third-party notices
         shell: bash
@@ -80,12 +80,13 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
           app=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[].targets[] | select(.kind == ["bin"]) | .name')
-          cp "target/release/examples/play$exe" "target/release/$app$exe" pack/
+          cp "target/release/examples/play$exe" "target/release/examples/check$exe" \
+            "target/release/$app$exe" pack/
           cp LICENSE target/THIRD-PARTY-NOTICES.txt pack/
           cp crates/engine/tests/MANUAL.md pack/MANUAL.md
           cp crates/engine/tests/PACK.md pack/README.md
           mkdir pack/app
-          cp crates/app/tests/*.md crates/app/tests/*.ps1 pack/app/
+          cp crates/app/tests/*.md pack/app/
           ls -l pack pack/audio
 
       - uses: actions/upload-artifact@v7
