@@ -10,68 +10,60 @@ use crate::desk::{Desk, Verdict};
 use crate::player::Place;
 
 const CREDENTIALS: &str = "credentials";
-const PAGE: &str = "open the settings with , and go to 网易云, 账号";
+/// Where the steps take place.
+const PAGE: &str = "Open the settings with , and go to 网易云, 账号.";
 
 pub fn run(desk: &mut Desk, program: &Path) -> Result<()> {
     println!("Use a test account, and keep the screen private while you sign in.");
     // Removed at the end, and the session stored in it too.
     let dir = tempfile::tempdir()?;
     let place = Place::new(dir.path(), program)?;
+    // Returns whether the answer was yes.
+    let look = |desk: &mut Desk, name: &str, todo: &str, question: &str| -> Result<bool> {
+        let seen = desk.look(name, todo, question, || place.attend(""))?;
+        Ok(seen.is_some_and(|(_, yes)| yes))
+    };
 
-    let name = "signing in by QR code";
-    let todo = format!(
-        "In the player: {PAGE}. Start to sign in and cancel; start again and sign in. Quit with q."
-    );
-    if !desk.brief(name, &todo) {
+    look(
+        desk,
+        "canceling a sign-in",
+        &format!("{PAGE} Start to sign in, then cancel."),
+        "Does the QR code go away?",
+    )?;
+    let todo = format!("{PAGE} Sign in with the QR code.");
+    if !look(desk, "signing in by QR code", &todo, "Does your name show?")? {
         return Ok(());
     }
-    place.attend("")?;
-    let signed_in = desk
-        .ask(name, "Did the code go away when you canceled, and did your name show at the end?");
     desk.verify("the session is stored for this user alone", stored_privately(place.data())?);
-    if !signed_in {
-        return Ok(());
-    }
-
-    let name = "the session survives a restart";
-    let todo = format!("In the player: {PAGE}. Look for the name, sign out, quit with q.");
-    if desk.brief(name, &todo) {
-        place.attend("")?;
-        desk.ask(name, "Did your name show without signing in?");
+    let todo = format!("{PAGE} Look for your name, then sign out.");
+    if look(desk, "the session survives a restart", &todo, "Is your name there from the start?")? {
         desk.verify("signing out leaves no cookie", nothing_stored(place.data())?);
     }
 
-    let name = "signing in by a pasted cookie";
-    let todo = format!(
-        "Copy the value of the cookie MUSIC_U from a browser that is signed in. In the player: \
-         {PAGE}. It should say 未登录. Start to sign in and paste MUSIC_U=invalid; then start again \
-         and paste the value. Quit with q, and clear the clipboard."
-    );
-    if !desk.brief(name, &todo) {
-        return Ok(());
-    }
-    place.attend("")?;
-    let signed_in = desk.ask(
-        name,
-        "Was it signed out at first, did the invalid value fail, and did the right one sign \
-             you in without being shown?",
-    );
-    if !signed_in {
-        return Ok(());
-    }
-
-    let name = "an expired session";
-    let todo = format!(
-        "End the player's session from the official client. In the player: open 发现 with 6 and \
-         enter 每日推荐. Then {PAGE}. Quit with q."
-    );
-    if desk.brief(name, &todo) {
-        place.attend("")?;
-        desk.ask(
-            name,
-            "Did it ask you to sign in instead of showing other recommendations, and was it signed \
-             out?",
-        );
+    look(
+        desk,
+        "an invalid cookie",
+        &format!("{PAGE} Start to sign in and paste MUSIC_U=invalid."),
+        "Does it fail and stay at 未登录?",
+    )?;
+    let signed_in = look(
+        desk,
+        "signing in by a pasted cookie",
+        &format!(
+            "Copy the value of the cookie MUSIC_U from a browser that is signed in. {PAGE} Start \
+             to sign in and paste it."
+        ),
+        "Does your name show, and the value never?",
+    )?;
+    println!("  Clear the clipboard now.");
+    if signed_in {
+        look(
+            desk,
+            "an expired session",
+            "End the player's session from the official client. In the player open 发现 with 6 and \
+             enter 每日推荐.",
+            "Does it ask you to sign in instead of showing other recommendations?",
+        )?;
     }
     Ok(())
 }

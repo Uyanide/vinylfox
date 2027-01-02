@@ -3,6 +3,8 @@
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
+use anyhow::Result;
+
 /// How often a step looks for what it waits for.
 const POLL: Duration = Duration::from_millis(50);
 
@@ -42,7 +44,7 @@ impl Desk {
         Self { wanted, lines, reading: false, results: Vec::new() }
     }
 
-    fn line(&mut self, wait: Option<Duration>) -> Result<String, RecvTimeoutError> {
+    fn line(&mut self, wait: Option<Duration>) -> std::result::Result<String, RecvTimeoutError> {
         if !self.reading {
             let _ = self.wanted.send(());
             self.reading = true;
@@ -55,17 +57,27 @@ impl Desk {
         line
     }
 
-    /// Says what to do in the player, which takes this terminal next. Returns whether to go on.
+    /// Has the person do one thing in the player, which `open` gives this terminal, and answer
+    /// `question` about it. That is told ahead, so there is nothing to remember. Returns what
+    /// `open` did and whether the answer was yes, `None` if skipped.
     ///
     /// Not after an `act`, which may leave a line wanted: the player would not get it.
-    pub fn brief(&mut self, name: &str, todo: &str) -> bool {
-        println!("\n> {todo}\n  (Enter: open the player, s: skip)");
-        debug_assert!(!self.reading, "a brief after an act");
-        let go = matches!(self.line(None), Ok(line) if line.trim() != "s");
-        if !go {
+    pub fn look<T>(
+        &mut self,
+        name: &str,
+        todo: &str,
+        question: &str,
+        open: impl FnOnce() -> Result<T>,
+    ) -> Result<Option<(T, bool)>> {
+        println!("\n> {todo} Then quit with q.\n  Watch for: {question}");
+        println!("  (Enter: open the player, s: skip)");
+        debug_assert!(!self.reading, "a look after an act");
+        if !matches!(self.line(None), Ok(line) if line.trim() != "s") {
             self.record(name, Outcome::Skipped);
+            return Ok(None);
         }
-        go
+        let opened = open()?;
+        Ok(Some((opened, self.ask(name, question))))
     }
 
     /// Asks for `action` and waits until `judge` reaches a verdict. Returns whether it passed.

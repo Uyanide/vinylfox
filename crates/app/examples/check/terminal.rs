@@ -13,67 +13,82 @@ use crate::player::Place;
 const PROTOCOLS: [&str; 3] = ["kitty", "sixel", "iterm2"];
 const FOUND: &str = "terminal probe";
 
+/// Above this the background counts as light; of 255.
+const LIGHT: u32 = 128;
+
 pub fn run(desk: &mut Desk, program: &Path) -> Result<()> {
-    println!("Two tracks wait in the queue, one with a red cover and one with a blue one.");
+    println!("The player opens several times, each time for one thing to look at.");
+    println!("Two tracks wait in it, one with a red cover and one with a blue one.");
     let dir = tempfile::tempdir()?;
     let place = Place::new(dir.path(), program)?;
     place.fill()?;
 
-    let name = "the player finds its way in this terminal";
-    let todo = "In the player: go to the next track with > and back with <; open and close the \
-                help with ?; make the window smaller and restore it; make the terminal's font \
-                smaller, larger and restore it. Watch the cover. Then quit with q.";
-    if !desk.brief(name, todo) {
-        return Ok(());
-    }
-    let probe = Probe::read(&place.attend("")?)?;
+    let first = desk.look(
+        "the player comes up clean",
+        "Only look.",
+        "Is the cover square and whole, with no stray characters anywhere?",
+        || Probe::read(&place.attend("")?),
+    )?;
+    let Some((probe, _)) = first else { return Ok(()) };
     let tmux = if probe.tmux { " in tmux" } else { "" };
     println!(
         "  found{tmux}: {} / {} / {}, {}; fallback: {}",
         probe.graphics, probe.cell, probe.background, probe.colors, probe.fallback
     );
-    desk.ask(
-        "the cover keeps its place",
-        "Was the cover always square and whole, gone only where the help or a small window left \
-         no room, and back afterwards?",
-    );
-    desk.ask(
-        "the colors follow the cover",
-        "Did the tabs and the title turn red and blue with the cover? (s in 16 colors)",
-    );
-    desk.ask(
-        "nothing is left behind",
-        "Did the player start without stray characters, and did it leave the terminal as it was?",
-    );
+    desk.ask("the terminal is left as it was", "Does this terminal look and type as before?");
+    for (name, todo, question) in [
+        (
+            "the colors follow the cover",
+            "Press > for the next track.",
+            "Do the tabs and the title turn from red to blue with the cover? (s in 16 colors)",
+        ),
+        (
+            "the cover makes way for a window",
+            "Press ? twice, to open the help and close it.",
+            "Is the cover back whole once the help is closed?",
+        ),
+        (
+            "the cover fits a resized terminal",
+            "Make the terminal window smaller, then large again.",
+            "Does the cover stay square and end up as at first?",
+        ),
+        (
+            "the cover fits another font size",
+            "Make the terminal's font larger, then as it was. Skip if it cannot.",
+            "Does the cover stay square and end up as at first?",
+        ),
+    ] {
+        desk.look(name, todo, question, || place.attend(""))?;
+    }
 
     for protocol in PROTOCOLS.into_iter().filter(|name| !probe.graphics.eq_ignore_ascii_case(name))
     {
-        let name = format!("covers drawn by {protocol}");
-        let todo = format!(
-            "Skip this if the terminal does not know {protocol}. In the player: next track with >, \
-             help with ? twice, quit with q."
-        );
-        if desk.brief(&name, &todo) {
-            let log = place.attend(&format!("[terminal]\ngraphics = '{protocol}'\n"))?;
+        let seen = desk.look(
+            &format!("covers drawn by {protocol}"),
+            &format!("Press ? twice. Skip if this terminal does not know {protocol}."),
+            "Is the cover right, and back once the help is closed?",
+            || place.attend(&format!("[terminal]\ngraphics = '{protocol}'\n")),
+        )?;
+        if let Some((log, _)) = seen {
             uses(desk, &log, protocol, None)?;
-            desk.ask(&name, "Was the cover right, and back after the help?");
         }
     }
-    for (colors, logged, look) in [
-        ("truecolor", "Truecolor", "Does the cover show in coarse blocks of its color?"),
-        ("256", "Indexed", "Does the cover show in coarse blocks of about its color?"),
-        ("16", "Ansi", "Is the place of the cover empty, and the rest in the terminal's colors?"),
-    ] {
-        for background in ["dark", "light"] {
-            let name = format!("{colors} colors, {background}");
-            if desk.brief(&name, "In the player: look at some pages (1 to 6), quit with q.") {
-                let log = place.attend(&format!(
+    // The other one than the terminal has, which the runs above used.
+    let background = if probe.is_light() { "dark" } else { "light" };
+    for (colors, logged) in [("truecolor", "Truecolor"), ("256", "Indexed"), ("16", "Ansi")] {
+        let seen = desk.look(
+            &format!("{colors} colors on a {background} background"),
+            "Press 2, then 5.",
+            "Is all text easy to read?",
+            || {
+                place.attend(&format!(
                     "[terminal]\ngraphics = 'halfblocks'\ncolors = '{colors}'\n\
                      background = '{background}'\n"
-                ))?;
-                uses(desk, &log, "halfblocks", Some(logged))?;
-                desk.ask(&name, &format!("{look} Was all text easy to read?"));
-            }
+                ))
+            },
+        )?;
+        if let Some((log, _)) = seen {
+            uses(desk, &log, "halfblocks", Some(logged))?;
         }
     }
     Ok(())
@@ -104,6 +119,12 @@ struct Probe {
 }
 
 impl Probe {
+    fn is_light(&self) -> bool {
+        let channels = self.background.split(|c: char| !c.is_ascii_digit());
+        let channels: Vec<u32> = channels.filter_map(|channel| channel.parse().ok()).collect();
+        channels.iter().sum::<u32>() > LIGHT * channels.len() as u32
+    }
+
     fn read(log: &str) -> Result<Self> {
         let line = log.lines().find(|line| line.contains(FOUND));
         let line = line.context("the log does not tell what the terminal can do")?;
