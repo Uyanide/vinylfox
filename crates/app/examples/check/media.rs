@@ -101,6 +101,8 @@ pub fn run(desk: &mut Desk, program: &Path) -> Result<()> {
                 .log
                 .expect(|told| told.jumped && MIDDLE.contains(&(told.at / f64::from(TRACK_SECS)))),
         );
+    } else {
+        desk.pass_over("the panel's slider seeks", "this panel has none");
     }
     desk.act(
         "the headphones' button pauses",

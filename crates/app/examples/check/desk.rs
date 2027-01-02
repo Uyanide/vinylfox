@@ -86,6 +86,11 @@ impl Desk {
         self.record(name, outcome)
     }
 
+    /// Notes a step that has nothing to check here.
+    pub fn pass_over(&mut self, name: &str, why: &str) {
+        self.record(&format!("{name} ({why})"), Outcome::Skipped);
+    }
+
     pub fn fail(&mut self, name: &str, why: &str) {
         self.record(name, Outcome::Failed(why.into()));
     }
